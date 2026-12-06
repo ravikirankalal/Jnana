@@ -133,7 +133,7 @@
    "w": 1280,
    "x": 0,
    "y": 5360,
-   "title": "New 1. Where's your database: paste, pick an engine, or take one found on this computer (light)"
+   "title": "New 1. Where's your database: DBeaver found gets a highlighted card with a real button (light)"
   },
   "ConnNew2.dc.html": {
    "h": 800,
@@ -204,6 +204,27 @@
    "x": 5440,
    "y": 5360,
    "title": "The imported context at work: Often used tables, ranked suggestions, history From DBeaver (dark)"
+  },
+  "ConnFirstRun.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": -1360,
+   "y": 5360,
+   "title": "First run, DBeaver found: bringing it over is the first, highlighted choice (light)"
+  },
+  "ConnFirstRunNone.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": -1360,
+   "y": 6400,
+   "title": "First run, nothing found: Coming from DBeaver? stays one click away (dark)"
+  },
+  "ConnImportFind.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 2720,
+   "y": 6400,
+   "title": "Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
   }
  },
  "createdOnFiles": {
@@ -269,16 +290,16 @@
    "maxW": 6720,
    "text": "New and Edit connection: one dialog",
    "w": 240,
-   "x": 0,
+   "x": -1360,
    "y": 5060
   },
   "editconn-why": {
    "fill": "blue",
    "size": 24,
    "w": 520,
-   "x": -600,
+   "x": -1960,
    "y": 5360,
-   "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver (a migration, not just connections). Jnana reads DBeaver's workspace and never changes it:\n• Connections from data-sources.json: folders, connection types (dev/test/prod → environments; confirm-execute → Confirm commits), read only, SSH tunnels and jump hosts, TLS.\n• Saved passwords into the keychain, if you choose.\n• Session setup: bootstrap queries become Session setup SQL; default catalog and schema decide where the first tab opens.\n• SQL scripts (Scripts and linked folders) into each connection's Jnana folder, in a DBeaver subfolder; their statements join history search and suggestions.\n• Query history when DBeaver kept it (an H2 file; Community clears it on restart): runs in History marked From DBeaver, with time, duration, rows and errors.\n\nFrom history and scripts Jnana counts which tables each connection uses most: Often used at the top of the Database view, ranked first in completion and the palette. Agents see the same history through history_search, so they start with the context too.\n\nNot supported sign-ins (AWS IAM, Kerberos, SSM, Kubernetes) import as the connection only and are listed under Needs you."
+   "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver (a migration, not just connections). Jnana reads DBeaver's workspace and never changes it:\n• Connections from data-sources.json: folders, connection types (dev/test/prod → environments; confirm-execute → Confirm commits), read only, SSH tunnels and jump hosts, TLS.\n• Saved passwords into the keychain, if you choose.\n• Session setup: bootstrap queries become Session setup SQL; default catalog and schema decide where the first tab opens.\n• SQL scripts (Scripts and linked folders) into each connection's Jnana folder, in a DBeaver subfolder; their statements join history search and suggestions.\n• Query history when DBeaver kept it (an H2 file; Community clears it on restart): runs in History marked From DBeaver, with time, duration, rows and errors.\n\nFrom history and scripts Jnana counts which tables each connection uses most: Often used at the top of the Database view, ranked first in completion and the palette. Agents see the same history through history_search, so they start with the context too.\n\nNot supported sign-ins (AWS IAM, Kerberos, SSM, Kubernetes) import as the connection only and are listed under Needs you.\n\nFirst run: the same start screen titled Welcome to Jnana, with Not now. When DBeaver is found, Bring your DBeaver setup over is the first, highlighted choice; otherwise Coming from DBeaver? opens Find DBeaver (where Jnana looked: the standard folder, Flatpak, Snap, other editions; or choose the workspace folder, a data-sources.json or an exported project). Import from DBeaver is always on New connection's start screen and in the palette."
   }
  },
  "order": [
@@ -300,7 +321,10 @@
   "AskLevel.dc.html",
   "DryRun.dc.html",
   "ProdApprove.dc.html",
+  "ConnFirstRun.dc.html",
+  "ConnFirstRunNone.dc.html",
   "ConnNew1.dc.html",
+  "ConnImportFind.dc.html",
   "ConnImport1.dc.html",
   "ConnImport2.dc.html",
   "ConnImport3.dc.html",

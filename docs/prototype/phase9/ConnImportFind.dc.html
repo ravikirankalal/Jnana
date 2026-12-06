@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Import from DBeaver: find it</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit}
+</style>
+</helmet>
+<div style="position:relative;width:1280px;height:800px;overflow:hidden;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px">
+
+  <div style="position:absolute;inset:0;display:grid;grid-template-rows:34px 32px 1fr 26px;background:#F7F7F4">
+    <div style="display:flex;align-items:center;padding:0 10px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C"><span style="width:110px">◧ ‹ ›</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-pg</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box"></span>ora-free</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;background:#F7F7F4;color:#1E222B;box-shadow:inset 0 -2px 0 #2D56C8;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-maria <span style="color:#8F5A0D">Staging</span></span></div>
+    <div style="display:flex;align-items:center;gap:22px;padding:0 16px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px"><span>scratch</span><span style="color:#1E222B">Terminal</span><span>customers</span></div>
+    <div style="display:grid;grid-template-columns:44px 260px 1fr">
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2"></div>
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2;padding:14px;color:#5B616C;line-height:26px"><div style="color:#1E222B;font-weight:600">Database</div><div>▸ customers</div><div>▸ orders</div><div>▸ products</div></div>
+      <div style="padding:16px 22px"><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">MySQL MariaDB on localhost:3306 · database shop as jnana</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">Own connection, id 50. SQL only: it never starts programs.</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px"></div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">jnana@shop ❯ select count(*) from customers;</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#8F5A0D;white-space:pre;line-height:21px">50000</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#5B616C;white-space:pre;line-height:21px">1 row in set (0.004 sec)</div></div>
+    </div>
+    <div style="background:#EFEFEA;border-top:1px solid #DADAD2"></div>
+    <div style="position:absolute;inset:0;background:rgba(30,34,43,0.28)"></div>
+  </div>
+
+  <div role="dialog" aria-label="Import from DBeaver" style="position:absolute;left:200px;top:120px;width:880px;height:540px;box-sizing:border-box;display:grid;grid-template-rows:56px 1fr 60px;background:#FBFBF9;border:1px solid #DADAD2;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,0.22);overflow:hidden">
+    <div style="display:flex;align-items:center;gap:12px;padding:0 18px 0 20px;border-bottom:1px solid #DADAD2">
+      <span style="font-weight:600;font-size:15px">Import from DBeaver</span><span style="color:#5B616C">Find DBeaver</span>
+      <span style="flex:1"></span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="More">⋯</span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="Close">✕</span>
+    </div>
+    <div style="padding:22px 28px 10px;overflow:hidden"><span style="display:block;font-weight:600;font-size:14px">Where’s DBeaver’s workspace?</span><span style="display:block;color:#5B616C;margin:2px 0 16px">Jnana didn’t find it in the usual places. Point to it and the import continues as usual.</span>
+<div style="border:1px solid #DADAD2;border-radius:8px;overflow:hidden;background:#FFFFFF">
+<div style="padding:7px 12px;background:#EFEFEA;color:#5B616C;font-size:12px">Where Jnana looked</div>
+<div style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 12px;border-top:1px solid #DADAD2"><span style="color:#5B616C">–</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">~/.local/share/DBeaverData/workspace6</span><span style="color:#5B616C;font-size:12px">Installed from a package · not there</span></div>
+<div style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 12px;border-top:1px solid #DADAD2"><span style="color:#5B616C">–</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">~/.var/app/io.dbeaver.DBeaverCommunity/data/DBeaverData</span><span style="color:#5B616C;font-size:12px">Flatpak · not there</span></div>
+<div style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 12px;border-top:1px solid #DADAD2"><span style="color:#5B616C">–</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">~/snap/dbeaver-ce/current/.local/share/DBeaverData</span><span style="color:#5B616C;font-size:12px">Snap · not there</span></div>
+<div style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 12px;border-top:1px solid #DADAD2"><span style="color:#5B616C">–</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">~/.local/share/DBeaverData-lite, -ee, -ultimate</span><span style="color:#5B616C;font-size:12px">Other editions · not there</span></div>
+</div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:16px">
+  <div style="padding:12px 14px;border:1px solid #DADAD2;border-radius:8px">
+    <span style="display:block;font-weight:500">Choose its workspace folder</span>
+    <span style="display:block;color:#5B616C;font-size:12px;margin:2px 0 10px;line-height:17px">If DBeaver uses another folder (File › Switch Workspace shows it, or a -data path), choose it here.</span>
+    <span style="padding:6px 14px;border:1px solid #DADAD2;border-radius:6px;white-space:nowrap">Choose folder…</span>
+  </div>
+  <div style="padding:12px 14px;border:1px solid #DADAD2;border-radius:8px">
+    <span style="display:block;font-weight:500">Choose a file from another computer</span>
+    <span style="display:block;color:#5B616C;font-size:12px;margin:2px 0 10px;line-height:17px">A copied data-sources.json, or a project exported from DBeaver (File › Export › DBeaver › Project).</span>
+    <span style="padding:6px 14px;border:1px solid #DADAD2;border-radius:6px;white-space:nowrap">Choose file…</span>
+  </div>
+</div>
+<span style="display:block;color:#5B616C;font-size:12px;margin-top:5px;line-height:17px">Copying the whole DBeaverData folder from another computer works too; its saved passwords may need that computer’s master password.</span>
+</div>
+    <div style="display:flex;align-items:center;gap:10px;padding:0 18px 0 20px;border-top:1px solid #DADAD2">
+      <span style="flex:1;min-width:0;color:#5B616C;font-size:12px;line-height:16px">Jnana only reads these files; DBeaver isn’t changed.</span>
+      <span style="color:#2D56C8;padding:6px 8px;white-space:nowrap">Back</span><span style="padding:6px 14px;border:1px solid #DADAD2;border-radius:6px;white-space:nowrap">Cancel</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>
