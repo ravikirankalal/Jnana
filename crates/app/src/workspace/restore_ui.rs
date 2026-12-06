@@ -54,18 +54,9 @@ impl Workspace {
         if let Some(id) = started {
             connections.update(cx, |c, cx| c.disconnect(id, cx));
         }
-        match restore::load(cx) {
-            Some(session) => self.restore_session(session, window, cx),
-            None => {
-                if let Some(id) = started {
-                    self.restore_session(
-                        SavedSession { connections: vec![SavedConnection { id, tabs: Vec::new() }], front: Some(id) },
-                        window,
-                        cx,
-                    );
-                }
-            }
-        }
+        // Relaunch always shows the start view (phase 11f): Jnana doesn't
+        // reopen connections by itself. `session.txt` is still written, for
+        // the scratch files and tabs a connection keeps.
     }
 
     /// Opens `session`'s connections and tabs, held: nothing connects. The

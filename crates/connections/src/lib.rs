@@ -19,6 +19,7 @@ mod model;
 pub mod profiles;
 mod projection;
 pub mod schema_menu;
+pub mod password_prompt;
 pub mod places;
 pub mod pool_ui;
 pub mod sessions;

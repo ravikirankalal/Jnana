@@ -115,7 +115,9 @@ pub enum ConnectionsPageEvent {
 pub(crate) enum Warning {
     Refused,
     NoPassword,
-    Unreachable,
+    /// The server didn't answer (the reachability check, a failed connect
+    /// or the scan's sign-in try).
+    NotAnswering,
 }
 
 impl Warning {
@@ -123,14 +125,14 @@ impl Warning {
         match self {
             Warning::Refused => "✕ password refused",
             Warning::NoPassword => "! needs a password",
-            Warning::Unreachable => "! can’t reach",
+            Warning::NotAnswering => "Not answering",
         }
     }
 
     fn color(self, theme: &Theme) -> Hsla {
         match self {
             Warning::Refused => theme.danger,
-            Warning::NoPassword | Warning::Unreachable => theme.warning,
+            Warning::NoPassword | Warning::NotAnswering => theme.warning,
         }
     }
 }
@@ -140,7 +142,7 @@ pub(crate) fn warning_of(sign_in: &SignIn) -> Option<Warning> {
     match sign_in {
         SignIn::Refused { .. } => Some(Warning::Refused),
         SignIn::NoPassword => Some(Warning::NoPassword),
-        SignIn::Unreachable { .. } => Some(Warning::Unreachable),
+        SignIn::Unreachable { .. } => Some(Warning::NotAnswering),
         _ => None,
     }
 }
@@ -846,11 +848,13 @@ impl ConnectionsPage {
         };
         let glyph_text = engine_glyph(profile.engine, server.as_deref());
         // Only what needs you: not for an open connection, which works.
+        let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
         let warning = if open {
             None
         } else {
             match ConnectionRegistry::global(cx).read(cx).status(id) {
-                ConnStatus::Failed(_) => Some(Warning::Unreachable),
+                ConnStatus::Failed(e) if jnana_ui::status::is_not_answering(&e) => Some(Warning::NotAnswering),
+                _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
                 _ => sign_in.as_ref().and_then(warning_of),
             }
         };
@@ -1085,6 +1089,12 @@ fn conn_menu(
                     });
                 }))
         })
+        .item(PopupMenuItem::new("Check again").on_click(|_, _, cx| {
+            // Knocks on every saved connection's server once (never a sign-in).
+            if let Some(d) = Discovery::try_global(cx) {
+                d.update(cx, |d, cx| d.check_again(cx));
+            }
+        }))
         .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| {
             if let Some(p) = ProfileStore::global(cx).read(cx).profile(id) {
                 cx.write_to_clipboard(ClipboardItem::new_string(p.to_url(false)));
@@ -1318,7 +1328,8 @@ mod tests {
     fn rows_only_warn() {
         assert_eq!(warning_of(&SignIn::Refused { message: String::new(), server: None }), Some(Warning::Refused));
         assert_eq!(warning_of(&SignIn::NoPassword), Some(Warning::NoPassword));
-        assert_eq!(warning_of(&SignIn::Unreachable { message: String::new() }), Some(Warning::Unreachable));
+        assert_eq!(warning_of(&SignIn::Unreachable { message: String::new() }), Some(Warning::NotAnswering));
+        assert_eq!(Warning::NotAnswering.text(), "Not answering", "board ConnReachEntry: was “can’t reach”");
         assert_eq!(warning_of(&SignIn::Untried), None);
         assert_eq!(warning_of(&SignIn::Trying), None);
         assert_eq!(Warning::Refused.text(), "✕ password refused");

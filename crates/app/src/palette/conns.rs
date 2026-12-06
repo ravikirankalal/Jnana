@@ -94,7 +94,7 @@ fn status(mark: &'static str, text: impl Into<SharedString>, tone: Tone) -> Opti
 
 /// The row's status, as drawn: "✓ Connected", "✓ Signs in", "✓ Signed in
 /// last time" (saved), "! Keyring asks first", "– No password", "✕ Password
-/// refused", "! Can't reach", "○ Trying sign-in…". `None` for a saved
+/// refused", "! Not answering", "○ Trying sign-in…". `None` for a saved
 /// connection never tried.
 #[cfg(test)]
 pub fn row_status(group: ConnGroup, state: &ConnState) -> Option<Status> {
@@ -104,6 +104,9 @@ pub fn row_status(group: ConnGroup, state: &ConnState) -> Option<Status> {
 /// The row status of `info`: a saved connection connected before reads
 /// "Signed in last time" (phase 11d).
 pub fn status_of(info: &ConnInfo) -> Option<Status> {
+    if info.not_answering && info.group != ConnGroup::Open {
+        return status("!", "Not answering", Tone::Warning);
+    }
     // A found one that signed in on an earlier scan, not tried in this one.
     if info.earlier && info.group == ConnGroup::Found && matches!(info.state, ConnState::Sign(Sign::Ok { .. })) {
         return status("✓", "Signed in last time", Tone::Success);
@@ -125,7 +128,7 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
             Sign::Trying => status("○", "Trying sign-in…", Tone::Muted),
             Sign::NoPassword => status("–", "No password", Tone::Muted),
             Sign::Refused { .. } => status("✕", "Password refused", Tone::Danger),
-            Sign::Unreachable { .. } => status("!", "Can't reach", Tone::Warning),
+            Sign::Unreachable { .. } => status("!", "Not answering", Tone::Warning),
             Sign::NeedsYou { what } => status("!", what.clone(), Tone::Warning),
             Sign::Untried => None,
         },
@@ -154,6 +157,9 @@ pub struct ConnInfo {
     /// Its sign-in result is from an earlier scan (`Origin.last_sign_in`),
     /// not tried in this one: "Signed in last time".
     pub earlier: bool,
+    /// Its server didn't answer the last reachability check
+    /// (`Discovery::reach`, phase 11f amendment): "Not answering", ochre.
+    pub not_answering: bool,
 }
 
 impl ConnInfo {
@@ -296,7 +302,7 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
         Sign::Trying => s("○", "Trying sign-in, read only…".into(), Tone::Muted),
         Sign::NoPassword => s("–", "No password saved".into(), Tone::Muted),
         Sign::Refused { .. } => s("✕", format!("Saved password refused{tried}"), Tone::Danger),
-        Sign::Unreachable { .. } => s("!", format!("Can't reach the host{tried}"), Tone::Warning),
+        Sign::Unreachable { .. } => s("!", format!("Not answering{tried}"), Tone::Warning),
         Sign::NeedsYou { what } => s("!", what.clone(), Tone::Warning),
         Sign::Untried => None,
     };
@@ -497,6 +503,7 @@ mod tests {
             folder: None,
             last_used: None,
             earlier: false,
+            not_answering: false,
         }
     }
 
@@ -513,7 +520,7 @@ mod tests {
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::NoPassword)).as_deref(), Some("– No password"));
         let refused = Sign::Refused { message: "ORA-01017".into(), server: None };
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(refused)).as_deref(), Some("✕ Password refused"));
-        assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::Unreachable { message: "timed out".into() })).as_deref(), Some("! Can't reach"));
+        assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::Unreachable { message: "timed out".into() })).as_deref(), Some("! Not answering"));
         let keyring = Sign::NeedsYou { what: "Keyring asks first".into() };
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(keyring)).as_deref(), Some("! Keyring asks first"));
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::Trying)).as_deref(), Some("○ Trying sign-in…"));
@@ -526,6 +533,8 @@ mod tests {
         assert_eq!(status_of(&earlier).map(|s| s.text.to_string()).as_deref(), Some("Signed in last time"), "not tried this run");
         assert_eq!(status_of(&info(ConnGroup::Found, ConnState::Sign(ok()))).map(|s| s.text.to_string()).as_deref(), Some("Signs in"));
         assert!(Sign::NoPassword.needs_password() && !ok().needs_password());
+        let down = ConnInfo { not_answering: true, ..info(ConnGroup::Saved, ConnState::Sign(ok())) };
+        assert_eq!(status_of(&down).map(|s| (s.text.to_string(), s.tone)), Some(("Not answering".into(), Tone::Warning)), "board ConnReachEntry");
     }
 
     #[test]

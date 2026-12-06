@@ -11,6 +11,7 @@
 //! are materialised, so schemas with thousands of tables stay fast.
 
 mod connections;
+mod failure;
 mod favorites;
 mod inspector;
 mod model;
@@ -169,6 +170,9 @@ pub struct Explorer {
     /// Each connection's often used tables, as History last said.
     often: HashMap<Uuid, Vec<jnana_db::history::OftenUsed>>,
     often_task: Option<Task<()>>,
+    /// When each connection's connect failed this run (the last few), for
+    /// "Connection refused, tried 10:07 and 10:08".
+    tries: HashMap<Uuid, Vec<std::time::SystemTime>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -238,6 +242,7 @@ impl Explorer {
             window: window.window_handle().window_id(),
             often: HashMap::new(),
             often_task: None,
+            tries: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -414,6 +419,18 @@ impl Explorer {
                 }
                 if matches!(status, ConnStatus::Idle | ConnStatus::Failed(_)) {
                     self.views.remove(id);
+                }
+                match status {
+                    ConnStatus::Failed(_) => {
+                        let tries = self.tries.entry(*id).or_default();
+                        tries.push(std::time::SystemTime::now());
+                        let extra = tries.len().saturating_sub(2);
+                        tries.drain(..extra);
+                    }
+                    ConnStatus::Connected => {
+                        self.tries.remove(id);
+                    }
+                    _ => {}
                 }
                 self.ensure_loaded(cx);
                 if self.active(cx) == Some(*id) {
@@ -901,10 +918,38 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// Why the active connection has no tables to show, with the way back.
+    /// Why the active connection has no tables to show, with the way back
+    /// (board `ConnRefusedClean`): "Not answering" in ochre (red for a
+    /// refused password), the plain cause, what the system said with when
+    /// it was tried, then Try again and Edit connection….
     fn render_connection_problem(&self, id: Uuid, error: SharedString, cx: &App) -> AnyElement {
-        let danger = cx.theme().danger;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let state = jnana_ui::status::ConnState::Failed(error.to_string());
+        let color = state.text_color(cx);
+        let trouble = failure::trouble_of(&error);
+        let profile = self.connections.read(cx).profile(id).cloned();
+        let target = profile.as_ref().and_then(|p| p.reach_target());
+        let cause = profile.as_ref().map(|p| {
+            failure::cause(trouble, p.engine, target.as_ref().map(|(h, port)| (h.as_str(), *port)), &p.user)
+        });
+        // What the system said, in plain words: the last check's when it
+        // has one, else the connect error's.
+        let reach = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx).reach(id));
+        let (detail, checked_at) = match reach {
+            Some(jnana_db::found::reach::Reach::NotAnswering { at, detail }) if trouble == failure::Trouble::NotAnswering => {
+                (detail, Some(at))
+            }
+            _ => (failure::plain(&error), None),
+        };
+        let mut times: Vec<std::time::SystemTime> = self.tries.get(&id).cloned().unwrap_or_default();
+        if times.is_empty() {
+            times.extend(checked_at);
+        }
+        let times: Vec<String> = times.into_iter().map(jnana_ui::status::clock).collect();
+        let tried = failure::tried_line(&detail, &times);
         let conns = self.connections.clone();
+        let section = (trouble == failure::Trouble::PasswordRefused).then_some(jnana_connections::Section::Password);
         let tip = error.clone();
         v_flex()
             .px_2()
@@ -913,27 +958,47 @@ impl Explorer {
             .items_start()
             .child(
                 h_flex()
-                    .gap_1p5()
+                    .gap_2()
                     .text_sm()
-                    .child(Icon::new(AppIcon::Error).small().text_color(danger))
-                    .child("Couldn’t connect"),
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(div().flex_none().size(rems(0.5)).rounded_full().bg(color))
+                    .child(div().text_color(color).child(state.words())),
             )
             .child(
-                div()
-                    .id("explorer-connect-error")
-                    .text_xs()
-                    .text_color(danger)
-                    .line_clamp(6)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(error),
+                v_flex()
+                    .gap_1()
+                    .children(cause.map(|c| div().text_sm().child(c)))
+                    .child(
+                        div()
+                            .id("explorer-connect-error")
+                            .text_xs()
+                            .text_color(muted)
+                            .line_clamp(3)
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(tried),
+                    ),
             )
             .child(
-                Button::new("explorer-retry-connect")
-                    .outline()
-                    .small()
-                    .label("Retry")
-                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("explorer-retry-connect")
+                            .primary()
+                            .small()
+                            .label("Try again")
+                            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+                    )
+                    .child(
+                        Button::new("explorer-edit-connection")
+                            .ghost()
+                            .small()
+                            .label("Edit connection…")
+                            .on_click(move |_, window, cx| {
+                                jnana_connections::open_connection_dialog(jnana_connections::Mode::Edit(id, section), window, cx)
+                            }),
+                    ),
             )
+            .children(failure::hint(trouble).map(|h| div().text_xs().text_color(muted).child(h)))
             .into_any_element()
     }
 

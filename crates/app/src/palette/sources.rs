@@ -655,6 +655,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
                 folder: p.group.clone(),
                 last_used: p.last_used.and_then(unix),
                 earlier: !is_open && discovery.is_some_and(|d| !d.tried_this_run(id)),
+                not_answering: !is_open && discovery.is_some_and(|d| d.reach(id).is_not_answering()),
             }),
             target: Target::Connection(id),
             ..base(Kind::Conn, key, p.display_name())

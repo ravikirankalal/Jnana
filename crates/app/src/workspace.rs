@@ -590,6 +590,15 @@ impl Workspace {
         if ConnectionRegistry::global(cx).read(cx).profile(id).is_none() {
             return;
         }
+        // No password kept (Ask each time): ask first; the tab opens once
+        // there is one (phase 11f, QA #1).
+        if self.conns.get(id).is_none() && jnana_connections::password_prompt::needs_password(id, cx) {
+            let this = cx.entity().downgrade();
+            jnana_connections::password_prompt::ask_password(id, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.open_connection(id, window, cx));
+            });
+            return;
+        }
         if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
             // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);
@@ -1673,19 +1682,8 @@ impl Workspace {
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
-                            .when(down, |this| {
-                                this.child(
-                                    Button::new(ElementId::Name(format!("reconnect-{id}").into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Reconnect)
-                                        .accessibility_label(format!("Reconnect {}", info.name))
-                                        .tooltip("Reconnect")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.request_reconnect(id, window, cx)
-                                        })),
-                                )
-                            })
+                            // No reconnect icon on the tab (phase 11f): Try again
+                            // sits in the sidebar's panel; the mark says it's down.
                             .child(tab_close(
                                 group,
                                 active_ix == ix,

@@ -1307,6 +1307,7 @@ pub(crate) mod tests {
             folder: None,
             last_used: None,
             earlier: false,
+            not_answering: false,
         });
         i
     }

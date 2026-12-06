@@ -3,7 +3,8 @@
 //! server is a normal state, so the panel says "Not answering" in ochre,
 //! the plain cause, what the system said with the times it was tried, and
 //! Try again with Edit connection…. Red only for a refused password.
-//! Plain data here; `lib.rs` draws it.
+//! Plain data here; `lib.rs` draws it, the title and its colour from
+//! `jnana_ui::status::ConnState` (as the tab and the status bar).
 
 /// What went wrong, as the panel names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,44 +17,18 @@ pub(crate) enum Trouble {
     Other,
 }
 
-impl Trouble {
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Trouble::NotAnswering => "Not answering",
-            Trouble::PasswordRefused => "Password refused",
-            Trouble::Other => "Couldn’t connect",
-        }
-    }
-}
-
-/// Reads a connect error.
+/// Reads a connect error: not answering as the status bar and the tab
+/// read it (`jnana_ui::status::is_not_answering`), else a refused sign-in.
 pub(crate) fn trouble_of(error: &str) -> Trouble {
+    if jnana_ui::status::is_not_answering(error) {
+        return Trouble::NotAnswering;
+    }
     let e = error.to_lowercase();
     let auth = e.contains("ora-01017")
         || e.contains("access denied for user")
         || (e.contains("password") && (e.contains("fail") || e.contains("invalid") || e.contains("denied") || e.contains("refused")))
         || e.contains("authentication failed");
-    if auth {
-        return Trouble::PasswordRefused;
-    }
-    let down = [
-        "connection refused",
-        "os error 111",
-        "os error 61",
-        "os error 10061",
-        "timed out",
-        "no answer",
-        "no route to host",
-        "network is unreachable",
-        "host is unreachable",
-        "could not connect",
-        "can't connect",
-        "can’t reach",
-        "ora-12541",
-        "ora-12170",
-        "no listener",
-    ];
-    if down.iter().any(|d| e.contains(d)) { Trouble::NotAnswering } else { Trouble::Other }
+    if auth { Trouble::PasswordRefused } else { Trouble::Other }
 }
 
 /// The error's first line without the OS error number: "Connection
@@ -146,7 +121,6 @@ mod tests {
         assert_eq!(tried_line("Connection refused", &["10:08".into()]), "Connection refused, tried 10:08");
         assert_eq!(tried_line("Connection refused", &["10:08".into(), "10:08".into()]), "Connection refused, tried 10:08");
         assert_eq!(tried_line("x", &["1".into(), "2".into(), "3".into()]), "x, tried 2 and 3", "the last two");
-        assert_eq!(Trouble::NotAnswering.title(), "Not answering");
     }
 
     #[test]
