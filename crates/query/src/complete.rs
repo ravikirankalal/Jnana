@@ -866,8 +866,11 @@ impl CompletionProvider for SqlCompletions {
             let missing: Vec<(String, String)> =
                 wanted.into_iter().filter(|k| !cache.borrow().contains_key(&(k.0.to_lowercase(), k.1.to_lowercase()))).collect();
             if let Some(conn) = connection.as_ref().filter(|_| !missing.is_empty()) {
-                let tickets: Vec<_> = missing.into_iter().map(|(s, t)| {
-                    let ticket = conn.list_columns(&s, &t, MetaRequest::now(Some(slot)));
+                // One request per slot is kept (latest wins): the first table
+                // takes the tab's slot, the others go unslotted so they are
+                // not dropped by it.
+                let tickets: Vec<_> = missing.into_iter().enumerate().map(|(i, (s, t))| {
+                    let ticket = conn.list_columns(&s, &t, MetaRequest::now((i == 0).then_some(slot)));
                     ((s, t), ticket)
                 }).collect();
                 for ((s, t), ticket) in tickets {
