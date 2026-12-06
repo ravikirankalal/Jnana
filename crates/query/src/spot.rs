@@ -182,7 +182,10 @@ pub fn keywords(spot: Spot, clause: Clause, engine: Option<Engine>) -> Option<Ve
             _ => [&["AND", "OR", "ORDER", "GROUP"][..], limit, &["IS", "IN", "NOT", "LIKE", "BETWEEN", "HAVING", "UNION", "RETURNING"]].concat(),
         },
         Spot::AfterItem => vec!["FROM", "AS", "OVER"],
-        Spot::AfterOrderItem => [&["DESC", "ASC"][..], limit, &["NULLS", "ORDER", "HAVING", "UNION"]].concat(),
+        Spot::AfterOrderItem => match clause {
+            Clause::GroupBy => [&["ORDER", "HAVING"][..], limit, &["UNION"]].concat(),
+            _ => [&["DESC", "ASC"][..], limit, &["NULLS", "UNION"]].concat(),
+        },
         Spot::Alias => Vec::new(),
         Spot::Other => return None,
     };

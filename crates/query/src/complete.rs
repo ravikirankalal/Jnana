@@ -802,4 +802,64 @@ mod tests {
         assert!(!matches_prefix("id", "idx"));
         assert!(!matches_prefix("ä", "a"));
     }
+
+    // --- Words that fit where the caret is (phase 13, E2) -------------------
+
+    fn shop() -> (Vec<DbObject>, HashMap<(String, String), Rc<Vec<ColumnInfo>>>) {
+        let col = |n: &str| ColumnInfo {
+            name: n.into(),
+            data_type: "int".into(),
+            nullable: true,
+            primary_key: n == "id",
+            foreign_key: false,
+            default: None,
+            bind_type: None,
+        };
+        let tables: &[(&str, &[&str])] = &[
+            ("customers", &["id", "email", "country"]),
+            ("orders", &["id", "customer_id", "status", "total"]),
+            ("order_items", &["order_id", "qty"]),
+        ];
+        let mut objects = Vec::new();
+        let mut columns = HashMap::new();
+        for (t, cols) in tables {
+            objects.push(DbObject { schema: "public".into(), name: t.to_string(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None });
+            columns.insert(("public".into(), t.to_string()), Rc::new(cols.iter().map(|c| col(c)).collect()));
+        }
+        (objects, columns)
+    }
+
+    fn top(text: &str, often: &[OftenUsed]) -> Vec<String> {
+        let (objects, columns) = shop();
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often };
+        word_items(text, text.len(), &src).into_iter().take(3).map(|w| w.insert).collect()
+    }
+
+    #[test]
+    fn words_fit_where_the_caret_is() {
+        assert_eq!(top("s", &[])[0], "SELECT", "a statement starts with its keyword");
+        assert_eq!(top("select * from orders w", &[])[0], "WHERE");
+        assert_eq!(top("select * from o", &[])[0], "order_items", "tables after FROM, no keywords");
+        assert!(top("select * from orders where st", &[]).first().is_some_and(|w| w == "status"), "a column of the table named");
+        assert!(top("select * from orders o", &[]).is_empty(), "an alias being named");
+        assert_eq!(top("select * from orders where status = 'paid' a", &[])[0], "AND");
+        assert_eq!(top("select status, count(*) from orders group by status o", &[])[0], "ORDER");
+    }
+
+    #[test]
+    fn columns_before_their_table_and_aliases_defined_later() {
+        let often = [often(Some("public"), "orders", 5)];
+        // A select list before FROM: the most used tables' columns.
+        assert_eq!(top("select st", &often)[0], "status");
+        // `c.` before `from customers c`: the table with those initials.
+        assert_eq!(top("select c.", &[]), ["id", "email", "country"]);
+        // A whole alias typed: a dot comes next, no word.
+        assert!(top("select * from orders o where o", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_join_condition_from_the_column_names() {
+        assert_eq!(top("select * from orders o join customers c on ", &[])[0], "c.id = o.customer_id");
+        assert_eq!(top("select * from customers c join orders o on ", &[])[0], "o.customer_id = c.id");
+    }
 }
