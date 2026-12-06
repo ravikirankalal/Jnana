@@ -1,7 +1,8 @@
 //! The Connections scope (`+`, phase 11b; boards `ConnPlusMenu`,
-//! `ConnPlusSwitch`, `ConnPlusScanning`): what a connection row says, the
-//! groups and their order, the strip above the list and the details panel,
-//! as plain data. `sources` fills it from the registry, the profile store
+//! `ConnPlusSwitch`, `ConnPlusScanning`; phase 11f `ConnGroups`,
+//! `ConnNoSource`): what a connection row says, Open then the connections
+//! by the user's groups, the strip above the list and the details panel, as
+//! plain data. Where a connection came from is never shown here. `sources` fills it from the registry, the profile store
 //! and `Discovery`; `view` draws it. Free of UI, so the rules are tested on
 //! their own.
 
@@ -10,7 +11,10 @@ use jnana_db::{Engine, Environment};
 
 use super::sources::ago;
 
-/// The group a connection is listed in.
+/// What a connection is to the list: open (listed under Open), or not.
+/// Saved and Found are never shown apart (phase 11f); they only decide how
+/// a sign-in result reads ("Signs in" for one the scan tried, "Signed in
+/// last time" for one connected before) and whether Forget is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ConnGroup {
     /// Has a tab open in this window.
@@ -19,16 +23,6 @@ pub enum ConnGroup {
     Saved,
     /// Found on this computer and imported, not open.
     Found,
-}
-
-impl ConnGroup {
-    pub fn label(self) -> &'static str {
-        match self {
-            ConnGroup::Open => "Open",
-            ConnGroup::Saved => "Saved",
-            ConnGroup::Found => "Found on this computer, imported",
-        }
-    }
 }
 
 /// Where a connection's sign-in stands: the palette's copy of
@@ -138,26 +132,6 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
     }
 }
 
-/// Where a found connection was found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FoundIn {
-    /// "DBeaver", ".env in ~/code/shop-api".
-    pub label: String,
-    /// "SSH through bastion", "line 4".
-    pub detail: Option<String>,
-    pub has_password: bool,
-}
-
-/// What a found connection came with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Origin {
-    pub sources: Vec<FoundIn>,
-    pub scripts: usize,
-    pub history: usize,
-    /// When its sign-in was last tried (unix seconds).
-    pub tried_at: Option<i64>,
-}
-
 /// One connection, as the Connections scope lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnInfo {
@@ -170,8 +144,10 @@ pub struct ConnInfo {
     pub fresh: bool,
     /// Open: how recently it was in front (0 the latest); `u32::MAX` never.
     pub visit: u32,
-    /// Found: where it was found and what came with it.
-    pub origin: Option<Origin>,
+    /// Found: when the scan last tried its sign-in (unix seconds).
+    pub tried_at: Option<i64>,
+    /// The user's group it is listed in ("Shop", "prod/finance").
+    pub folder: Option<String>,
     /// When it was last connected (unix seconds): saved rows are listed
     /// last used first, and one connected before "Signed in last time".
     pub last_used: Option<i64>,
@@ -206,16 +182,20 @@ pub fn engine_glyph(engine: Engine, server: Option<&str>) -> &'static str {
     }
 }
 
-/// The group header's right side: how many; for found ones how many sign
-/// in ("7 · 3 sign in", "19 so far · 6 sign in" while scanning).
-pub fn group_meta(group: ConnGroup, infos: &[&ConnInfo], scanning: bool) -> String {
-    let n = infos.len();
-    if group != ConnGroup::Found {
-        return n.to_string();
+/// The Connections header's right side: "12 in 3 groups", "4" with no
+/// groups; "12 so far in 3 groups" while a scan runs.
+pub fn connections_meta(connections: usize, groups: usize, scanning: bool) -> String {
+    let count = if scanning { format!("{connections} so far") } else { connections.to_string() };
+    match groups {
+        0 => count,
+        1 => format!("{count} in 1 group"),
+        n => format!("{count} in {n} groups"),
     }
-    let ok = infos.iter().filter(|i| matches!(i.sign(), Some(Sign::Ok { .. }))).count();
-    let count = if scanning { format!("{n} so far") } else { n.to_string() };
-    if ok == 0 { count } else { format!("{count} · {ok} sign in") }
+}
+
+/// How a group path reads: "prod / finance".
+pub fn folder_label(path: &str) -> String {
+    path.replace('/', " / ")
 }
 
 /// The strip above the list.
@@ -291,68 +271,38 @@ pub struct ProfileFacts {
     /// `user@bastion:2222`, the jumps after "via".
     pub ssh: Option<String>,
     pub tls: String,
+    /// Its group's path.
+    pub group: Option<String>,
+    /// The schema it opens in (`ConnectionProfile::opens_in`).
+    pub opens_in: Option<String>,
+    /// "yesterday", "2 min ago".
+    pub last_used: Option<String>,
 }
 
 fn fact(k: &str, v: impl Into<SharedString>) -> Fact {
     (SharedString::from(k.to_string()), v.into())
 }
 
-/// "DBeaver · also DataGrip, ~/.pgpass".
-pub fn found_in(sources: &[FoundIn]) -> String {
-    match sources {
-        [] => "—".into(),
-        [one] => one.label.clone(),
-        [first, rest @ ..] => {
-            let rest: Vec<&str> = rest.iter().map(|s| s.label.as_str()).collect();
-            format!("{} · also {}", first.label, rest.join(", "))
-        }
-    }
-}
-
-/// "DBeaver; DataGrip has none", "DBeaver and .env", "No place had one".
-pub fn password_from(sources: &[FoundIn]) -> String {
-    let with: Vec<&str> = sources.iter().filter(|s| s.has_password).map(|s| s.label.as_str()).collect();
-    let without: Vec<&str> = sources.iter().filter(|s| !s.has_password).map(|s| s.label.as_str()).collect();
-    match (with.is_empty(), without.is_empty()) {
-        (true, _) => "No place had one".into(),
-        (false, true) => with.join(", "),
-        (false, false) => {
-            let verb = if without.len() == 1 { "has" } else { "have" };
-            format!("{}; {} {verb} none", with.join(", "), without.join(", "))
-        }
-    }
-}
-
-/// "12 scripts, 340 past queries".
-pub fn comes_with(scripts: usize, history: usize) -> Option<String> {
-    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-    match (scripts, history) {
-        (0, 0) => None,
-        (s, 0) => Some(plural(s, "script", "scripts")),
-        (0, h) => Some(plural(h, "past query", "past queries")),
-        (s, h) => Some(format!("{}, {}", plural(s, "script", "scripts"), plural(h, "past query", "past queries"))),
-    }
-}
-
 /// The details of a found or saved connection.
+///
+/// Board `ConnGroups`: Group, Opens in, Host, Server, Through, Last used;
+/// never where it was found (`ConnNoSource`).
 pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
-    let origin = info.origin.as_ref();
-    let tried = origin.and_then(|o| o.tried_at).map(|t| format!(" · tried read only {}", ago(now - t))).unwrap_or_default();
+    let tried = info.tried_at.map(|t| format!(", tried read only {}", ago(now - t))).unwrap_or_default();
     let sign = info.sign().cloned().unwrap_or(Sign::Untried);
-    let first_place = origin.and_then(|o| o.sources.first()).map(|s| s.label.clone());
     let s = |mark, text: String, tone| Some(Status { mark, text: text.into(), tone });
     let status = match &sign {
         Sign::Ok { user, .. } => s("✓", format!("Signs in as {user}{tried}"), Tone::Success),
         Sign::Trying => s("○", "Trying sign-in, read only…".into(), Tone::Muted),
-        Sign::NoPassword => s("–", "No password saved anywhere it was found".into(), Tone::Muted),
+        Sign::NoPassword => s("–", "No password saved".into(), Tone::Muted),
         Sign::Refused { .. } => s("✕", format!("Saved password refused{tried}"), Tone::Danger),
         Sign::Unreachable { .. } => s("!", format!("Can't reach the host{tried}"), Tone::Warning),
         Sign::NeedsYou { what } => s("!", what.clone(), Tone::Warning),
         Sign::Untried => None,
     };
     let mut facts = Vec::new();
-    if let Some(o) = origin {
-        facts.push(fact("Found in", found_in(&o.sources)));
+    if let Some(group) = &p.group {
+        facts.push(fact("Group", folder_label(group)));
     }
     let host = if p.host.is_empty() { String::new() } else { format!("{}:{}", p.host, p.port) };
     if !host.is_empty() {
@@ -360,6 +310,9 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
     }
     if matches!(sign, Sign::Refused { .. }) && !p.user.is_empty() {
         facts.push(fact("Tried as", p.user.clone()));
+    } else if let Some(schema) = &p.opens_in {
+        let at = if p.database.is_empty() { schema.clone() } else { format!("{} › {schema}", p.database) };
+        facts.push(fact("Opens in", at));
     } else if !p.database.is_empty() {
         facts.push(fact("Database", p.database.clone()));
     }
@@ -388,17 +341,13 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
     } else if p.read_only {
         facts.push(fact("Safety", "Read only"));
     }
-    if let Some(o) = origin {
-        facts.push(fact("Password from", password_from(&o.sources)));
-        if let Some(with) = comes_with(o.scripts, o.history) {
-            facts.push(fact("Comes with", with));
-        }
+    if let Some(used) = &p.last_used {
+        facts.push(fact("Last used", used.clone()));
     }
-    let place = first_place.unwrap_or_else(|| "it was saved".into());
     let note = match &sign {
         Sign::Refused { .. } => s(
             "✕",
-            format!("The host answered, so the address is right: only the password is wrong. It may have changed since {place} saved it."),
+            "The host answered, so the address is right: only the password is wrong. It may have changed since it was saved.".into(),
             Tone::Danger,
         ),
         Sign::Unreachable { .. } => s(
@@ -499,21 +448,22 @@ pub fn open_details(info: &ConnInfo, o: &OpenFacts, now: i64) -> Details {
     Details { status, facts, note }
 }
 
-/// Orders one group's connections: Open by when each was in front (the
-/// tab you are on last), Saved by when each was last picked, Found by
-/// sign-in (just found first). Ties by name. `ixs` index `infos`.
+/// Orders a list of connections: Open by when each was in front (the tab
+/// you are on last); the others (one of the user's groups) just found
+/// first, then last connected, last picked in the palette, by sign-in.
+/// Ties by name.
 pub fn order_group(group: ConnGroup, rows: &mut [(usize, &ConnInfo, &str, bool, Option<i64>)]) {
     // (index, info, name, current, used)
     rows.sort_by(|a, b| {
         let name = || a.2.to_lowercase().cmp(&b.2.to_lowercase());
         match group {
             ConnGroup::Open => a.3.cmp(&b.3).then(a.1.visit.cmp(&b.1.visit)).then(b.4.cmp(&a.4)).then_with(name),
-            // Last connected first, then last picked in the palette.
-            ConnGroup::Saved => b.1.last_used.cmp(&a.1.last_used).then(b.4.cmp(&a.4)).then_with(name),
-            ConnGroup::Found => b
+            ConnGroup::Saved | ConnGroup::Found => b
                 .1
                 .fresh
                 .cmp(&a.1.fresh)
+                .then(b.1.last_used.cmp(&a.1.last_used))
+                .then(b.4.cmp(&a.4))
                 .then(a.1.sign().map(Sign::rank).cmp(&b.1.sign().map(Sign::rank)))
                 .then_with(name),
         }
@@ -543,7 +493,8 @@ mod tests {
             state,
             fresh: false,
             visit: u32::MAX,
-            origin: None,
+            tried_at: None,
+            folder: None,
             last_used: None,
             earlier: false,
         }
@@ -632,12 +583,10 @@ mod tests {
 
     #[test]
     fn headers_and_strip_read_as_drawn() {
-        let a = ConnInfo { ..info(ConnGroup::Found, ConnState::Sign(ok())) };
-        let b = info(ConnGroup::Found, ConnState::Sign(Sign::NoPassword));
-        assert_eq!(group_meta(ConnGroup::Found, &[&a, &b], false), "2 · 1 sign in");
-        assert_eq!(group_meta(ConnGroup::Found, &[&a, &b], true), "2 so far · 1 sign in");
-        assert_eq!(group_meta(ConnGroup::Found, &[&b], false), "1");
-        assert_eq!(group_meta(ConnGroup::Open, &[&a, &b], false), "2");
+        assert_eq!(connections_meta(12, 3, false), "12 in 3 groups", "board ConnGroups");
+        assert_eq!(connections_meta(4, 0, false), "4");
+        assert_eq!(connections_meta(5, 1, true), "5 so far in 1 group");
+        assert_eq!(folder_label("prod/finance"), "prod / finance");
         let done = strip(false, None, 17, 17, 23, Some(1_000), 1_120);
         assert_eq!(done.text(), ("Looked in 17 places 2 min ago".into(), "23 found".into()));
         let running = strip(true, Some("MySQL Workbench".into()), 9, 17, 19, None, 0);
@@ -646,18 +595,11 @@ mod tests {
     }
 
     #[test]
-    fn details_say_where_it_was_found_and_the_fix() {
-        let sources = vec![
-            FoundIn { label: "DBeaver".into(), detail: None, has_password: true },
-            FoundIn { label: "tnsnames.ora".into(), detail: None, has_password: false },
-        ];
-        assert_eq!(found_in(&sources), "DBeaver · also tnsnames.ora");
-        assert_eq!(password_from(&sources), "DBeaver; tnsnames.ora has none", "board ConnPlusScanning");
-        assert_eq!(comes_with(4, 58).as_deref(), Some("4 scripts, 58 past queries"));
-        assert_eq!(comes_with(0, 0), None);
+    fn details_never_say_where_it_was_found() {
         let refused = ConnInfo {
             engine: Engine::Oracle,
-            origin: Some(Origin { sources, scripts: 4, history: 58, tried_at: Some(0) }),
+            tried_at: Some(0),
+            folder: Some("Billing".into()),
             ..info(ConnGroup::Found, ConnState::Sign(Sign::Refused { message: "ORA-01017: invalid username/password".into(), server: Some("Oracle 19c".into()) }))
         };
         let p = ProfileFacts {
@@ -670,13 +612,43 @@ mod tests {
             read_only: false,
             ssh: None,
             tls: String::new(),
+            group: Some("Billing".into()),
+            opens_in: None,
+            last_used: Some("yesterday".into()),
         };
         let d = details(&refused, &p, 60);
-        assert_eq!(d.status.as_ref().map(|s| s.text.to_string()).as_deref(), Some("Saved password refused · tried read only 1 min ago"));
+        assert_eq!(d.status.as_ref().map(|s| s.text.to_string()).as_deref(), Some("Saved password refused, tried read only 1 min ago"));
         let keys: Vec<&str> = d.facts.iter().map(|(k, _)| k.as_ref()).collect();
-        assert_eq!(keys, vec!["Found in", "Host", "Tried as", "Server", "Oracle said", "Password from", "Comes with"]);
+        assert_eq!(keys, vec!["Group", "Host", "Tried as", "Server", "Oracle said", "Last used"]);
         assert_eq!(d.facts[3].1, "Oracle 19c, answered");
-        assert!(d.note.unwrap().text.ends_with("since DBeaver saved it."));
+        assert!(d.note.unwrap().text.ends_with("since it was saved."), "no source named (ConnNoSource)");
+
+        let ok = ConnInfo { folder: Some("Shop".into()), ..info(ConnGroup::Saved, ConnState::Sign(ok())) };
+        let p = ProfileFacts {
+            engine: Engine::Postgres,
+            host: "db1.shop.internal".into(),
+            port: 5432,
+            database: "shop".into(),
+            user: "shop_ro".into(),
+            environment: None,
+            read_only: false,
+            ssh: Some("bastion:2222 as ravi".into()),
+            tls: String::new(),
+            group: Some("Shop".into()),
+            opens_in: Some("sales".into()),
+            last_used: Some("yesterday".into()),
+        };
+        let d = details(&ok, &p, 0);
+        let pairs: Vec<(String, String)> = d.facts.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let want = [
+            ("Group", "Shop"),
+            ("Opens in", "shop › sales"),
+            ("Host", "db1.shop.internal:5432"),
+            ("Server", "PostgreSQL 16.4"),
+            ("Through", "SSH bastion:2222 as ravi"),
+            ("Last used", "yesterday"),
+        ];
+        assert_eq!(pairs, want.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(), "board ConnGroups");
     }
 
     #[test]
