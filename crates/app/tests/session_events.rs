@@ -47,7 +47,9 @@ fn the_state_follows_the_session_s_events(cx: &mut TestAppContext) {
     push(&ui, cx, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
     assert_eq!(state_label(&ui, cx, id), "Session lost");
     ui.look(cx, |window, _| {
-        assert_eq!(window.find("sidebar-connection-state").label(), Some("Session lost"));
+        // Down, the sidebar header only names the connection: the panel
+        // below it holds the state and Try again (phase 11f).
+        assert!(window.try_find("sidebar-connection-state").is_none());
         let status = window.find("status-connection-state");
         assert!(status.label().unwrap().starts_with("Session lost"), "{status:?}");
         // Reconnect beside it (3.0d).

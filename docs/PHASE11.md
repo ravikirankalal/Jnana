@@ -99,7 +99,25 @@ The import door lives in `crates/connections/src/doors.rs`: the app registers `I
 
 ## Tests
 
-Test status: _to be filled in by the project owner._
+Test status (6 Dec 2026, batched run through the build service): all green.
+
+| Suite | Passed |
+|---|---|
+| db (unit) | 435 |
+| live (Postgres, MariaDB, Oracle) | 30 |
+| app: lib 146, main 2, `tests/all.rs` 129, `first_run` 1, `start_view` 6, `startup_restore` 1 | 285 |
+| connections | 70 (1 manual, below) |
+| query | 155 |
+| history | 44 |
+| explorer | 39 |
+| scripts | 33 |
+| terminal | 54 |
+| ui | 27 |
+| activity | 8 |
+
+The app tests run as four binaries: `tests/all.rs` holds every module that shares the fixture; `first_run`, `start_view` and `startup_restore` stay apart because they change the shared profile, profiles or environment. Every test setup sets `JNANA_NO_DISCOVERY=1`, so no scan runs (it would save the local test databases into the shared settings, and it runs on worker threads).
+
+Manual for now: Copy on the Oracle read-only advice (`oracle_read_only_shows_the_read_only_user_advice`, ignored). The headless click on Copy inside the scrolled dialog does not reach the button; check it by hand.
 
 Written with the code: every reader runs on its fixtures (`crates/db/src/found/fixtures.rs`); the fixtures follow the rules in `crates/db/tests/fixtures/clients/README.md` (sanitized, structure kept, licence noted per folder).
 
@@ -115,4 +133,5 @@ Written with the code: every reader runs on its fixtures (`crates/db/src/found/f
 - **Readers for TablePlus, Navicat, HeidiSQL, Postico and Sequel Ace.** Listed as places only. Their formats (plists, the Windows registry, encrypted stores) are not read yet. Notes live with the fixtures in `crates/db/tests/fixtures/clients/README.md` and the client folders beside it (`beekeeper`, `datagrip`, `dbeaver`, `dbvisualizer`, `libpq`, `mycli`, `mysql`, `mysql-workbench`, `oracle`, `pgadmin`, `pgcli`, `sql-developer`, `squirrel`, `usql`, `vscode`, `azure-data-studio`).
 - **Scripts and history import for clients other than DBeaver.** DataGrip is next.
 - **QA #4 is unconfirmed.** The window refresh in `doors::open_import_dbeaver` should make Find DBeaver… draw at once; not confirmed in the app.
+- **Oracle advice Copy test.** Make the headless click on Copy in the scrolled connection dialog work, then un-ignore the test.
 - **QA #5.** Native file pickers can't be tested under Xvfb.

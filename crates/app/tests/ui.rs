@@ -1322,6 +1322,12 @@ fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestApp
         ("pref-General", "confirm-dml"),
     ] {
         ui.click(cx, section);
+        // History is long: its last control sits below the fold. One scroll
+        // over the page (clamped at the end) brings it into view.
+        if section == "pref-History" {
+            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-2000.)));
+            ui.act(cx, |w, cx| w.scroll("history-runs", delta, cx));
+        }
         ui.look(cx, |w, _| assert!(shown(w, control), "{section} shows {control}"));
     }
     let before = cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml());
