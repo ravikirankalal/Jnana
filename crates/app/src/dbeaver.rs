@@ -1,0 +1,269 @@
+//! What DBeaver brings besides its connections (phase 11d): its scripts,
+//! copied into each connection's Jnana folder under `DBeaver/`, and their
+//! statements, added to History marked From DBeaver. Used by the scan's
+//! auto-import (once per connection key) and by Import from DBeaver….
+//!
+//! What an import added is kept until Jnana quits, so Undo import can take
+//! it back: the profiles it made, the files it copied, the statements.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::{App, AppContext as _, Global, Task};
+use jnana_connections::{Discovery, DiscoveryEvent, ProfileStore, StatementLog};
+use jnana_db::import::dbeaver::{self, Found, Script, Workspace};
+use jnana_db::{ConnectionProfile, Engine};
+use uuid::Uuid;
+
+/// The name History and the Scripts folder use for DBeaver.
+pub const FROM: &str = "DBeaver";
+
+/// What one connection's scripts brought.
+#[derive(Debug, Clone, Default)]
+pub struct Brought {
+    /// Files written into the connection's `DBeaver/` folder.
+    pub files: Vec<PathBuf>,
+    /// Scripts it had (copied or already there).
+    pub scripts: usize,
+    /// Statements History gained.
+    pub statements: usize,
+}
+
+/// One import, as Undo import takes it back.
+#[derive(Debug, Clone, Default)]
+pub struct ImportRecord {
+    /// Profiles the import made (deleted on Undo).
+    pub profiles: Vec<Uuid>,
+    /// Connections whose imported statements go (made or already there).
+    pub connections: Vec<Uuid>,
+    pub files: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct Undo {
+    records: Vec<ImportRecord>,
+}
+
+impl Global for Undo {}
+
+/// Keeps `record` for Undo import until Jnana quits; returns its index.
+pub fn remember(record: ImportRecord, cx: &mut App) -> usize {
+    let undo = cx.default_global::<Undo>();
+    undo.records.push(record);
+    undo.records.len() - 1
+}
+
+/// Undo import: removes the profiles, copied files and imported statements
+/// of import `ix` (once).
+pub fn undo(ix: usize, cx: &mut App) {
+    let Some(record) = cx.try_global::<Undo>().and_then(|u| u.records.get(ix).cloned()) else { return };
+    if let Some(u) = cx.try_global_mut::<Undo>() {
+        u.records[ix] = ImportRecord::default();
+    }
+    let store = ProfileStore::global(cx);
+    for id in &record.profiles {
+        store.update(cx, |s, cx| s.delete(*id, cx));
+    }
+    let history = StatementLog::global(cx).read(cx).history();
+    let files = record.files.clone();
+    let connections = record.connections.clone();
+    cx.background_spawn(async move {
+        for file in &files {
+            let _ = std::fs::remove_file(file);
+            // Folders the copy made, once empty.
+            let mut dir = file.parent();
+            while let Some(d) = dir {
+                if d.file_name().is_some_and(|n| n == jnana_scripts::import::DBEAVER_FOLDER) || std::fs::remove_dir(d).is_err() {
+                    let _ = std::fs::remove_dir(d);
+                    break;
+                }
+                dir = d.parent();
+            }
+        }
+        if let Some(history) = history {
+            for id in connections {
+                let _ = history.remove_imported(FROM, id);
+            }
+        }
+    })
+    .detach();
+    if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
+        for id in &record.connections {
+            scripts.update(cx, |s, cx| s.refresh(*id, cx));
+        }
+    }
+}
+
+/// DBeaver's usual data folders on this computer.
+pub fn usual_places() -> Vec<dbeaver::Place> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            home.join("Library/Application Support")
+        } else if cfg!(windows) {
+            home.join("AppData/Roaming")
+        } else {
+            home.join(".local/share")
+        }
+    });
+    dbeaver::locate::places(&home, Some(&data))
+}
+
+/// The scripts of DBeaver connection `dbeaver_id`.
+pub fn scripts_of(found: &Found, dbeaver_id: &str) -> Vec<Script> {
+    found.scripts.iter().filter(|s| s.connection.as_deref() == Some(dbeaver_id)).cloned().collect()
+}
+
+/// Copies `scripts` into connection `conn`'s `DBeaver/` folder and adds
+/// their statements to History (From DBeaver), off the main thread.
+pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> Task<Brought> {
+    let into = match jnana_scripts::Scripts::try_global(cx) {
+        Some(s) => s.read(cx).jnana_folder(conn, cx).join(jnana_scripts::import::DBEAVER_FOLDER),
+        None => return Task::ready(Brought::default()),
+    };
+    let history = StatementLog::global(cx).read(cx).history();
+    let task = cx.background_spawn(async move { bring_now(conn, engine, &scripts, &into, history) });
+    cx.spawn(async move |cx| {
+        let brought = task.await;
+        if !brought.files.is_empty() {
+            _ = cx.update(|cx| {
+                if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
+                    scripts.update(cx, |s, cx| s.refresh(conn, cx));
+                }
+            });
+        }
+        brought
+    })
+}
+
+fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: &Path, history: Option<Arc<jnana_db::History>>) -> Brought {
+    let mut brought = Brought { scripts: scripts.len(), ..Brought::default() };
+    let mut statements = Vec::new();
+    for script in scripts {
+        match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
+            Ok(Some(path)) => brought.files.push(path),
+            Ok(None) => {}
+            Err(e) => log::warn!("import: couldn’t copy {}: {e}", script.path.display()),
+        }
+        let at = script.modified.map(chrono::DateTime::<chrono::Local>::from).unwrap_or_else(chrono::Local::now);
+        for (sql, line) in dbeaver::statements(script) {
+            statements.push(jnana_db::history::ImportedStatement {
+                connection: conn,
+                engine: Some(engine),
+                sql,
+                path: Some(script.path.clone()),
+                line: Some(line),
+                at,
+            });
+        }
+    }
+    if let Some(history) = history
+        && !statements.is_empty()
+    {
+        match history.import_statements(FROM, statements) {
+            Ok(n) => brought.statements = n,
+            Err(e) => log::warn!("import: History didn’t take the statements: {e:#}"),
+        }
+    }
+    brought
+}
+
+/// The workspace the scan reads, read once per launch for the auto-import;
+/// connections that arrive while it is being read wait in `pending`.
+#[derive(Default)]
+struct ScannedWorkspace {
+    found: Option<Arc<Found>>,
+    reading: bool,
+    pending: Vec<(Uuid, String, Engine)>,
+}
+
+impl Global for ScannedWorkspace {}
+
+fn read_usual() -> Option<Found> {
+    let (ws, _) = dbeaver::locate::find(&usual_places());
+    ws.map(|ws: Workspace| dbeaver::read(&ws))
+}
+
+/// The scan's auto-import brings a DBeaver connection's scripts and
+/// statements too, once per connection key. Registers the import door.
+pub fn init(cx: &mut App) {
+    jnana_connections::doors::set_import_dbeaver(crate::dialogs::import_dbeaver, cx);
+    let Some(discovery) = Discovery::try_global(cx) else { return };
+    cx.subscribe(&discovery, |_, event: &DiscoveryEvent, cx| {
+        if let DiscoveryEvent::Imported(id) = event {
+            auto_bring(*id, cx);
+        }
+    })
+    .detach();
+}
+
+fn auto_bring(id: Uuid, cx: &mut App) {
+    let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    let Some(origin) = profile.origin.as_ref() else { return };
+    if !origin.sources.iter().any(|s| s.place == "dbeaver") {
+        return;
+    }
+    let key = origin.key.clone();
+    let Some(discovery) = Discovery::try_global(cx) else { return };
+    if discovery.read(cx).is_brought(&key) {
+        return;
+    }
+    discovery.update(cx, |d, _| d.mark_brought(key.clone()));
+    let state = cx.default_global::<ScannedWorkspace>();
+    state.pending.push((id, key, profile.engine));
+    if let Some(found) = state.found.clone() {
+        bring_pending(&found, cx);
+        return;
+    }
+    if std::mem::replace(&mut state.reading, true) {
+        return;
+    }
+    let read = cx.background_spawn(async move { read_usual().map(Arc::new) });
+    cx.spawn(async move |cx| {
+        let found = read.await;
+        _ = cx.update(|cx| {
+            let state = cx.default_global::<ScannedWorkspace>();
+            state.reading = false;
+            match found {
+                Some(found) => {
+                    state.found = Some(found.clone());
+                    bring_pending(&found, cx);
+                }
+                None => state.pending.clear(),
+            }
+        });
+    })
+    .detach();
+}
+
+fn bring_pending(found: &Found, cx: &mut App) {
+    let pending = std::mem::take(&mut cx.default_global::<ScannedWorkspace>().pending);
+    for (id, key, engine) in pending {
+        if let Some(c) = found.connections.iter().find(|c| jnana_db::found::key(&c.profile) == key) {
+            let scripts = scripts_of(found, &c.dbeaver_id);
+            if !scripts.is_empty() {
+                bring(id, engine, scripts, cx).detach();
+            }
+        }
+    }
+}
+
+/// The profile Jnana saves for a DBeaver connection; its origin says it
+/// came from DBeaver (profiles have no groups yet, so folders are only shown).
+pub fn profile_of(imported: &dbeaver::Imported, key: String, workspace: &Path) -> ConnectionProfile {
+    let mut p = imported.profile.clone();
+    p.origin = Some(jnana_db::found::Origin {
+        key,
+        sources: vec![jnana_db::found::SourceRef {
+            place: "dbeaver",
+            label: "DBeaver".into(),
+            detail: Some(workspace.display().to_string()),
+            has_password: !imported.profile.password.is_empty(),
+        }],
+        imported_at: std::time::SystemTime::now(),
+        last_sign_in: None,
+        scripts: 0,
+        history: 0,
+    });
+    p
+}

@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use super::codec;
 use super::identity::{QueryKey, normalize, normalize_by};
 use super::shape::{self, ColumnShape, KeyRule, ResultShape};
-use super::{Capture, HistoryEntry, Inner, NewRun, PRUNED_CODE, ResultState, class_code, micros};
+use super::{Capture, HistoryEntry, ImportedStatement, Inner, NewRun, PRUNED_CODE, ResultState, class_code, micros};
 use crate::sql::LexRules;
 use crate::store::HISTORY_FILE;
 
@@ -27,6 +27,10 @@ pub(crate) enum Msg {
     Prune,
     /// Everything (`None`) or one connection's history.
     Clear(Option<uuid::Uuid>, mpsc::SyncSender<Result<()>>),
+    /// Statements imported from another tool; answers how many were new.
+    Import { from: String, statements: Vec<ImportedStatement>, ack: mpsc::SyncSender<Result<usize>> },
+    /// Undo of an import on one connection; answers how many were removed.
+    RemoveImported { from: String, connection: uuid::Uuid, ack: mpsc::SyncSender<Result<usize>> },
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -46,7 +50,11 @@ CREATE TABLE IF NOT EXISTS queries (
     first_run INTEGER NOT NULL,
     last_run INTEGER NOT NULL,
     run_count INTEGER NOT NULL,
-    last_ok INTEGER NOT NULL
+    last_ok INTEGER NOT NULL,
+    imported_from TEXT,
+    imported_path TEXT,
+    imported_line INTEGER,
+    imported_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS queries_recent ON queries (last_run);
 CREATE INDEX IF NOT EXISTS queries_connection_recent ON queries (connection, last_run);
@@ -112,10 +120,10 @@ CREATE TABLE IF NOT EXISTS keep_results_log (
 CREATE INDEX IF NOT EXISTS keep_results_log_connection ON keep_results_log (connection, at);
 CREATE INDEX IF NOT EXISTS runs_result ON runs (result_id) WHERE result_id IS NOT NULL;
 
--- A run going away releases its query and its result.
+-- A run going away releases its query (unless it was imported) and its result.
 CREATE TRIGGER IF NOT EXISTS runs_delete AFTER DELETE ON runs BEGIN
     UPDATE queries SET run_count = run_count - 1 WHERE id = old.query_id;
-    DELETE FROM queries WHERE id = old.query_id AND run_count <= 0;
+    DELETE FROM queries WHERE id = old.query_id AND run_count <= 0 AND imported_from IS NULL;
     UPDATE results SET refs = refs - 1 WHERE id = old.result_id;
     DELETE FROM results WHERE id = old.result_id AND refs <= 0;
 END;
@@ -127,7 +135,11 @@ WHEN old.result_id IS NOT NULL AND new.result_id IS NOT old.result_id BEGIN
 END;
 "#;
 
-const SCHEMA_VERSION: &str = "2";
+const SCHEMA_VERSION: &str = "3";
+
+/// Columns added to `queries` in schema 3 (phase 11d: imported statements).
+const QUERIES_ADDED: &[(&str, &str)] =
+    &[("imported_from", "TEXT"), ("imported_path", "TEXT"), ("imported_line", "INTEGER"), ("imported_at", "INTEGER")];
 
 /// Columns added to `runs` after schema 1 (compare by shape), added to a
 /// file made before them.
@@ -150,6 +162,24 @@ fn migrate(conn: &Connection) -> Result<()> {
         if !have.iter().any(|h| h == name) {
             conn.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {name} {ty};"))?;
         }
+    }
+    let have: Vec<String> =
+        conn.prepare("PRAGMA table_info(queries)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+    if !have.iter().any(|h| h == "imported_from") {
+        for (name, ty) in QUERIES_ADDED {
+            conn.execute_batch(&format!("ALTER TABLE queries ADD COLUMN {name} {ty};"))?;
+        }
+        // The trigger of schema 2 would delete an imported query with its
+        // last run.
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS runs_delete;
+             CREATE TRIGGER runs_delete AFTER DELETE ON runs BEGIN
+                 UPDATE queries SET run_count = run_count - 1 WHERE id = old.query_id;
+                 DELETE FROM queries WHERE id = old.query_id AND run_count <= 0 AND imported_from IS NULL;
+                 UPDATE results SET refs = refs - 1 WHERE id = old.result_id;
+                 DELETE FROM results WHERE id = old.result_id AND refs <= 0;
+             END;",
+        )?;
     }
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
     Ok(())
@@ -302,6 +332,7 @@ impl Writer {
         let limits = *self.inner.limits.lock();
         let mut flushes = Vec::new();
         let mut clears = Vec::new();
+        let mut counted: Vec<(mpsc::SyncSender<Result<usize>>, usize)> = Vec::new();
         let before = self.stats;
         let r: Result<bool> = (|| {
             // Takes the write lock up front: another process sharing the
@@ -342,6 +373,23 @@ impl Writer {
                         cleared = true;
                         clears.push(ack);
                     }
+                    Msg::Import { from, statements, ack } => {
+                        let n = import(&tx, &from, statements)?;
+                        counted.push((ack, n));
+                    }
+                    Msg::RemoveImported { from, connection, ack } => {
+                        let c = connection.as_bytes().as_slice();
+                        let n = tx.execute(
+                            "DELETE FROM queries WHERE connection = ?1 AND imported_from = ?2 AND run_count <= 0",
+                            params![c, from],
+                        )?;
+                        tx.execute(
+                            "UPDATE queries SET imported_from = NULL, imported_path = NULL, imported_line = NULL, imported_at = NULL \
+                             WHERE connection = ?1 AND imported_from = ?2",
+                            params![c, from],
+                        )?;
+                        counted.push((ack, n));
+                    }
                     Msg::Flush(ack) => flushes.push(ack),
                 }
             }
@@ -358,11 +406,17 @@ impl Writer {
                 for c in clears {
                     let _ = c.send(Ok(()));
                 }
+                for (c, n) in counted {
+                    let _ = c.send(Ok(n));
+                }
             }
             Err(e) => {
                 log::warn!("history: {e:#}");
                 self.stats = before;
                 for c in clears {
+                    let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
+                }
+                for (c, _) in counted {
                     let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
                 }
             }
@@ -483,11 +537,11 @@ pub(crate) fn insert_run(
             "INSERT INTO queries (key, connection, text, first_run, last_run, run_count, last_ok) \
              VALUES (?1, ?2, ?3, ?4, ?4, 1, ?5) \
              ON CONFLICT (key) DO UPDATE SET \
-                text = CASE WHEN excluded.last_run >= last_run THEN excluded.text ELSE text END, \
-                last_ok = CASE WHEN excluded.last_run >= last_run THEN excluded.last_ok ELSE last_ok END, \
-                first_run = min(first_run, excluded.first_run), \
-                last_run = max(last_run, excluded.last_run), \
-                run_count = run_count + 1 \
+                text = CASE WHEN run_count <= 0 OR excluded.last_run >= last_run THEN excluded.text ELSE text END, \
+                last_ok = CASE WHEN run_count <= 0 OR excluded.last_run >= last_run THEN excluded.last_ok ELSE last_ok END, \
+                first_run = CASE WHEN run_count <= 0 THEN excluded.first_run ELSE min(first_run, excluded.first_run) END, \
+                last_run = CASE WHEN run_count <= 0 THEN excluded.last_run ELSE max(last_run, excluded.last_run) END, \
+                run_count = max(run_count, 0) + 1 \
              RETURNING id",
         )?
         .query_row(params![key.0.as_slice(), run.connection.as_bytes().as_slice(), text, at, run.ok], |r| r.get(0))?;
@@ -572,6 +626,45 @@ pub(crate) fn insert_run(
     ])?;
     stats.runs += 1;
     Ok(())
+}
+
+/// Adds imported statements as queries without runs (an imported query's
+/// first and last run are the script's time until it is run). How many
+/// queries were new.
+fn import(conn: &Connection, from: &str, statements: Vec<ImportedStatement>) -> Result<usize> {
+    let mut new = 0;
+    for s in statements {
+        let text = s.sql.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let normalized = match s.engine {
+            Some(engine) => normalize(text, engine),
+            None => normalize_by(text, LexRules::hint(text)),
+        };
+        if normalized.is_empty() {
+            continue;
+        }
+        let key = QueryKey::of_normalized(s.connection, &normalized);
+        let exists: bool = conn.prepare_cached("SELECT 1 FROM queries WHERE key = ?1")?.query_row([key.0.as_slice()], |_| Ok(())).optional()?.is_some();
+        let at = micros(s.at);
+        let path = s.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        conn.prepare_cached(
+            "INSERT INTO queries (key, connection, text, first_run, last_run, run_count, last_ok, \
+                                  imported_from, imported_path, imported_line, imported_at) \
+             VALUES (?1, ?2, ?3, ?4, ?4, 0, 1, ?5, ?6, ?7, ?4) \
+             ON CONFLICT (key) DO UPDATE SET \
+                imported_path = CASE WHEN imported_from IS NULL THEN excluded.imported_path ELSE imported_path END, \
+                imported_line = CASE WHEN imported_from IS NULL THEN excluded.imported_line ELSE imported_line END, \
+                imported_at = CASE WHEN imported_from IS NULL THEN excluded.imported_at ELSE imported_at END, \
+                imported_from = coalesce(imported_from, excluded.imported_from)",
+        )?
+        .execute(params![key.0.as_slice(), s.connection.as_bytes().as_slice(), text, at, from, path, s.line.map(i64::from)])?;
+        if !exists {
+            new += 1;
+        }
+    }
+    Ok(new)
 }
 
 /// Prunes to the limits: the oldest runs beyond `max_runs`; then, while the

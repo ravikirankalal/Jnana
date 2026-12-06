@@ -10,6 +10,7 @@
 pub mod connections;
 pub mod credentials;
 pub mod locate;
+pub mod plan;
 pub mod scripts;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use connections::{Imported, Unsupported};
 pub use locate::{Looked, Place};
+pub use plan::{PlanRow, plan, statements, statements_as};
 pub use scripts::Script;
 
 /// One DBeaver project: a folder holding `.dbeaver/data-sources*.json`
