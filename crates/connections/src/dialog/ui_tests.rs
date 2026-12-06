@@ -248,8 +248,8 @@ fn duplicate_copies_everything_but_the_password(cx: &mut TestAppContext) {
 fn the_environment_follows_the_host_until_chosen(cx: &mut TestAppContext) {
     let (window, view) = open(cx, Mode::New);
     act(cx, window, |window, cx| window.click("engine-tile-PG", cx));
-    type_in(cx, window, &view, |d| &d.inputs.host, "db.prod.internal");
-    type_in(cx, window, &view, |d| &d.inputs.database, "shop");
+    typed(cx, window, &view, |d| &d.inputs.host, "db.prod.internal");
+    typed(cx, window, &view, |d| &d.inputs.database, "shop");
     view.read_with(cx, |d, cx| {
         assert_eq!(d.profile.environment, Some(Environment::Production));
         assert!(d.profile.confirm_commits);
@@ -259,7 +259,7 @@ fn the_environment_follows_the_host_until_chosen(cx: &mut TestAppContext) {
     look(cx, window, |window, _| assert!(window.try_find("production-line").is_some()));
     // Once chosen, a new host doesn't move it.
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Staging), cx)));
-    type_in(cx, window, &view, |d| &d.inputs.host, "localhost");
+    typed(cx, window, &view, |d| &d.inputs.host, "localhost");
     view.read_with(cx, |d, _| assert_eq!(d.profile.environment, Some(Environment::Staging)));
 }
 
@@ -331,7 +331,9 @@ fn saved_read_only(cx: &mut TestAppContext, name: &str, engine: Engine) -> Conne
 /// Scrolls the dialog's body down over `over`, as a user would to read
 /// what follows an opened section near the bottom.
 fn scroll_down(cx: &mut TestAppContext, window: AnyWindowHandle, over: &'static str) {
-    let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.)));
+    // Far enough for the longest page (Safety grew an Agents field in 11f);
+    // the scroll stops at the end.
+    let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2400.)));
     act(cx, window, |window, cx| window.scroll(over, delta, cx));
 }
 
@@ -420,6 +422,19 @@ fn type_in(
         let input = field(view.read(cx)).clone();
         input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
     });
+}
+
+/// [`type_in`], then what a keystroke's Change does (`set_value` sends no
+/// Change event, so the host's environment guess wouldn't run).
+fn typed(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<ConnectionDialog>,
+    field: impl Fn(&ConnectionDialog) -> &Entity<gpui_kit::component::input::InputState>,
+    text: &str,
+) {
+    type_in(cx, window, view, field, text);
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.on_field_changed(cx)));
 }
 
 /// What the form would save, as Connect reads it.

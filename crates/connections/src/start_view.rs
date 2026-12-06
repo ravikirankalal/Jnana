@@ -992,7 +992,7 @@ impl StartView {
             .flex_none()
             .w(rems(16.5))
             .gap_2()
-            .child(places::header(progress, &discovery, &theme))
+            .child(places::header(progress, &discovery, &theme, cx))
             .child(places::rows(progress, &theme))
             .child(
                 v_flex()

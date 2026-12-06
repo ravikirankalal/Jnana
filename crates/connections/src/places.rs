@@ -59,9 +59,12 @@ fn trailing(place: &PlaceStatus) -> SharedString {
 
 /// The column's head: "Looking in 17 places  5 of 17 · Stop" while a scan
 /// runs, else "Looked in 17 places  3 days ago"; then the bar.
-pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme) -> impl IntoElement + use<> {
+pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme, cx: &App) -> impl IntoElement + use<> {
     let total = progress.total;
-    let title = if progress.running { format!("Looking in {total} places") } else { format!("Looked in {total} places") };
+    // A scan ran, this run or before (its end time may not be kept), as the
+    // Connections page and the palette read it (QA 11e).
+    let scanned = discovery.read(cx).has_scanned() || progress.done > 0 || progress.finished_at.is_some();
+    let title = header_title(progress.running, scanned, total);
     let right: AnyElement = if progress.running {
         let discovery = discovery.clone();
         h_flex()
@@ -95,6 +98,18 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme)
                 .child(right),
         )
         .child(ProgressBar::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
+}
+
+/// "Looking in 17 places", "Looked in 17 places", or before any scan
+/// "17 places to look in".
+pub(crate) fn header_title(running: bool, scanned: bool, total: usize) -> String {
+    if running {
+        format!("Looking in {total} places")
+    } else if scanned {
+        format!("Looked in {total} places")
+    } else {
+        format!("{total} places to look in")
+    }
 }
 
 /// The list of places, one row each.
@@ -325,7 +340,7 @@ impl Render for WhereJnanaLooks {
                     ),
             )
             .child(h_flex().gap_3().child(shell).child(projects))
-            .when(progress.running, |col| col.child(header(&progress, &discovery, &theme)))
+            .when(progress.running, |col| col.child(header(&progress, &discovery, &theme, cx)))
             .child(
                 v_flex()
                     .id("where-table")
@@ -407,7 +422,14 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::middle_ellipsis;
+    use super::{header_title, middle_ellipsis};
+
+    #[test]
+    fn the_header_says_looked_only_once_a_scan_ran() {
+        assert_eq!(header_title(true, false, 17), "Looking in 17 places");
+        assert_eq!(header_title(false, true, 17), "Looked in 17 places");
+        assert_eq!(header_title(false, false, 17), "17 places to look in");
+    }
 
     #[test]
     fn long_paths_keep_their_ends() {
