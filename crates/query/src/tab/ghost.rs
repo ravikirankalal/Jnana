@@ -27,7 +27,7 @@ use gpui_kit::component::input::{CompletionProvider as _, TextDecoration, TextDe
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
     AnchoredPositionMode, AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Entity, EntityInputHandler as _, Focusable as _,
-    HighlightStyle, IntoElement, ParentElement as _, Pixels, SharedString, StrikethroughStyle, Styled as _, Task, Window, anchored,
+    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, StrikethroughStyle, Styled as _, Task, Window, anchored,
     canvas, deferred, div, point, px, rems,
 };
 use gpui_kit::component::input::EditorState;
