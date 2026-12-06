@@ -25,7 +25,7 @@ use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::conns::{self, ConnGroup, ConnInfo};
-use super::matcher::{self, Match};
+use jnana_db::fuzzy::{self as matcher, Match};
 use super::memory::Memory;
 use super::qnames::QName;
 

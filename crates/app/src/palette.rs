@@ -20,7 +20,6 @@ mod actions;
 mod commands;
 mod conns;
 mod index;
-mod matcher;
 mod memory;
 mod preview;
 mod qnames;

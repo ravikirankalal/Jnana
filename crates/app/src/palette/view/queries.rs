@@ -22,7 +22,7 @@ use super::PaletteView;
 use super::conns::key_text;
 use crate::palette::actions::{RowAction, actions_for};
 use crate::palette::index::{Item, Target};
-use crate::palette::matcher;
+use jnana_db::fuzzy as matcher;
 
 /// Ticks drawn at most in a row's run strip.
 const STRIP_TICKS: usize = 12;
