@@ -938,7 +938,8 @@ impl Explorer {
         let reach = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx).reach(id));
         let (detail, checked_at) = match reach {
             Some(jnana_db::found::reach::Reach::NotAnswering { at, detail }) if trouble == failure::Trouble::NotAnswering => {
-                (detail, Some(at))
+                // A failed connect notes its whole error here: short too.
+                (failure::short_detail(&detail), Some(at))
             }
             _ => (failure::short_detail(&error), None),
         };

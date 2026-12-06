@@ -91,8 +91,9 @@ pub fn tables_used(sql: &str) -> Vec<(Option<String>, String)> {
                 }
                 j += 2;
             }
-            // A function in FROM (`FROM generate_series(…)`) is not a table.
-            if j < tokens.len() && text(j) == "(" {
+            // A function in FROM (`FROM generate_series(…)`) is not a table;
+            // after INTO the parenthesis is the column list.
+            if word != "INTO" && j < tokens.len() && text(j) == "(" {
                 break;
             }
             let table = parts.pop().unwrap_or_default();

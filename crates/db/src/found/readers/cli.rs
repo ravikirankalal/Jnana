@@ -430,7 +430,7 @@ pub(crate) fn sqlcl_parse(dir: &Path, text: &str) -> Vec<Hit> {
         }
     }
     let val = |keys: &[&str]| kv.iter().find(|(k, v)| keys.contains(&k.as_str()) && !v.is_empty()).map(|(_, v)| v.clone());
-    let Some(url) = val(&["url", "customurl", "connectionurl", "connectstring"]) else { return Vec::new() };
+    let Some(url) = val(&["url", "customurl", "connectionurl", "connectionstring", "connectstring"]) else { return Vec::new() };
     // `connectionString` is a URL, an EZConnect `host:port/service`, a
     // descriptor, or (as SQLcl writes for `conn -save` with an alias) a bare
     // TNS alias such as `SALES.EXAMPLE.COM`.

@@ -205,7 +205,7 @@ fn jetbrains_global_list_skips_other_databases() {
     let hits = jetbrains("options-global", "options", &home.0, None, "");
     let names: Vec<&str> = hits.iter().map(|h| h.profile.name.as_str()).collect();
     assert_eq!(names, ["localhost", "campus (production)", "campus (staging)", "dev.example.io"], "SQL Server is skipped");
-    assert_eq!(target(named(&hits, "campus (production)")), (Engine::MySql, "198.51.100.32", 3306, "", ""));
+    assert_eq!(target(named(&hits, "campus (production)")), (Engine::MySql, "198.51.100.32", 3306, "", "root"), "no user saved: MySQL's default");
 }
 
 #[test]
@@ -601,7 +601,7 @@ fn sqlcl_saved_alias() {
 fn usql_files() {
     let hits = cli::usqlpass_parse(&text("usql", "usqlpass"));
     assert_eq!(hits.len(), 1, "only the line that names a host");
-    assert_eq!(target(&hits[0]), (Engine::Postgres, "db.example.com", 5432, "", "app"));
+    assert_eq!(target(&hits[0]), (Engine::Postgres, "db.example.com", 5432, "postgres", "app"), "no database: the default");
     let hits = cli::usql_config_parse(&text("usql", "config.yaml"));
     let names: Vec<&str> = hits.iter().map(|h| h.profile.name.as_str()).collect();
     assert_eq!(names, ["ora", "ora-prod", "mym", "ore", "pgs", "pgx"]);

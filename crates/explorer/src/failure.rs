@@ -165,6 +165,16 @@ mod tests {
     }
 
     #[test]
+    fn a_reach_detail_holding_the_whole_error_is_shortened_too() {
+        // `Discovery::note_reach` after a failed connect keeps the full message.
+        let reach_detail = "Nothing answers on localhost:1521. Is the server running? Oracle usually listens on 1521.";
+        assert_eq!(tried_line(&short_detail(reach_detail), &["10:46".into()]), "Connection refused, tried 10:46");
+        // The check's own short details stay readable.
+        assert_eq!(short_detail("Connection refused"), "Connection refused");
+        assert_eq!(short_detail("No answer within 2 s"), "No answer");
+    }
+
+    #[test]
     fn a_refused_password_is_its_own_trouble() {
         assert_eq!(trouble_of("ORA-01017: invalid username/password; logon denied"), Trouble::PasswordRefused);
         assert_eq!(trouble_of("password authentication failed for user \"shop\""), Trouble::PasswordRefused);
