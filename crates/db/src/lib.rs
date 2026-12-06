@@ -11,6 +11,7 @@ pub mod discover;
 pub mod fmt;
 pub mod gate;
 pub mod history;
+pub mod import;
 pub mod inspect;
 pub mod parse;
 pub mod meta;

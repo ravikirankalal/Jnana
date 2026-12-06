@@ -4530,7 +4530,9 @@ dependencies = [
 name = "jnana-db"
 version = "0.1.0-alpha.9"
 dependencies = [
+ "aes 0.8.4",
  "anyhow",
+ "cbc 0.1.2",
  "chrono",
  "dirs 7.0.0",
  "futures",
