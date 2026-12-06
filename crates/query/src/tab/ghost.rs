@@ -688,8 +688,8 @@ fn ghost_line(parts: &[GhostPart], cx: &App) -> AnyElement {
     parts
         .iter()
         .fold(line, |line, part| match part {
-            GhostPart::First(t) => line.child(div().text_color(colors.first).child(SharedString::from(t.clone()))),
-            GhostPart::Rest(t) => line.child(div().text_color(colors.rest).child(SharedString::from(t.clone()))),
+            GhostPart::First(t) => line.child(div().text_color(colors.first()).child(SharedString::from(t.clone()))),
+            GhostPart::Rest(t) => line.child(div().text_color(colors.rest()).child(SharedString::from(t.clone()))),
             GhostPart::Key(k, shortened) => line.child(Keycap::new(*k).shortened(*shortened)),
             GhostPart::Label(l) => line.child(HintLabel::new(*l)),
         })
