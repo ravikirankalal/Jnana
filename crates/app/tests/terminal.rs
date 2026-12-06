@@ -479,3 +479,26 @@ fn choosing_a_whole_query_strikes_the_statement_it_replaces(cx: &mut TestAppCont
     assert_eq!(prompt(&tab, cx), sql);
     assert_eq!(tab.read_with(cx, |t, _| t.suggestion_replace_shown()), None);
 }
+
+/// A stale suggestion never lands: with "sel" typed and its grey "ect"
+/// showing, ← moves the caret into the word (the text is unchanged), and
+/// Tab then inserts nothing at the old caret ("seectl") and takes no grey.
+#[gpui_kit::test]
+fn tab_after_moving_the_caret_takes_no_stale_grey_text(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+
+    type_and_pause(&ui, cx, "sel");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ect"));
+
+    ui.press(cx, "left");
+    assert_eq!(prompt(&tab, cx), "sel", "← moves the caret only");
+
+    ui.press(cx, "tab");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let text = prompt(&tab, cx);
+    assert!(!text.contains("ect"), "no grey text went in: {text:?}");
+    assert_eq!(text, "sel", "Tab after the caret moved changes nothing");
+}
