@@ -236,6 +236,21 @@ impl QueryTab {
         }
     }
 
+    /// History was cleared (Preferences › History › Clear history…): when
+    /// the clear took this tab's connection, the shown rows (History's
+    /// continuations and queries among them) go, a fetch reading the old
+    /// history is dropped, and the often used tables and columns are read
+    /// afresh.
+    pub(super) fn on_history_cleared(&mut self, cx: &mut Context<Self>) {
+        let cleared = jnana_ui::HistoryCleared::global(cx);
+        let ours = cleared.generation > 0
+            && (cleared.connection.is_none() || self.connection(cx).is_some_and(|c| cleared.covers(c)));
+        if ours {
+            self.suggest.words.forget_history();
+            self.clear_suggestions(cx);
+        }
+    }
+
     /// Hides the suggestions (and drops a fetch on its way).
     pub(super) fn clear_suggestions(&mut self, cx: &mut Context<Self>) {
         self.suggest.pending = None;

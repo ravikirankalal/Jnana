@@ -571,6 +571,8 @@ impl QueryTab {
             cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.on_editor_focus_out(cx)),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
+            // History cleared: its rows shown in the suggestions go too.
+            cx.observe_global::<jnana_ui::HistoryCleared>(|this, cx| this.on_history_cleared(cx)),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
         let tab = cx.weak_entity();

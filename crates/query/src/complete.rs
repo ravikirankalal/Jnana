@@ -68,6 +68,13 @@ impl SqlCompletions {
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
         Self { tab, columns: Rc::default(), often: Rc::default(), column_uses: Rc::default(), columns_for: Rc::default(), slot: MetaSlot::new() }
     }
+
+    /// Drops what was read from History (often used tables and columns), so
+    /// a cleared history is not ranked from until it is read again.
+    pub(crate) fn forget_history(&self) {
+        *self.often.borrow_mut() = OftenUsedCache::default();
+        *self.column_uses.borrow_mut() = ColumnUsesCache::default();
+    }
 }
 
 /// How this request gets the often used tables: at once from the cache, or
