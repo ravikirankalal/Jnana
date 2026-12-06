@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strong history match</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Take a remembered clause a word at a time, or all at once</h1>
+  <div style="color: #5B616C; margin-top: 4px">When one line from your history is a clear favourite, the grey text is the rest of it. Tab takes the next word, → takes everything.</div>
+  <div style="margin-top: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Before.</span> <span style="color: #5B616C">The grey text is the condition you wrote in month_end.sql. Its first word is a step darker.</span></div><dc-import name="Scene" theme="light" state="st1" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Tab.</span> <span style="color: #5B616C">Takes <span style="font-family: 'JetBrains Mono', monospace">status</span> and the space after it. The next word, <span style="font-family: 'JetBrains Mono', monospace">=</span>, darkens.</span></div><dc-import name="Scene" theme="light" state="st2" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Tab again.</span> <span style="color: #5B616C">Takes <span style="font-family: 'JetBrains Mono', monospace">=</span>. You could now type something else and the grey text would give way.</span></div><dc-import name="Scene" theme="light" state="st3" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">→ at the end of the line.</span> <span style="color: #5B616C">Takes the rest at once. On Windows and Linux, Ctrl+→ does the same; on a Mac, ⌘→ does.</span></div><dc-import name="Scene" theme="light" state="st4" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+  </div>
+  <div style="margin-top: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">When a match counts as strong</div><div style="color: #5B616C; margin-top: 4px">The statement so far matches the start of that query, and you ran it more than once, or recently. Otherwise the grey text is a single word.</div></div>
+    <div><div style="font-weight: 600">Why the first word is darker</div><div style="color: #5B616C; margin-top: 4px">It shows how far Tab will go. The rest stays in the line-number grey, so a long suggestion never reads as text already there.</div></div>
+    <div><div style="font-weight: 600">Typing through</div><div style="color: #5B616C; margin-top: 4px">Typing the letters it expects keeps it; anything else drops it, and the list offers the next best.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { yes: true, h: 40 }; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The grey text</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">The grey text alone, with the list hidden</h1>
+  <div style="color: #5B616C; margin-top: 4px">After Esc once, or when there is nothing else to offer, only the grey text shows. Usually it is the next word the grammar allows; the often-used tables of phase 11d rank first.</div>
+  <div style="margin-top: 20px; display: flex; flex-direction: column; gap: 16px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Part of a word.</span> <span style="color: #5B616C">You typed <span style="font-family: 'JetBrains Mono', monospace">ord</span>; orders is the table you use most that starts so. Tab makes it <span style="font-family: 'JetBrains Mono', monospace">orders</span>.</span></div><dc-import name="Scene" theme="light" state="wordPart" h="{{h}}" hint-size="1192px,72px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">The next word, after a space.</span> <span style="color: #5B616C">After a table, the likeliest keyword. Keywords follow your own case: lower here.</span></div><dc-import name="Scene" theme="light" state="wordNext" h="{{h}}" hint-size="1192px,72px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">A column.</span> <span style="color: #5B616C">After where, columns of orders come first; status is the one your queries filter on most.</span></div><dc-import name="Scene" theme="light" state="wordCol" h="{{h}}" hint-size="1192px,72px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">No history yet.</span> <span style="color: #5B616C">A new connection, shop-staging, has no history, so the list holds words only. It is hidden here to show the grey text works from the catalog alone.</span></div><dc-import name="Scene" theme="light" state="nohistory" h="{{h}}" hint-size="1192px,72px"></dc-import></div>
+  </div>
+  <div style="margin-top: 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">A word, or the rest of a clause</div><div style="color: #5B616C; margin-top: 4px">The grey text is one word unless a line from your history is a clear favourite; then it is the rest of that clause, taken a word at a time with Tab.</div></div>
+    <div><div style="font-weight: 600">Quiet by design</div><div style="color: #5B616C; margin-top: 4px">The line-number grey, no syntax colour, no box, no key hint beside it. It reads as text that isn't there yet; the keys are in the list's footer.</div></div>
+    <div><div style="font-weight: 600">Only at the end of a word</div><div style="color: #5B616C; margin-top: 4px">With the caret inside a word, or text right after it, no grey text shows: Tab indents as it does today.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h: 72 }; }
+}
+</script>
+</body>
+</html>

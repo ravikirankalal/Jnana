@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One grey suggestion, and every alternative in one list</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #1B1E24; color: #E4E2DC; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">One grey suggestion, and every alternative in one list</h1>
+  <div style="color: #9AA0AB; margin-top: 4px">The same moment in the dark theme. The grey text uses the line-number grey and never takes syntax colour.</div>
+  <div style="margin-top: 18px"><dc-import name="Scene" theme="dark" state="main" h="{{h}}" hint-size="1192px,450px"></dc-import></div>
+  <div style="margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Typed part, inserted part</div><div style="color: #9AA0AB; margin-top: 4px">In history rows the part you typed is dimmed; what would be added is in full ink, in the editor's own colours, as it will look in the file.</div></div>
+    <div><div style="font-weight: 600">Kinds are words, not icons</div><div style="color: #9AA0AB; margin-top: 4px">A word row says table, column or keyword at the right, in the muted colour. History rows show where the query lives and when it last ran, as ⌘Y does.</div></div>
+    <div><div style="font-weight: 600">The list never covers your line</div><div style="color: #9AA0AB; margin-top: 4px">It opens under the line being typed, in register with its text, or above it when there is no room below.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h: 450 }; }
+}
+</script>
+</body>
+</html>

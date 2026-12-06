@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Typing through and dismissing</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Keep typing and suggestions keep up; type something else and they go</h1>
+  <div style="color: #5B616C; margin-top: 4px">Three moments, one letter apart. You never need to close anything to keep writing.</div>
+  <div style="margin-top: 18px; display: flex; flex-direction: column; gap: 16px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Before.</span> <span style="color: #5B616C">The grey text, three words and a line from your history.</span></div><dc-import name="Scene" theme="light" state="typeA" h="{{h1}}" hint-size="1192px,186px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">You type e, the letter the grey text expected.</span> <span style="color: #5B616C">The grey text shrinks to <span style="font-family: 'JetBrains Mono', monospace">rs</span> and each row's dimmed part grows by a letter. Nothing moves.</span></div><dc-import name="Scene" theme="light" state="typeB" h="{{h1}}" hint-size="1192px,186px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">You type x, which neither expected.</span> <span style="color: #5B616C">No table starts <span style="font-family: 'JetBrains Mono', monospace">ordx</span> and no query does, so both go at once, without a "no matches" message.</span></div><dc-import name="Scene" theme="light" state="typeC" h="{{h2}}" hint-size="1192px,72px"></dc-import></div>
+  </div>
+  <div style="margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Moving the caret hides them</div><div style="color: #5B616C; margin-top: 4px">A click, ← or ↑ elsewhere ends the moment; they come back when you type again.</div></div>
+    <div><div style="font-weight: 600">Deleting brings them back</div><div style="color: #5B616C; margin-top: 4px">Backspace from <span style="font-family: 'JetBrains Mono', monospace">ordx</span> to <span style="font-family: 'JetBrains Mono', monospace">ord</span> shows the grey text and the list again, after the same short pause as typing.</div></div>
+    <div><div style="font-weight: 600">Esc means not now</div><div style="color: #5B616C; margin-top: 4px">After Esc, nothing reopens on this line until you type a space or start a new word.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h1: 186, h2: 72 }; }
+}
+</script>
+</body>
+</html>

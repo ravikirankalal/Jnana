@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Table query bar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">In a table's query bar, filters you used on this table</h1>
+  <div style="color: #5B616C; margin-top: 4px">A proposal: today the bar's SQL mode only shows the SQL its pills make. Made editable, its where clause gets the same grey text and list: columns of orders, then filters you ran on it.</div>
+  <div style="margin-top: 18px"><dc-import name="Scene" theme="light" state="bar" h="{{h}}" hint-size="1192px,250px"></dc-import></div>
+  <div style="margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Only the where clause</div><div style="color: #5B616C; margin-top: 4px">Mid-word, columns lead; after a finished condition, your past filters on orders lead. Whole queries don't appear here, since the bar holds only a where clause.</div></div>
+    <div><div style="font-weight: 600">One line, so Enter applies</div><div style="color: #5B616C; margin-top: 4px">The bar is a single line: Enter applies the filter, as it does today. A chosen row is inserted with Tab; Enter then applies it.</div></div>
+    <div><div style="font-weight: 600">Not in cell editing</div><div style="color: #5B616C; margin-top: 4px">Editing a cell and the pills' value fields take values, not SQL, so they get no suggestions. Nor do search boxes.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h: 250 }; }
+}
+</script>
+</body>
+</html>
