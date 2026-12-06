@@ -119,7 +119,7 @@ impl History {
 - `strong`: at least 2 runs, or 1 run in the last 7 days, and the typed part is at least 6 characters or a whole clause keyword.
 - **Clause ends** follow `jnana_db::sql` tokens: WHERE, GROUP BY, ORDER BY, HAVING, LIMIT, FETCH, JOIN … ON, SET, VALUES, RETURNING, and so on, for each engine.
 - **Hint usage:**
-  - `Preferences.suggestions: SuggestPrefs { history: bool, words: bool, key_hints: bool }`, all on by default.
+  - `Preferences.suggestions: SuggestPrefs { grey: bool, words: bool, history: bool, key_hints: bool, terminal: bool }`, all on by default, `serde(default)`, exported as `jnana_db::SuggestPrefs`. These are the Prefs board's five switches under Editor › Suggestions: "Show the top suggestion in grey", "List tables, columns and keywords", "List lines and queries from your history", "Show keys next to suggestions" and "Suggest at the terminal prompt". Query honours grey, words, history and key_hints; the terminal honours `terminal` plus the others.
   - Usage counts `hint_uses: { tab: u32, take_all: u32 }` in the store.
   - Old preference files load with the defaults.
 
