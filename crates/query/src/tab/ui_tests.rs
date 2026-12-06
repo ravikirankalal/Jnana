@@ -641,3 +641,166 @@ fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.history_target(cx)), None);
 }
+
+// --- Suggestions in the editor (phase 13b): the key table -------------------
+
+mod suggestions {
+    use super::*;
+    use crate::suggest::{Cont, Found, Recent, Row, Word, first_word_end};
+
+    const WHERE: &str = "select id, total from orders where ";
+    const PAID: &str = "status = 'paid' and placed_at >= now()";
+
+    fn text(tab: &Entity<QueryTab>, cx: &mut VisualTestContext) -> String {
+        tab.read_with(cx, |t, cx| t.editor().read(cx).value().to_string())
+    }
+
+    fn cont(insert: &str, strong: bool) -> Cont {
+        Cont { insert: insert.into(), first_word: 0..first_word_end(insert), strong, time: Some("07:12".into()) }
+    }
+
+    /// A tab holding `sql`, the caret at its end, the editor focused and
+    /// `found` suggested there.
+    fn suggested<'a>(cx: &'a mut TestAppContext, sql: &str, prefix: &str, found: Found) -> (Entity<QueryTab>, &'a mut VisualTestContext) {
+        let sql = sql.to_string();
+        let end = sql.len();
+        let (tab, cx) = open(cx, move |window, cx| QueryTab::new(None, sql, false, window, cx));
+        move_cursor_to(&tab, end, cx);
+        focus_editor(&tab, cx);
+        tab.update(cx, |t, cx| t.show_suggestions_for_test(prefix, found, cx));
+        cx.run_until_parked();
+        (tab, cx)
+    }
+
+    fn segment(statement_end: usize) -> Found {
+        Found {
+            continuations: vec![cont(PAID, true), cont("customer_id = 42", false)],
+            recent: vec![Recent { sql: "select * from customers".into(), name: Some("All customers".into()), hits: vec![], time: None }],
+            statement: 0..statement_end,
+            ..Found::default()
+        }
+    }
+
+    const TAKE_ALL: &str = if cfg!(target_os = "macos") { "cmd-right" } else { "ctrl-right" };
+
+    #[gpui_kit::test]
+    fn tab_takes_one_word_and_take_all_the_rest(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().grey().is_some()), "history leads with grey text");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}status"));
+        cx.simulate_keystrokes(TAKE_ALL);
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}{PAID}"));
+    }
+
+    #[gpui_kit::test]
+    fn right_at_a_line_end_takes_all(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}{PAID}"));
+    }
+
+    #[gpui_kit::test]
+    fn without_suggestions_tab_and_arrows_reach_the_editor(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", Found { statement: 0..WHERE.len(), ..Found::default() });
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let after = text(&tab, cx);
+        assert!(after.len() > WHERE.len() && !after.contains("status"), "Tab indents: {after:?}");
+    }
+
+    #[gpui_kit::test]
+    fn down_chooses_up_gives_the_caret_back_and_enter_inserts(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("down down");
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1));
+        cx.simulate_keystrokes("up up");
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), None, "the caret again");
+        assert_eq!(text(&tab, cx), WHERE, "the arrows never moved the caret");
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}customer_id = 42"));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().rows().is_empty()), "the list is done");
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_whole_query_replaces_the_statement(cx: &mut TestAppContext) {
+        let sql = format!("select 1;\n{WHERE}");
+        let first = "select 1;\n".len();
+        let mut found = segment(sql.len());
+        found.statement = first..sql.len();
+        let (tab, cx) = suggested(cx, &sql, "", found);
+        cx.simulate_keystrokes("down down down");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().chosen_row().is_some_and(Row::is_query)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), "select 1;\nselect * from customers");
+    }
+
+    #[gpui_kit::test]
+    fn escape_unchooses_then_hides_the_list_then_the_grey_text(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("down escape");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.suggestions().chosen(), None);
+            assert!(!t.suggestions().rows().is_empty());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert!(t.suggestions().rows().is_empty());
+            assert!(t.suggestions().grey().is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()));
+        assert_eq!(text(&tab, cx), WHERE);
+    }
+
+    #[gpui_kit::test]
+    fn mid_word_the_top_word_leads_and_tab_completes_it(cx: &mut TestAppContext) {
+        let sql = "select * from ord";
+        let start = sql.len() - 3;
+        let found = Found {
+            words: vec![
+                Word { insert: "orders".into(), kind: "table · often used".into(), start },
+                Word { insert: "order_items".into(), kind: "table".into(), start },
+            ],
+            continuations: vec![cont("orders o join customers c on c.id = o.customer_id", false)],
+            statement: 0..sql.len(),
+            ..Found::default()
+        };
+        let (tab, cx) = suggested(cx, sql, "ord", found);
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.suggestions().grey().map(|g| g.text.clone()), Some("ers".into()));
+            assert!(t.suggestions().rows()[0].is_word(), "words lead mid-word");
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), "select * from orders");
+    }
+
+    #[gpui_kit::test]
+    fn mid_line_there_is_no_grey_text_and_tab_reaches_the_editor(cx: &mut TestAppContext) {
+        let sql = format!("{WHERE} -- note");
+        let (tab, cx) = open(cx, {
+            let sql = sql.clone();
+            move |window, cx| QueryTab::new(None, sql, false, window, cx)
+        });
+        move_cursor_to(&tab, WHERE.len(), cx);
+        focus_editor(&tab, cx);
+        tab.update(cx, |t, cx| t.show_suggestions_for_test("", segment(sql.len()), cx));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().grey().is_none()));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert!(!text(&tab, cx).contains("status"));
+    }
+}

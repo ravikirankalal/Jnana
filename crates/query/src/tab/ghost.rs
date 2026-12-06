@@ -37,7 +37,7 @@ use lsp_types::{CompletionContext, CompletionItemKind, CompletionResponse, Compl
 
 use super::QueryTab;
 use crate::complete::SqlCompletions;
-use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, Took, Word};
+use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, Took, Word, at_line_end};
 
 /// The pause after typing before suggestions are fetched afresh.
 const PAUSE: Duration = Duration::from_millis(120);
@@ -167,15 +167,25 @@ fn line_start(text: &str, caret: usize) -> usize {
     text[..caret].rfind('\n').map_or(0, |i| i + 1)
 }
 
-/// Whether only white space follows `caret` on its line.
-pub(crate) fn at_line_end(text: &str, caret: usize) -> bool {
-    text[caret..].split('\n').next().is_none_or(|rest| rest.trim().is_empty())
-}
 
 impl QueryTab {
     /// The suggestions, as they stand (for tests and automation).
     pub fn suggestions(&self) -> &Suggest {
         &self.suggest.model
+    }
+
+    /// Shows suggestions built from `found` for the editor's text and caret
+    /// now, as a fetch would (tests: no database or history needed).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn show_suggestions_for_test(&mut self, prefix: &str, found: Found, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor())
+        };
+        self.suggest.pending = None;
+        self.suggest.model = Suggest::build(&text, caret, prefix, found, Switches::default());
+        self.sync_strike(cx);
+        cx.notify();
     }
 
     /// Whether the model is for the editor's text and caret now.
@@ -204,7 +214,7 @@ impl QueryTab {
         }
         self.suggest.uses = Some(uses);
         if let Some(store) = AppPrefs::global(cx).store().cloned() {
-            cx.background_spawn(async move {
+            cx.background_executor().spawn(async move {
                 if let Err(e) = store.bump_hint_use(key) {
                     log::warn!("query: could not count a suggestion key: {e}");
                 }
@@ -270,11 +280,9 @@ impl QueryTab {
         .map_or(caret..caret, |r| r.start..r.end.max(caret));
         let typed = text[statement.start..caret].to_string();
         let want_words = on.words && (invoked || site.qualifier.is_some() || !site.prefix.is_empty());
-        let words = want_words.then(|| {
-            let rope = self.editor.read(cx).text().clone();
-            let context = CompletionContext { trigger_kind: CompletionTriggerKind::INVOKED, trigger_character: None };
-            self.suggest.words.completions(&rope, caret, context, window, cx)
-        });
+        // Asked from the task: the provider reads this tab, which is being
+        // updated here.
+        let words = want_words.then(|| (self.suggest.words.clone(), self.editor.read(cx).text().clone()));
         let history = (on.history && !typed.trim().is_empty())
             .then(|| jnana_connections::StatementLog::global(cx).read(cx).history())
             .flatten();
@@ -294,6 +302,10 @@ impl QueryTab {
         let start = site.start;
         let prefix = site.prefix.clone();
         self.suggest.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            let words = words.and_then(|(provider, rope)| {
+                let context = CompletionContext { trigger_kind: CompletionTriggerKind::INVOKED, trigger_character: None };
+                cx.update(|window, cx| provider.completions(&rope, caret, context, window, cx)).ok()
+            });
             let items = match words {
                 Some(task) => match task.await {
                     Ok(CompletionResponse::Array(items)) => items,
@@ -345,6 +357,13 @@ impl QueryTab {
                 cx.notify();
             });
         }));
+    }
+
+    /// A key caught before the editor: stops it there when taken.
+    pub(super) fn suggest_capture(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_key(key, window, cx) {
+            cx.stop_propagation();
+        }
     }
 
     /// A key the suggestions may take. Returns whether it did (the editor
@@ -429,7 +448,7 @@ impl QueryTab {
         }
         let model = &self.suggest.model;
         // Only at a line's end: text after the caret would sit under it.
-        if !at_line_end(model.text(), model.caret()) && !model.chosen_row().is_some_and(Row::is_query) {
+        if !at_line_end(model.text(), model.caret()) {
             return None;
         }
         let hints = AppPrefs::global(cx).suggestions().key_hints;

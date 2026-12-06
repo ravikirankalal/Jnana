@@ -17,6 +17,7 @@ pub use messages::cancel_unavailable_copy;
 mod pins;
 mod plan;
 mod statements;
+pub mod suggest;
 mod tab;
 mod table_query;
 pub mod txn;

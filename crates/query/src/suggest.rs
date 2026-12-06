@@ -201,6 +201,11 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
 }
 
+/// Whether only white space follows `caret` on its line.
+pub fn at_line_end(text: &str, caret: usize) -> bool {
+    text[caret..].split('\n').next().is_none_or(|rest| rest.trim().is_empty())
+}
+
 /// Where the first word of `text` ends: leading spaces, then a word, a
 /// quoted string, or a run of other non-space characters.
 pub fn first_word_end(text: &str) -> usize {
@@ -306,7 +311,9 @@ impl Suggest {
             open: !rows.is_empty(),
             rows,
             split,
-            grey: if on.grey { grey } else { None },
+            // Only at a line's end: text after the caret would sit under
+            // the grey text (and Tab would take what cannot be seen).
+            grey: if on.grey && at_line_end(text, caret) { grey } else { None },
             chosen: None,
         }
     }
@@ -674,6 +681,17 @@ mod tests {
         assert!(s.is_open());
         let s = Suggest::build(text, text.len(), "st", found, Switches { words: false, ..Switches::default() });
         assert!(s.is_empty(), "no words, no history: nothing shows");
+    }
+
+    #[test]
+    fn grey_text_only_at_a_line_end() {
+        let text = "select * from orders where  -- note";
+        let caret = "select * from orders where ".len();
+        let found = Found { continuations: vec![cont("status = 'paid'", true)], statement: 0..text.len(), ..Found::default() };
+        let mut s = Suggest::build(text, caret, "", found, Switches::default());
+        assert!(s.grey().is_none());
+        assert!(!s.rows().is_empty(), "the list still shows");
+        assert_eq!(s.key(Key::Tab), Effect::Pass);
     }
 
     #[test]
