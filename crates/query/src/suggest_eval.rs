@@ -435,6 +435,7 @@ impl Tally {
 
 /// A position where the suggestion missed, for the worst list.
 struct Miss {
+    top3_hit: bool,
     typed: String,
     expected: String,
     grey: Option<String>,
@@ -477,6 +478,7 @@ fn run_scenario(ctx: &Ctx, s: &Scenario) -> (Tally, Vec<Miss>) {
         t.top3 += top3 as u32;
         if !top1 || !top3 {
             misses.push(Miss {
+                top3_hit: top3,
                 typed: text.clone(),
                 expected: f[i..end].to_string(),
                 grey: sug.grey().map(|g| g.text.clone()),
@@ -587,7 +589,8 @@ fn evaluate() -> (String, Tally) {
         for m in misses {
             let _ = writeln!(
                 all_misses,
-                "{} · {} · `{}|` expected `{}` · grey {} · top 3 {:?}",
+                "{} {} · {} · `{}|` expected `{}` · grey {} · top 3 {:?}",
+                if m.top3_hit { "listed" } else { "MISSED" },
                 engine_label(s.engine),
                 s.kind.label(),
                 m.typed,
