@@ -246,6 +246,13 @@
       "x": 4080,
       "y": 6400,
       "title": "New 2, from a found row: filled from shell history, only the password left (dark)"
+    },
+    "ConnEntryPoints.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": -1360,
+      "y": 8480,
+      "title": "Where New connection and Edit connection open: every way in, what it opens, what phase 11 adds (light)"
     }
   },
   "createdOnFiles": {
@@ -367,7 +374,8 @@
     "ConnEditError.dc.html",
     "ConnFindSources.dc.html",
     "ConnEditRefused.dc.html",
-    "ConnNewFound.dc.html"
+    "ConnNewFound.dc.html",
+    "ConnEntryPoints.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
