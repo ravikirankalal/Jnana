@@ -147,7 +147,7 @@ impl ConnectError {
             ConnectErrorKind::TunnelFailed { .. } => Some(Fix::EditSsh),
             _ => None,
         };
-        Self { stage, kind, title: title.into(), hint: hint.into(), message: message.into(), fix }
+        Self { stage, kind, title: title.into(), hint: hint.into(), message: plain_os_error(&message.into()), fix }
     }
 
     /// Whether the SSH tunnel failed (offer "Edit SSH…").
@@ -197,6 +197,26 @@ impl ConnectError {
         }
         out
     }
+}
+
+/// `message` without the operating system's error number: "Connection
+/// refused (os error 111)" reads "Connection refused" (phase 11f).
+pub(crate) fn plain_os_error(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(i) = rest.find(" (os error ") {
+        let after = &rest[i + " (os error ".len()..];
+        let digits = after.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && after[digits..].starts_with(')') {
+            out.push_str(&rest[..i]);
+            rest = &after[digits + 1..];
+        } else {
+            out.push_str(&rest[..i + 1]);
+            rest = &rest[i + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The message with the password removed, should a library echo it.
