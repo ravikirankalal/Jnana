@@ -31,7 +31,7 @@ use jnana_ui::Shortcut;
 use jnana_ui::intent::Intent;
 use uuid::Uuid;
 
-use crate::dialog::{Entry, Mode, Section, logic, open_connection_dialog, open_with};
+use crate::dialog::{Entry, Mode, Section, open_connection_dialog, open_with};
 use crate::discovery::{Discovery, Progress};
 use crate::places;
 use crate::profiles::ProfileStore;

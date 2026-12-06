@@ -615,6 +615,11 @@ impl ConnectionRegistry {
                 let status = match opened {
                     Ok(conn) => {
                         this.bridge(id, &conn, cx);
+                        // MySQL or MariaDB: the server says which (its mark).
+                        if conn.engine() == jnana_db::Engine::MySql {
+                            let flavor = jnana_db::Flavor::from_server_version(&conn.info.version);
+                            ProfileStore::global(cx).update(cx, |s, cx| s.set_server_flavor(id, flavor, cx));
+                        }
                         Session::Connected(conn)
                     }
                     Err(e) => Session::Failed(format!("{e:#}")),

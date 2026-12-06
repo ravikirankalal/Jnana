@@ -1588,6 +1588,7 @@ impl Workspace {
             note: Option<SharedString>,
             tip: SharedString,
             agent_mode: bool,
+            mark: jnana_db::EngineMark,
         }
         let infos: Vec<TabInfo> = self
             .conns
@@ -1597,7 +1598,7 @@ impl Workspace {
                 let profile = connections.profile(t.id)?;
                 let state = crate::session::state_of(connections, t.id);
                 // The tooltip says everything the tab abbreviates, its state last.
-                let mut tip = format!("{}\n{} · {}", profile.display_name(), profile.engine.label(), profile.target());
+                let mut tip = format!("{}\n{} · {}", profile.display_name(), jnana_ui::engine_mark_label(profile.mark()), profile.target());
                 if let Some(env) = profile.environment {
                     tip.push_str(&format!("\n{}", env.label()));
                 }
@@ -1619,6 +1620,7 @@ impl Workspace {
                     note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
                     tip: tip.into(),
                     agent_mode: crate::agent_mode::AgentMode::is_on(t.id, cx),
+                    mark: profile.mark(),
                 })
             })
             .collect();
@@ -1663,6 +1665,23 @@ impl Workspace {
                     // 12px, as a child: the kit's own label is always text_sm.
                     .aria_label(info.name.clone())
                     .child(jnana_ui::tab_label(info.name.clone()))
+                    // Its state after the name: a dot when connected, ochre
+                    // when not answering, the red cross for a refused sign-in.
+                    // Agent mode (phase 9): the bot in its place unless down.
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("connection-state-{id}").into()))
+                            .test_support()
+                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
+                            .ml_1()
+                            .map(|d| {
+                                if info.agent_mode && !down {
+                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                                } else {
+                                    d.child(StatusMark::new(info.state.clone()))
+                                }
+                            }),
+                    )
                     // Production and staging carry their role on the tab itself,
                     // in words and colour, set right after the name.
                     .when_some(marked, |tab, env| {
@@ -1680,24 +1699,20 @@ impl Workspace {
                     // A transaction waits for Commit or Roll back.
                     .when(info.uncommitted, |tab| tab.child(txn::pending_badge(id, cx)))
                     .when(unseen.contains(&id), |tab| tab.child(new_results_dot(ElementId::Name(format!("unseen-{id}").into()), &theme)))
-                    // Drawn into the label's leading padding, so the mark sits
-                    // close to the name it belongs to.
+                    // The database's mark before the name (phase 11f), drawn
+                    // into the label's leading padding.
                     .prefix(
                         div()
-                            .id(ElementId::Name(format!("connection-state-{id}").into()))
-                            .test_support()
-                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
+                            .id(ElementId::Name(format!("connection-mark-{id}").into()))
                             .pl_2()
                             .mr(rems(-0.375))
-                            // Agent mode (phase 9): the bot in place of the
-                            // state mark, unless the connection is down.
-                            .map(|d| {
-                                if info.agent_mode && !down {
-                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-                                } else {
-                                    d.child(StatusMark::new(info.state.clone()))
-                                }
-                            }),
+                            .flex()
+                            .items_center()
+                            .child(
+                                jnana_ui::engine_mark(info.mark)
+                                    .size(rems(0.875))
+                                    .text_color(if active_ix == ix { theme.foreground } else { theme.muted_foreground }),
+                            ),
                     )
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
@@ -2505,8 +2520,8 @@ impl Workspace {
                 .into_any_element();
         }
         let connection = self.conns.active_id();
-        let name: Option<SharedString> = connection
-            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
+        let name: Option<(SharedString, jnana_db::EngineMark)> = connection
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| (p.display_name().into(), p.mark())));
         let refreshing = self.explorer.read(cx).is_refreshing(cx);
         let state = connection.map(|id| self.connection_state(id, cx));
         let down = state.as_ref().is_some_and(|s| s.is_down());
@@ -2547,7 +2562,17 @@ impl Workspace {
                                 .overflow_hidden()
                                 .gap(rems(0.375))
                                 .items_baseline()
-                                .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
+                                .children(name.map(|(n, mark)| {
+                                    // The database's mark before its name (phase 11f).
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none())
+                                        .child(div().min_w_0().truncate().child(n))
+                                }))
                     // The session's state in words, as on the tab and in the status bar.
                     .children(note.map(|(note, color)| {
                         div()
@@ -2735,6 +2760,7 @@ impl Workspace {
                 let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
                 let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
+                let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
@@ -2744,11 +2770,15 @@ impl Workspace {
                 bar = bar
                     .when(!info.version.trim().is_empty(), |bar| {
                         bar.left(
-                            div()
+                            h_flex()
                                 .id("server-version")
                                 .px_2()
+                                .gap_1()
+                                .items_center()
                                 .text_xs()
                                 .text_color(foreground)
+                                // The database's mark before its version (phase 11f).
+                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(muted))
                                 .child(short_version(&info.version))
                                 .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                         )

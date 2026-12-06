@@ -139,6 +139,19 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Remembers which MySQL-family server connection `id` is (its mark),
+    /// from the version a connect reported; saved, nothing when unchanged.
+    pub fn set_server_flavor(&mut self, id: Uuid, flavor: Option<jnana_db::Flavor>, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if flavor.is_none() || profile.server_flavor == flavor {
+            return;
+        }
+        profile.server_flavor = flavor;
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// Notes that profile `id` was just opened (`last_used`), so saved
     /// connections list last used first. Saved; nothing when `id` is unknown.
     pub fn touch(&mut self, id: Uuid, cx: &mut Context<Self>) {

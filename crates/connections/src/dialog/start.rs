@@ -17,7 +17,7 @@ use gpui_kit::{
 use jnana_db::Engine;
 
 use super::style::{cv, field, hint, label, panel};
-use super::{CONTEXT, PasteConnectionString, logic};
+use super::{CONTEXT, PasteConnectionString};
 use crate::core_api::{self, Found, ParsedConnection};
 
 #[derive(Debug, Clone)]
