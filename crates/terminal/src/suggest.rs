@@ -350,6 +350,23 @@ impl Suggest {
         rows.iter().position(|r| r.group() != first)
     }
 
+    /// Chooses row `i` (a click on it).
+    pub fn choose(&mut self, i: usize) {
+        if i < self.rows.len() && self.open {
+            self.chosen = Some(i);
+        }
+    }
+
+    /// Whether the grey text is a strong history line (first word darker).
+    pub fn is_strong(&self) -> bool {
+        self.chosen.is_none() && self.grey.as_ref().is_some_and(|g| g.strong)
+    }
+
+    /// The prompt text and caret these suggestions are for.
+    pub fn typed_text(&self) -> (&str, usize) {
+        (&self.text, self.caret)
+    }
+
     /// Hint shortening: after ten uses a key's keycap becomes a mark.
     pub fn set_shortened(&mut self, tab: bool, take_all: bool) {
         self.shortened = (tab, take_all);
