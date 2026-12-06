@@ -276,7 +276,7 @@ impl Suggest {
             let w = words.remove(i);
             words.insert(0, w);
         }
-        let rows = match lead {
+        let rows: Vec<Row> = match lead {
             Group::Words => words.into_iter().chain(history).collect(),
             Group::History => history.into_iter().chain(words).collect(),
         };
