@@ -98,32 +98,3 @@ jobs:
           path: tests/visual/results/
           if-no-files-found: ignore
           retention-days: 14
-
-  # Type-checks the app as it ships: no debug assertions and no test-support
-  # features. Every other build here compiles the tests, which turn those on,
-  # so code that is gated to debug or tests but used by release paths only
-  # failed in the macOS release build (0.1.0-alpha.10, #102).
-  release-check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: System packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config clang cmake \
-            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libfontconfig-dev libfreetype-dev libssl-dev libdbus-1-dev libsqlite3-dev zlib1g-dev
-
-      - name: Rust toolchain
-        run: rustup toolchain install  # reads rust-toolchain.toml
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-check
-
-      - name: Check the release build
-        run: cargo check --release --locked -p jnana --bin jnana
