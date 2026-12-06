@@ -1006,6 +1006,19 @@ mod tests {
     }
 
     #[test]
+    fn whole_names_and_used_columns() {
+        let (objects, columns) = shop();
+        let done = |t: &str| completes_name(t, t.len(), Some(Engine::Postgres), Some(&objects), &columns);
+        assert!(done("select * from orders"));
+        assert!(!done("select * from order"), "orders and order_items go on");
+        assert!(!done("select * from orders where sta"));
+        assert_eq!(top("update customers set country = 'GB' w", &[])[0], "WHERE");
+        assert_eq!(top("select status, count(*) from orders group by ", &[])[0], "status", "the selected column");
+        assert_eq!(top("select id, status from orders where ", &[])[0], "customer_id", "a selected column less likely");
+        assert_eq!(top("insert into customers (", &[])[0], "email", "not the key");
+    }
+
+    #[test]
     fn a_join_condition_from_the_column_names() {
         assert_eq!(top("select * from orders o join customers c on ", &[])[0], "c.id = o.customer_id");
         assert_eq!(top("select * from customers c join orders o on ", &[])[0], "o.customer_id = c.id");
