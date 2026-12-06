@@ -114,7 +114,13 @@ impl TerminalTab {
     /// the tab bar or the status line: cut to the space there is. Rows sit
     /// in register with the typed text (their SQL starts where it starts).
     pub(super) fn render_suggestion_list(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.suggestions().rows().is_empty() {
+        let model = self.suggestions();
+        if model.rows().is_empty() {
+            return None;
+        }
+        // Not for a caret that moved since (no key may take it, either).
+        let editor = self.editor.read(cx);
+        if !model.is_for(&editor.text().to_string(), editor.cursor()) {
             return None;
         }
         let up = self.build_list(false, cx);
@@ -184,7 +190,14 @@ impl TerminalTab {
             if (below && split == Some(i)) || (!below && split == Some(i + 1)) {
                 list = list.child(SuggestionRule);
             }
-            let id = ("terminal-suggestion", i);
+            // From what the row is, not where it sits: a re-ranked list never
+            // hands one row's element state to another.
+            let tag = match &row.kind {
+                RowKind::Word { .. } => "word",
+                RowKind::Continuation { .. } => "line",
+                RowKind::Query { .. } => "query",
+            };
+            let id = gpui_kit::ElementId::Name(format!("terminal-suggestion-{tag}-{}-{}", row.replace.start, row.text).into());
             let pick = {
                 let tab = tab.clone();
                 move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {

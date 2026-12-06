@@ -1253,6 +1253,43 @@ mod tests {
     }
 
     #[test]
+    fn review_edge_cases_do_not_panic_or_mislead() {
+        let (objects, columns) = shop();
+        let uses = HashMap::new();
+        // A comment-only buffer with no engine: no panic.
+        let none = WordSource { engine: None, objects: Some(&objects), columns: &columns, often: &[], column_uses: &uses };
+        let _ = word_items("-- note", 7, &none);
+        // A dot inside a string after a multibyte character: no panic, no alias.
+        let sql = "select '→o.id' from orders ";
+        assert_eq!(pending_alias(sql, sql.len(), Some(Engine::Postgres)), None);
+        assert_eq!(pending_alias("select o.id from orders ", 24, Some(Engine::Postgres)).as_deref(), Some("o"));
+        // A quote in a comment is not a string.
+        assert_eq!(top("select * from orders /* customer's note */ where st", &[])[0], "status");
+        assert!(top("select * from orders where status = 'pa", &[]).is_empty(), "inside a string: nothing");
+        // COUNT is a function where a column goes.
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often: &[], column_uses: &uses };
+        assert!(word_items("select cou", 10, &src).iter().any(|w| w.insert.eq_ignore_ascii_case("count")));
+        // No snapshot: History's tables do not outrank UPDATE at the start.
+        let often = [often(None, "updates", 9)];
+        let blind = WordSource { engine: Some(Engine::Postgres), objects: None, columns: &columns, often: &often, column_uses: &uses };
+        assert_eq!(word_items("up", 2, &blind)[0].insert, "UPDATE");
+        assert_eq!(word_items("select * from up", 16, &blind)[0].insert, "updates", "after FROM History stands in");
+    }
+
+    #[test]
+    fn a_join_condition_only_from_tables_in_scope_and_quoted_as_written() {
+        let sql = "select * from orders o join customers c on ";
+        let later = format!("{sql}true join order_items oi on oi.order_id = o.id");
+        let (objects, columns) = shop();
+        let uses = HashMap::new();
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often: &[], column_uses: &uses };
+        let conds: Vec<String> = word_items(&later, sql.len(), &src).into_iter().filter(|w| w.detail.as_deref() == Some("join condition")).map(|w| w.insert).collect();
+        assert_eq!(conds, ["c.id = o.customer_id"], "oi is not in scope yet");
+        let quoted = "select * from orders as \"Order rows\" join customers c on ";
+        assert_eq!(top(quoted, &[])[0], "c.id = \"Order rows\".customer_id");
+    }
+
+    #[test]
     fn a_join_condition_from_the_column_names() {
         assert_eq!(top("select * from orders o join customers c on ", &[])[0], "c.id = o.customer_id");
         assert_eq!(top("select * from customers c join orders o on ", &[])[0], "o.customer_id = c.id");

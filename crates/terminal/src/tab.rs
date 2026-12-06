@@ -919,7 +919,11 @@ impl TerminalTab {
     fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.cancel(cx);
-        } else if !self.completion_open(cx) && self.suggest_key(crate::suggest::Key::Escape, window, cx) {
+        } else if !self.completion_open(cx)
+            // ⌃C with prompt text selected copies it (below), never dismisses.
+            && self.editor.read(cx).selected_text().to_string().is_empty()
+            && self.suggest_key(crate::suggest::Key::Escape, window, cx)
+        {
             // Unchoose the row, hide the list, then clear the grey text.
         } else if self.cancel_rename(cx) {
             self.focus_prompt(window, cx);
