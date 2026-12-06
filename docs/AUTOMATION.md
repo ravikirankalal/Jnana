@@ -1,18 +1,18 @@
 # Automation MCP (debug builds only)
 
-This is a test driver for Jnana, so an agent can operate the running app while the project owner watches the window. It drives Jnana only, through the app's own actions; it never touches the rest of the machine. The first slice covers the terminal.
+This is a test driver for Jnana, so an agent can operate the running app while the project owner watches the window. It drives Jnana only, through the app's own actions; it never touches the rest of the machine (the one outside program it runs is macOS `screencapture`, on Jnana's own window). The first slice covers the terminal; the second every other module, plus generic reads, clicks, menus and screenshots.
 
 ## Safety
 
-- It is compiled only into debug builds (`#[cfg(debug_assertions)]`). Release builds have no server, no `--mcp` flag and no tools.
+- It is compiled only into debug builds (`#[cfg(debug_assertions)]`). Release builds have no server, no `--automation-mcp` flag and no tools. (`jnana --mcp` is the agents' bridge, docs/AGENTS.md, in every build.)
 - It is off unless the app is started with `JNANA_AUTOMATION=1`.
 - It listens on a Unix socket, `<config dir>/automation.sock` (the config dir honours `JNANA_CONFIG_DIR`), mode 0600. A stale socket is replaced at start and removed at quit.
-- Every request is logged at info: `automation: <tool> <short args>`. Passwords are never logged.
+- Every request is logged at info: `automation: <tool> <short args>`. Passwords are never logged, nor text typed with `secret: true`.
 
 ## Shape
 
 ```
-Claude Code ──stdio MCP──> jnana --mcp ──Unix socket, JSON lines──> running Jnana (debug, JNANA_AUTOMATION=1)
+Claude Code ──stdio MCP──> jnana --automation-mcp ──Unix socket, JSON lines──> running Jnana (debug, JNANA_AUTOMATION=1)
 ```
 
 - **The app side** (`crates/app/src/automation/`): a listener thread accepts connections and reads one JSON request per line:
@@ -20,8 +20,8 @@ Claude Code ──stdio MCP──> jnana --mcp ──Unix socket, JSON lines─�
   - reply: `{"id": n, "ok": true, "result": {...}}` or `{"id": n, "ok": false, "error": "..."}`
 
   Requests reach the UI thread over a channel. A foreground task holds the window handle and runs each request against the workspace, then replies.
-- **The bridge** (`jnana --mcp`, branched in `main.rs` before the GPUI app starts): MCP over stdio, JSON-RPC 2.0, protocol `2025-06-18`. It handles `initialize`, `notifications/initialized`, `tools/list`, `tools/call` and `ping`. Each `tools/call` is forwarded to the socket, and the result comes back as one text content item holding JSON (`isError` on failure). It has no dependencies beyond `serde_json`. If the app isn't running or the socket is missing, tools fail with "Jnana isn't running with JNANA_AUTOMATION=1".
-- **Registration:** the project's `.mcp.json` has server `jnana`, whose command is `target/debug/jnana --mcp`.
+- **The bridge** (`jnana --automation-mcp`, branched in `main.rs` before the GPUI app starts): MCP over stdio, JSON-RPC 2.0, protocol `2025-06-18`. It handles `initialize`, `notifications/initialized`, `tools/list`, `tools/call` and `ping`. Each `tools/call` is forwarded to the socket, and the result comes back as one text content item holding JSON (`isError` on failure). It has no dependencies beyond `serde_json`. If the app isn't running or the socket is missing, tools fail with "Jnana isn't running with JNANA_AUTOMATION=1".
+- **Registration:** the project's `.mcp.json` has server `jnana`, whose command is `target/debug/jnana --automation-mcp`.
 
 ## Tools, first slice (terminal)
 
@@ -40,9 +40,61 @@ Wherever a `terminal` argument is optional, the front terminal is used.
 | `terminal_settings` | terminal?, open? | Lists the terminal's settings (`setting_list`). With `open: true` it opens the settings sheet | Settings with their group, value, default and changed flag |
 | `press` | keys (e.g. `"ctrl-c"`, `"escape"`, `"cmd-k"`, `"ctrl-\`"`, `"up"`, `"tab"`, `"ctrl-r"`) | Dispatches the keystrokes to the focused element, as the keyboard would | `handled` (one bool per key), and `keys`: for each key, `{handled, contexts, bindings}`. `contexts` is the focused key-context stack; `bindings` lists the bindings it resolved to, in dispatch order |
 | `dispatch_action` | name (e.g. `"jnana::OpenPalette"`) | Builds the action by name and dispatches it on the window | — |
-| `wait_idle` | terminal?, timeout_ms | Returns once the terminal is not running | Whether it timed out |
+| `wait_idle` | terminal? or query?, timeout_ms | Returns once the terminal is not running (with `query`: once the query tab neither runs, waits for a connection nor explains) | Whether it timed out |
 
-Later slices add query tabs, the explorer, the palette contents, clicking elements by id, and window screenshots.
+## Tools, second slice (every module)
+
+Wherever a `query` argument is optional, the query tab in front is used; it takes the tab id from `app_state` or the tab's title. The tools go through the same entry points as the app's keys, buttons and menus.
+
+### Query tabs
+
+| Tool | Args | Does | Returns |
+|---|---|---|---|
+| `new_query_tab` | connection?, sql?, run?, mode? | Opens a query tab on the connection with the SQL (as the palette's "Open in new tab"); with `run: true` runs it as `run` does | Tab id and title (or `run`'s reply) |
+| `editor_set` | text, cursor? (`{line, col}` 1-based, or `"end"`), query? | Replaces the editor's text as a paste would (undoable; the tab re-reads its statements and autosaves), places the cursor and brings the tab to the front | Statement count, cursor, the statement at the cursor |
+| `run` | mode (`statement` ⌘↵, `script` ⌘⇧↵, `explain`, `analyze`, `table` ⌘0), statement? (1-based), query?, wait_ms? | Runs as the key does and waits until the tab is idle (a confirmation dialog leaves it waiting: read it with `ui_read`) | `query_read`, plus `timed_out` |
+| `query_read` | query?, rows? (default 50), offset? | Reads the tab | Title, connection, table, sql, cursor, statements, running / waiting_for / explaining, output kind, raw, `outputs` (one receipt per statement: sql, statement, elapsed_ms, body `rows`/`affected`/`error`/`pending`, rows, affected), messages (tone, title, body, sql, note, detail), filters (filters, any, sorts, limit, table_sql), edit (availability, on), and `grid`: columns (name, type, sort, pinned, hidden, shown_at), rows (cells in the server's column order, pending edits, deleted, picked), row_count, fetched_rows, truncated, selected_cell, pending_changes |
+| `grid_action` | action, column? (name or index), … , query? | `sort` (desc true/false/null; absent cycles as a header click), `filter` / `exclude` (value; null is NULL), `hide`, `show_all`, `pin`, `unpin`, `unpin_all`, `copy` (format tsv/csv/json/markdown/sql/text, header; to the clipboard), `export` (format csv/json/sql, path; default a temp file; no save dialog), `raw` (on), and edit mode: `edit_on`, `edit_set` (row, column, value), `edit_null`, `edit_delete` (row, deleted), `edit_review` (opens Review), `edit_apply` (Apply in Review, waits), `edit_discard`, `edit_done` | `query_read` (copy: the text; export: path, rows, bytes; edit_review: the plan's SQL) |
+
+### Explorer and inspector
+
+| Tool | Args | Does | Returns |
+|---|---|---|---|
+| `explorer_read` | connection?, schema?, limit? (per schema, default 200) | Reads the catalog and the tree | Catalog state, refreshing, selected and revealed table, each schema with its object count and objects (name, kind, rows, bytes), the tree's drawn rows (label, expanded, selected) and the filter text |
+| `explorer_open` | connection?, table (`schema.name` or a name), schema? | Opens or brings forward the table's tab, as a double click in the tree does | Tab id, title, whether it is new |
+| `inspector_read` | — | Reads the inspector | Visible, object, from_tab, the tab open, why details can't be read, and the details read so far (parts_read, columns, indexes, constraints, ddl, estimates) |
+
+### Palette
+
+| Tool | Args | Does | Returns |
+|---|---|---|---|
+| `palette_open` | scope? (All, Actions, Tabs, Tables, Files, Queries, Help, or a prefix), query?, settle_ms? | Opens the palette (Queries opens Recent queries, ⌘Y; another scope types its prefix), types the query | `palette_read` |
+| `palette_read` | — | Reads the open palette | Scope, text, rows (selectable ones with `index`, kind, label, detail, sub, meta, connection, selected), preview (title, connection, place, sql lines, facts, columns, hint), the actions panel's entries when open; `open: false` when closed |
+| `palette_pick` | index or label?, action? (`primary` ↵, `secondary` ⌘↵, or an actions panel entry's label) | Moves the selection with ↑↓ and confirms; an action label opens the panel with ⌘K and picks that entry | The row picked, the palette after, the tab in front |
+
+### Preferences, Activity, Result history
+
+| Tool | Args | Does | Returns |
+|---|---|---|---|
+| `preferences_read` | — | Reads the saved preferences | Them as JSON, and any load error |
+| `preferences_set` | key (dotted: `row_limit`, `sidebar.group_by`, `terminal.postgres.colour_results`), section?, value | Sets one preference, checked against its type, saves it and applies it as Preferences does (theme, History limits) | The preferences |
+| `activity_read` | limit? (default 20), user_only? | Reads the statement log | Entries newest first: seq, at, connection, origin (you/jnana), sql, elapsed_ms, ok, result, lane, pid, engine |
+| `history_read` | history? (tab id or title; default the one in front), limit? | Reads a Result history tab | Title, connection, sql, loaded, run count, filters, selected run, comparing / picking, the compared pair, timeline items (day, group, run with its record, more, change, marker) |
+
+### Generic
+
+| Tool | Args | Does | Returns |
+|---|---|---|---|
+| `ui_read` | role?, id?, label?, view?, within?, limit? (default 400) | Reads what the window draws from its accessibility tree | Nodes in tree order: ix, depth, `id` (the element id, debug builds), view, role, label, value, placeholder, selected, expanded, toggled, actions, focused |
+| `click` | id / label / role / view / within, nth?; or x, y, button?, count?, modifiers? | An element: pressed through the accessibility tree (AppKit's press, which GPUI turns into a click at its centre). A point: mouse move, down and up at window coordinates (logical pixels; a 2x screenshot's pixels / 2) | What was pressed |
+| `type_text` | text, secret? | Types into the focused element, a keystroke per character (`\n` is Enter). `secret: true` keeps the text out of the log | Characters typed |
+| `menu_read` | — | Reads the open menus (context menus, dropdowns, the editor's drawn menu, the column menu) | Menus, topmost last, with items: index, label, id, selected, checked, disabled |
+| `menu_pick` | index or label, menu? | Clicks the item of the topmost menu (or menu n) | What was pressed |
+| `screenshot` | path? (.png; default a temp file) | Saves the window at its backing scale (2x on Retina) | Path, scale, logical width and height |
+
+**How the generic tools see the window.** GPUI builds its accessibility tree only while an accessibility client is attached. The first `ui_read`, `click` by element, `menu_*` or `explorer_read` attaches the driver as one: it asks the window's view for its accessibility children through the Objective-C runtime, which is what AccessKit answers by turning GPUI's tree on. From then on every frame builds the tree, and `Window::debug_a11y_tree_json` gives it with each node's element id (debug builds). A press finds the same element through AppKit (by role and label, else its place among its role) and calls `accessibilityPerformPress`. Only elements with an id and a role are in the tree; anything else is clicked by point.
+
+**Screenshots.** GPUI renders a frame to an image only in test builds (`render_to_image` needs `test-support`), so `screenshot` uses macOS `screencapture -l <window number>`, the window as the compositor shows it, at its backing scale. The window number comes from AppKit. It needs Screen Recording permission for the app that started Jnana; without it the picture holds the desktop only.
 
 ## Owner
 

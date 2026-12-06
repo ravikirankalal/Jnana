@@ -24,10 +24,10 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+pub use block::{Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
 pub use store::set_dir;
-pub use tab::{TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, RunMark, Ask, AskOutcome, DryRun, HistoryHit, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,
@@ -65,8 +65,13 @@ actions!(
 
 /// Key context of a terminal tab.
 pub const CONTEXT: &str = "Terminal";
-/// The prompt's editor inside a terminal: bindings here outrank the editor's.
-const PROMPT: &str = "Terminal > Input";
+/// Key context of the prompt's own wrapper (not of other fields in the tab,
+/// such as ⌃R's search box or the settings sheet's filter).
+pub(crate) const PROMPT_CONTEXT: &str = "TerminalPrompt";
+/// The prompt's editor: bindings here outrank the editor's. `>` matches any
+/// descendant, so `Terminal > Input` would also take Tab, ↑↓ and ↵ from
+/// every other field inside the tab.
+const PROMPT: &str = "TerminalPrompt > Input";
 
 pub fn init(cx: &mut App) {
     store::init(cx);

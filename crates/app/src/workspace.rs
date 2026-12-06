@@ -6,6 +6,7 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod agent_ui;
 mod connection;
 mod files;
 mod history_ui;
@@ -129,6 +130,9 @@ pub enum SidebarView {
     #[default]
     Database,
     Scripts,
+    /// The agent's page, while the connection in front is in agent mode
+    /// (phase 9).
+    Agent,
 }
 
 /// The outcome of a save shown in the status bar for a few seconds.
@@ -173,6 +177,11 @@ const TITLE_BAR_RESERVED_REMS: f32 = 20.;
 /// The empty title bar always left before the Preferences gear, to drag the
 /// window by: 96px at the 15px base (canvas 7.13).
 const TITLE_BAR_DRAG_REMS: f32 = 6.4;
+/// What the strip's cap leaves besides [`TITLE_BAR_RESERVED_REMS`]: the
+/// overflow chevron, the title bar's own padding and the gap before the
+/// gear, which the tab-width share doesn't count. Without it 14 tabs pushed
+/// the gear 18px past the window's edge (title_bar.rs).
+const CONN_STRIP_SLACK_REMS: f32 = 2.;
 
 /// Query-tab row width that is not for tabs: the "+" after them and the
 /// Table details toggle at the end.
@@ -195,6 +204,9 @@ pub struct Workspace {
     /// Which view the sidebar shows; each keeps its own filter, scroll and
     /// expanded nodes.
     sidebar_view: SidebarView,
+    /// Connections in agent mode where the user chose another sidebar view
+    /// than the Agent page (which is shown there by default).
+    agent_page_closed: std::collections::HashSet<Uuid>,
     /// The last save's outcome in the status bar, and the timer that clears it.
     save_status: Option<SaveStatus>,
     save_status_clear: Option<gpui_kit::Task<()>>,
@@ -303,6 +315,7 @@ impl Workspace {
         let inspector = cx.new(|cx| Inspector::new(window, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         let connections = ConnectionRegistry::global(cx);
+        let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
         let subscriptions = vec![
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -374,6 +387,11 @@ impl Workspace {
                 }
                 cx.notify();
             }),
+            // Agent mode (phase 9): the terminals' switch, the rail and the
+            // Agent page follow the mode, Preferences and the agents' record.
+            cx.observe(&agent_mode, |this, _, cx| this.sync_agent_mode(cx)),
+            cx.observe(&agent_steps, |_, _, cx| cx.notify()),
+            cx.observe_global::<AppPrefs>(|this, cx| this.sync_agent_mode(cx)),
             cx.observe_window_appearance(window, |_, window, cx| {
                 if AppPrefs::global(cx).prefs().theme == jnana_db::ThemeMode::System {
                     jnana_ui::apply_theme_mode(jnana_db::ThemeMode::System, Some(window), cx);
@@ -387,6 +405,7 @@ impl Workspace {
             explorer,
             scripts_view,
             sidebar_view: SidebarView::default(),
+            agent_page_closed: Default::default(),
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
@@ -525,6 +544,17 @@ impl Workspace {
     /// The view the sidebar shows.
     pub fn sidebar_view(&self) -> SidebarView {
         self.sidebar_view
+    }
+
+    /// The view the sidebar shows now: on a connection in agent mode the
+    /// Agent page, unless the user chose another view there.
+    pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
+        let agent_on = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx));
+        match agent_on {
+            Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
+            None if self.sidebar_view == SidebarView::Agent => SidebarView::Database,
+            _ => self.sidebar_view,
+        }
     }
 
     /// Whether the sidebar is shown (⌘B).
@@ -774,6 +804,13 @@ impl Workspace {
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
+        if let Some(c) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx)) {
+            if view == SidebarView::Agent {
+                self.agent_page_closed.remove(&c);
+            } else {
+                self.agent_page_closed.insert(c);
+            }
+        }
         if !self.show_sidebar {
             self.set_sidebar_visible(true, cx);
         }
@@ -783,7 +820,7 @@ impl Workspace {
     /// A rail button: shows its view, or hides the sidebar when that view
     /// is already showing.
     fn rail_click(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        if self.show_sidebar && self.sidebar_view == view {
+        if self.show_sidebar && self.shown_sidebar_view(cx) == view {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
@@ -798,9 +835,10 @@ impl Workspace {
 
     /// ⌘R, F5, the header's refresh: reloads the view in front.
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
-        match self.sidebar_view {
+        match self.shown_sidebar_view(cx) {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
+            SidebarView::Agent => cx.notify(),
         }
     }
 
@@ -848,6 +886,11 @@ impl Workspace {
             match event {
                 QueryTabEvent::ShowConnections(id) => this.show_pool_popover(*id, window, cx),
                 QueryTabEvent::ShowTab(tab) => this.show_tab(*tab, window, cx),
+                QueryTabEvent::ShowAgentStep(step) => {
+                    if let Some(connection) = tab.read(cx).connection(cx) {
+                        this.show_agent_step(connection, *step, window, cx);
+                    }
+                }
                 // ⌘Y, the editor menu, the receipt's History button.
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)
@@ -1495,6 +1538,7 @@ impl Workspace {
             uncommitted: bool,
             note: Option<SharedString>,
             tip: SharedString,
+            agent_mode: bool,
         }
         let infos: Vec<TabInfo> = self
             .conns
@@ -1525,6 +1569,7 @@ impl Workspace {
                     uncommitted,
                     note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
                     tip: tip.into(),
+                    agent_mode: crate::agent_mode::AgentMode::is_on(t.id, cx),
                 })
             })
             .collect();
@@ -1592,10 +1637,18 @@ impl Workspace {
                         div()
                             .id(ElementId::Name(format!("connection-state-{id}").into()))
                             .test_support()
-                            .aria_label(SharedString::from(info.state.words()))
+                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
                             .pl_2()
                             .mr(rems(-0.375))
-                            .child(StatusMark::new(info.state.clone())),
+                            // Agent mode (phase 9): the bot in place of the
+                            // state mark, unless the connection is down.
+                            .map(|d| {
+                                if info.agent_mode && !down {
+                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                                } else {
+                                    d.child(StatusMark::new(info.state.clone()))
+                                }
+                            }),
                     )
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
@@ -1701,6 +1754,11 @@ impl Workspace {
             .flex()
             .flex_initial()
             .min_w_0()
+            // Capped, so the title bar (whose own row the kit doesn't let
+            // shrink below its content) never grows past the window with
+            // many tabs: the tabs scroll and the chevron, "+" and the gear
+            // stay on screen (module sweep, title_bar.rs).
+            .max_w((room - rem * CONN_STRIP_SLACK_REMS).max(px(0.)))
             .h_full()
             // The tabs stand on the title bar's bottom hairline (canvas 6.16):
             // bottom-aligned and lowered over its 1px row, so the selected
@@ -2133,8 +2191,10 @@ impl Workspace {
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
-        } else if let Some(file) = scripts::tab_file(&tab, cx) {
-            // A script: its file name, the whole path on hover.
+        } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
+            // A script: its file name, the whole path on hover. Not a scratch
+            // tab: its file is named by an id, and the row stays
+            // `connection / database` (DESIGN.md, module sweep).
             let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
             let full: SharedString = file.display().to_string().into();
             path = path.child("/").child(
@@ -2396,8 +2456,9 @@ impl Workspace {
     /// Clicking the view in front again hides the sidebar.
     fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let shown = self.shown_sidebar_view(cx);
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
-            let selected = self.show_sidebar && self.sidebar_view == view;
+            let selected = self.show_sidebar && shown == view;
             Button::new(id)
                 .ghost()
                 .icon(icon)
@@ -2420,6 +2481,22 @@ impl Workspace {
             .border_color(theme.border)
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
+            // The Agent page, while the connection in front is in agent mode.
+            .when(self.conns.active_id().is_some_and(|c| crate::agent_mode::AgentMode::is_on(c, cx)), |d| {
+                let selected = self.show_sidebar && shown == SidebarView::Agent;
+                // Blue while an agent is connected, like the status bar's line.
+                let connected = crate::agents::any_connected(cx);
+                let icon = Icon::new(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
+                d.child(
+                    Button::new("rail-agent")
+                        .ghost()
+                        .icon(icon)
+                        .accessibility_label("Agent")
+                        .selected(selected)
+                        .tooltip("Agent")
+                        .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
+                )
+            })
             .into_any_element()
     }
 
@@ -2428,7 +2505,13 @@ impl Workspace {
     /// its own (with Add folder).
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        if self.sidebar_view == SidebarView::Scripts {
+        let view = self.shown_sidebar_view(cx);
+        if view == SidebarView::Agent
+            && let Some(connection) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx))
+        {
+            return self.render_agent_page(connection, cx);
+        }
+        if view == SidebarView::Scripts {
             return v_flex()
                 .size_full()
                 .bg(theme.sidebar)
@@ -2662,23 +2745,30 @@ impl Workspace {
                 let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
+                // A detail not known yet (server info still loading) takes no
+                // room: an empty segment would leave a gap in the row.
+                let known = |text: &str| (!text.trim().is_empty()).then(|| SharedString::from(text.to_string()));
                 bar = bar
-                    .left(
-                        div()
-                            .id("server-version")
-                            .px_2()
-                            .text_xs()
-                            .text_color(foreground)
-                            .child(short_version(&info.version))
-                            .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
-                    )
+                    .when(!info.version.trim().is_empty(), |bar| {
+                        bar.left(
+                            div()
+                                .id("server-version")
+                                .px_2()
+                                .text_xs()
+                                .text_color(foreground)
+                                .child(short_version(&info.version))
+                                .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
+                        )
+                    })
                     // As in the approved mockup: plain gaps, no dividers.
-                    .left(segment(info.current_database.clone().into()).text_color(muted))
+                    .when_some(known(&info.current_database), |bar, db| bar.left(segment(db).text_color(muted)))
                     .when_some(
-                        connections.current_schema(key).filter(|s| s.as_ref() != info.current_database),
+                        connections
+                            .current_schema(key)
+                            .filter(|s| s.as_ref() != info.current_database && !s.trim().is_empty()),
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
-                    .left(segment(info.current_user.clone().into()).text_color(muted))
+                    .when_some(known(&info.current_user), |bar, user| bar.left(segment(user).text_color(muted)))
                     .when_some(held, |bar, (_, pin)| {
                         let title: SharedString = jnana_connections::pool_ui::pid_title(pin.as_ref()).into();
                         let pid = jnana_connections::session_id_label(engine, &info.session_id);
@@ -2733,11 +2823,22 @@ impl Workspace {
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
         let limit = AppPrefs::global(cx).row_limit();
+        // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
+        #[cfg(unix)]
+        if let Some(pill) = crate::agents::status_pill(cx) {
+            bar = bar.right(pill);
+            // While an agent is connected the bar's top line is the accent
+            // colour: Jnana is being worked in (the user asked for it).
+            bar = bar.border_color(cx.theme().primary);
+        }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
         }
+        // The editor's segments (Statements, Saved, the cursor) only while
+        // a query tab is in front, not a terminal or a Result history tab.
+        let editor_front = self.front_terminal().is_none() && self.front_history().is_none();
         // A tab with statements lists them on ⌘E.
-        if self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
+        if editor_front && self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
             bar = bar.right(
                 h_flex()
                     .px_2()
@@ -2749,11 +2850,15 @@ impl Workspace {
             );
         }
         // A script whose file holds the tab's text.
-        if self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
+        if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
             bar = bar.right(segment("Saved".into()).text_color(muted));
         }
-        bar.right(segment(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into()).text_color(muted))
-            .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
+        let editor_front = editor_front && self.active_tab().is_some();
+        bar.when(editor_front, |bar| {
+            let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
+            bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
+        })
+        .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
     }
 }

@@ -11,8 +11,17 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod approval;
+mod collab;
+mod question;
 mod settings_ui;
+mod show_as;
 mod view;
+
+pub use approval::{ApprovalAnswer, ApprovalKind, DryRun, WriteCheck};
+pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
+pub use question::{QuestionAnswer, QuestionOption};
+pub(crate) use collab::sql_key;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -29,7 +38,7 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
 use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
-use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
+use jnana_db::{AgentSession, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
 use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
@@ -58,6 +67,10 @@ pub enum TerminalEvent {
     ShowHistory { connection: Uuid, engine: Engine, sql: String },
     /// The settings sheet's "Defaults: Preferences › Terminal".
     OpenTerminalPreferences,
+    /// A block's Step chip: show that step of the agent (phase 9).
+    ShowStep(u32),
+    /// The header's Agent mode switch was flipped (phase 9).
+    SetAgentMode(bool),
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -205,6 +218,17 @@ pub struct TerminalTab {
     /// Statements in SQL colours (past blocks', those inside errors), by
     /// their text, for the highlight theme they were made with (its address).
     sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
+    /// An AI agent's terminal (docs/AGENTS.md): its session is opened for
+    /// the agent (tagged; its access applies to its own runs), and a strip
+    /// says whose tab it is. The user types at the prompt too (phase 9).
+    agent: Option<AgentSession>,
+    /// The agent's line, ask to run, and who runs next (phase 9).
+    collab: collab::Collab,
+    /// Agent mode of this terminal's connection (phase 9): `None` while
+    /// agents can't connect (no switch shows), else whether it is on.
+    agent_mode: Option<bool>,
+    /// Whether the agent is still connected (its strip says so).
+    agent_connected: bool,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -257,6 +281,7 @@ impl TerminalTab {
             // Typing keeps the prompt line (the transcript's last item) in view.
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.ask_input_changed(cx);
                     this.scroll.scroll_to_bottom();
                     cx.notify();
                 }
@@ -298,6 +323,10 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
+            agent: None,
+            collab: collab::Collab::default(),
+            agent_mode: None,
+            agent_connected: false,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -450,7 +479,8 @@ impl TerminalTab {
         let who = jnana_connections::borrower(cx.entity_id());
         let defaults = self.session_defaults();
         let target = registry.read(cx).profile(self.connection).map(|p| format!("{}:{}/{}", p.host, p.port, p.database)).unwrap_or_default();
-        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who, &defaults).await });
+        let agent = self.agent.clone();
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal_for(who, &defaults, agent).await });
         let task = cx.spawn(async move |this, cx| {
             let opened = open.await;
             _ = this.update(cx, |this, cx| {
@@ -695,6 +725,10 @@ impl TerminalTab {
             return;
         }
         let text = self.input(cx);
+        if text.trim().is_empty() && self.pending_question().is_some() {
+            self.answer_question(false, window, cx);
+            return;
+        }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
@@ -752,10 +786,40 @@ impl TerminalTab {
         if text.trim().is_empty() || self.running.is_some() || self.held {
             return;
         }
+        // The user may type in an agent's terminal (phase 9); what an ask
+        // put in the prompt runs as assisted.
+        self.take_ask_for_submit(text);
         self.confirm = None;
         self.recall.push(text);
         self.set_input("", window, cx);
         self.launch(text.trim_end().to_string(), window, cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // An agent's terminal (docs/AGENTS.md)
+    // -----------------------------------------------------------------------
+
+    /// Makes this an agent's terminal, before its session opens.
+    pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
+        self.agent = Some(agent);
+        cx.notify();
+    }
+
+    /// The agent connected, or left (the agents' hub says).
+    pub fn set_agent_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.agent_connected = connected;
+        cx.notify();
+    }
+
+    /// The agent this terminal was opened for.
+    pub fn agent(&self) -> Option<&AgentSession> {
+        self.agent.as_ref()
+    }
+
+    /// Opens the terminal's connection now (an agent's terminal is not
+    /// focused by the user, so it opens without waiting for that).
+    pub fn open_now(&mut self, cx: &mut Context<Self>) {
+        self.ensure_open(cx);
     }
 
     /// Puts `text` in the prompt as if typed, cursor at its end, and focuses
@@ -808,6 +872,8 @@ impl TerminalTab {
             self.cancel_reset(cx);
         } else if self.confirm.is_some() {
             self.dismiss_confirm(cx);
+        } else if self.awaits_approval() {
+            self.answer_approval(false, cx);
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
             self.focus_prompt(window, cx);
             cx.notify();
@@ -916,7 +982,8 @@ impl TerminalTab {
         }
         let initial = self.input(cx);
         let connection = self.connection;
-        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), window, cx));
+        let kinds = self.shows_run_kinds().then(|| (self.kinds_by_input(), self.agent_name().unwrap_or("Agent").to_string()));
+        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), kinds, window, cx));
         let sub = cx.subscribe_in(&search, window, |this, _, e: &SearchEvent, window, cx| {
             this.search = None;
             match e {
@@ -1044,10 +1111,27 @@ impl TerminalTab {
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
+        self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
         self.blocks.push(block);
         self.selected = None;
         let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
+        self.run_queued(id, steps, window, cx);
+    }
+
+    /// Runs `steps` (built, not parsed) as a new block showing `input`.
+    fn launch_steps(&mut self, input: String, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut block = Block::new(id, self.native_prompt(cx), input);
+        self.stamp_block(&mut block);
+        block.at = Some(self.block_at(cx));
+        self.blocks.push(block);
+        self.selected = None;
+        self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);
+    }
+
+    fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut queue = steps;
             while let Some(q) = queue.pop_front() {
@@ -1203,6 +1287,10 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
+        // An agent's terminal is not restored at the next launch.
+        if self.agent.is_some() {
+            return;
+        }
         store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 

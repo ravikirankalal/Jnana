@@ -325,6 +325,14 @@ impl Inspector {
         self.from_tab.as_ref()
     }
 
+    /// What the inspector shows, for the automation driver: the tab open
+    /// ("columns", "indexes", "constraints" or "DDL"), the details read so
+    /// far with the parts read, and why they can't be read.
+    pub fn shown(&self) -> (&'static str, Option<(Arc<TableDetails>, Vec<DetailsPart>)>, Option<&SharedString>) {
+        let details = self.details().map(|d| (d.clone(), DetailsPart::ALL.into_iter().filter(|p| self.has(*p)).collect()));
+        (self.tab.noun(), details, self.blocked.as_ref())
+    }
+
     /// The column names of the shown table, in table order.
     fn column_names(&self) -> Vec<String> {
         self.details().map(|d| d.columns.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()

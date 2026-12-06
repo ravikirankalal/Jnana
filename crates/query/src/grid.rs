@@ -38,6 +38,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::AppIcon;
+use jnana_ui::actions::TogglePinColumn;
 
 use crate::edit::EditSession;
 use crate::find::FindMatches;
@@ -76,6 +77,27 @@ pub enum GridRequest {
     Filter(usize),
     /// "Filter by this value" / "Exclude this value".
     FilterValue { column: usize, value: Option<String>, exclude: bool },
+    /// "Clear filters" on the empty state: drop every filter.
+    ClearFilters,
+}
+
+/// Why a table tab's result has no rows, for the empty state (a regular
+/// tab's result needs none: its filters are the grid's own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmptyNote {
+    /// The table query's filters (this many) matched nothing in `table`.
+    Filtered { filters: usize, table: String },
+    /// The table has no rows.
+    EmptyTable(String),
+}
+
+/// What the empty state says: its title, one line, and whether it offers
+/// Clear filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyText {
+    pub title: String,
+    pub line: String,
+    pub clear_filters: bool,
 }
 
 pub type RequestHandler = Rc<dyn Fn(GridRequest, &mut Window, &mut App)>;
@@ -134,6 +156,10 @@ pub struct ResultsGrid {
     find: Option<FindMatches>,
     edit: Option<EditSession>,
     editor: Option<CellEditor>,
+    /// Data rows an agent marked (phase 9c): tinted in the warning tone.
+    marked: BTreeSet<usize>,
+    /// Why a table tab's result is empty (see [`EmptyNote`]).
+    empty_note: Option<EmptyNote>,
     on_request: Option<RequestHandler>,
 }
 
@@ -167,6 +193,8 @@ impl ResultsGrid {
             find: None,
             edit: None,
             editor: None,
+            marked: BTreeSet::new(),
+            empty_note: None,
             on_request: None,
         }
     }
@@ -175,6 +203,64 @@ impl ResultsGrid {
     /// Without one, sorting stays local to the grid.
     pub fn set_request_handler(&mut self, handler: Option<RequestHandler>) {
         self.on_request = handler;
+    }
+
+    /// Where header and menu commands go, if anywhere (the automation
+    /// driver sends its sort and filter there, as a header click does).
+    pub fn request_handler(&self) -> Option<RequestHandler> {
+        self.on_request.clone()
+    }
+
+    /// The pinned data columns, in pin order.
+    pub fn pinned_columns(&self) -> &[usize] {
+        &self.pinned
+    }
+
+    /// The hidden data columns.
+    pub fn hidden_columns(&self) -> Vec<usize> {
+        self.hidden.iter().copied().collect()
+    }
+
+    /// Why a table tab's result is empty; `None` for a query's result.
+    pub fn set_empty_note(&mut self, note: Option<EmptyNote>) {
+        self.empty_note = note;
+    }
+
+    /// What the empty state says when no rows show: the filters that hide
+    /// them, the empty table, or a query that matched nothing.
+    pub fn empty_text(&self) -> EmptyText {
+        let hide = |n: usize| if n == 1 { "1 filter hides".to_string() } else { format!("{n} filters hide") };
+        let local = self.local.as_ref().map_or(0, |q| q.filters.len());
+        let fetched = self.fetched_rows();
+        if local > 0 && fetched > 0 {
+            let rows = if fetched == 1 { "the only row".to_string() } else { format!("all {fetched} rows") };
+            return EmptyText { title: "No rows match these filters".into(), line: format!("{} {rows}.", hide(local)), clear_filters: true };
+        }
+        match &self.empty_note {
+            Some(EmptyNote::Filtered { filters, table }) => EmptyText {
+                title: "No rows match these filters".into(),
+                line: format!("{} every row of {table}.", hide(*filters)),
+                clear_filters: true,
+            },
+            Some(EmptyNote::EmptyTable(table)) => {
+                EmptyText { title: format!("{table} is empty"), line: "The table has no rows yet.".into(), clear_filters: false }
+            }
+            None => EmptyText {
+                title: "No rows".into(),
+                line: if self.columns.is_empty() {
+                    "The query ran and matched nothing.".into()
+                } else {
+                    "The query ran and matched nothing. The columns it would return are above.".into()
+                },
+                clear_filters: false,
+            },
+        }
+    }
+
+    /// A regular tab's local filters and sort, when they narrow or order
+    /// the rows.
+    pub fn local_query(&self) -> Option<&TableQuery> {
+        self.local.as_ref()
     }
 
     fn request(&self, request: GridRequest, window: &mut Window, cx: &mut App) -> bool {
@@ -673,6 +759,23 @@ impl ResultsGrid {
         self.revision += 1;
     }
 
+    /// Marks shown rows (view rows) for the user: an agent's highlight.
+    pub fn set_marked(&mut self, rows: &[usize]) {
+        self.marked = rows.iter().filter_map(|r| self.order.get(*r).copied()).collect();
+        self.revision += 1;
+    }
+
+    /// Sets a shown row's cell (data column `c`) as an edit, as typing
+    /// into it would; `None` is NULL. Needs edit mode.
+    pub fn set_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
+        if self.edit.is_none() || c >= self.columns.len() {
+            return false;
+        }
+        let Some(&r) = self.order.get(row) else { return false };
+        self.set_edit_value(EditCell::Fetched(r, c), value);
+        true
+    }
+
     /// Sets the cell at a table row and column to NULL (or a new row's
     /// cell back to its default).
     pub fn set_cell_null(&mut self, row: usize, table_col: usize) {
@@ -820,7 +923,13 @@ impl ResultsGrid {
         name: String,
         hidden: usize,
         pinned: bool,
+        cx: &App,
     ) -> PopupMenu {
+        // The grid's keys resolve the shortcuts shown (⌘⇧P for the pin).
+        let menu = match table.upgrade() {
+            Some(t) => menu.action_context(t.focus_handle(cx)),
+            None => menu,
+        };
         let request = |request: GridRequest| {
             let table = table.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -857,7 +966,9 @@ impl ResultsGrid {
             }));
         }
         let pin = table.clone();
-        menu.item(PopupMenuItem::new(pin_label(pinned)).on_click(move |_, _, cx| {
+        // The action shows TogglePinColumn's shortcut; the click pins this
+        // header's column (the action pins the selected cell's).
+        menu.item(PopupMenuItem::new(pin_label(pinned)).action(Box::new(TogglePinColumn)).on_click(move |_, _, cx| {
             _ = pin.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
         }))
             .separator()
@@ -934,6 +1045,34 @@ impl TableDelegate for ResultsGrid {
 
     fn rows_count(&self, _: &App) -> usize {
         self.table_rows()
+    }
+
+    /// No rows: what happened, in a title and one line (canvas "Empty
+    /// results say what happened"); filters offer Clear filters.
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let text = self.empty_text();
+        let theme = cx.theme();
+        let icon = if text.clear_filters { Icon::new(AppIcon::Filter) } else { Icon::new(IconName::Inbox) };
+        let handler = self.on_request.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .px_4()
+            .text_sm()
+            .child(icon.size_5().text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.title))
+            .child(div().max_w(rems(26.)).text_center().text_color(theme.muted_foreground).child(text.line))
+            .when(text.clear_filters && handler.is_some(), |d| {
+                d.child(div().mt_1().child(Button::new("empty-clear-filters").outline().small().label("Clear filters").on_click(
+                    move |_, window, cx| {
+                        if let Some(handler) = &handler {
+                            handler(GridRequest::ClearFilters, window, cx);
+                        }
+                    },
+                )))
+            })
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
@@ -1072,8 +1211,8 @@ impl TableDelegate for ResultsGrid {
                     .xsmall()
                     .icon(IconName::ChevronDown)
                     .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
-                    .dropdown_menu(move |menu, _, _| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned)
+                    .dropdown_menu(move |menu, _, cx| {
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
                     }),
             );
         let name = h_flex()
@@ -1108,8 +1247,8 @@ impl TableDelegate for ResultsGrid {
                 cx.notify();
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
-            .context_menu(move |menu, _, _| {
-                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned)
+            .context_menu(move |menu, _, cx| {
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {
@@ -1290,6 +1429,7 @@ impl TableDelegate for ResultsGrid {
             (Some(r), Some(s)) if s.is_deleted(r) => Some(theme.danger.opacity(0.13)),
             (None, Some(_)) => Some(theme.success.opacity(0.13)),
             _ if picked => Some(theme.table_active),
+            (Some(r), _) if self.marked.contains(&r) => Some(theme.warning.opacity(0.14)),
             // The table's own stripes would also fill the space under the
             // last row; the grid stripes its rows here instead.
             _ if row_ix % 2 == 1 => Some(theme.table_even),
@@ -1601,5 +1741,37 @@ mod tests {
         assert!(g.all_deleted());
         g.set_edit_session(None);
         assert_eq!(g.lead(), 1);
+    }
+
+    #[test]
+    fn an_edited_key_is_found_by_its_fetched_value() {
+        let mut g = grid(&[[Some("10"), Some("pending")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        g.set_edit_value(EditCell::Fetched(0, 0), Some("11".into()));
+        assert_eq!(
+            g.edit_changes(),
+            [RowChange::Update { key: vec![Some("10".into())], values: vec![(0, Some("11".into()))] }],
+            "the WHERE finds the row by the key it had"
+        );
+    }
+
+    #[test]
+    fn edits_reach_the_row_shown_after_a_sort_a_filter_or_a_hidden_key() {
+        let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("paid")], [Some("7"), Some("paid")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        // Sorted by id descending: view row 0 is id 25 (data row 1).
+        g.sort = Some((0, ColumnSort::Descending));
+        g.apply_sort(0, ColumnSort::Descending);
+        assert_eq!(g.value(0, 0), Some("25"));
+        // Table column 3 is data column 1 (after the checkbox and row number).
+        g.set_cell_null(0, 3);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("25".into())], values: vec![(1, None)] }]);
+        g.edit_session_mut().unwrap().discard();
+        // The key column hidden: table column 2 is now the note, and the key
+        // still comes from the hidden id.
+        g.hide_column(0);
+        assert_eq!(g.data_col(2), Some(1));
+        g.set_cell_null(2, 2);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("7".into())], values: vec![(1, None)] }]);
     }
 }

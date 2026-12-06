@@ -34,6 +34,37 @@ JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live -- --exact live_postgres  
 CI has only a Postgres service, so it runs `live_postgres` alone; the MySQL,
 Oracle, dropped-session and timing tests need all three servers.
 
+## Headless screenshots
+
+`crates/shots` draws the real `Workspace` in a GPUI test window with the real
+offscreen Metal renderer, the real text system and the embedded fonts, at
+1440×900 and 2× scale, light and dark. It needs no server, Xvfb or built
+binary. It runs on macOS only: elsewhere, or with no GPU renderer, it prints
+why it skipped and passes, so Linux CI is unaffected. Connections are simulated
+(`ConnectionRegistry::simulate_session`), runs are replayed
+(`QueryTab::replay_run`) and History is seeded on disk.
+
+```sh
+touch .build/queue/test-shots        # agents: results in .build/test-shots.log
+cargo test -p jnana-shots            # all screens
+cargo test -p jnana-shots -- palette terminal   # screens by name prefix
+```
+
+It writes `target/shots/<screen>-<theme>.png` (set `JNANA_SHOTS_DIR` to change
+the folder). The screens are start, workspace, grid and editor menus, ⌘K
+palette, sidebar and inspector, Activity, every Preferences section, the
+connection dialog per engine and Safety, Result history and Compare, and
+terminal.
+
+Each capture is checked only to have rendered at 2880×1800 and not be blank.
+There are no pixel goldens: the PNGs are for review against
+`docs/prototype/Main.dc.html` and the design canvases.
+
+Known gap: callbacks scheduled with `on_next_frame` or
+`request_animation_frame` never run in a headless window. The palette's
+shared SQL highlighter is one of them, so the harness calls
+`jnana::warm_highlighter(cx)` after `init` to build it at once.
+
 ## Visual regression
 
 `script/regress.sh` drives the existing `target/debug/jnana` (it never builds)

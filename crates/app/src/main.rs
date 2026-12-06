@@ -10,10 +10,16 @@ fn main() {
     // The splash shows only when opening takes long, counted from here.
     let launched = std::time::Instant::now();
     logging::init();
-    // Debug builds: `jnana --mcp` is the automation driver's MCP bridge
-    // (docs/AUTOMATION.md); it talks to a running Jnana and opens no window.
-    #[cfg(all(debug_assertions, unix))]
+    // `jnana --mcp`: the MCP server an AI agent starts (docs/AGENTS.md); it
+    // talks to the running Jnana and opens no window.
+    #[cfg(unix)]
     if std::env::args().skip(1).any(|a| a == "--mcp") {
+        std::process::exit(jnana::agents::bridge::run());
+    }
+    // Debug builds: `jnana --automation-mcp` is the test driver's bridge
+    // (docs/AUTOMATION.md).
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::args().skip(1).any(|a| a == "--automation-mcp") {
         std::process::exit(jnana::automation::bridge::run());
     }
     gpui_kit::application()
@@ -33,6 +39,9 @@ fn main() {
             let (_window, _startup) =
                 gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)))
                     .expect("failed to open the Jnana window");
+            // Agents over MCP: listens while Preferences › Agents allows it.
+            #[cfg(unix)]
+            jnana::agents::start(_window, _startup.clone(), cx);
             // Debug builds with JNANA_AUTOMATION=1: the automation socket.
             #[cfg(all(debug_assertions, unix))]
             jnana::automation::start(_window, _startup, cx);

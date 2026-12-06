@@ -413,11 +413,25 @@ impl TableDelegate for ActivityGrid {
         let Some(e) = self.entries.get(row_ix) else { return div().into_any_element() };
         let mono = theme.mono_font_family.clone();
         match col_ix {
-            0 => div()
+            // Smaller than the row's text: centred on the row, not at its top.
+            0 => h_flex()
+                .h_full()
+                .items_center()
                 .text_xs()
                 .font_family(mono)
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(e.at.format("%H:%M:%S").to_string()))
+                .into_any_element(),
+            // An agent's statement: the agent's name, in the primary tone.
+            1 if e.agent.is_some() => div()
+                .px_1()
+                .text_xs()
+                .truncate()
+                .rounded(theme.radius / 2.)
+                .border_1()
+                .border_color(theme.primary.opacity(0.4))
+                .text_color(theme.primary)
+                .child(SharedString::from(e.agent.as_ref().map(|a| a.name.to_string()).unwrap_or_default()))
                 .into_any_element(),
             1 => {
                 let user = e.origin == Origin::User;
@@ -442,6 +456,7 @@ impl TableDelegate for ActivityGrid {
                 h_flex()
                     .id(ElementId::Name(format!("activity-pid-{}", e.seq).into()))
                     .w_full()
+                    .h_full()
                     .min_w_0()
                     .gap_1p5()
                     .text_xs()
@@ -460,6 +475,22 @@ impl TableDelegate for ActivityGrid {
                     .when(e.pid.is_some() || tag.is_some(), |cell| {
                         cell.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx))
                     })
+                    .into_any_element()
+            }
+            // An agent's statement: the SQL, then the reason it gave (muted;
+            // the SQL gives way first, and the tooltip has both whole).
+            4 if e.agent.as_ref().is_some_and(|a| a.reason.is_some()) => {
+                let (text, _) = statement_cell(e);
+                let reason = e.agent.as_ref().and_then(|a| a.reason.clone()).unwrap_or_default();
+                let tip: SharedString = format!("{text}\n\n{}: {reason}", e.agent.as_ref().map(|a| a.name.to_string()).unwrap_or_default()).into();
+                h_flex()
+                    .id(ElementId::Name(format!("activity-reason-{}", e.seq).into()))
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .child(div().flex_shrink(1.).min_w_0().truncate().font_family(mono).child(SharedString::from(text)))
+                    .child(div().flex_shrink(2.).min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(reason.to_string())))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .into_any_element()
             }
             4 => {
@@ -543,6 +574,9 @@ fn row_menu(menu: PopupMenu, literal: Option<String>) -> PopupMenu {
 }
 
 #[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -569,6 +603,7 @@ mod tests {
             pid: None,
             binds: Some(Arc::new(stmt)),
             engine: Some(Engine::Postgres),
+            agent: None,
         };
         let (text, values) = statement_cell(&e);
         assert_eq!(text, "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10");
@@ -593,6 +628,56 @@ mod tests {
     }
 
     #[test]
+    fn quoted_text_survives_folding_and_cuts_count_characters() {
+        // A doubled quote stays inside the string.
+        assert_eq!(one_line("SELECT 'it''s  x'\n FROM t", 100), "SELECT 'it''s  x' FROM t");
+        // A backquoted MySQL name keeps its spaces.
+        assert_eq!(one_line("SELECT `a  b`", 100), "SELECT `a  b`");
+        // Cut inside a quote: the ellipsis still ends the cell.
+        assert_eq!(one_line("'abc  def'", 4), "'abc…");
+        // Characters, not bytes.
+        assert_eq!(one_line("ünïcödé", 3), "ünï…");
+        assert_eq!(one_line("", 10), "");
+    }
+
+    fn entry(origin: Origin, status: Result<String, String>) -> ActivityEntry {
+        ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop".into(),
+            connection_id: None,
+            seq: 1,
+            origin,
+            sql: "SELECT *\n  FROM orders".into(),
+            elapsed: std::time::Duration::from_millis(12),
+            status,
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: Some(Engine::Postgres),
+            agent: None,
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_its_first_line_and_copies_all_of_it() {
+        let error = "relation \"ordres\" does not exist\nLINE 1: SELECT * FROM ordres".to_string();
+        let grid = ActivityGrid { entries: vec![entry(Origin::User, Err(error.clone())), entry(Origin::Internal, Ok("3 rows".into()))] };
+        assert_eq!(ActivityGrid::result_text(&grid.entries[0]), "relation \"ordres\" does not exist");
+        assert_eq!(grid.copy_text(0, 6), error, "Copy takes the whole error");
+        assert_eq!(grid.copy_text(1, 6), "3 rows");
+        // The statement copies as it was sent, not folded.
+        assert_eq!(grid.copy_text(0, 4), "SELECT *\n  FROM orders");
+        assert_eq!(statement_cell(&grid.entries[0]), ("SELECT * FROM orders".to_string(), None));
+        assert_eq!((grid.copy_text(0, 1).as_str(), grid.copy_text(1, 1).as_str()), ("You", "Jnana"));
+        assert_eq!(grid.copy_text(0, 2), "shop");
+        assert_eq!(grid.copy_text(0, 3), "", "no session id known");
+        assert_eq!(grid.copy_text(0, 5), jnana_db::fmt::duration(std::time::Duration::from_millis(12)));
+        // A row past the end copies nothing.
+        assert_eq!(grid.copy_text(9, 4), "");
+    }
+
+    #[test]
     fn the_pid_cell_tags_the_connections_outside_the_pool() {
         let entry = |lane, pid: Option<&str>| ActivityEntry {
             at: chrono::Local::now(),
@@ -608,6 +693,7 @@ mod tests {
             pid: pid.map(str::to_string),
             binds: None,
             engine: Some(Engine::Postgres),
+            agent: None,
         };
         assert_eq!(pid_cell(&entry(Some(Lane::Query), Some("25398"))), ("pid 25398".into(), None, "Query connection"));
         let (pid, tag, title) = pid_cell(&entry(Some(Lane::Ui), Some("25366")));

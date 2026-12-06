@@ -119,6 +119,8 @@ pub enum AppIcon {
     Moon,
     /// A terminal tab (Lucide square-terminal).
     Terminal,
+    /// A terminal tab an agent works in (Lucide bot).
+    Agent,
     /// One surface's own settings (the terminal's settings sheet); the
     /// app's are [`AppIcon::Preferences`].
     Settings,
@@ -143,7 +145,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 65] = [
+    pub const ALL: [AppIcon; 66] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -199,6 +201,7 @@ impl AppIcon {
         Self::Sun,
         Self::Moon,
         Self::Terminal,
+        Self::Agent,
         Self::Settings,
         Self::Reset,
         Self::ResultHistory,
@@ -280,6 +283,7 @@ impl IconNamed for AppIcon {
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
             Self::Terminal => Lucide::SquareTerminal,
+            Self::Agent => Lucide::Bot,
             Self::Settings => Lucide::Settings2,
             Self::Reset => Lucide::Undo2,
             Self::ResultHistory => Lucide::Layers,

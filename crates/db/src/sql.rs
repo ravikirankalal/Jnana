@@ -56,6 +56,9 @@ const KEYWORDS: &[&str] = &[
     "RECURSIVE", "MATERIALIZED", "CONFLICT", "NOTHING", "EXCLUDED", "DUAL", "CONNECT", "PRIOR",
     "LEVEL", "SYSDATE", "SYSTIMESTAMP", "ROWNUM", "LOOP", "EXCEPTION", "RETURN", "RETURNS", "LANGUAGE",
     "VACUUM", "INTERVAL", "ASC", "AUTO_INCREMENT", "ENGINE", "IDENTITY", "GENERATED", "ALWAYS",
+    // Bare, these read the current user (PostgreSQL, Oracle): a column so
+    // named must be quoted.
+    "USER", "CURRENT_USER", "SESSION_USER",
 ];
 
 const FUNCTIONS: &[&str] = &[
@@ -123,6 +126,8 @@ pub struct LexRules {
     /// A stored program (`CREATE PROCEDURE … BEGIN … END`) keeps the `;`
     /// inside its body: it is one statement (MySQL, without `DELIMITER`).
     pub compound_blocks: bool,
+    /// `/* … /* … */ … */` nests (PostgreSQL): a comment ends at its own `*/`.
+    pub nested_comments: bool,
 }
 
 impl LexRules {
@@ -138,6 +143,7 @@ impl LexRules {
         colon_params: false,
         executable_comments: false,
         compound_blocks: false,
+        nested_comments: true,
     };
 
     /// The rules to read `sql` with when the engine is unknown: backticks
@@ -150,6 +156,34 @@ impl LexRules {
 /// Tokenizes `src`. Never fails: unterminated constructs run to end of input.
 pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
     engine.dialect().tokenize(src)
+}
+
+/// The end of the block comment opening at `start` (past its `*/`; the
+/// input's end when unterminated). `nested`: each `/*` inside needs its own
+/// `*/` (PostgreSQL).
+fn block_comment_end(src: &str, start: usize, nested: bool) -> usize {
+    if !nested {
+        return src[start + 2..].find("*/").map_or(src.len(), |p| start + 2 + p + 2);
+    }
+    let bytes = src.as_bytes();
+    let (mut depth, mut i) = (1usize, start + 2);
+    while i + 1 < bytes.len() {
+        match (bytes[i], bytes[i + 1]) {
+            (b'/', b'*') => {
+                depth += 1;
+                i += 2;
+            }
+            (b'*', b'/') => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    src.len()
 }
 
 /// Tokenizes `src` by `rules`.
@@ -180,7 +214,7 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
             i = src[i..].find('\n').map_or(src.len(), |p| i + p);
             kind = TokenKind::Comment;
         } else if c == '/' && next == b'*' {
-            i = src[i + 2..].find("*/").map_or(src.len(), |p| i + 2 + p + 2);
+            i = block_comment_end(src, i, rules.nested_comments);
             kind = TokenKind::Comment;
         } else if c == '/' && rules.slash_blocks && line_start && {
             let rest = &src[i + 1..];
@@ -306,16 +340,44 @@ pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
 
 /// Upper-cased first keyword of a statement, skipping comments and parens.
 pub fn first_keyword(stmt: &str) -> String {
-    for t in lex(stmt, &LexRules::STANDARD) {
-        match t.kind {
-            TokenKind::Whitespace | TokenKind::Comment | TokenKind::Punct => continue,
-            TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function => {
-                return stmt[t.start..t.end].to_ascii_uppercase();
-            }
+    let tokens = lex(stmt, LexRules::hint(stmt));
+    let word = |t: &Token| matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
+    let mut significant = tokens.iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let first = loop {
+        match significant.next() {
+            Some(t) if t.kind == TokenKind::Punct => continue,
+            Some(t) if word(t) => break stmt[t.start..t.end].to_ascii_uppercase(),
             _ => return String::new(),
         }
+    };
+    if first != "WITH" {
+        return first;
     }
-    String::new()
+    // A CTE: the main statement's verb is the first verb at the top level
+    // after a CTE body has closed, except a CTE's name (after a comma):
+    // `WITH a AS (…), b AS (…) [SEARCH …] DELETE …`.
+    let mut depth = 0i32;
+    let mut closed = false;
+    let mut after_comma = false;
+    for t in significant {
+        let text = &stmt[t.start..t.end];
+        match (t.kind, text) {
+            (TokenKind::Punct, "(") => depth += 1,
+            (TokenKind::Punct, ")") => {
+                depth -= 1;
+                closed |= depth == 0;
+            }
+            _ if depth == 0 && closed && !after_comma && word(t) => {
+                let verb = text.to_ascii_uppercase();
+                if matches!(verb.as_str(), "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "VALUES" | "TABLE") {
+                    return verb;
+                }
+            }
+            _ => {}
+        }
+        after_comma = depth == 0 && text == ",";
+    }
+    first
 }
 
 /// The first `n` words of a statement, upper-cased, skipping comments and punctuation.
@@ -858,6 +920,85 @@ mod tests {
         let s = "select `a;b` from t; # note;\nselect 2";
         let v = split_statements(s, Engine::MySql);
         assert_eq!(v, vec!["select `a;b` from t", "select 2"]);
+    }
+
+    /// A CTE's verb is its main statement's (messages say "DELETE affected
+    /// 0 rows", a zero-row CTE write is not read as a result set), and the
+    /// statement stays classified as a write.
+    #[test]
+    fn first_keyword_reads_past_a_cte() {
+        let cases = [
+            ("WITH x AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT * FROM x)", "DELETE"),
+            ("with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) select * from r", "SELECT"),
+            ("WITH a AS (SELECT (1 + (2 * 3)) AS v), b AS (SELECT \"select\", ')' FROM \"Order\") UPDATE t SET v = 1", "UPDATE"),
+            ("WITH a AS MATERIALIZED (SELECT 1) INSERT INTO t SELECT * FROM a", "INSERT"),
+            ("WITH d AS (DELETE FROM t RETURNING *) SELECT count(*) FROM d", "SELECT"),
+            ("/* lead */ WITH x AS (SELECT 1) DELETE FROM t", "DELETE"),
+            // MySQL backticks, an Oracle CTE with a column list and MERGE.
+            ("WITH `a)b` AS (SELECT 1 AS `x(`) DELETE FROM t", "DELETE"),
+            ("WITH s (id, v) AS (SELECT id, v FROM src) SELECT * FROM s", "SELECT"),
+            ("WITH s AS (SELECT 1 AS id FROM dual) MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET v = 1", "MERGE"),
+            // Not a CTE: unchanged.
+            ("select 1", "SELECT"),
+            ("  (select 1)", "SELECT"),
+            ("", ""),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(first_keyword(sql), want, "{sql}");
+        }
+        for e in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
+            let write = "WITH x AS (SELECT 1 AS id) DELETE FROM t WHERE id IN (SELECT id FROM x)";
+            assert_eq!(e.dialect().classify(write), crate::StatementClass::Write, "{e:?}");
+            assert_eq!(e.dialect().classify("WITH x AS (SELECT 1 AS id) SELECT * FROM x"), crate::StatementClass::Read, "{e:?}");
+        }
+        assert!(!crate::returns_rows("WITH x AS (SELECT 1) DELETE FROM t"));
+        assert!(crate::returns_rows("WITH x AS (SELECT 1) SELECT * FROM x"));
+    }
+
+    /// Module sweep: quoting and comment forms each engine's splitter must
+    /// see through, so a `;` inside them never ends a statement.
+    #[test]
+    fn splitting_edge_cases() {
+        use Engine::{MySql as My, Oracle as Ora, Postgres as Pg};
+        let cases: &[(Engine, &str, &[&str])] = &[
+            // Block comments (PostgreSQL nests them); a trailing one is not
+            // part of the statement.
+            (Pg, "select 1 /* a; b */; select 2", &["select 1", "select 2"]),
+            (Pg, "select 1 /* a /* b; */ c; */; select 2", &["select 1", "select 2"]),
+            (Pg, "select /* a; */ 1; select 2", &["select /* a; */ 1", "select 2"]),
+            // Escape strings and tagged dollar quotes.
+            (Pg, "select E'it\\'s; x'; select 2", &["select E'it\\'s; x'", "select 2"]),
+            (Pg, "do $fn$ begin perform 1; end $fn$; select 2", &["do $fn$ begin perform 1; end $fn$", "select 2"]),
+            (Pg, "select $a$ $b$; $a$; select 2", &["select $a$ $b$; $a$", "select 2"]),
+            // Quoted identifiers.
+            (Pg, "select 1 as \"a;b\"; select 2", &["select 1 as \"a;b\"", "select 2"]),
+            // Empty statements and a trailing comment are dropped.
+            (Pg, ";;select 1;; -- done", &["select 1"]),
+            // MySQL: backslash escapes in strings, double-quoted strings.
+            (My, "select 'a\\';b'; select 2", &["select 'a\\';b'", "select 2"]),
+            (My, "select \"x;y\"; select 2", &["select \"x;y\"", "select 2"]),
+            (My, "select /* a; */ 1; select 2", &["select /* a; */ 1", "select 2"]),
+            // MySQL and Oracle comments don't nest: the first `*/` ends one.
+            (My, "select 1 /* a /* b; */; select 2", &["select 1", "select 2"]),
+            (Ora, "select 1 from dual /* a /* b; */; select 2 from dual", &["select 1 from dual", "select 2 from dual"]),
+            // Oracle: q-quotes; a division is not the `/` that ends a unit.
+            (Ora, "select q'[a;b]' from dual; select 2 from dual", &["select q'[a;b]' from dual", "select 2 from dual"]),
+            (Ora, "select 4 / 2 from dual; select 2 from dual", &["select 4 / 2 from dual", "select 2 from dual"]),
+            (Ora, "declare\n  n number;\nbegin\n  n := 1;\nend;\n/\n", &["declare\n  n number;\nbegin\n  n := 1;\nend;"]),
+            (
+                Ora,
+                "create or replace trigger t before insert on x for each row\nbegin\n  :new.a := 1;\nend;\n/\nselect 1 from dual",
+                &["create or replace trigger t before insert on x for each row\nbegin\n  :new.a := 1;\nend;", "select 1 from dual"],
+            ),
+        ];
+        let bad: Vec<String> = cases
+            .iter()
+            .filter_map(|(e, src, want)| {
+                let got = split_statements(src, *e);
+                (got != *want).then(|| format!("{e:?} {src:?}: got {got:?}"))
+            })
+            .collect();
+        assert!(bad.is_empty(), "splitting:\n{}", bad.join("\n"));
     }
 
     #[test]

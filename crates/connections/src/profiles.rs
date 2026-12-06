@@ -182,4 +182,85 @@ mod tests {
         cx.update(|cx| assert!(store.read(cx).profiles().is_empty()));
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
     }
+
+    fn temp_store() -> Store {
+        let dir = std::env::temp_dir().join(format!("jnana-profiles-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        // Never probe the system keychain from a unit test.
+        Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File)
+    }
+
+    fn named(name: &str, host: &str, port: u16) -> ConnectionProfile {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.name = name.into();
+        p.host = host.into();
+        p.port = port;
+        p.database = "shop".into();
+        p
+    }
+
+    #[gpui_kit::test]
+    fn saved_profiles_come_back_from_the_store_and_edits_replace_them(cx: &mut TestAppContext) {
+        // Module sweep: what a restart reads is what was saved.
+        let store = temp_store();
+        let dir_store = store.clone();
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        let mut p = named("shop", "db.internal", 5432);
+        let id = p.id;
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p.clone(), cx)));
+        p.name = "shop (renamed)".into();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p.clone(), cx)));
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 1, "an edit replaces, never duplicates");
+            assert!(s.store_error().is_none());
+        });
+        let read = dir_store.load_profiles().expect("the saved list reads back");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].id, id);
+        assert_eq!(read[0].name, "shop (renamed)");
+    }
+
+    #[gpui_kit::test]
+    fn keep_results_and_user_deletes_announce_only_real_changes(cx: &mut TestAppContext) {
+        let profiles = cx.update(|cx| install(cx, None));
+        let seen: Rc<RefCell<Vec<ProfileEvent>>> = Rc::default();
+        let log = seen.clone();
+        cx.update(|cx| cx.subscribe(&profiles, move |_, e: &ProfileEvent, _| log.borrow_mut().push(*e)).detach());
+        let p = named("shop", "db.internal", 5432);
+        let (id, keep) = (p.id, p.keep_results);
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
+        seen.borrow_mut().clear();
+        // Already so: nothing to say; unknown id: nothing either.
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(id, keep, cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(Uuid::new_v4(), !keep, cx)));
+        assert!(seen.borrow().is_empty());
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_keep_results(id, !keep, cx)));
+        assert_eq!(*seen.borrow(), [ProfileEvent::Changed]);
+        cx.update(|cx| assert_eq!(profiles.read(cx).profile(id).map(|p| p.keep_results), Some(!keep)));
+        seen.borrow_mut().clear();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(id, true, cx)));
+        assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Deleted { id, keep_scratch: true }]);
+        cx.update(|cx| assert_eq!(profiles.read(cx).deleted_name(id), Some("shop")));
+    }
+
+    #[gpui_kit::test]
+    fn recent_hosts_list_each_host_once_with_its_connections(cx: &mut TestAppContext) {
+        let profiles = cx.update(|cx| install(cx, None));
+        cx.update(|cx| {
+            profiles.update(cx, |s, cx| {
+                s.save(named("a", "db.internal", 5432), cx);
+                s.save(named("b", "db.internal", 5432), cx);
+                s.save(named("c", "db.internal", 6543), cx);
+                s.save(named("no host", "", 5432), cx);
+            })
+        });
+        cx.update(|cx| {
+            let hosts = profiles.read(cx).recent_hosts();
+            let default = hosts.iter().find(|h| h.host == "db.internal").expect("the default port reads as the bare host");
+            assert_eq!(default.connections, vec!["a".to_string(), "b".to_string()]);
+            assert!(hosts.iter().any(|h| h.host == "db.internal:6543"), "another port is its own host");
+            assert_eq!(hosts.len(), 2, "a connection without a host adds none");
+        });
+    }
 }

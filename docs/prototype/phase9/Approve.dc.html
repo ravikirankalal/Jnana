@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent write waits for your OK</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#7D9BF0}a:hover{color:#A9BDF5}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#17191E;color:#E4E2DC;font-family:Inter,sans-serif;font-size:13px;display:flex;flex-direction:column">
+  <div style="height:36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid #2C3039;background:#1B1E24">
+    <span style="display:flex;align-items:center;gap:10px;padding:0 8px;color:#9AA0AB"><span style="width:16px;height:16px;border-radius:4px;background:#7D9BF0" aria-hidden="true"></span>◧ ‹ ›</span>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:transparent;color:#9AA0AB"><span style="width:7px;height:7px;border-radius:4px;background:#6CC3A9" aria-hidden="true"></span>shop-dev</button>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:#17191E;color:#E4E2DC;font-weight:500;box-shadow:inset 0 -2px 0 #7D9BF0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E0AE5C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Agent mode on, waiting for you"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-staging <span style="color:#E0AE5C;font-weight:400">Staging</span></button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Side panel pages" style="width:44px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px">
+      <button aria-label="Database" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg></button>
+      <button aria-label="Files" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg></button>
+      <button aria-label="Agent, waiting for you" aria-pressed="true" style="width:32px;height:32px;border:0;border-radius:6px;background:rgba(125,155,240,0.16);display:flex;align-items:center;justify-content:center;position:relative"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:4px;background:#E0AE5C" aria-hidden="true"></span></button>
+    </nav>
+    <aside aria-label="Agent" style="width:300px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column">
+      <div style="padding:10px 12px 10px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #2C3039;background:rgba(224,174,92,0.06)">
+        <span><span style="font-weight:600">Agent</span> <span style="color:#9AA0AB">shop-staging · asks before writes</span></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:8px;height:8px;border-radius:4px;background:#E0AE5C;flex:none" aria-hidden="true"></span>
+          <span style="flex:1;line-height:1.35"><span style="font-weight:500">Claude Code is waiting for your OK</span><span style="display:block;color:#9AA0AB;font-size:12px">It wants to update 3 rows in Terminal 2</span></span>
+        </div>
+      </div>
+      <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px">
+        <span style="font-weight:600">Activity</span><span style="color:#9AA0AB">3 steps</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12px">Follow live<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#7D9BF0;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#10131A"></span></span></label>
+      </div>
+      <ol style="list-style:none;margin:0;padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">1</span><span style="font-family:'JetBrains Mono',monospace;font-size:12px">\d orders</span><span style="color:#9AA0AB;font-size:12px">18 ms</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">2</span><span>Plan for the update</span><span style="color:#9AA0AB;font-size:12px">index scan</span><span></span><span style="grid-column:2/4;color:#9AA0AB;font-size:12px">Checking it uses an index first</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px;background:rgba(224,174,92,0.12)"><span style="color:#E0AE5C;font-size:12px;font-weight:600">3</span><span>Wants to update <span style="font-family:'JetBrains Mono',monospace;font-size:12px">orders</span></span><span style="color:#E0AE5C;font-size:12px">waiting</span><span></span><span style="grid-column:2/4;color:#9AA0AB;font-size:12px">Dry run: 3 rows. Waits for your OK.</span><span></span><span style="grid-column:2/4;display:flex;gap:6px;margin-top:4px"><button style="height:22px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px">Don’t run</button><button style="height:22px;padding:0 8px;border:0;border-radius:4px;background:#7D9BF0;color:#10131A;font-weight:600;font-size:12px">Run it</button></span></li>
+      </ol>
+    </aside>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div role="tablist" style="height:34px;display:flex;align-items:stretch;border-bottom:1px solid #2C3039;background:#1B1E24">
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:transparent;color:#9AA0AB">Terminal</button>
+        <button role="tab" aria-selected="true" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:#17191E;color:#E4E2DC;font-weight:500;display:flex;align-items:center;gap:7px"><span style="width:7px;height:7px;border-radius:4px;background:#E0AE5C" aria-label="Waiting for you"></span>Claude Code · Terminal 2<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+      </div>
+      <div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 10px 0 16px;border-bottom:1px solid #2C3039;font-size:12px;color:#9AA0AB">
+        <span style="color:#6CC3A9">● Connected</span><span>staging-db:5432</span><span>pid 8812, own connection</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;color:#E4E2DC">Agent mode<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#7D9BF0;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#10131A"></span></span></label>
+      </div>
+<!-- transcript -->
+      <div style="flex:1;min-height:0;position:relative;overflow:hidden">
+      <div role="log" aria-label="Terminal transcript" style="position:absolute;left:0;right:0;top:0;bottom:0;padding:8px 22px 0 12px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;gap:8px"><div style="display:flex;flex-direction:column"><span aria-label="Ran" style="width:14px;flex:none;text-align:center;font-size:7px;color:#6CC3A9;line-height:20px">●</span></div><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Checking the plan before changing anything</span><button style="height:18px;padding:0 6px;border:1px solid #2C3039;border-radius:4px;background:transparent;color:#9AA0AB;font-size:11px;font-family:Inter,sans-serif">Step 2</button></div><div style="display:flex;align-items:flex-start;gap:8px;line-height:20px"><span style="display:inline-flex;align-items:center;gap:7px;height:20px;flex:none;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5C6370" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg><span>jnana@shop</span></span><span style="flex:none;color:#5C6370;">❯</span><span style="flex:1;min-width:0;color:#E4E2DC"><span style="color:#8EA8F5">EXPLAIN</span> <span style="color:#8EA8F5">UPDATE</span> orders <span style="color:#8EA8F5">SET</span> status = <span style="color:#6CC3A9">'on_hold'</span> <span style="color:#8EA8F5">WHERE</span> customer_id = <span style="color:#E0AE5C">4410</span> <span style="color:#8EA8F5">AND</span> status = <span style="color:#6CC3A9">'pending'</span>;</span><span style="flex:none;display:flex;gap:6px;color:#9AA0AB;padding-left:16px"><span style="color:#6CC3A9">✓</span>3.2 ms</span></div><div style="white-space:pre;color:#E4E2DC">Update on orders  (cost=0.29..12.80 rows=3)
+  -&gt;  Index Scan using orders_customer_id_idx on orders  <span style="color:#9AA0AB">(rows=3)</span></div></div></div>
+        <div style="display:flex;gap:8px"><span aria-label="Waiting for your OK" style="width:14px;flex:none;display:flex;justify-content:center;padding-top:6px"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #E0AE5C;box-sizing:border-box"></span></span><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px"><div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Put customer 4410’s three overdue orders on hold until their invoice clears</span><button style="height:18px;padding:0 6px;border:1px solid #2C3039;border-radius:4px;background:transparent;color:#9AA0AB;font-size:11px;font-family:Inter,sans-serif">Step 3</button></div><div style="display:flex;align-items:flex-start;gap:8px;line-height:20px"><span style="display:inline-flex;align-items:center;gap:7px;height:20px;flex:none;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5C6370" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg><span>jnana@shop</span></span><span style="flex:none;color:#5C6370;">❯</span><span style="flex:1;min-width:0;color:#E4E2DC"><span style="color:#8EA8F5">UPDATE</span> orders <span style="color:#8EA8F5">SET</span> status = <span style="color:#6CC3A9">'on_hold'</span> <span style="color:#8EA8F5">WHERE</span> customer_id = <span style="color:#E0AE5C">4410</span> <span style="color:#8EA8F5">AND</span> status = <span style="color:#6CC3A9">'pending'</span>;</span><span style="flex:none;color:#E0AE5C;font-family:Inter,sans-serif;font-size:12px;padding-left:16px">waits for your OK</span></div>
+          <section aria-label="Claude Code asks to run an update" style="max-width:720px;font-family:Inter,sans-serif;border:1px solid rgba(224,174,92,0.45);border-radius:8px;background:rgba(224,174,92,0.06);overflow:hidden">
+            <div style="display:flex;align-items:baseline;gap:10px;padding:10px 14px 8px"><span style="font-size:14px;font-weight:600">Run this update?</span><span style="color:#9AA0AB;font-size:12px">Claude Code asks before it writes on shop-staging</span></div>
+            <div style="display:grid;grid-template-columns:92px minmax(0,1fr);gap:6px 12px;padding:0 14px 10px;line-height:1.5">
+              <span style="color:#9AA0AB">Dry run</span><span><span style="color:#6CC3A9">✓</span> Would update <span style="font-weight:600">3 rows</span> in orders: <span style="font-family:'JetBrains Mono',monospace;font-size:12px">88102, 88140, 88177</span>. Rolled back; nothing changed. <a href="#" style="font-size:12px">Show the rows</a></span>
+              <span style="color:#9AA0AB">Changes</span><span>status <span style="font-family:'JetBrains Mono',monospace;font-size:12px">pending → on_hold</span></span>
+              <span style="color:#9AA0AB">Runs as</span><span>jnana on shop-staging, in its own transaction</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;padding:8px 14px;border-top:1px solid rgba(224,174,92,0.3);font-size:12px;color:#9AA0AB">
+              <span style="flex:1">Claude Code waits for your answer. Esc is Don’t run.</span>
+              <button style="height:26px;padding:0 10px;border:1px solid #2C3039;border-radius:6px;background:#17191E;color:#E4E2DC">Don’t run</button>
+              <button style="height:26px;padding:0 12px;border:0;border-radius:6px;background:#7D9BF0;color:#10131A;font-weight:600">Run it <span style="font-weight:400">↵</span></button>
+            </div>
+          </section></div></div>
+        <div style="display:flex;gap:8px;color:#5C6370"><span style="width:14px;flex:none"></span><span style="font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB">pg 16</span><span>jnana@shop ❯</span></div>
+        <div aria-hidden="true" style="flex:1;min-height:120px;display:flex;align-items:flex-end;justify-content:flex-end"><span style="font-family:Inter,sans-serif;font-size:11px;color:#5C6370"></span></div>
+      </div>
+      <div role="scrollbar" aria-orientation="vertical" aria-label="Transcript scroll" aria-valuenow="38" style="position:absolute;right:3px;top:6px;bottom:6px;width:6px"><div style="position:absolute;left:0;right:0;top:38%;height:50%;border-radius:3px;background:#9AA0AB;opacity:.45"></div></div>
+      </div>
+<!-- /transcript -->
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #2C3039;background:#1B1E24;display:flex;align-items:center;gap:14px;padding:0 12px;color:#9AA0AB;font-size:12px">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex:1"></span>
+    <span style="display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(224,174,92,0.16);color:#E4E2DC"><span style="width:7px;height:7px;border-radius:4px;background:#E0AE5C" aria-hidden="true"></span>Claude Code is waiting for your OK on shop-staging<button style="height:20px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px">Disconnect</button></span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

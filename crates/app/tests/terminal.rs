@@ -123,3 +123,98 @@ fn esc_and_ctrl_c_stop_a_run_from_the_prompt(cx: &mut TestAppContext) {
         assert!(!tab.read_with(cx, |t, _| t.is_running()), "{key} stops the run: {why}");
     }
 }
+
+/// The settings sheet: it lists the client's settings and Jnana's Colour
+/// results; its filter field keeps its own keys (↵, Tab, ↑ don't reach the
+/// prompt, which would run or recall what is typed there); Colour results
+/// flips without a block; closing it gives the prompt the focus back.
+#[gpui_kit::test]
+fn the_settings_sheet_keeps_its_keys_from_the_prompt(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_simulated(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("select pg_sleep(600);", window, cx)));
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.open_settings(window, cx)));
+    assert!(tab.read_with(cx, |t, _| t.settings_open()));
+    let rows = tab.read_with(cx, |t, _| t.settings_rows());
+    assert!(rows.len() > 1, "the client's settings and Colour results: {rows:?}");
+    assert_eq!(rows.last().map(|r| r.key.as_str()), Some(jnana_terminal::settings::COLOUR_RESULTS));
+
+    ui.type_text(cx, "timing");
+    for key in ["enter", "tab", "up"] {
+        let (_, why) = press_and_explain(&ui, cx, key);
+        cx.run_until_parked();
+        assert!(!tab.read_with(cx, |t, _| t.is_running()), "{key} in the filter ran the prompt: {why}");
+        assert_eq!(tab.read_with(cx, |t, cx| t.input(cx)), "select pg_sleep(600);", "{key} in the filter changed the prompt: {why}");
+    }
+
+    let before = tab.read_with(cx, |t, _| t.colour_results());
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| t.set_setting(jnana_terminal::settings::COLOUR_RESULTS, &jnana_terminal::settings::SettingValue::Bool(!before), window, cx))
+    });
+    assert_eq!(tab.read_with(cx, |t, _| t.colour_results()), !before, "Colour results flips");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "Jnana's own setting runs nothing");
+
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.close_settings(window, cx)));
+    assert!(!tab.read_with(cx, |t, _| t.settings_open()));
+}
+
+/// ⌃R from the prompt: it searches History for the words typed, this
+/// connection's runs first; Tab widens it to every connection; ↓ picks the
+/// next; ↵ puts that statement in the prompt and closes; Esc closes
+/// without changing the prompt.
+#[gpui_kit::test]
+fn ctrl_r_searches_history_and_puts_the_pick_in_the_prompt(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let history = ui
+        .workspace
+        .read_with(cx, |_, cx| jnana_connections::StatementLog::global(cx).read(cx).history())
+        .expect("History is open in the test process");
+    let (here, elsewhere) = (profile().id, uuid::Uuid::new_v4());
+    let now = chrono::Local::now();
+    let runs = [(here, "select * from zz_search_orders"), (here, "select count(*) from zz_search_orders"), (elsewhere, "select 1 from zz_search_orders_too")];
+    for (i, (connection, sql)) in runs.into_iter().enumerate() {
+        history
+            .record(jnana_db::HistoryEntry {
+                at: now - chrono::Duration::minutes(10 - i as i64),
+                connection,
+                sql: sql.into(),
+                elapsed: std::time::Duration::from_millis(5),
+                summary: "1 row".into(),
+                ok: true,
+                file: None,
+            })
+            .expect("record a run");
+    }
+    history.flush();
+
+    let tab = open_simulated(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("zz_search", window, cx)));
+    ui.press(cx, "ctrl-r");
+    let search = tab.read_with(cx, |t, _| t.search().cloned()).expect("⌃R opens the search");
+    let found = |cx: &mut TestAppContext| search.read_with(cx, |s, _| s.results().iter().map(|e| e.sql.clone()).collect::<Vec<_>>());
+    // The prompt's text is the query; this connection's runs, newest first.
+    assert_eq!(found(cx), ["select count(*) from zz_search_orders", "select * from zz_search_orders"]);
+
+    let (_, why) = press_and_explain(&ui, cx, "tab");
+    cx.run_until_parked();
+    assert_eq!(search.read_with(cx, |s, _| s.scope()), jnana_terminal::history::Scope::AllConnections, "Tab widens the scope: {why}");
+    assert_eq!(found(cx).first().map(String::as_str), Some("select 1 from zz_search_orders_too"), "the other connection's newer run first");
+    assert_eq!(found(cx).len(), 3);
+
+    ui.press(cx, "down");
+    ui.press(cx, "down");
+    ui.press(cx, "down");
+    let picked = search.read_with(cx, |s, _| s.selected().map(|e| e.sql.clone())).expect("a pick");
+    assert_eq!(picked, "select * from zz_search_orders", "↓ stops at the last");
+    ui.press(cx, "enter");
+    assert!(tab.read_with(cx, |t, _| t.search().is_none()), "↵ closes the search");
+    assert_eq!(tab.read_with(cx, |t, cx| t.input(cx)), picked, "↵ puts the statement in the prompt");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "↵ doesn't run it");
+
+    // Esc: closed, the prompt as it was.
+    ui.press(cx, "ctrl-r");
+    assert!(tab.read_with(cx, |t, _| t.search().is_some()));
+    ui.press(cx, "escape");
+    assert!(tab.read_with(cx, |t, _| t.search().is_none()), "Esc closes the search");
+    assert_eq!(tab.read_with(cx, |t, cx| t.input(cx)), picked);
+}

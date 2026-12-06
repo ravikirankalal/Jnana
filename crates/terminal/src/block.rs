@@ -190,6 +190,55 @@ impl Table {
     }
 
     /// A Markdown table.
+    /// Values separated by `|`, a header line first, NULL empty (psql `\a`).
+    pub fn to_raw(&self) -> String {
+        let clean = |s: &str| s.replace('\n', " ");
+        let mut out = self.columns.join("|");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(clean).unwrap_or_default()).collect::<Vec<_>>().join("|"));
+        }
+        out
+    }
+
+    /// An array of objects, one per row, keyed by column; NULL is `null`.
+    /// Values stay strings: the client's text is all a terminal has.
+    pub fn to_json(&self) -> String {
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let mut o = serde_json::Map::new();
+                for (c, v) in self.columns.iter().zip(row) {
+                    o.insert(c.clone(), v.as_ref().map_or(serde_json::Value::Null, |v| serde_json::Value::String(v.clone())));
+                }
+                serde_json::Value::Object(o)
+            })
+            .collect();
+        serde_json::to_string_pretty(&rows).unwrap_or_default()
+    }
+
+    /// Distinct values and NULLs per column, over the rows it holds.
+    pub fn summary(&self) -> Vec<ColumnSummary> {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut seen = std::collections::HashSet::new();
+                let mut nulls = 0;
+                for row in &self.rows {
+                    match row.get(i).and_then(|v| v.as_deref()) {
+                        Some(v) => {
+                            seen.insert(v);
+                        }
+                        None => nulls += 1,
+                    }
+                }
+                ColumnSummary { name: name.clone(), distinct: seen.len(), nulls }
+            })
+            .collect()
+    }
+
     pub fn to_markdown(&self) -> String {
         let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
         let mut out = format!("| {} |\n", self.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "));
@@ -272,6 +321,146 @@ pub struct Block {
     /// saved before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<BlockAt>,
+    /// An agent's terminal (docs/AGENTS.md): the agent's name and the reason
+    /// it gave for this input, shown above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<BlockAgent>,
+    /// Who ran it (phase 9). Blocks saved before it read as `You`; see
+    /// [`Block::by`] for the agent's and the settings sheet's.
+    #[serde(default, skip_serializing_if = "RunBy::is_you")]
+    pub run_by: RunBy,
+    /// Result rows the agent highlighted (0-based, in result order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlight: Vec<usize>,
+    /// The agent's note under the block's output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Who wrote the note (the agent's name): notes can sit on the user's
+    /// own runs, so they say whose they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_by: Option<String>,
+    /// How its result shows (phase 9b, board "Results in the form that
+    /// fits"): the client's table, or the rows as CSV, JSON, a summary…
+    #[serde(default, skip_serializing_if = "ShowAs::is_table")]
+    pub show_as: ShowAs,
+}
+
+/// How a block's result shows. Every form but `Table` is drawn from the
+/// result's rows ([`Table`]), so it needs a block that returned rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowAs {
+    /// As the engine's client prints it.
+    #[default]
+    Table,
+    Csv,
+    Tsv,
+    /// Values separated by `|`, unaligned (psql `\a`).
+    Raw,
+    Json,
+    /// Per column: distinct values and NULLs.
+    Summary,
+}
+
+impl ShowAs {
+    /// The order of the Show as bar.
+    pub const ALL: [ShowAs; 6] = [ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
+
+    pub fn is_table(&self) -> bool {
+        *self == ShowAs::Table
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShowAs::Table => "Table",
+            ShowAs::Csv => "CSV",
+            ShowAs::Tsv => "TSV",
+            ShowAs::Raw => "Raw",
+            ShowAs::Json => "JSON",
+            ShowAs::Summary => "Summary",
+        }
+    }
+
+    /// From a word, any case ("csv", "Summary").
+    pub fn parse(word: &str) -> Option<ShowAs> {
+        Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(word.trim()))
+    }
+}
+
+/// One column of a summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnSummary {
+    pub name: String,
+    pub distinct: usize,
+    pub nulls: usize,
+}
+
+/// Who ran a block (phase 9, docs/PHASE9.md decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunBy {
+    /// The user typed it.
+    #[default]
+    You,
+    /// The agent ran it, with its access.
+    Agent,
+    /// The user ran what the agent put in the prompt (ask to run).
+    Assisted,
+    /// Jnana ran it for the user (the settings sheet).
+    Jnana,
+}
+
+impl RunBy {
+    pub const ALL: [RunBy; 4] = [RunBy::You, RunBy::Agent, RunBy::Assisted, RunBy::Jnana];
+
+    pub fn is_you(&self) -> bool {
+        *self == RunBy::You
+    }
+
+    /// The word agents use (`by` in the tools' JSON).
+    pub fn word(self) -> &'static str {
+        match self {
+            RunBy::You => "you",
+            RunBy::Agent => "agent",
+            RunBy::Assisted => "assisted",
+            RunBy::Jnana => "jnana",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<RunBy> {
+        RunBy::ALL.into_iter().find(|b| b.word() == word)
+    }
+
+    /// The short label (⌃R filter, Activity), with the agent's name.
+    pub fn label(self, agent: &str) -> String {
+        match self {
+            RunBy::You => "You".into(),
+            RunBy::Agent => agent.to_string(),
+            RunBy::Assisted => format!("You + {}", agent.split_whitespace().next().unwrap_or(agent)),
+            RunBy::Jnana => "Jnana".into(),
+        }
+    }
+}
+
+/// Who ran a block for an agent, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockAgent {
+    pub name: String,
+    pub reason: String,
+    /// The agent's step this block belongs to (the Step chip).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    /// The agent recalled the input from history (⌃R).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_history: bool,
+    /// A dry run: Jnana's transaction around the agent's write, rolled
+    /// back (issue #85). Drawn dashed and grey, never like a run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+    /// A write the user approved: how ("approved by you", "you typed
+    /// shop-pg"). Drawn with the Ran tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -345,6 +534,12 @@ fn page() -> usize {
     PAGE_LINES
 }
 
+/// A result's footer line ("(3 rows)", "3 rows in set (0.00 sec)").
+fn is_footer(text: &str) -> bool {
+    let t = text.trim();
+    (t.starts_with('(') && t.ends_with(')') && t.contains("row")) || t.contains(" in set") || t.ends_with("selected.")
+}
+
 impl Block {
     pub fn new(id: u64, prompt: String, input: String) -> Self {
         Self {
@@ -360,7 +555,83 @@ impl Block {
             shown: PAGE_LINES,
             from_settings: false,
             at: None,
+            agent: None,
+            run_by: RunBy::You,
+            highlight: Vec::new(),
+            note: None,
+            note_by: None,
+            show_as: ShowAs::Table,
         }
+    }
+
+    /// The result as text in `show_as` (CSV, TSV, Raw, JSON); `None` for
+    /// the table, the summary, or a block without rows.
+    pub fn shown_text(&self) -> Option<String> {
+        let t = self.table.as_ref()?;
+        Some(match self.show_as {
+            ShowAs::Csv => t.to_csv(),
+            ShowAs::Tsv => t.to_tsv(),
+            ShowAs::Raw => t.to_raw(),
+            ShowAs::Json => t.to_json(),
+            ShowAs::Table | ShowAs::Summary => return None,
+        })
+    }
+
+    /// Who ran it: the stored kind, or for blocks saved before phase 9 the
+    /// agent's (it carries a reason) or Jnana's (the settings sheet's).
+    pub fn by(&self) -> RunBy {
+        match self.run_by {
+            RunBy::You if self.agent.is_some() => RunBy::Agent,
+            RunBy::You if self.from_settings => RunBy::Jnana,
+            by => by,
+        }
+    }
+
+    /// A short outcome for lists (the Agent page): "3 rows", "error",
+    /// "not sent", "running".
+    pub fn outcome_word(&self) -> String {
+        match self.mark {
+            Mark::Running => "running".into(),
+            Mark::Error => "error".into(),
+            Mark::Refused => "not sent".into(),
+            Mark::Cancelled => "stopped".into(),
+            Mark::Ok => self
+                .lines
+                .iter()
+                .rev()
+                .map(|l| l.text.trim())
+                .find(|t| is_footer(t) || t.starts_with("UPDATE ") || t.starts_with("INSERT ") || t.starts_with("DELETE "))
+                .map(|t| {
+                    let t = t.trim_start_matches('(').trim_end_matches(')');
+                    t.split(" in set").next().unwrap_or(t).to_string()
+                })
+                .unwrap_or_else(|| "done".into()),
+        }
+    }
+
+    /// The indices into `lines` of the result's data rows, in order: the
+    /// lines after the heading rule (psql's `---+---`, or the client's
+    /// second border), up to the footer or a blank line. Empty when the
+    /// block shows no result table.
+    pub fn data_rows(&self) -> Vec<usize> {
+        let mut borders = 0;
+        let start = self.lines.iter().position(|l| match l.look {
+            Look::HeaderRule => true,
+            Look::Border => {
+                borders += 1;
+                borders == 2
+            }
+            _ => false,
+        });
+        let Some(start) = start else { return Vec::new() };
+        self.lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .take_while(|(_, l)| l.kind == LineKind::Out && !l.text.trim().is_empty() && !is_footer(&l.text))
+            .filter(|(_, l)| l.look != Look::Border)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn is_running(&self) -> bool {
@@ -441,6 +712,31 @@ mod millis {
 mod tests {
     use super::*;
 
+    #[test]
+    fn data_rows_skip_headings_rules_and_footer() {
+        let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
+        let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false };
+        b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")];
+        assert_eq!(b.data_rows(), vec![2, 3]);
+        let border = |t: &str| Line { look: Look::Border, ..out(t) };
+        b.lines = vec![border("+---+"), out("| a |"), border("+---+"), out("| 1 |"), border("+---+"), out("1 row in set (0.00 sec)")];
+        assert_eq!(b.data_rows(), vec![3]);
+    }
+
+    #[test]
+    fn old_blocks_read_their_kind() {
+        let mut b = Block::new(1, String::new(), String::new());
+        assert_eq!(b.by(), RunBy::You);
+        b.from_settings = true;
+        assert_eq!(b.by(), RunBy::Jnana);
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None });
+        assert_eq!(b.by(), RunBy::Agent);
+        b.run_by = RunBy::Assisted;
+        assert_eq!(b.by(), RunBy::Assisted);
+        assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
+        assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
+    }
+
     fn table() -> Table {
         Table {
             columns: vec!["id".into(), "name".into()],
@@ -520,5 +816,26 @@ mod tests {
         assert_eq!(step_selection(Some(1), 3, false), Some(2));
         assert_eq!(step_selection(Some(2), 3, false), Some(2));
         assert_eq!(step_selection(None, 0, true), None);
+    }
+}
+
+#[cfg(test)]
+mod show_as_tests {
+    use super::*;
+
+    fn t() -> Table {
+        Table { columns: vec!["id".into(), "c".into()], rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]] }
+    }
+
+    #[test]
+    fn forms_of_a_result() {
+        assert_eq!(t().to_raw(), "id|c\n1|\n2|DE\n2|");
+        let json: serde_json::Value = serde_json::from_str(&t().to_json()).unwrap();
+        assert_eq!(json[0]["c"], serde_json::Value::Null);
+        assert_eq!(json[1]["c"], "DE");
+        let s = t().summary();
+        assert_eq!((s[0].distinct, s[0].nulls), (2, 0));
+        assert_eq!((s[1].distinct, s[1].nulls), (1, 2));
+        assert_eq!(ShowAs::parse("json"), Some(ShowAs::Json));
     }
 }

@@ -48,12 +48,14 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql};
+use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
 use crate::statements::Statements;
 
+mod agent_ui;
+pub use agent_ui::LineEdit;
 mod file_tab;
 mod gate_ui;
 mod gutter;
@@ -141,6 +143,9 @@ pub enum QueryTabEvent {
     /// history of `key` (the statement at the cursor, or the shown result's)
     /// on `connection`; `sql` is that statement, for a history with no runs.
     ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
+    /// The agent strip's Step chip: the window shows that step on the
+    /// Agent page.
+    ShowAgentStep(u32),
 }
 
 /// Which output the lower pane shows.
@@ -164,6 +169,47 @@ enum RunKind {
     Script,
     /// The table query of a table tab (⌘0, the grid's table query bar).
     Table,
+}
+
+/// What a run of `kind` sends from the editor's `text`: the range it marks
+/// (none for the whole file) and the script. ⌘↵ sends the selection when
+/// there is one, else the statement at the cursor; `numbered` gives a file
+/// statement's range.
+fn run_text(
+    kind: RunKind,
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    engine: Engine,
+    numbered: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
+) -> (Option<std::ops::Range<usize>>, String) {
+    let ran = match kind {
+        RunKind::Statement if !selection.is_empty() => Some(selection),
+        RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
+        RunKind::Numbered(ix) => numbered(ix),
+        RunKind::Script | RunKind::Table => None,
+    };
+    let script = match (kind, &ran) {
+        (RunKind::Script | RunKind::Table, _) => text.to_string(),
+        (_, Some(range)) => text.get(range.clone()).unwrap_or_default().to_string(),
+        (_, None) => String::new(),
+    };
+    (ran, script)
+}
+
+/// One statement's output as its receipt tells it ([`QueryTab::output_receipts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputReceipt {
+    pub sql: String,
+    /// The file statement (0-based) it came from; `None` for a selection or
+    /// the table query.
+    pub statement: Option<usize>,
+    pub elapsed: Duration,
+    /// "pending", "rows", "affected" or "error".
+    pub body: &'static str,
+    /// Rows shown, for a result with rows.
+    pub rows: Option<usize>,
+    pub affected: Option<u64>,
 }
 
 /// The table a table tab is tied to for its whole life (schema and name, as
@@ -362,6 +408,11 @@ pub struct QueryTab {
     exporting: bool,
     /// Marks the statement (or selection) last sent to the server.
     ran_range: RangeDecorationCollection,
+    /// What the agent is about to change or run, or just wrote (phase 9b).
+    agent_range: RangeDecorationCollection,
+    /// The text as the agent left it: an edit event with this text is its
+    /// own, and keeps the tint.
+    agent_text: Option<String>,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
     plan: Option<PlanView>,
@@ -411,6 +462,8 @@ pub struct QueryTab {
     /// Settings and temporary tables a fresh session did not restore,
     /// with Replay (3.0c).
     not_restored: Option<session_ui::NotRestored>,
+    /// An agent working here (phase 9b).
+    agent_strip: Option<agent_ui::AgentStrip>,
     /// The statement the last lost session had in flight, as it said.
     lost_in_flight: Option<jnana_db::InFlight>,
     /// Writes of the transaction the last lost session took with it.
@@ -449,9 +502,10 @@ impl QueryTab {
                 .default_value(sql.clone())
         });
         let completions = SqlCompletions::new(cx.weak_entity());
-        let (ran_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
+        let (ran_range, agent_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(Rc::new(completions));
             (
+                editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_decorations_collection(Vec::new(), cx),
                 // Reserves the strip even while no statement is marked, so
@@ -537,6 +591,8 @@ impl QueryTab {
             table_subscription: None,
             exporting: false,
             ran_range,
+            agent_range,
+            agent_text: None,
             keyword_marks,
             plan: None,
             explaining: None,
@@ -568,6 +624,7 @@ impl QueryTab {
             run_notice: None,
             lost_strip: None,
             not_restored: None,
+            agent_strip: None,
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
@@ -660,8 +717,8 @@ impl QueryTab {
     }
 
     /// The table query bar, find, paging and edit mode around the grid, for
-    /// headless tests.
-    #[cfg(any(test, feature = "test-support"))]
+    /// headless tests and the automation driver (debug builds).
+    #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub fn results_controls(&self) -> &Entity<crate::table_query::ResultsControls> {
         &self.results_ui
     }
@@ -1378,6 +1435,10 @@ impl QueryTab {
     /// what was run is stale, the gutter's ✓ and ✗ go, and the file saves.
     fn on_text_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ran_range.clear(cx);
+        if self.agent_text.as_deref() != Some(self.editor.read(cx).value().as_ref()) {
+            self.agent_range.clear(cx);
+            self.agent_text = None;
+        }
         self.file_marks = false;
         self.update_title(cx);
         self.refresh_text_marks(cx);
@@ -1513,12 +1574,9 @@ impl QueryTab {
         if text.trim().is_empty() {
             return;
         }
-        let ran = match kind {
-            RunKind::Statement if !selection.is_empty() => Some(selection.clone()),
-            RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
-            RunKind::Numbered(ix) => self.statements.get(ix).map(|s| s.range().clone()),
-            RunKind::Script | RunKind::Table => None,
-        };
+        let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
+            self.statements.get(ix).map(|s| s.range().clone())
+        });
         // Which file statement the run starts at, to number its results and
         // mark its progress in the gutter.
         let base = match kind {
@@ -1536,14 +1594,6 @@ impl QueryTab {
             None => self.ran_range.clear(cx),
         }
 
-        let script = match kind {
-            RunKind::Statement if !selection.is_empty() => text.get(selection).unwrap_or_default().to_string(),
-            RunKind::Statement | RunKind::Numbered(_) => match &ran {
-                Some(range) => text[range.clone()].to_string(),
-                None => String::new(),
-            },
-            RunKind::Script | RunKind::Table => text,
-        };
         let statements = jnana_db::sql::split_statements(&script, connection.engine());
         let total = statements.len();
         if total == 0 {
@@ -1846,6 +1896,36 @@ impl QueryTab {
         }
     }
 
+    /// The grid of the result shown, if it has rows (read by the automation
+    /// driver).
+    pub fn shown_results(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        self.selected_table()
+    }
+
+    /// Each statement's output of the last run, as its receipt tells it, and
+    /// which one is shown (read by the automation driver).
+    pub fn output_receipts(&self, cx: &App) -> (Vec<OutputReceipt>, usize) {
+        let receipts = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let (body, rows, affected) = match &o.body {
+                    OutputBody::Pending => ("pending", None, None),
+                    OutputBody::Rows(t) => ("rows", Some(t.read(cx).delegate().row_count()), None),
+                    OutputBody::Affected(n) => ("affected", None, Some(*n)),
+                    OutputBody::Error => ("error", None, None),
+                };
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected }
+            })
+            .collect();
+        (receipts, self.selected_output)
+    }
+
+    /// An Explain is under way.
+    pub fn is_explaining(&self) -> bool {
+        self.explaining.is_some()
+    }
+
     fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = table.focus_handle(cx);
         // The column right-clicked, unless it is the row-number column.
@@ -1959,7 +2039,7 @@ impl QueryTab {
         let table = self.selected_table()?;
         let output = self.outputs.get(self.selected_output)?;
         let state = table.read(cx);
-        let rows = state.delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
         Some((rows, selected_rows(state, with_cell)))
     }
 
@@ -2100,7 +2180,7 @@ impl QueryTab {
             return;
         }
         let Some(output) = self.outputs.get(self.selected_output) else { return };
-        let rows = table.read(cx).delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
+        let rows = table.read(cx).delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
         let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
@@ -3327,6 +3407,7 @@ impl Render for QueryTab {
             .size_full()
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
+            .children(self.render_agent_strip(cx))
             .children(self.render_file_bars(cx))
             .child(
             div()
@@ -3425,6 +3506,27 @@ impl Render for QueryTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_sends_the_selection_else_the_cursor_statement_and_a_script_the_file() {
+        let text = "SELECT 1;\nSELECT 2;\nUPDATE t SET a = 1;";
+        let none = |_: usize| None;
+        // ⌘↵ with the cursor in the second statement: that one only.
+        let (ran, script) = run_text(RunKind::Statement, text, 13..13, 13, Engine::Postgres, none);
+        assert!(script.trim_end_matches(';').trim() == "SELECT 2", "{script:?}");
+        assert_eq!(&text[ran.unwrap()], script);
+        // A selection wins over the cursor, even across statements.
+        let (ran, script) = run_text(RunKind::Statement, text, 0..19, 13, Engine::Postgres, none);
+        assert_eq!((ran, script.as_str()), (Some(0..19), "SELECT 1;\nSELECT 2;"));
+        // ⌘⇧↵: the whole file, with no range marked.
+        let (ran, script) = run_text(RunKind::Script, text, 0..5, 3, Engine::Postgres, none);
+        assert_eq!((ran, script.as_str()), (None, text));
+        // A numbered run takes the file statement's range.
+        let (ran, script) = run_text(RunKind::Numbered(2), text, 0..5, 3, Engine::Postgres, |ix| (ix == 2).then_some(20..39));
+        assert_eq!((ran, script.as_str()), (Some(20..39), "UPDATE t SET a = 1;"));
+        // No such statement: nothing to send.
+        assert_eq!(run_text(RunKind::Numbered(9), text, 0..0, 0, Engine::Postgres, none), (None, String::new()));
+    }
 
     #[test]
     fn durations_split_into_figure_and_unit() {

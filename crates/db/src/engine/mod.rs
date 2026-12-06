@@ -452,6 +452,30 @@ pub(crate) fn single_quoted(s: &str, backslashes: bool) -> String {
 mod tests {
     use super::*;
 
+    /// Completion inserts reserved-word names quoted on every engine, in
+    /// any case (a bare `order` or `user` breaks or changes the statement).
+    #[test]
+    fn completion_quotes_reserved_words() {
+        let c = |e: Engine, n: &str| e.dialect().completion_ident(n);
+        for w in ["order", "key", "group", "select", "user"] {
+            assert_eq!(c(Engine::MySql, w), format!("`{w}`"), "MySQL {w}");
+            assert_eq!(c(Engine::Postgres, w), format!("\"{w}\""), "PostgreSQL {w}");
+            let up = w.to_ascii_uppercase();
+            assert_eq!(c(Engine::Oracle, &up), format!("\"{up}\""), "Oracle {up}");
+        }
+        for w in ["Order", "KEY", "gRoup"] {
+            assert_eq!(c(Engine::MySql, w), format!("`{w}`"), "MySQL {w}");
+            assert_eq!(c(Engine::Postgres, w), format!("\"{w}\""), "PostgreSQL {w}");
+            assert_eq!(c(Engine::Oracle, w), format!("\"{w}\""), "Oracle {w}");
+        }
+        // Ordinary names stay bare.
+        assert_eq!(c(Engine::MySql, "orders"), "orders");
+        assert_eq!(c(Engine::MySql, "user_id"), "user_id");
+        assert_eq!(c(Engine::Postgres, "orders"), "orders");
+        assert_eq!(c(Engine::Oracle, "ORDERS"), "ORDERS");
+        assert_eq!(c(Engine::MySql, "two words"), "`two words`");
+    }
+
     #[test]
     fn capabilities_per_engine() {
         let pg = Engine::Postgres.capabilities();

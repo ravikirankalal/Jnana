@@ -162,4 +162,44 @@ mod tests {
         assert_eq!(search(&entries, "ORDERS select", None, 10).len(), 2);
         assert_eq!(hits("select * from orders", "orders sel"), vec![0..3, 14..20]);
     }
+
+    #[test]
+    fn recall_keeps_real_inputs_and_forgets_where_it_was() {
+        let mut r = Recall::default();
+        assert_eq!(r.older(), None);
+        assert_eq!(r.newer(), None);
+        r.push("   ");
+        r.push("select 1;   \n");
+        assert_eq!((r.len(), r.older()), (1, Some("select 1;")));
+        assert!(r.is_stepping());
+        // A new input ends the stepping; the next ↑ starts from the newest.
+        r.push("select 2;");
+        assert!(!r.is_stepping());
+        assert_eq!(r.older(), Some("select 2;"));
+        // Saved without the stepping position.
+        let back: Recall = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert!(!back.is_stepping() && back.len() == 2);
+        // At most KEEP inputs, the oldest dropped first.
+        for i in 0..KEEP + 10 {
+            r.push(&format!("select {i};"));
+        }
+        assert_eq!(r.len(), KEEP);
+        r.reset();
+        assert_eq!(r.older(), Some(format!("select {};", KEEP + 9).as_str()));
+    }
+
+    #[test]
+    fn search_is_newest_first_capped_and_highlights_safely() {
+        let a = Uuid::new_v4();
+        let entries: Vec<_> = (0..5).map(|i| entry(a, &format!("select {i} from t"))).collect();
+        let found = search(&entries, "", None, 3);
+        assert_eq!(found.iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["select 0 from t", "select 1 from t", "select 2 from t"]);
+        // The same statement with other surrounding whitespace is one.
+        let twice = vec![entry(a, "select 1"), entry(a, "  select 1\n")];
+        assert_eq!(search(&twice, "select", None, 10).len(), 1);
+        // Overlapping words merge; text whose lowercase changes length gets no highlight.
+        assert_eq!(hits("selection", "sel select"), vec![0..6]);
+        assert_eq!(hits("SELECT 'İ'", "select"), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(hits("select 'é'", "é"), vec![8..10]);
+    }
 }

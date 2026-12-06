@@ -167,7 +167,7 @@ impl Workspace {
                         }
                         scripts::tab_file(q, cx).map(SavedTab::File)
                     })
-                    .chain(self.terminals_of(c.id).iter().map(|t| SavedTab::Terminal(t.read(cx).id())))
+                    .chain(self.terminals_of(c.id).iter().filter(|t| t.read(cx).agent().is_none()).map(|t| SavedTab::Terminal(t.read(cx).id())))
                     .chain(self.saved_histories_of(c.id, cx))
                     .collect(),
             })

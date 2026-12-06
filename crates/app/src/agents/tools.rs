@@ -1,0 +1,556 @@
+//! The tools an agent gets (docs/AGENTS.md, docs/PHASE9.md). Smaller than
+//! the debug test driver's on purpose: an agent sees connections and works
+//! in terminal tabs it opened on connections in agent mode, within the
+//! access Preferences › Agents gives it; it never clicks, reads passwords
+//! or changes settings. The user types in the same terminals; the agent
+//! types into the user's prompt only to ask them to run something
+//! (`collab_tools`).
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity};
+use jnana_connections::{ConnStatus, ConnectionRegistry, StatementLog};
+use jnana_db::{AgentAccess, ConnectionProfile, Engine};
+use jnana_terminal::{Block, TerminalTab};
+use jnana_ui::AppPrefs;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{ClientId, Hub, Target};
+use crate::Workspace;
+
+/// Phase 8's tools, in the order `tools/list` gives them (phase 9's follow,
+/// [`super::collab_tools::TOOLS`]).
+pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_terminal", "stop", "recent_runs"];
+
+/// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
+pub fn is_tool(name: &str) -> bool {
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name)
+}
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `run` waits for the run to end, by default.
+const RUN_WAIT_MS: u64 = 120_000;
+/// How long the agent's input shows on its line before it runs, by
+/// default: long enough to see, short enough not to slow the agent down
+/// (the user asked for fast and transparent). `preview_ms` changes it.
+const PREVIEW_MS: u64 = 150;
+const MAX_PREVIEW_MS: u64 = 3_000;
+/// How often `run` looks whether its block ended.
+const POLL: Duration = Duration::from_millis(20);
+/// Output lines returned per block; the rest is counted.
+const MAX_LINES: usize = 200;
+
+pub(super) type Res = Result<Value, String>;
+
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    match tool {
+        "list_connections" => Ok(cx.update(list_connections)),
+        "open_terminal" => open_terminal(client, args, t, cx).await,
+        "run" => run_input(client, args, t, cx).await,
+        "read_terminal" => {
+            let tab = readable_terminal(client, args, t, cx)?;
+            let since = args.get("since_block").and_then(Value::as_u64);
+            Ok(cx.update(|cx| read(&tab, since, cx)))
+        }
+        "stop" => {
+            let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+            show_tab(&tab, t, cx)?;
+            let running = cx.update(|cx| {
+                tab.update(cx, |t, cx| {
+                    let running = t.is_running();
+                    t.cancel(cx);
+                    running
+                })
+            });
+            Ok(json!({ "stopped": running }))
+        }
+        "recent_runs" => recent_runs(args, cx),
+        other => match super::collab_tools::run(client, other, args, t, cx).await {
+            Some(res) => res,
+            None => match Box::pin(super::object_tools::run(client, other, args, t, cx)).await {
+                Some(res) => res,
+                None => match Box::pin(super::file_tools::run(client, other, args, t, cx)).await {
+                    Some(res) => res,
+                    None => match Box::pin(super::result_tools::run(client, other, args, t, cx)).await {
+                        Some(res) => res,
+                        None => match Box::pin(super::table_tools::run(client, other, args, t, cx)).await {
+                            Some(res) => res,
+                            None => Err(format!("unknown tool {other}")),
+                        },
+                    },
+                },
+            },
+        },
+    }
+}
+
+fn engine_word(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "postgres",
+        Engine::MySql => "mysql",
+        Engine::Oracle => "oracle",
+    }
+}
+
+pub(super) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The connections an agent may see: every saved one its access allows.
+fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
+    let prefs = &AppPrefs::global(cx).prefs().agents;
+    ConnectionRegistry::global(cx)
+        .read(cx)
+        .profiles()
+        .iter()
+        .map(|p| (p.clone(), prefs.access_to(p)))
+        .filter(|(_, a)| *a != AgentAccess::None)
+        .collect()
+}
+
+fn list_connections(cx: &mut App) -> Value {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let rows: Vec<Value> = visible(cx)
+        .into_iter()
+        .map(|(p, access)| {
+            let status = match registry.status(p.id) {
+                ConnStatus::Idle => "not connected",
+                ConnStatus::Connecting => "connecting",
+                ConnStatus::Connected => "connected",
+                ConnStatus::Failed(_) => "failed",
+            };
+            json!({
+                "id": p.id.to_string(),
+                "name": p.name,
+                "engine": engine_word(p.engine),
+                "database": p.database,
+                "environment": p.environment.map(|e| e.label()),
+                "access": access.word(),
+                "status": status,
+                "agent_mode": crate::agent_mode::AgentMode::is_on(p.id, cx),
+            })
+        })
+        .collect();
+    json!({ "connections": rows })
+}
+
+/// A connection the agent may use, by id or name.
+fn resolve_connection(arg: &str, cx: &App) -> Result<(ConnectionProfile, AgentAccess), String> {
+    let shown = visible(cx);
+    let found = Uuid::parse_str(arg)
+        .ok()
+        .and_then(|id| shown.iter().find(|(p, _)| p.id == id))
+        .or_else(|| shown.iter().find(|(p, _)| p.name.eq_ignore_ascii_case(arg)));
+    found.cloned().ok_or_else(|| format!("no connection {arg} that agents may use; list_connections shows them"))
+}
+
+fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
+    cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "Jnana's window is still opening; try again".to_string())
+}
+
+/// Brings `tab` to the front before the agent acts in it: an agent never
+/// works in a tab the user can't see.
+pub(super) fn show_tab(tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
+    let ws = workspace(t, cx)?;
+    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_tab(tab, window, cx)))
+        .map_err(|e| format!("Jnana's window is gone: {e}"))
+}
+
+pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
+    cx.background_executor().timer(d).await;
+}
+
+async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let arg = str_arg(args, "connection").ok_or("\"connection\" is required: its name or id from list_connections")?.to_string();
+    let ws = workspace(t, cx)?;
+    let (profile, access) = cx.update(|cx| resolve_connection(&arg, cx))?;
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let agent = cx
+        .update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile))
+        .ok_or_else(|| format!("agents have no access to {}", profile.name))?;
+    // Phase 9: only on a connection in agent mode; the user turns it on.
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    super::turn_on::ensure(&name, &reason, &profile, access, t, cx).await?;
+    let tab = cx
+        .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_terminal(profile.id, agent, window, cx)))
+        .map_err(|e| format!("Jnana's window is gone: {e}"))?
+        .ok_or("the connection is gone")?;
+    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_terminal(client, &tab, cx)));
+    let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
+    super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+    let started = Instant::now();
+    loop {
+        let done = cx.update(|cx| {
+            let t = tab.read(cx);
+            t.session().is_some() || t.open_error().is_some()
+        });
+        if done || started.elapsed() > OPEN_TIMEOUT {
+            break;
+        }
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+    Ok(cx.update(|cx| {
+        let t = tab.read(cx);
+        json!({
+            "terminal": t.title().to_string(),
+            "id": tab.entity_id().as_u64(),
+            "connection": profile.name,
+            "engine": engine_word(profile.engine),
+            "access": access.word(),
+            "connected": t.session().is_some(),
+            "error": t.open_error(),
+            "prompt": t.native_prompt(cx),
+        })
+    }))
+}
+
+/// One of the client's own terminals, by `terminal` (id or title); the
+/// latest it opened when absent.
+pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<Entity<TerminalTab>, String> {
+    let mine = Hub::global(cx).read(cx).terminals(client);
+    if mine.is_empty() {
+        return Err("you have no terminal open; call open_terminal first".into());
+    }
+    match args.get("terminal") {
+        None | Some(Value::Null) => Ok(mine.last().cloned().expect("not empty")),
+        Some(v) => {
+            let key = match v {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) => s.trim().to_string(),
+                other => return Err(format!("\"terminal\" must be an id or a title, not {other}")),
+            };
+            mine.into_iter()
+                .find(|t| t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
+                .ok_or_else(|| format!("no terminal {key} of yours (the user may have closed it)"))
+        }
+    }
+}
+
+/// A terminal the agent may read and annotate: one of its own, or (by id
+/// or title) one of the user's terminals on a connection in agent mode.
+pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<TerminalTab>, String> {
+    let own = cx.update(|cx| own_terminal(client, args, cx));
+    if own.is_ok() || args.get("terminal").is_none_or(Value::is_null) {
+        return own;
+    }
+    let key = match &args["terminal"] {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.trim().to_string(),
+        _ => return own,
+    };
+    let ws = workspace(t, cx)?;
+    cx.update(|cx| {
+        let shared = ws.read(cx).shared_terminals(cx);
+        shared.into_iter().find(|tab| tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
+    })
+    .ok_or_else(|| format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)"))
+}
+
+/// A terminal the agent may run in: its own, or (phase 9c) one the user
+/// opened on a connection in agent mode, when its access there is read and
+/// write. The user's session carries no agent access, so a read-only agent
+/// never runs there. With the user's terminal, the agent's name.
+pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), String> {
+    if let Ok(own) = cx.update(|cx| own_terminal(client, args, cx)) {
+        return Ok((own, None));
+    }
+    let tab = readable_terminal(client, args, t, cx)?;
+    let mine = cx.update(|cx| Hub::global(cx).read(cx).terminals(client).contains(&tab));
+    if mine {
+        return Ok((tab, None));
+    }
+    let access = cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
+        Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
+    });
+    if access != Some(AgentAccess::ReadWrite) {
+        return Err(json!({ "code": "read_only", "message": "running in the user's terminal needs read and write access on this connection, and yours is read only. Run it in your own terminal, or ask_to_run so the user runs it." }).to_string());
+    }
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    Ok((tab, Some(name)))
+}
+
+pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
+    let reason = str_arg(args, "reason")
+        .ok_or("\"reason\" is required: say in one sentence why you run this. The user reads it above the statement.")?
+        .chars()
+        .take(300)
+        .collect::<String>();
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
+    let (tab, guest) = runnable_terminal(client, args, t, cx)?;
+    // The user's terminal may not be open yet (restored ones open when
+    // shown): bring it forward and wait for its connection.
+    if guest.is_some() && cx.update(|cx| tab.read(cx).session().is_none()) {
+        show_tab(&tab, t, cx)?;
+        cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        let begun = Instant::now();
+        while begun.elapsed() < OPEN_TIMEOUT && cx.update(|cx| tab.read(cx).session().is_none() && tab.read(cx).open_error().is_none()) {
+            sleep(cx, Duration::from_millis(100)).await;
+        }
+    }
+    let (running, connected, last) = cx.update(|cx| {
+        let t = tab.read(cx);
+        (t.is_running(), t.session().is_some(), t.blocks().last().map_or(0, |b| b.id))
+    });
+    if running {
+        return Err("the terminal is still running; wait for it, or call stop".into());
+    }
+    if !connected {
+        return Err(cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into()));
+    }
+    // Ask before writes (#85): a write shows its dry run and waits for the
+    // user's OK in the agent's own terminal.
+    let mut approved = false;
+    let mut dry_ran = false;
+    let mut mark = jnana_terminal::RunMark { dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false), approved: None };
+    let mut sql = sql;
+    if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
+        match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
+            super::approval::Approval::NotNeeded => {}
+            // Writes that run without a question still read as writes.
+            super::approval::Approval::Allowed(how) => {
+                dry_ran = true;
+                mark.approved = Some(how);
+            }
+            super::approval::Approval::Approved { how, commit } => {
+                approved = true;
+                mark.approved = Some(how);
+                if commit {
+                    sql = format!("{}\nCOMMIT;", sql.trim_end());
+                }
+            }
+            super::approval::Approval::Stopped(reply) => return Ok(reply),
+        }
+    }
+    let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
+    let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
+    // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
+    let from_history = match args.get("from_history").and_then(Value::as_u64) {
+        Some(i) => {
+            let hits = cx.update(|cx| tab.read(cx).shared_history("", None, 500, cx));
+            Some(hits.get(i as usize).map(|h| h.by).unwrap_or(jnana_terminal::RunBy::You))
+        }
+        None => None,
+    };
+    let (step, entry) = super::collab_tools::begin_step(
+        &tab,
+        jnana_terminal::RunBy::Agent,
+        str_arg(args, "_title").unwrap_or(&sql),
+        &reason,
+        crate::agent_steps::AgentState::Working("Running a statement".into()),
+        cx,
+    );
+    show_tab(&tab, t, cx)?;
+    cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
+    if !preview.is_zero() {
+        sleep(cx, preview).await;
+    }
+    let started = cx
+        .update_window(t.window, |_, window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.mark_next_run(mark.clone());
+                tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)
+            })
+        })
+        .map_err(|e| format!("Jnana's window is gone: {e}"))?;
+    if !started {
+        super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+        return Err("the terminal couldn't run it now (the user's statement is running, or it waits for Connect); try again in a moment".into());
+    }
+    let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.block = block_id, cx));
+    });
+    let begun = Instant::now();
+    let timed_out = loop {
+        if !cx.update(|cx| tab.read(cx).is_running()) {
+            break false;
+        }
+        if begun.elapsed() > wait {
+            break true;
+        }
+        sleep(cx, POLL).await;
+    };
+    let mut out = cx.update(|cx| read(&tab, Some(last), cx));
+    out["step"] = json!(step);
+    out["timed_out"] = json!(timed_out);
+    if approved {
+        out["status"] = json!("approved");
+    }
+    if !timed_out {
+        super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+    }
+    if cx.update(|cx| tab.read(cx).confirming()) {
+        out["waiting_for_user"] = json!("The user is asked to confirm this in Jnana. Call read_terminal later to see what they chose.");
+    }
+    Ok(out)
+}
+
+pub(super) fn block_json(b: &Block) -> Value {
+    let shown: Vec<&str> = b.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect();
+    let truncated = shown.len() > MAX_LINES;
+    let output = shown.iter().take(MAX_LINES).copied().collect::<Vec<_>>().join("\n");
+    let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused).then(|| {
+        let message = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused)).map(|l| l.text.clone());
+        json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "error" }, "message": message })
+    });
+    json!({
+        "block": b.id,
+        "by": b.by().word(),
+        "input": b.input,
+        "reason": b.agent.as_ref().map(|a| a.reason.clone()),
+        "step": b.agent.as_ref().and_then(|a| a.step),
+        "status": format!("{:?}", b.mark).to_lowercase(),
+        "output": output,
+        "truncated": truncated,
+        "lines": shown.len(),
+        "error": error,
+        "highlight": b.highlight,
+        "note": b.note,
+        "statements": b.statements,
+        "elapsed_ms": b.elapsed.as_millis() as u64,
+    })
+}
+
+fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
+    let t = tab.read(cx);
+    json!({
+        "terminal": t.title().to_string(),
+        "id": tab.entity_id().as_u64(),
+        "connected": t.session().is_some(),
+        "running": t.is_running(),
+        "prompt": t.native_prompt(cx),
+        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(block_json).collect::<Vec<_>>(),
+    })
+}
+
+/// The latest runs in Result history on connections the agent may see
+/// (any author: the user's runs too), newest first.
+fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
+    let connection = str_arg(args, "connection").map(str::to_string);
+    cx.update(|cx| {
+        let shown = visible(cx);
+        let only = match &connection {
+            Some(arg) => Some(resolve_connection(arg, cx)?.0.id),
+            None => None,
+        };
+        let Some(history) = StatementLog::global(cx).read(cx).history() else {
+            return Ok(json!({ "runs": [], "note": "Result history is off or not open" }));
+        };
+        let runs: Vec<Value> = history
+            .recent(only, limit * 4)
+            .into_iter()
+            .filter_map(|e| {
+                let (p, _) = shown.iter().find(|(p, _)| p.id == e.connection)?;
+                Some(json!({
+                    "at": e.at.to_rfc3339(),
+                    "connection": p.name,
+                    "sql": e.sql,
+                    "ok": e.ok,
+                    "summary": e.summary,
+                    "elapsed_ms": e.elapsed.as_millis() as u64,
+                }))
+            })
+            .take(limit)
+            .collect();
+        Ok(json!({ "runs": runs }))
+    })
+}
+
+/// The tools with their input schemas.
+pub fn tool_list() -> Vec<Value> {
+    let terminal = json!({
+        "type": ["integer", "string"],
+        "description": "One of your terminals: the id or title open_terminal returned. Default: the latest you opened.",
+    });
+    vec![
+        json!({
+            "name": "list_connections",
+            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write) and whether they are connected.",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "open_terminal",
+            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection": { "type": "string", "description": "The connection's name or id from list_connections." },
+                    "reason": { "type": "string", "description": "Why you want to work there; the user reads it if they are asked to turn on agent mode." },
+                },
+                "required": ["connection"],
+            },
+        }),
+        json!({
+            "name": "run",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sql": { "type": "string", "description": "What to run, with its terminator (; or / on Oracle)." },
+                    "reason": { "type": "string", "description": "Why you run it, in one sentence the user will read." },
+                    "terminal": terminal,
+                    "wait_ms": { "type": "integer", "description": "How long to wait for it (default 120000)." },
+                    "preview_ms": { "type": "integer", "description": "How long your input shows on your line before it runs (default 150, at most 3000)." },
+                    "from_history": { "type": "integer", "description": "The index of a history_search hit you recalled: your line shows it came from history." },
+                },
+                "required": ["sql", "reason"],
+            },
+        }),
+        json!({
+            "name": "read_terminal",
+            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, reason, status and output, and whether it is running.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "terminal": terminal, "since_block": { "type": "integer" } },
+            },
+        }),
+        json!({
+            "name": "stop",
+            "description": "Cancels what your terminal is running.",
+            "inputSchema": { "type": "object", "properties": { "terminal": terminal } },
+        }),
+        json!({
+            "name": "recent_runs",
+            "description": "The latest runs kept in Result history (the user's and yours) on connections you may use, newest first: when, connection, SQL, outcome.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection": { "type": "string", "description": "Only this connection's runs (name or id)." },
+                    "limit": { "type": "integer", "description": "Default 20, at most 200." },
+                },
+            },
+        }),
+    ]
+    .into_iter()
+    .chain(super::collab_tools::tool_list())
+    .chain(super::object_tools::tool_list())
+    .chain(super::file_tools::tool_list())
+    .chain(super::result_tools::tool_list())
+    .chain(super::table_tools::tool_list())
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_a_schema_and_run_needs_a_reason() {
+        let list = tool_list();
+        let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let all: Vec<&str> =
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).copied().collect();
+        assert_eq!(names, all);
+        let run = list.iter().find(|t| t["name"] == "run").unwrap();
+        assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
+        for forbidden in ["click", "type_text", "press", "preferences_set", "add_connection", "screenshot"] {
+            assert!(!all.contains(&forbidden), "{forbidden}");
+        }
+    }
+}

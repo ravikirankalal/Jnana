@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editing a file together</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2D56C8}a:hover{color:#1E3F99}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;display:flex;flex-direction:column">
+  <div style="height:36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid #DADAD2;background:#EFEFEA">
+    <span style="display:flex;align-items:center;gap:10px;padding:0 8px;color:#5B616C"><span style="width:16px;height:16px;border-radius:4px;background:#2D56C8" aria-hidden="true"></span>◧ ‹ ›</span>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:#F7F7F4;color:#1E222B;font-weight:500;box-shadow:inset 0 -2px 0 #2D56C8"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Agent mode on"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-dev</button>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:transparent;color:#5B616C"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box" aria-hidden="true"></span>ora-free</button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Side panel pages" style="width:44px;flex:none;border-right:1px solid #DADAD2;background:#EFEFEA;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px">
+      <button aria-label="Database" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg></button>
+      <button aria-label="Files" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg></button>
+      <button aria-label="Agent" aria-pressed="true" style="width:32px;height:32px;border:0;border-radius:6px;background:rgba(45,86,200,0.12);display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+    </nav>
+    <aside aria-label="Agent" style="width:300px;flex:none;border-right:1px solid #DADAD2;background:#EFEFEA;display:flex;flex-direction:column">
+      <div style="padding:10px 12px 10px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #DADAD2">
+        <span><span style="font-weight:600">Agent</span> <span style="color:#5B616C">shop-dev</span></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box;flex:none" aria-hidden="true"></span>
+          <span style="flex:1;line-height:1.35"><span style="font-weight:500">Claude Code is working</span><span style="display:block;color:#5B616C;font-size:12px">Editing hold_orders.sql with you</span></span>
+          <button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B">Stop</button>
+        </div>
+      </div>
+      <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px">
+        <span style="font-weight:600">Activity</span><span style="color:#5B616C">10 steps</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12px">Follow live<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#2D56C8;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#FFFFFF"></span></span></label>
+      </div>
+      <ol style="list-style:none;margin:0;padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">6</span><span>Created <span style="font-family:'JetBrains Mono',monospace;font-size:12px">hold_orders.sql</span></span><span style="color:#5B616C;font-size:12px">5 lines</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">7</span><span><span style="font-weight:600">You</span> edited line 3</span><span style="color:#8F5A0D;font-size:12px">unsaved</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">8</span><span>Read your unsaved change</span><span style="color:#5B616C;font-size:12px">1 line</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px;background:rgba(45,86,200,0.12)"><span style="color:#2D56C8;font-size:12px;font-weight:600">9</span><span>Edited lines 5–6</span><span style="font-size:12px;font-family:'JetBrains Mono',monospace"><span style="color:#2E8070">+2</span> <span style="color:#B3362F">−1</span></span><span></span><span style="grid-column:2/4;color:#5B616C;font-size:12px">Only hold orders older than 3 days, so today’s still go through</span><span></span><span style="grid-column:2/4;display:flex;gap:6px;margin-top:4px"><button style="height:22px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Show changes</button><button style="height:22px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Undo</button></span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#2D56C8;font-size:12px">10</span><span style="display:flex;align-items:center;gap:7px">Saving when you pause<span style="width:9px;height:9px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-label="Waiting"></span></span><span></span><span></span><span style="grid-column:2/4;color:#5B616C;font-size:12px">Your change and its own, together</span><span></span><span style="grid-column:2/4;margin-top:4px"><button style="height:22px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Don’t save</button></span></li>
+      </ol>
+    </aside>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div role="tablist" style="height:34px;display:flex;align-items:stretch;border-bottom:1px solid #DADAD2;background:#EFEFEA">
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:transparent;color:#5B616C">orders.sql</button>
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:transparent;color:#5B616C;display:flex;align-items:center;gap:6px">Claude Code · Terminal 2<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+        <button role="tab" aria-selected="true" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:#F7F7F4;color:#1E222B;font-weight:500;display:flex;align-items:center;gap:7px"><span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-label="Claude Code is working here"></span>hold_orders.sql<span style="width:7px;height:7px;border-radius:4px;background:#1E222B" aria-label="Unsaved"></span></button>
+      </div>
+      <div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 10px 0 16px;border-bottom:1px solid #DADAD2;font-size:12px;color:#5B616C">
+        <span>fixes/hold_orders.sql</span><span style="flex:1"></span>
+        <span>Run file ⌘⇧↵</span>
+        <label style="display:flex;align-items:center;gap:7px;color:#1E222B">Agent mode<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#2D56C8;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#FFFFFF"></span></span></label>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid #DADAD2;background:rgba(45,86,200,0.07);font-size:12px;color:#5B616C"><button style="height:20px;padding:0 7px;border:1px solid rgba(45,86,200,0.35);border-radius:4px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:12px;font-weight:600">Step 9</button><span style="flex:1">You and Claude Code are editing this file. It sees your unsaved changes; ⌘Z undoes its edits too.</span></div>
+      <div style="flex:1;display:flex;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:24px;padding-top:10px">
+        <div style="width:44px;text-align:right;padding-right:6px;color:#9A9EA6;display:flex;flex-direction:column"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span></div>
+        <div style="width:4px;display:flex;flex-direction:column" aria-hidden="true"><span style="height:24px"></span><span style="height:24px"></span><span style="height:24px;background:#8F5A0D"></span><span style="height:24px"></span><span style="height:24px;background:#2D56C8"></span><span style="height:24px;background:#2D56C8"></span><span style="height:24px"></span></div>
+        <div style="flex:1;display:flex;flex-direction:column;padding-left:12px;white-space:pre">
+          <span style="color:#80858E;font-style:italic">-- Put a customer's pending orders on hold until their invoice clears</span>
+          <span><span style="color:#2D56C8">BEGIN</span>;</span>
+          <span style="background:rgba(143,90,13,0.08)"><span style="color:#2D56C8">UPDATE</span> orders <span style="color:#2D56C8">SET</span> status = <span style="color:#2E7A6B">'on_hold'</span>, held_at = now()<span style="display:inline-block;width:2px;height:16px;background:#1E222B;margin-left:1px;vertical-align:middle" aria-hidden="true"></span></span>
+          <span><span style="color:#2D56C8">WHERE</span> customer_id = <span style="color:#8F5A0D">4410</span></span>
+          <span style="background:rgba(45,86,200,0.10)">  <span style="color:#2D56C8">AND</span> status = <span style="color:#2E7A6B">'pending'</span></span>
+          <span style="background:rgba(45,86,200,0.10);display:flex;align-items:center">  <span style="color:#2D56C8">AND</span> placed_at &lt; now() - <span style="color:#2D56C8">interval</span> <span style="color:#2E7A6B">'3 days'</span>;<span style="display:inline-block;width:2px;height:16px;background:#2D56C8;margin-left:1px" aria-hidden="true"></span><span style="margin-left:4px;padding:0 5px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-family:Inter,sans-serif;font-size:11px;line-height:16px">Claude Code</span></span>
+          <span><span style="color:#2D56C8">COMMIT</span>;</span>
+        </div>
+      </div>
+      <div style="height:28px;display:flex;align-items:center;gap:16px;padding:0 16px;border-top:1px solid #DADAD2;color:#5B616C;font-size:12px">
+        <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;background:#8F5A0D;border-radius:2px" aria-hidden="true"></span>Your unsaved change</span>
+        <span style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;background:#2D56C8;border-radius:2px" aria-hidden="true"></span>Claude Code’s change</span>
+        <span style="flex:1"></span><span>Ln 3, Col 52</span>
+      </div>
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #DADAD2;background:#EFEFEA;display:flex;align-items:center;gap:14px;padding:0 12px;color:#5B616C;font-size:12px">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex:1"></span>
+    <span style="display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(45,86,200,0.12);color:#1E222B"><span style="width:9px;height:9px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Claude Code is working on shop-dev<button style="height:20px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Disconnect</button></span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

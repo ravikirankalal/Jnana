@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Assemble the product page into _site/ (or the directory given), copying the
-# screenshots, brand files and fonts it uses from where they live in the repo.
+# brand files and fonts it uses from where they live in the repo.
 # Nothing is moved or duplicated in git. The Pages workflow runs this script;
 # run it locally and open _site/index.html (or serve it: python3 -m http.server -d _site).
 #
@@ -13,12 +13,9 @@ rm -rf "$OUT"
 mkdir -p "$OUT/screenshots" "$OUT/brand" "$OUT/fonts"
 
 cp site/index.html site/styles.css "$OUT/"
-
-for shot in hero-light hero-dark review-edits-light review-edits-dark activity-light activity-dark \
-            sessions-per-tab-light sessions-per-tab-dark explain-analyze-light mariadb-result-light \
-            oracle-result-light palette-light palette-dark; do
-  cp "docs/screenshots/showcase/$shot.png" "$OUT/screenshots/"
-done
+# The page's own screenshots, taken from the real app at 2x (README keeps
+# docs/screenshots/showcase).
+cp site/screenshots/*.png "$OUT/screenshots/"
 
 cp brand/logo/jnana-lockup-horizontal.svg brand/logo/jnana-lockup-horizontal-dark.svg \
    brand/logo/jnana-mark.svg brand/logo/jnana-mark-dark.svg \

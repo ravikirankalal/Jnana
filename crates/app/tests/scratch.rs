@@ -56,6 +56,9 @@ fn opening_a_connection_shows_its_scratch_tab(cx: &mut TestAppContext) {
     assert_eq!(front.read_with(cx, |t, _| t.file_path().map(PathBuf::from)), Some(path.clone()));
     assert!(path.is_file(), "made on first use");
     assert_eq!(ui.tabs(cx).len(), 1, "not an empty untitled tab beside it");
+    // Its location row is `connection / database`, never the id-named file
+    // (module sweep, headless shots).
+    ui.look(cx, |w, _| assert!(!shown(w, "path-file"), "no file part for the scratch tab"));
     // ⌘T still makes a regular tab, after it.
     ui.press(cx, "secondary-t");
     assert_eq!(ui.tabs(cx).len(), 2);

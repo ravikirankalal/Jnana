@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent page states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2D56C8}a:hover{color:#1E3F99}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;padding:28px 32px;display:flex;flex-direction:column;gap:22px">
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <span style="font-size:15px;font-weight:600">The Agent page, by state</span>
+    <div style="display:grid;grid-template-columns:repeat(5, minmax(0, 1fr));gap:12px">
+      <div style="border:1px solid #DADAD2;border-radius:8px;background:#EFEFEA;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+        <span style="font-size:12px;color:#5B616C">Agent mode on, no agent yet</span>
+        <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span style="width:8px;height:8px;border-radius:4px;background:#DADAD2" aria-hidden="true"></span>No agent connected</span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">Start Claude Code with Jnana added, and it can work here.</span>
+        <button style="align-self:flex-start;height:24px;padding:0 9px;border:1px solid #DADAD2;border-radius:5px;background:#F7F7F4;color:#1E222B;font-size:12px">Copy setup command</button>
+      </div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;background:#EFEFEA;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+        <span style="font-size:12px;color:#5B616C">Just joined</span>
+        <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span style="width:8px;height:8px;border-radius:4px;background:#2E8070" aria-hidden="true"></span>Claude Code joined</span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">Read and write on Development. Its steps start here.</span>
+      </div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;background:#EFEFEA;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+        <span style="font-size:12px;color:#5B616C">Working</span>
+        <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Claude Code is working</span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">Checking customer 4410’s invoices, in Terminal 2</span>
+        <button style="align-self:flex-start;height:24px;padding:0 9px;border:1px solid #DADAD2;border-radius:5px;background:#F7F7F4;color:#1E222B;font-size:12px">Stop</button>
+      </div>
+      <div style="border:1px solid #8F5A0D;border-radius:8px;background:rgba(143,90,13,0.06);padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+        <span style="font-size:12px;color:#5B616C">Waiting for you</span>
+        <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span style="width:8px;height:8px;border-radius:4px;background:#8F5A0D" aria-hidden="true"></span>Claude Code is waiting</span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">It asked you to run a statement in Terminal 2</span>
+        <button style="align-self:flex-start;height:24px;padding:0 9px;border:1px solid #DADAD2;border-radius:5px;background:#F7F7F4;color:#1E222B;font-size:12px">Show</button>
+      </div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;background:#EFEFEA;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+        <span style="font-size:12px;color:#5B616C">Idle, or gone</span>
+        <span style="display:flex;align-items:center;gap:7px;font-weight:500"><span style="width:8px;height:8px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box" aria-hidden="true"></span>Claude Code is idle</span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">Last step 2 min ago. If it disconnects: “Claude Code disconnected. Its steps stay here.”</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <span style="font-size:15px;font-weight:600">Where you see it outside the Agent page</span>
+    <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:12px">
+      <div style="border:1px solid #DADAD2;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px">
+        <span style="font-size:12px;color:#5B616C">Connection tab</span>
+        <div style="display:flex;gap:2px;background:#EFEFEA;border-radius:6px;padding:4px">
+          <span style="display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:4px;background:#F7F7F4;font-weight:500"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-dev</span>
+          <span style="display:flex;align-items:center;gap:6px;padding:4px 10px;color:#5B616C"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8F5A0D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-staging</span>
+          <span style="display:flex;align-items:center;gap:6px;padding:4px 10px;color:#5B616C"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070" aria-hidden="true"></span>shop-prod</span>
+        </div>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">The bot replaces the status dot while agent mode is on: blue normally, ochre while it waits for you. shop-prod has agent mode off.</span>
+      </div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px">
+        <span style="font-size:12px;color:#5B616C">Tabs the agent uses</span>
+        <div style="display:flex;gap:0;background:#EFEFEA;border-radius:6px;padding:4px">
+          <span style="padding:4px 10px;color:#5B616C">orders.sql</span>
+          <span style="display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:4px;background:#F7F7F4"><span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Terminal 2</span>
+          <span style="display:flex;align-items:center;gap:6px;padding:4px 10px;color:#5B616C">hold_orders.sql<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></span>
+        </div>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">A spinner where it is working now; a small bot on tabs it opened or changed. Your own tabs it hasn’t touched stay as they are.</span>
+      </div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;padding:12px;display:flex;flex-direction:column;gap:10px">
+        <span style="font-size:12px;color:#5B616C">Status bar</span>
+        <span style="align-self:flex-start;display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(45,86,200,0.12);font-size:12px"><span style="width:9px;height:9px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Claude Code is working on shop-dev<button style="height:20px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Disconnect</button></span>
+        <span style="font-size:12px;color:#5B616C;line-height:1.45">Seen from any connection, so you notice the agent while you work elsewhere.</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;gap:10px">
+    <span style="font-size:15px;font-weight:600">Turning agent mode off</span>
+    <div style="display:flex;gap:16px;align-items:flex-start">
+      <section role="dialog" aria-labelledby="off-title" style="width:460px;box-sizing:border-box;padding:16px 18px;border:1px solid #DADAD2;border-radius:12px;background:#FBFBF9;box-shadow:0 8px 24px rgba(30,34,43,0.12);display:flex;flex-direction:column;gap:10px">
+        <span id="off-title" style="font-size:14px;font-weight:600">Turn off agent mode on shop-dev?</span>
+        <span style="line-height:1.45;color:#5B616C">Claude Code stops what it is running here and can’t start anything new on this connection. Its tabs, files and steps stay.</span>
+        <div style="display:flex;gap:8px;justify-content:flex-end"><button style="height:28px;padding:0 12px;border:1px solid #DADAD2;border-radius:6px;background:transparent;color:#1E222B">Cancel</button><button style="height:28px;padding:0 14px;border:0;border-radius:6px;background:#2D56C8;color:#FFFFFF;font-weight:600">Turn off</button></div>
+      </section>
+      <span style="flex:1;max-width:520px;color:#5B616C;line-height:1.5">Shown only while the agent is working; otherwise the switch just turns off. The Agent page stays in the side panel with its steps until you close the connection, and the bot leaves the connection tab.</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

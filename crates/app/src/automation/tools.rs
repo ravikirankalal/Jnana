@@ -1,8 +1,9 @@
-//! The driver's tools (docs/AUTOMATION.md, first slice, cut to what the
-//! live terminal test needs): app_state, add_connection, connect,
-//! new_terminal, terminal_type, terminal_send, terminal_read, press,
-//! focus_terminal, terminal_settings, dispatch_action, wait_idle. Each runs
-//! on the UI thread through the app's own entry points.
+//! The driver's tools (docs/AUTOMATION.md): the window and connections,
+//! terminals, keys and actions here; query tabs in [`super::query`], the
+//! explorer, palette, Preferences, Activity and Result history in
+//! [`super::views`], and the generic ones (accessibility tree, clicks,
+//! menus, typing, screenshots) in [`super::ui`]. Each runs on the UI thread
+//! through the app's own entry points.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Target;
+use super::{Target, query, ui, views};
 use crate::Workspace;
 
 /// How long `connect` and `new_terminal` wait.
@@ -25,7 +26,7 @@ const SEND_TIMEOUT_MS: u64 = 30_000;
 const SHOW_TEXT: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(50);
 
-type Res = Result<Value, String>;
+pub(super) type Res = Result<Value, String>;
 
 pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     match tool {
@@ -41,6 +42,30 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
         "terminal_settings" => terminal_settings(args, t, cx),
         "dispatch_action" => dispatch_action(args, t, cx),
         "wait_idle" => wait_idle(args, t, cx).await,
+        // Query tabs.
+        "new_query_tab" => query::new_query_tab(args, t, cx).await,
+        "editor_set" => query::editor_set(args, t, cx),
+        "run" => query::run(args, t, cx).await,
+        "query_read" => query::query_read(args, t, cx),
+        "grid_action" => query::grid_action(args, t, cx).await,
+        // The views around the tabs.
+        "explorer_read" => views::explorer_read(args, t, cx).await,
+        "explorer_open" => views::explorer_open(args, t, cx).await,
+        "inspector_read" => views::inspector_read(t, cx),
+        "palette_open" => views::palette_open(args, t, cx).await,
+        "palette_read" => views::palette_read(cx),
+        "palette_pick" => views::palette_pick(args, t, cx).await,
+        "preferences_read" => views::preferences_read(cx),
+        "preferences_set" => views::preferences_set(args, t, cx),
+        "activity_read" => views::activity_read(args, cx),
+        "history_read" => views::history_read(args, t, cx),
+        // Generic.
+        "ui_read" => ui::ui_read(args, t, cx).await,
+        "click" => ui::click(args, t, cx).await,
+        "type_text" => ui::type_text(args, t, cx),
+        "menu_read" => ui::menu_read(t, cx).await,
+        "menu_pick" => ui::menu_pick(args, t, cx).await,
+        "screenshot" => ui::screenshot(args, t, cx).await,
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -49,24 +74,24 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
+pub(super) fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
     cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "the window is still opening; try again".to_string())
 }
 
 /// Runs `f` with the window (actions that focus or edit need it).
-fn in_window<R>(t: &Target, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
+pub(super) fn in_window<R>(t: &Target, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
     cx.update_window(t.window, |_, window, cx| f(window, cx)).map_err(|e| format!("the window is gone: {e}"))
 }
 
-async fn sleep(cx: &mut AsyncApp, d: Duration) {
+pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
     cx.background_executor().timer(d).await;
 }
 
-fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(super) fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     str_arg(args, key).ok_or_else(|| format!("\"{key}\" is required"))
 }
 
@@ -79,19 +104,60 @@ fn engine_word(engine: Engine) -> &'static str {
 }
 
 fn parse_engine(s: &str) -> Result<Engine, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" | "pg" => Ok(Engine::Postgres),
-        "mysql" | "mariadb" => Ok(Engine::MySql),
-        "oracle" => Ok(Engine::Oracle),
-        other => Err(format!("engine {other}: use postgres, mysql or oracle")),
+    match s.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" | "psql" => Ok(Engine::Postgres),
+        "mysql" | "mariadb" | "maria" => Ok(Engine::MySql),
+        "oracle" | "ora" => Ok(Engine::Oracle),
+        other => Err(match closest(other, &["postgres", "mysql", "oracle"]) {
+            Some(near) => format!("engine {other}: did you mean \"{near}\"? Use postgres, mysql or oracle"),
+            None => format!("engine {other}: use postgres, mysql or oracle"),
+        }),
     }
 }
 
+/// Environments by name, with the usual short forms (dev, prod, …).
 fn parse_environment(s: &str) -> Result<Environment, String> {
-    Environment::ALL
-        .into_iter()
-        .find(|e| e.label().eq_ignore_ascii_case(s))
-        .ok_or_else(|| format!("environment {s}: use production, staging, development or local"))
+    let word = s.trim().to_ascii_lowercase();
+    let alias = match word.as_str() {
+        "prod" | "prd" | "live" => Some(Environment::Production),
+        "stage" | "stg" | "staging" | "uat" => Some(Environment::Staging),
+        "dev" | "develop" => Some(Environment::Development),
+        "localhost" => Some(Environment::Local),
+        _ => None,
+    };
+    alias.or_else(|| Environment::ALL.into_iter().find(|e| e.label().eq_ignore_ascii_case(&word))).ok_or_else(|| {
+        match closest(&word, &["production", "staging", "development", "local"]) {
+            Some(near) => format!("environment {s}: did you mean \"{near}\"? Use production, staging, development or local"),
+            None => format!("environment {s}: use production, staging, development or local"),
+        }
+    })
+}
+
+/// The choice `word` is a likely slip for: one it starts, or within two
+/// edits of it.
+fn closest<'a>(word: &str, choices: &[&'a str]) -> Option<&'a str> {
+    if word.len() < 2 {
+        return None;
+    }
+    let distance = |a: &str, b: &str| {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let next = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(row[j + 1] + 1);
+                prev = row[j + 1];
+                row[j + 1] = next;
+            }
+        }
+        row[b.len()]
+    };
+    choices
+        .iter()
+        .copied()
+        .filter(|c| c.starts_with(word) || distance(word, c) <= 2)
+        .min_by_key(|c| distance(word, c))
 }
 
 fn status_word(status: &ConnStatus) -> (String, Option<String>) {
@@ -104,7 +170,7 @@ fn status_word(status: &ConnStatus) -> (String, Option<String>) {
 }
 
 /// A connection by id, else by name (any case).
-fn resolve_connection(arg: &str, cx: &App) -> Result<Uuid, String> {
+pub(super) fn resolve_connection(arg: &str, cx: &App) -> Result<Uuid, String> {
     let registry = ConnectionRegistry::global(cx).read(cx);
     if let Ok(id) = Uuid::parse_str(arg)
         && registry.profile(id).is_some()
@@ -517,6 +583,13 @@ const IDLE_TIMEOUT_MS: u64 = 30_000;
 async fn wait_idle(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
     let wait = Duration::from_millis(args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(IDLE_TIMEOUT_MS));
+    // A query tab: until it neither runs, waits for a connection nor explains.
+    if args.get("query").is_some_and(|q| !q.is_null()) {
+        let tab = cx.update(|cx| query::resolve_query(args, &ws, cx))?;
+        let started = Instant::now();
+        let timed_out = query::wait_done(&tab, wait, cx).await;
+        return Ok(json!({ "query": tab.entity_id().as_u64(), "timed_out": timed_out, "elapsed_ms": started.elapsed().as_millis() as u64 }));
+    }
     let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
     let started = Instant::now();
     let timed_out = loop {
@@ -573,6 +646,11 @@ mod tests {
         assert_eq!(parse_engine("MariaDB"), Ok(Engine::MySql));
         assert!(parse_engine("sqlite").is_err());
         assert_eq!(parse_environment("production"), Ok(Environment::Production));
+        assert_eq!(parse_environment("dev"), Ok(Environment::Development));
+        assert_eq!(parse_environment("Prod"), Ok(Environment::Production));
+        assert!(parse_environment("devlopment").unwrap_err().contains("did you mean \"development\""));
+        assert!(parse_engine("orcale").unwrap_err().contains("did you mean \"oracle\""));
+        assert!(parse_engine("sqlite").unwrap_err().starts_with("engine sqlite: use"));
         assert_eq!(parse_keys("ctrl-c escape").map(|k| k.len()), Ok(2));
         assert!(parse_keys("  ").is_err());
     }

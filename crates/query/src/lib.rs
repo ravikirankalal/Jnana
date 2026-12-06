@@ -21,14 +21,15 @@ pub mod txn;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};
-pub use grid::ResultsGrid;
+pub use grid::{EmptyNote, EmptyText, GridRequest, RequestHandler, ResultsGrid};
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Tone};
-pub use edit::{ReviewPanel, ReviewView};
-pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
+pub use edit::{EditSession, ReviewEvent, ReviewPanel, ReviewView};
+pub use table_query::{AgentFilter, EditAvailability, TableRows, filter_op};
+pub use tab::{GutterBadge, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

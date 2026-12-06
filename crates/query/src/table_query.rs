@@ -41,9 +41,12 @@ use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewPanel};
 use crate::find::{FindBar, FindEvent};
-use crate::grid::{GridRequest, ResultsGrid};
+use crate::grid::{EmptyNote, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
+
+mod agent;
+pub use agent::{AgentFilter, TableRows, filter_op};
 
 /// Rows "Load 100 more" fetches.
 const PAGE_ROWS: usize = 100;
@@ -161,6 +164,8 @@ pub struct ResultsControls {
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
+    /// An agent's note under the grid (phase 9c): its name and the note.
+    agent_note: Option<(String, String)>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -200,6 +205,7 @@ impl ResultsControls {
             paging: None,
             review: None,
             meta_superseded: false,
+            agent_note: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -224,6 +230,17 @@ impl ResultsControls {
 
     pub fn find_bar(&self) -> &Entity<FindBar> {
         &self.find
+    }
+
+    /// The filters, sorts and limit (a table tab's table query, or a regular
+    /// tab's local query bar).
+    pub fn query(&self) -> &TableQuery {
+        &self.query
+    }
+
+    /// Edit mode is on.
+    pub fn is_edit_mode(&self) -> bool {
+        self.editing
     }
 
     // -----------------------------------------------------------------------
@@ -264,9 +281,16 @@ impl ResultsControls {
         let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
         let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
         let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
+        // Why the table query's result is empty: its filters, or the table.
+        let empty_note = match (&self.table, from_table) {
+            (Some(t), true) if self.query.filters.is_empty() => Some(EmptyNote::EmptyTable(t.target.name.clone())),
+            (Some(t), true) => Some(EmptyNote::Filtered { filters: self.query.filters.len(), table: t.target.name.clone() }),
+            _ => None,
+        };
         table.update(cx, |t, cx| {
             let grid = t.delegate_mut();
             grid.set_request_handler(Some(handler));
+            grid.set_empty_note(empty_note);
             if let Some((name, desc)) = server_sort {
                 let c = grid.column_index(&name);
                 grid.set_server_sort(c.map(|c| (c, desc)));
@@ -356,6 +380,10 @@ impl ResultsControls {
             GridRequest::FilterValue { column: c, value, exclude } => {
                 let Some(col) = column(c, cx) else { return };
                 self.filter_by_value(&col, value, exclude, window, cx);
+            }
+            GridRequest::ClearFilters => {
+                self.query.filters.clear();
+                self.query_changed(window, cx);
             }
         }
     }
@@ -774,8 +802,9 @@ impl ResultsControls {
         });
     }
 
-    /// The Review dialog's panel while it is open (test support).
-    #[cfg(any(test, feature = "test-support"))]
+    /// The Review dialog's panel while it is open (test support, and the
+    /// automation driver in debug builds).
+    #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub fn review_panel(&self) -> Option<Entity<ReviewPanel>> {
         self.review.clone()
     }
@@ -1558,7 +1587,8 @@ impl ResultsControls {
                 )
                 .child(div())
         });
-        v_flex().flex_none().w_full().children(add_row).children(paging).into_any_element()
+        let note = self.render_agent_note(cx);
+        v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()
     }
 
     /// The cell menu's filter items for a fetched cell (Filter by this
@@ -1961,6 +1991,30 @@ mod tests {
         assert!(local_match(&f(FilterOp::IsTrue, "bool", ""), Some("true")));
         let between = Filter { value2: "20".into(), ..f(FilterOp::Between, "int8", "10") };
         assert!(local_match(&between, Some("10")) && local_match(&between, Some("20")) && !local_match(&between, Some("21")));
+    }
+
+    #[test]
+    fn local_filters_treat_null_as_sql_does_and_text_eq_exactly() {
+        // NULL passes only IS NULL: not "≠ x", not "does not contain x".
+        assert!(!local_match(&f(FilterOp::Ne, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::NotContains, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::IsNotNull, "text", ""), None));
+        assert!(local_match(&f(FilterOp::IsNotNull, "text", ""), Some("")), "an empty string is a value");
+        // "Filter by this value" on text is exact: case counts.
+        assert!(local_match(&f(FilterOp::Eq, "text", "Paid"), Some("Paid")));
+        assert!(!local_match(&f(FilterOp::Eq, "text", "Paid"), Some("paid")));
+        assert!(local_match(&f(FilterOp::Ne, "text", "Paid"), Some("paid")));
+        // The LIKE operators ignore case beyond ASCII.
+        assert!(local_match(&f(FilterOp::EndsWith, "text", "STRASSE"), Some("Hauptstrasse")));
+        assert!(local_match(&f(FilterOp::Contains, "text", "ÜB"), Some("über")));
+        assert!(local_match(&f(FilterOp::NotContains, "text", "x"), Some("abc")));
+        // Booleans as each engine prints them.
+        assert!(local_match(&f(FilterOp::IsFalse, "bool", ""), Some("f")));
+        assert!(local_match(&f(FilterOp::IsTrue, "tinyint", ""), Some("1")));
+        assert!(!local_match(&f(FilterOp::IsTrue, "bool", ""), Some("false")));
+        // Numbers by value, whatever their scale.
+        assert!(local_match(&f(FilterOp::Le, "numeric", "10"), Some("9.999")));
+        assert!(local_match(&f(FilterOp::Lt, "int8", "-1"), Some("-2")));
     }
 
     #[test]

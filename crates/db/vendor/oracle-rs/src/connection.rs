@@ -530,6 +530,21 @@ impl ConnectionInner {
         Ok(())
     }
 
+    /// [`Self::append_next_packet`] that hands back a MARKER packet (a
+    /// cancel or an error cutting a multi-packet response short) instead of
+    /// failing, for the caller's reset handshake (jnana patch 29).
+    async fn append_next_packet_or_marker(&mut self, response: &mut Vec<u8>) -> Result<Option<bytes::Bytes>> {
+        let packet = self.receive().await?;
+        if packet.len() > 4 && packet[4] == PacketType::Marker as u8 {
+            return Ok(Some(packet));
+        }
+        if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
+            return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
+        }
+        response.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
+        Ok(None)
+    }
+
     /// Receive a complete response that may span multiple packets
     ///
     /// This method accumulates packets until the END_OF_RESPONSE flag is detected
@@ -2104,12 +2119,26 @@ impl Connection {
 
         // jnana patch: a fetch of many rows spans several packets and the server
         // does not flag the last one, so read more until the response parses.
+        // jnana patch 29: a cancel (or a server error) between or during
+        // fetches answers with a MARKER; run the reset handshake and read the
+        // error, or the session is left out of step and the next call hangs.
+        if response[4] == PacketType::Marker as u8 {
+            let error_response = inner.handle_marker_reset(&response).await?;
+            inner.queue_cursor_close(cursor_id);
+            return self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+        }
         let caps = inner.capabilities.clone();
         let mut response = response.to_vec();
         let previous_row = inner.last_rows.get(&cursor_id).cloned();
         let outcome = loop {
             match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps, previous_row.clone()) {
-                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
+                Err(Error::BufferUnderflow { .. }) => {
+                    if let Some(marker) = inner.append_next_packet_or_marker(&mut response).await? {
+                        let error_response = inner.handle_marker_reset(&marker).await?;
+                        inner.queue_cursor_close(cursor_id);
+                        return self.parse_error_response(&error_response[PACKET_HEADER_SIZE..]);
+                    }
+                }
                 other => break other,
             }
         };
