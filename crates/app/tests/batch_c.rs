@@ -194,11 +194,13 @@ fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) 
     ui.act(cx, move |_, cx| tab.update(cx, |t, cx| t.set_output_kind(jnana_query::OutputKind::Activity, cx)));
     ui.look(cx, |w, _| assert!(shown(w, "activity")));
     // Newest first: row 0 is the bound UPDATE, row 1 the plain SELECT. Each
-    // query is a QueryRow; right-click opens its menu (as ⋯ does).
-    let cell = |row: usize| gpui_kit::ElementId::from(("activity-row", row));
-    ui.act(cx, move |w, cx| w.within("activity").right_click(cell(1), cx));
-    ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "no menu on a row without values (C3)"));
-    ui.act(cx, move |w, cx| w.within("activity").right_click(cell(0), cx));
+    // query is a QueryRow; its ⋯ opens the row's menu (as right-click does).
+    let more = |row: usize| gpui_kit::ElementId::from(("activity-more", row));
+    ui.act(cx, move |w, cx| w.within("activity").click(more(1), cx));
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy SQL"), "the row's menu"));
+    ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "nothing literal on a row without values (C3)"));
+    ui.press(cx, "escape");
+    ui.act(cx, move |w, cx| w.within("activity").click(more(0), cx));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound row's menu"));
     ui.click_label(cx, "Copy as literal SQL");
     assert_eq!(ui.clipboard(cx).as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
