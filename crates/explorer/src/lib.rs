@@ -940,7 +940,7 @@ impl Explorer {
             Some(jnana_db::found::reach::Reach::NotAnswering { at, detail }) if trouble == failure::Trouble::NotAnswering => {
                 (detail, Some(at))
             }
-            _ => (failure::plain(&error), None),
+            _ => (failure::short_detail(&error), None),
         };
         let mut times: Vec<std::time::SystemTime> = self.tries.get(&id).cloned().unwrap_or_default();
         if times.is_empty() {

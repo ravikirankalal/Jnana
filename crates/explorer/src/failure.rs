@@ -47,6 +47,27 @@ pub(crate) fn plain(error: &str) -> String {
     line.trim_end_matches('.').to_string()
 }
 
+/// What the system said, short, for "Connection refused, tried 10:40": the
+/// connect error's kind, never its whole message (the cause says that).
+/// "Nothing answers on localhost:1521. Is the server running? …" reads
+/// "Connection refused"; a timeout "No answer"; an unknown host keeps its
+/// sentence.
+pub(crate) fn short_detail(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("connection refused") || lower.contains("nothing answers") {
+        return "Connection refused".into();
+    }
+    if lower.contains("timed out") || lower.contains("no answer") || lower.contains("can’t reach") || lower.contains("can't reach") {
+        return "No answer".into();
+    }
+    if let Some(at) = lower.find("there is no host named") {
+        let rest = &error[at..];
+        let end = rest.find('.').unwrap_or(rest.len());
+        return rest[..end].to_string();
+    }
+    plain(error)
+}
+
 /// The engine as the cause names it, and the port it usually listens on.
 fn usual(engine: jnana_db::Engine) -> (&'static str, u16) {
     match engine {
@@ -75,6 +96,7 @@ pub(crate) fn cause(trouble: Trouble, engine: jnana_db::Engine, target: Option<(
 /// "Connection refused, tried 10:07 and 10:08"; the times as "HH:MM",
 /// oldest first (the last two).
 pub(crate) fn tried_line(detail: &str, times: &[String]) -> String {
+    let detail = detail.trim().trim_end_matches('.');
     let times: Vec<&String> = times.iter().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
     let mut seen: Vec<&String> = Vec::new();
     for t in times {
@@ -121,6 +143,25 @@ mod tests {
         assert_eq!(tried_line("Connection refused", &["10:08".into()]), "Connection refused, tried 10:08");
         assert_eq!(tried_line("Connection refused", &["10:08".into(), "10:08".into()]), "Connection refused, tried 10:08");
         assert_eq!(tried_line("x", &["1".into(), "2".into(), "3".into()]), "x, tried 2 and 3", "the last two");
+    }
+
+    #[test]
+    fn the_muted_line_is_the_short_detail_only() {
+        // The connect error as the session reports it (title and hint).
+        let e = "Nothing answers on localhost:1521. Is the server running? Oracle usually listens on 1521.";
+        assert_eq!(trouble_of("Connection refused (os error 111)"), Trouble::NotAnswering);
+        assert_eq!(short_detail(e), "Connection refused");
+        assert_eq!(tried_line(&short_detail(e), &["10:40".into()]), "Connection refused, tried 10:40", "board ConnRefusedClean");
+        assert_eq!(
+            tried_line(&short_detail(e), &["10:39".into(), "10:40".into()]),
+            "Connection refused, tried 10:39 and 10:40"
+        );
+        assert_eq!(short_detail("Connection refused (os error 111)"), "Connection refused");
+        assert_eq!(short_detail("Can’t reach db1.shop.internal:5432. Are you on the VPN?"), "No answer");
+        assert_eq!(short_detail("There is no host named db9. Check the spelling."), "There is no host named db9");
+        // The reach check's detail is short already; no double period.
+        assert_eq!(tried_line("No answer within 2 s.", &["10:40".into()]), "No answer within 2 s, tried 10:40");
+        assert!(!tried_line(&short_detail(e), &["10:40".into()]).contains(".,"));
     }
 
     #[test]

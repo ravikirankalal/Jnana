@@ -886,8 +886,18 @@ impl ConnectionsPage {
                     .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
                     .into_any_element(),
             ),
-            Place::List { .. } => warning.map(|w| {
-                div().flex_none().text_xs().text_color(w.color(theme)).child(w.text()).into_any_element()
+            // Not answering is a dot (the name wins the row's width); the
+            // rare ones say their words.
+            Place::List { .. } => warning.map(|w| match w {
+                Warning::NotAnswering => div()
+                    .id(ElementId::Name(format!("connections-page-not-answering-{id}").into()))
+                    .flex_none()
+                    .size(rems(0.5))
+                    .rounded_full()
+                    .bg(w.color(theme))
+                    .tooltip(|window, cx| Tooltip::new("Not answering").build(window, cx))
+                    .into_any_element(),
+                _ => div().flex_none().text_xs().text_color(w.color(theme)).child(w.text()).into_any_element(),
             }),
         };
         let label: AnyElement = match renaming {

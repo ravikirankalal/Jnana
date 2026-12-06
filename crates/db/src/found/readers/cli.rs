@@ -475,9 +475,11 @@ pub(crate) fn usql(home: &Path) -> Read {
 pub(crate) fn usql_url(url: &str) -> Option<ConnectionProfile> {
     let (scheme, rest) = url.split_once(':')?;
     let scheme = match scheme.to_ascii_lowercase().as_str() {
-        "pg" | "pgsql" | "postgres" | "postgresql" => "postgres",
-        "my" | "mysql" | "maria" | "mariadb" => "mysql",
-        "or" | "ora" | "oracle" | "oci" | "oci8" => "oracle",
+        // usql's names for each driver, the alternative drivers included
+        // (pgx, mymysql, godror), as its own sample files use them.
+        "pg" | "pgsql" | "postgres" | "postgresql" | "pq" | "pgx" | "px" => "postgres",
+        "my" | "mysql" | "maria" | "mariadb" | "aurora" | "mymysql" | "zm" => "mysql",
+        "or" | "ora" | "oracle" | "oci" | "oci8" | "godror" | "gr" => "oracle",
         _ => return None,
     };
     let rest = rest.trim_start_matches('/');
