@@ -1,0 +1,7 @@
+db2019_high = (description= (retry_count=20)(retry_delay=3)(address=(protocol=tcps)(port=1522)(host=adb.eu-frankfurt-1.oraclecloud.com))(connect_data=(service_name=abc123_db2019_high.adwc.oraclecloud.com))(security=(ssl_server_dn_match=yes)))
+
+db2019_low = (description= (retry_count=20)(retry_delay=3)(address=(protocol=tcps)(port=1522)(host=adb.eu-frankfurt-1.oraclecloud.com))(connect_data=(service_name=abc123_db2019_low.adwc.oraclecloud.com))(security=(ssl_server_dn_match=yes)))
+
+
+
+

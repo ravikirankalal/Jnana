@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DbVisualizer>
+  <General>
+    <ActionWindowGeometry />
+    <AggregationNumberMaxScale>2</AggregationNumberMaxScale>
+    <AppFont>Inter-plain-13</AppFont>
+  </General>
+  <Databases>
+    <Database id="0">
+      <Alias>PostgreSQL</Alias>
+      <Notes />
+      <Url />
+      <Driver>PostgreSQL</Driver>
+      <DriverId>6cfc1cd3-a8cc-4fbf-ba94-fbaa467fb524</DriverId>
+      <Userid>pepper</Userid>
+      <Profile>auto</Profile>
+      <Type>postgresql</Type>
+      <Password>Rml4dHVyZU5vdEFSZWFs</Password>
+      <ServerInfoFormat>1</ServerInfoFormat>
+      <AutoDetectType>true</AutoDetectType>
+      <Properties />
+      <UrlFormat>0</UrlFormat>
+      <UrlVariables>
+        <Driver DriverId="6cfc1cd3-a8cc-4fbf-ba94-fbaa467fb524" TemplateId="postgresql" DriverLabel="PostgreSQL">
+          <UrlVariable UrlVariableName="Server">localhost</UrlVariable>
+          <UrlVariable UrlVariableName="Port">5432</UrlVariable>
+          <UrlVariable UrlVariableName="Database">postgres</UrlVariable>
+        </Driver>
+      </UrlVariables>
+    </Database>
+  </Databases>
+  <Objects>
+    <Database id="0" />
+  </Objects>
+</DbVisualizer>

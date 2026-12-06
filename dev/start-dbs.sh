@@ -8,6 +8,10 @@ set -uo pipefail
 
 log() { echo "start-dbs: $*" >&2; }
 
+# Off switch for no-database testing: while .build/dbs-off exists, start nothing
+# (the session-start hook runs this for every agent session, including resumed ones).
+if [ -e "$(dirname "$0")/../.build/dbs-off" ]; then log "skipped: .build/dbs-off is set"; exit 0; fi
+
 if command -v pg_isready >/dev/null && ! pg_isready -h localhost -q 2>/dev/null; then
   service postgresql start >/dev/null 2>&1 && log "postgres started" || log "postgres failed to start"
 fi

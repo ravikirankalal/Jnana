@@ -122,7 +122,8 @@ pub(crate) fn pgpass_parse(label: &str, text: &str) -> Vec<Hit> {
 pub(crate) fn pg_service_parse(text: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     for (name, kv) in ini(text) {
-        if name.is_empty() {
+        // A template (Jinja, ERB) checked in as the file is not a service.
+        if name.is_empty() || name.contains("{{") || name.contains("<%") || kv.iter().any(|(_, v)| v.contains("{{") || v.contains("<%")) {
             continue;
         }
         let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -267,6 +268,11 @@ pub(crate) fn my_cnf_parse(label: &str, text: &str, login_paths: bool) -> Vec<Hi
             Some("VERIFY_CA") => p.tls_mode = TlsMode::VerifyCa,
             Some("VERIFY_IDENTITY") => p.tls_mode = TlsMode::VerifyFull,
             _ => {}
+        }
+        // The older switches, still common: `skip-ssl` (bare or `=true`), `ssl=0`.
+        let on = |v: &str| v.is_empty() || matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on");
+        if kv.iter().any(|(k, v)| (k == "skip-ssl" && on(v)) || (k == "ssl" && matches!(v.as_str(), "0" | "false" | "off"))) {
+            p.tls_mode = TlsMode::Off;
         }
         Some(p)
     };
@@ -425,8 +431,20 @@ pub(crate) fn sqlcl_parse(dir: &Path, text: &str) -> Vec<Hit> {
     }
     let val = |keys: &[&str]| kv.iter().find(|(k, v)| keys.contains(&k.as_str()) && !v.is_empty()).map(|(_, v)| v.clone());
     let Some(url) = val(&["url", "customurl", "connectionurl", "connectstring"]) else { return Vec::new() };
-    let url = if url.contains("://") || url.to_ascii_lowercase().starts_with("jdbc:") { url } else { format!("jdbc:oracle:thin:@{url}") };
-    let Some(mut p) = from_string(&url) else { return Vec::new() };
+    // `connectionString` is a URL, an EZConnect `host:port/service`, a
+    // descriptor, or (as SQLcl writes for `conn -save` with an alias) a bare
+    // TNS alias such as `SALES.EXAMPLE.COM`.
+    let alias = !url.contains(':') && !url.contains('/') && !url.contains('(') && !url.contains('@');
+    let mut p = if alias {
+        let mut p = ConnectionProfile::new(Engine::Oracle);
+        p.engine_settings.oracle.connect_by = OracleConnectBy::Tns(url.clone());
+        p.database.clear();
+        p
+    } else {
+        let url = if url.contains("://") || url.to_ascii_lowercase().starts_with("jdbc:") { url } else { format!("jdbc:oracle:thin:@{url}") };
+        let Some(p) = from_string(&url) else { return Vec::new() };
+        p
+    };
     if let Some(u) = val(&["user", "username", "userName"]) {
         p.user = u;
     }

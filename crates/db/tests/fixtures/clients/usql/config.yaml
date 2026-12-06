@@ -1,0 +1,28 @@
+# named connections (\cset)
+connections:
+  my_couchbase_conn: couchbase://Administrator:fixture-pw@localhost
+  css: cassandra://cassandra:cassandra@localhost
+  ora:
+    protocol: oracle
+    username: system
+    password: fixture-pw
+    hostname: localhost
+    port: 1521
+    database: free
+  # the first line that the command writes is the password
+  ora-prod:
+    protocol: oracle
+    username: system
+    hostname: ora-prod.example.com
+    port: 1521
+    database: free
+    password_command: op read op://Databases/ora-prod/password
+  mss: sqlserver://sa:fixture-pw@localhost
+  mym: mysql://root:fixture-pw@localhost
+  #ora: oracle://system:fixture-pw@localhost/free
+  ore: oracle://system:fixture-pw@localhost:1522/db1
+  pgs: postgres://postgres:fixture-pw@localhost
+  pgx: pgx://postgres:fixture-pw@localhost
+# init script
+init: |
+  \set SYNTAX_HL true

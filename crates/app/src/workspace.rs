@@ -615,6 +615,9 @@ impl Workspace {
             });
             return;
         }
+        // Opened by the user: saved connections list last used first (not
+        // the registry's own first connect at launch, which is dropped).
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
         if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
             // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);

@@ -1,0 +1,58 @@
+{
+  "editor.tabSize": 2,
+  "pgsql.openQueryResultsInTabByDefault": true,
+  "pgsql.serverGroups": [
+    {
+      "name": "Servers",
+      "id": "6CD711AC-5A72-481F-8E21-83BCA12D19AD",
+      "isDefault": true
+    },
+    {
+      "id": "B0C9796B-010B-4D02-B7E6-A2D5EEA07702",
+      "name": "Hosted DB",
+      "description": ""
+    }
+  ],
+  "pgsql.connections": [
+    {
+      "id": "257A14F6-D63C-433D-BC9F-D8027789EB82",
+      "groupId": "6CD711AC-5A72-481F-8E21-83BCA12D19AD",
+      "authenticationType": "SqlLogin",
+      "connectTimeout": 15,
+      "applicationName": "vscode-pgsql",
+      "clientEncoding": "utf8",
+      "sslmode": "prefer",
+      "savePassword": true,
+      "server": "127.0.0.1",
+      "user": "postgres",
+      "password": "",
+      "database": "postgres",
+      "profileName": "TotemDB",
+      "sshPassword": "",
+      "expiresOn": 0
+    },
+    {
+      "id": "BDF547E1-C225-438B-AAD2-5B5947EBF6A6",
+      "groupId": "B0C9796B-010B-4D02-B7E6-A2D5EEA07702",
+      "authenticationType": "SqlLogin",
+      "connectTimeout": 15,
+      "applicationName": "vscode-pgsql",
+      "clientEncoding": "utf8",
+      "sslmode": "disable",
+      "server": "pg.example.host",
+      "user": "panel",
+      "password": "",
+      "savePassword": true,
+      "profileName": "pg.example.host:1673, <default> (panel)",
+      "database": "postgres",
+      "port": "1673",
+      "expiresOn": 0
+    },
+    {
+      "server": "{{put-server-name-here}}",
+      "database": "{{put-database-name-here}}",
+      "user": "{{put-username-here}}",
+      "password": "{{put-password-here}}"
+    }
+  ],
+}

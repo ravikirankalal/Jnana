@@ -1,0 +1,4 @@
+# hostname:port:database:username:password
+db:5432:*:postgres:example
+reports.example.com:6432:reports:reader:pa\:ss\\word
+localhost:*:shop:jnana:jnana

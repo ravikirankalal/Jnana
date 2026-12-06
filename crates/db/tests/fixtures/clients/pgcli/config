@@ -1,0 +1,26 @@
+# vi: ft=dosini
+[main]
+
+# Enables context sensitive auto-completion. If this is disabled then all
+# possible completions will be listed.
+smart_completion = True
+
+# Multi-line mode allows breaking up the sql statements into multiple lines.
+multi_line = False
+
+[colors]
+output.header = '#98c379 bold'
+output.null = '#5c6370'
+
+[named queries]
+
+[alias_dsn]
+# example_dsn = postgresql://[user[:password]@][netloc][:port][/dbname]
+local = postgresql://jnana@localhost/shop
+warehouse = postgres://analyst:fixture-pw@dw.example.com:5439/warehouse?sslmode=require
+
+# Format for number representation
+# for decimal "d" - 12345678, ",d" - 12,345,678
+[data_formats]
+decimal = ""
+float = ""

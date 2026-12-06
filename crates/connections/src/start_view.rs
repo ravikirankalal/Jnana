@@ -714,13 +714,16 @@ impl StartView {
                             .label("Duplicate…")
                             .on_click(move |_, window, cx| open_connection_dialog(Mode::Duplicate(id), window, cx)),
                     )
-                    .child(
-                        Button::new("start-open-copy")
-                            .ghost()
-                            .small()
-                            .label("Copy connection string")
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))),
-                    )
+                    // Not answering: the fixes first, the rest kept short.
+                    .when(down.is_none(), |r| {
+                        r.child(
+                            Button::new("start-open-copy")
+                                .ghost()
+                                .small()
+                                .label("Copy connection string")
+                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))),
+                        )
+                    })
                     .child(
                         Button::new("start-open-delete")
                             .ghost()

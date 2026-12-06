@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<DbVisualizer>
+  <!--Saved at: Thu Apr 04 10:11:21 EDT 2013-->
+  <General>
+    <AppAntialiasedFonts>true</AppAntialiasedFonts>
+    <AppFont>Default-plain-12</AppFont>
+  </General>
+  <Drivers>
+    <Driver>
+      <Name>PostgreSQL</Name>
+      <IsDefaultDriver>true</IsDefaultDriver>
+      <URLFormat>jdbc:postgresql://&lt;server&gt;:&lt;port5432&gt;/&lt;database&gt;</URLFormat>
+    </Driver>
+  </Drivers>
+  <Databases>
+    <Database id="1">
+      <Alias>billing</Alias>
+      <Url></Url>
+      <Driver>PostgreSQL</Driver>
+      <Userid>analyst</Userid>
+      <Profile>auto</Profile>
+      <Type>postgresql</Type>
+      <Password>Rml4dHVyZQ==</Password>
+      <ServerInfoFormat>1</ServerInfoFormat>
+      <Properties />
+      <UrlFormat>0</UrlFormat>
+      <UrlVariables>
+        <Driver>
+          PostgreSQL
+          <UrlVariable UrlVariableName="Server">localhost</UrlVariable>
+          <UrlVariable UrlVariableName="Port">5432</UrlVariable>
+          <UrlVariable UrlVariableName="Database">billing</UrlVariable>
+        </Driver>
+      </UrlVariables>
+      <SshSettings>
+        <SshEnabled>false</SshEnabled>
+        <SshHost></SshHost>
+        <SshPort>22</SshPort>
+        <SshUserid></SshUserid>
+        <SshPassword />
+        <SshPrivateKeyFile></SshPrivateKeyFile>
+        <SshPassphrase />
+      </SshSettings>
+    </Database>
+    <Database id="8">
+      <Alias>stage</Alias>
+      <Url></Url>
+      <Driver>PostgreSQL</Driver>
+      <Userid>analyst</Userid>
+      <Profile>auto</Profile>
+      <Type>postgresql</Type>
+      <Password>Rml4dHVyZQ==</Password>
+      <ServerInfoFormat>1</ServerInfoFormat>
+      <Properties />
+      <UrlFormat>0</UrlFormat>
+      <UrlVariables>
+        <Driver>
+          PostgreSQL
+          <UrlVariable UrlVariableName="Server">stage-db.corp.example</UrlVariable>
+          <UrlVariable UrlVariableName="Port">5432</UrlVariable>
+          <UrlVariable UrlVariableName="Database">release-0013.example.local</UrlVariable>
+        </Driver>
+      </UrlVariables>
+      <SshSettings>
+        <SshEnabled>false</SshEnabled>
+        <SshHost></SshHost>
+        <SshPort>22</SshPort>
+        <SshUserid></SshUserid>
+        <SshPassword />
+        <SshPrivateKeyFile></SshPrivateKeyFile>
+        <SshPassphrase />
+      </SshSettings>
+    </Database>
+    <Database id="0">
+      <Alias>Solr</Alias>
+      <Url>jdbc:solr://solr:9983?collection=test</Url>
+      <Driver>Solr</Driver>
+      <Userid />
+      <Profile>auto</Profile>
+      <Type>generic</Type>
+      <WorkingSet>0</WorkingSet>
+      <Password>Rml4dHVyZQ==</Password>
+      <ServerInfoFormat>0</ServerInfoFormat>
+      <Properties>
+        <Property key="dbvis.ConnectionModeMigrated">true</Property>
+      </Properties>
+      <UrlFormat>0</UrlFormat>
+      <UrlVariables />
+      <SshSettings>
+        <SshEnabled>false</SshEnabled>
+        <SshHost />
+        <SshPort>22</SshPort>
+        <SshUserid />
+        <SshPassword />
+        <SshPrivateKeyFile />
+        <SshPassphrase />
+      </SshSettings>
+    </Database>
+  </Databases>
+  <Objects>
+    <Database id="1" />
+    <Database id="8" />
+    <Database id="0" />
+  </Objects>
+</DbVisualizer>

@@ -359,6 +359,11 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
     let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| format!("couldn't open pgAdmin's settings ({e})"))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    // Server groups; "Servers" is the one every install starts with.
+    let groups: std::collections::HashMap<i64, String> = conn
+        .prepare("SELECT id, name FROM servergroup")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect())
+        .unwrap_or_default();
     let mut stmt = conn.prepare("SELECT * FROM server").map_err(|e| format!("couldn't read pgAdmin's servers ({e})"))?;
     let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt.query([]).map_err(|e| format!("couldn't read pgAdmin's servers ({e})"))?;
@@ -415,8 +420,9 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
             };
             p.ssh = Some(t);
         }
+        p.group = col("servergroup_id").and_then(|id| id.parse::<i64>().ok()).and_then(|id| groups.get(&id).cloned()).filter(|g| g != "Servers").map(|g| g.replace('/', "-"));
         p.name = col("name").unwrap_or_default();
-        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
         hits.push(hit("pgadmin", "pgAdmin 4", detail, p));
     }
     Ok((hits, locked))
@@ -744,11 +750,19 @@ pub(crate) fn others(home: &Path) -> Read {
     Read { hits, found: None, note }
 }
 
+/// Beekeeper Studio's `app.db`: the `saved_connection` table (columns as
+/// its migrations name them), folders in `connection_folder`. Passwords are
+/// encrypted with Beekeeper's key; not read.
 fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
     use rusqlite::{OpenFlags, types::Value as V};
     let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| format!("couldn't open Beekeeper Studio's settings ({e})"))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    // Folders came later (2022); an older file has no such table.
+    let folders: std::collections::HashMap<i64, String> = conn
+        .prepare("SELECT id, name FROM connection_folder")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect())
+        .unwrap_or_default();
     let mut stmt = conn.prepare("SELECT * FROM saved_connection").map_err(|e| format!("couldn't read Beekeeper Studio's connections ({e})"))?;
     let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt.query([]).map_err(|e| format!("couldn't read Beekeeper Studio's connections ({e})"))?;
@@ -757,13 +771,17 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
         let col = |name: &str| -> Option<String> {
             let i = names.iter().position(|n| n == name)?;
             match row.get::<_, V>(i).ok()? {
-                V::Text(s) if !s.is_empty() => Some(s),
+                V::Text(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
                 V::Integer(n) => Some(n.to_string()),
                 _ => None,
             }
         };
-        let Some(engine) = col("connectionType").and_then(|t| engine_named(&t)) else { continue };
+        let kind = col("connectionType").unwrap_or_default();
+        let Some(engine) = engine_named(&kind) else { continue };
         let mut p = ConnectionProfile::new(engine);
+        if kind.eq_ignore_ascii_case("mariadb") {
+            p.server_flavor = Some(crate::Flavor::MariaDb);
+        }
         p.host = col("host").unwrap_or_else(|| "localhost".into());
         if let Some(port) = col("port").and_then(|v| v.parse().ok()) {
             p.port = port;
@@ -774,6 +792,18 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
         if let Some(db) = col("defaultDatabase") {
             p.database = db;
         }
+        if col("ssl").as_deref() == Some("1") {
+            p.tls_mode = if col("sslRejectUnauthorized").as_deref() == Some("1") { TlsMode::VerifyFull } else { TlsMode::Require };
+            p.ca_cert = col("sslCaFile").map(PathBuf::from);
+            p.client_cert = col("sslCertFile").map(PathBuf::from);
+            p.client_key = col("sslKeyFile").map(PathBuf::from);
+        }
+        // sshMode: "agent", "keyfile" or "userpass".
+        let auth = |mode: Option<String>, key: Option<String>| match (mode.as_deref(), key) {
+            (Some("userpass"), _) => SshAuth::Password,
+            (Some("keyfile") | None, Some(k)) => SshAuth::KeyFile(PathBuf::from(k)),
+            _ => SshAuth::Agent,
+        };
         if col("sshEnabled").as_deref() == Some("1")
             && let Some(h) = col("sshHost")
         {
@@ -781,13 +811,22 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
             if let Some(port) = col("sshPort").and_then(|v| v.parse().ok()) {
                 t.port = port;
             }
-            if let Some(k) = col("sshKeyfile") {
-                t.auth = SshAuth::KeyFile(PathBuf::from(k));
+            t.auth = auth(col("sshMode"), col("sshKeyfile"));
+            if let Some(b) = col("sshBastionHost") {
+                t.jumps.push(crate::SshHop {
+                    host: b,
+                    port: col("sshBastionHostPort").and_then(|v| v.parse().ok()).unwrap_or(22),
+                    user: col("sshBastionUsername").unwrap_or_default(),
+                    auth: auth(col("sshBastionMode"), col("sshBastionKeyfile")),
+                    secret: String::new(),
+                });
             }
             p.ssh = Some(t);
         }
+        p.group = col("connectionFolderId").and_then(|id| id.parse::<i64>().ok()).and_then(|id| folders.get(&id).cloned()).map(|g| g.replace('/', "-"));
         p.name = col("name").unwrap_or_default();
-        out.push(hit("gui_others", "Beekeeper Studio", None, p));
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
+        out.push(hit("gui_others", "Beekeeper Studio", detail, p));
     }
     Ok(out)
 }

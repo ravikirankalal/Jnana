@@ -1,0 +1,5 @@
+# Documentation: https://www.postgresql.org/docs/current/libpq-pgpass.html
+# Keep this file at ~/.pgpass with mode 0600.
+# Format:
+# hostname:port:database:username:password
+*:*:*:postgres:fixture-pw

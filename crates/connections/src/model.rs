@@ -597,8 +597,6 @@ impl ConnectionRegistry {
             return;
         }
         self.sessions.insert(id, Session::Connecting);
-        // Saved connections list last used first.
-        ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
         let (log, history) = {
             let l = StatementLog::global(cx).read(cx);
             (l.activity().clone(), l.history())
