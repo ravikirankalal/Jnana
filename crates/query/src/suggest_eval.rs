@@ -653,11 +653,11 @@ fn suggestion_eval_scorecard() {
     println!("{card}");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/suggest-eval.txt");
     let _ = std::fs::write(&path, &card);
-    // Floors, just under the numbers measured when E2 ended (top-1 75.2%,
-    // top-3 91.4%, wrong 8.8%): a regression below them fails.
-    assert!(all.top1() >= 73.0, "grey top-1 fell\n{card}");
-    assert!(all.top3() >= 89.0, "list top-3 fell\n{card}");
-    assert!(all.wrong() <= 10.5, "wrong grey rose\n{card}");
+    // Floors, just under the numbers measured after phase 13 stage 3
+    // (top-1 76.9%, top-3 93.1%, wrong 6.4%): a regression below them fails.
+    assert!(all.top1() >= 76.0, "grey top-1 fell\n{card}");
+    assert!(all.top3() >= 92.5, "list top-3 fell\n{card}");
+    assert!(all.wrong() <= 7.0, "wrong grey rose\n{card}");
     assert!(all.p95_ms() < 30.0, "a suggest call got slow\n{card}");
 }
 
