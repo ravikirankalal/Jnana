@@ -46,6 +46,10 @@ pub(crate) struct ScriptFile {
     /// count as a change made elsewhere: a name written just after an
     /// autosave would otherwise show "changed on disk".
     pub(crate) sent: std::collections::VecDeque<u64>,
+    /// A change was reported while edits were waiting to be saved: the tab
+    /// holds its writes and checks the file again once its own writes have
+    /// landed, and only then asks (see `QueryTab::on_disk_change`).
+    pub(crate) checking: bool,
 }
 
 /// How many of a tab's own recent writes [`ScriptFile::sent`] keeps.

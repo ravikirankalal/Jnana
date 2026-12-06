@@ -136,6 +136,9 @@ enum NameAction {
 
 const SEP: char = '\u{1f}';
 
+/// Folders watched at most for the filter's matches.
+const MAX_FILTER_WATCHED: usize = 200;
+
 /// Characters of a folder's location shown beside its name; longer ones lose
 /// their middle ("~/repos/…/reports").
 const ROOT_META_CHARS: usize = 24;
@@ -180,6 +183,9 @@ pub struct ScriptsView {
     /// or the filter searches its folder.
     queries: HashMap<PathBuf, Vec<QueryEntry>>,
     reading_queries: HashSet<PathBuf>,
+    /// Bumped whenever cached statements may be out of date (a save, a
+    /// change on disk, Refresh): reads begun before it are dropped.
+    index_gen: u64,
     nodes: HashMap<SharedString, Node>,
     /// The front tab's file (selected in the tree).
     revealed: Option<PathBuf>,
@@ -240,6 +246,7 @@ impl ScriptsView {
             searching: HashSet::new(),
             queries: HashMap::new(),
             reading_queries: HashSet::new(),
+            index_gen: 0,
             nodes: HashMap::new(),
             revealed: None,
             select: None,
@@ -330,9 +337,27 @@ impl ScriptsView {
         let open: HashSet<PathBuf> = open.into_iter().map(|p| paths::normalize(&p)).collect();
         let dirty: HashSet<PathBuf> = dirty.into_iter().map(|p| paths::normalize(&p)).collect();
         if open != self.open_files || dirty != self.dirty_files {
+            // A file saved (no longer unsaved) or closed may hold other
+            // statements now: its query names are read again.
+            let changed: HashSet<PathBuf> =
+                self.dirty_files.iter().filter(|p| !dirty.contains(*p)).chain(self.open_files.iter().filter(|p| !open.contains(*p))).cloned().collect();
             self.open_files = open;
             self.dirty_files = dirty;
+            if !changed.is_empty() {
+                self.forget_queries(Some(&changed));
+                self.rebuild(cx);
+            }
             cx.notify();
+        }
+    }
+
+    /// Drops the cached statements of `files` (all when `None`), so they are
+    /// read again, and drops reads already under way.
+    fn forget_queries(&mut self, files: Option<&HashSet<PathBuf>>) {
+        self.index_gen += 1;
+        match files {
+            None => self.queries.clear(),
+            Some(files) => self.queries.retain(|script, _| !files.contains(&paths::normalize(script))),
         }
     }
 
@@ -341,6 +366,7 @@ impl ScriptsView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.stale.extend(self.listings.keys().cloned());
         self.searches.clear();
+        self.forget_queries(None);
         self.refreshing = true;
         self.rebuild(cx);
         if self.loading.is_empty() && self.searching.is_empty() {
@@ -460,10 +486,24 @@ impl ScriptsView {
 
     fn on_disk_change(&mut self, changed: HashSet<PathBuf>, cx: &mut Context<Self>) {
         let mut any = false;
+        // A changed script, or any script in a changed folder: its query
+        // names are read again (an edit elsewhere, a rename on run, a save).
+        let touched: HashSet<PathBuf> = changed.iter().map(|p| paths::normalize(p)).collect();
+        let stale_scripts: HashSet<PathBuf> = self
+            .queries
+            .keys()
+            .map(|s| paths::normalize(s))
+            .filter(|s| touched.contains(s) || s.parent().is_some_and(|d| touched.contains(d)))
+            .collect();
+        if !stale_scripts.is_empty() || !self.reading_queries.is_empty() || !self.searching.is_empty() {
+            self.forget_queries(Some(&stale_scripts));
+            any = true;
+        }
+        if !self.query.is_empty() {
+            // The filter's file list may have changed too.
+            any = true;
+        }
         for path in changed {
-            let before = self.queries.len();
-            self.queries.retain(|script, _| script.parent() != Some(path.as_path()) && *script != path);
-            any |= self.queries.len() != before;
             if self.listings.contains_key(&path) {
                 self.stale.insert(path);
                 any = true;
@@ -557,10 +597,16 @@ impl ScriptsView {
                             let hits: Vec<(&Entry, Vec<&QueryEntry>)> = found
                                 .iter()
                                 .filter_map(|e| {
+                                    if e.kind == EntryKind::Script && !queries.contains_key(&e.path) {
+                                        needed_queries.push(e.path.clone());
+                                    }
                                     let named: Vec<&QueryEntry> = queries.get(&e.path).map(|q| q.iter().filter(|q| q.matches(query)).collect()).unwrap_or_default();
                                     (e.name.to_lowercase().contains(query) || !named.is_empty()).then_some((e, named))
                                 })
                                 .collect();
+                            // Watch the folders the matches come from, so an
+                            // edit there re-reads their names.
+                            watched.extend(found.iter().filter_map(|e| e.path.parent().map(Path::to_path_buf)).take(MAX_FILTER_WATCHED));
                             if hits.is_empty() {
                                 // Folders without a match drop out while filtering.
                                 continue;
@@ -648,13 +694,18 @@ impl ScriptsView {
         if scripts.is_empty() {
             return;
         }
+        let generation = self.index_gen;
         let read = cx.background_spawn(async move { scripts.into_iter().map(|s| { let q = scan::read_queries(&s, engine); (s, q) }).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let results = read.await;
             _ = this.update(cx, |this, cx| {
+                // Read before a change: dropped, and read again by the rebuild.
+                let current = generation == this.index_gen;
                 for (script, queries) in results {
                     this.reading_queries.remove(&script);
-                    this.queries.insert(script, queries);
+                    if current {
+                        this.queries.insert(script, queries);
+                    }
                 }
                 this.rebuild(cx);
             });
@@ -728,6 +779,7 @@ impl ScriptsView {
             return;
         }
         let engine = self.engine(cx);
+        let generation = self.index_gen;
         let found = cx.background_spawn(async move {
             roots.into_iter().map(|r| {
                 let found = scan::search_scripts(&r);
@@ -742,10 +794,14 @@ impl ScriptsView {
         cx.spawn(async move |this, cx| {
             let results = found.await;
             _ = this.update(cx, |this, cx| {
+                let current = generation == this.index_gen;
                 for (root, found, queries) in results {
                     this.searching.remove(&root);
-                    this.searches.insert(root, found);
-                    this.queries.extend(queries);
+                    // Searched before a change: searched again by the rebuild.
+                    if current {
+                        this.searches.insert(root, found);
+                        this.queries.extend(queries);
+                    }
                 }
                 this.settle_refresh();
                 this.rebuild(cx);

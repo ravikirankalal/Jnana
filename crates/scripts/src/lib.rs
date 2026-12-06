@@ -231,6 +231,13 @@ impl Scripts {
         paths::unique_script_path(&self.jnana_folder(conn, cx), title, |p| p.exists())
     }
 
+    /// A new tab's script when Jnana names it (`Query N`): `Query N.sql`,
+    /// or, when taken (a file from an earlier session), the next number
+    /// free in the folder, so names never double up as `Query 2 (2).sql`.
+    pub fn new_auto_script_path(&self, conn: Uuid, number: usize, cx: &App) -> PathBuf {
+        paths::next_query_path(&self.jnana_folder(conn, cx), number, |p| p.exists())
+    }
+
     // ---------------------------------------------------------------------
     // Settings
     // ---------------------------------------------------------------------
