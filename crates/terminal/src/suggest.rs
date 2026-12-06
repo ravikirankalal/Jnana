@@ -9,8 +9,10 @@
 //! [`Suggest::rows`] and [`Suggest::hints`].
 //!
 //! The terminal's differences from the editor:
-//! - The list opens upward, above the prompt, so ↑ chooses from it (the row
-//!   nearest the prompt first) and ↓ walks back down to the caret.
+//! - The list opens upward, above the prompt, in the editor's order (Words,
+//!   the rule, history; the footer next to the prompt, board Scene
+//!   "terminal"). So ↑ chooses from it, the row nearest the caret (the
+//!   last) first, and ↓ walks back down to the caret.
 //! - Enter always runs what is typed: it never inserts a suggestion. A
 //!   chosen row goes in with Tab, and hints never show Enter.
 
@@ -397,21 +399,22 @@ impl Suggest {
                     None => Effect::Pass,
                 }
             }
-            // The list opens upward: ↑ goes into it, away from the prompt.
+            // The list sits above the prompt: ↑ goes into it from the
+            // bottom row (nearest the caret) and on up, stopping at the top.
             Key::Up if self.is_open() => {
                 let last = self.rows.len() - 1;
-                self.chosen = Some(self.chosen.map_or(0, |i| (i + 1).min(last)));
+                self.chosen = Some(self.chosen.map_or(last, |i| i.saturating_sub(1)));
                 Effect::Handled
             }
             Key::Up => Effect::Pass,
-            // ↓ walks back down; from the first row the caret is back.
+            // ↓ walks back down; past the bottom row the caret is back.
             Key::Down => match self.chosen {
-                Some(0) => {
+                Some(i) if i + 1 >= self.rows.len() => {
                     self.chosen = None;
                     Effect::Handled
                 }
                 Some(i) => {
-                    self.chosen = Some(i - 1);
+                    self.chosen = Some(i + 1);
                     Effect::Handled
                 }
                 None => Effect::Pass,
@@ -628,15 +631,15 @@ mod tests {
     fn up_chooses_from_the_upward_list_and_down_gives_the_caret_back() {
         let mut s = mid_word();
         assert_eq!(s.key(Key::Up), Effect::Handled);
-        assert_eq!(s.chosen(), Some(0));
+        assert_eq!(s.chosen(), Some(2), "the bottom row, nearest the caret, first");
         assert_eq!(s.key(Key::Up), Effect::Handled);
         assert_eq!(s.key(Key::Up), Effect::Handled);
         assert_eq!(s.key(Key::Up), Effect::Handled);
-        assert_eq!(s.chosen(), Some(2), "stops at the last row");
+        assert_eq!(s.chosen(), Some(0), "stops at the top row");
         assert_eq!(s.key(Key::Down), Effect::Handled);
         assert_eq!(s.key(Key::Down), Effect::Handled);
         assert_eq!(s.key(Key::Down), Effect::Handled);
-        assert_eq!(s.chosen(), None, "↓ from the first row gives the caret back");
+        assert_eq!(s.chosen(), None, "↓ past the bottom row gives the caret back");
         assert_eq!(s.key(Key::Down), Effect::Pass, "then ↓ is the prompt's own");
         // No list: ↑ is this tab's recall, as today.
         assert_eq!(Suggest::none().key(Key::Up), Effect::Pass);
@@ -662,9 +665,7 @@ mod tests {
     #[test]
     fn a_chosen_query_replaces_the_prompt_with_tab() {
         let mut s = mid_word();
-        for _ in 0..3 {
-            s.key(Key::Up);
-        }
+        s.key(Key::Up);
         assert!(matches!(s.rows()[2].kind, RowKind::Query { .. }));
         assert_eq!(s.grey(), None, "a whole query is drawn in the list, not after the caret");
         let text_len = "select * from orders where sta".len();
@@ -673,7 +674,6 @@ mod tests {
         let text = "select 1; select * from orders where sta";
         let found = Found { words: vec![word("status", "column", 37..40)], recent: vec![recent("select * from orders where status = 'paid'")], statement_start: 10, ..Found::default() };
         let mut s = Suggest::build(text, text.len(), found);
-        s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.key(Key::Tab), Effect::Replace { range: 10..text.len(), text: "select * from orders where status = 'paid'".into() });
     }
