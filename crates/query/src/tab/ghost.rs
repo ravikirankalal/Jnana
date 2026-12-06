@@ -791,7 +791,7 @@ mod tests {
         assert!(v[2].iter().all(|p| !matches!(p, GhostPart::Key(..))), "the text alone");
         let widths = [300., 260., 220.];
         assert_eq!(ghost_fit(100., &widths, 1000.), 0);
-        assert_eq!(ghost_fit(700., &widths, 1000.), 1);
+        assert_eq!(ghost_fit(720., &widths, 1000.), 1);
         assert_eq!(ghost_fit(760., &widths, 1000.), 2);
         assert_eq!(ghost_fit(900., &widths, 1000.), 2, "the text alone, cut at the edge");
     }

@@ -821,7 +821,11 @@ mod suggestions {
     fn losing_focus_closes_the_suggestions(cx: &mut TestAppContext) {
         let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
         assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
-        cx.update(|window, cx| tab.read(cx).focus_handle.clone().focus(window, cx));
+        cx.update(|window, cx| {
+            tab.read(cx).focus_handle.clone().focus(window, cx);
+            // Focus listeners run when the window draws.
+            window.draw(cx).clear(cx);
+        });
         cx.run_until_parked();
         assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on blur");
     }
