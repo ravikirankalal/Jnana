@@ -886,11 +886,22 @@ pub fn first_pick(items: &[Item], rows: &[Row], selectable: &[usize]) -> usize {
 
 /// The place of row `row` in its connections list (0 the first after the
 /// section's or group's header), to keep it there across a re-sort.
-pub fn place_in_group(rows: &[Row], row: usize) -> Option<usize> {
-    let header = rows[..=row.min(rows.len().saturating_sub(1))]
-        .iter()
-        .rposition(|r| matches!(r, Row::Group { .. } | Row::Folder { .. }))?;
-    Some(row - header - 1)
+///
+/// Connections in no group follow the last group's rows without a header
+/// of their own: their place counts only them.
+pub fn place_in_group(items: &[Item], rows: &[Row], row: usize) -> Option<usize> {
+    let row = row.min(rows.len().checked_sub(1)?);
+    let header = rows[..=row].iter().rposition(|r| matches!(r, Row::Group { .. } | Row::Folder { .. }))?;
+    let loose = |r: &Row| {
+        r.item()
+            .and_then(|i| items.get(i)?.conn.as_ref())
+            .is_some_and(|c| c.group != ConnGroup::Open && c.folder.is_none())
+    };
+    if loose(&rows[row]) {
+        Some(rows[header + 1..row].iter().filter(|r| loose(r)).count())
+    } else {
+        Some(row - header - 1)
+    }
 }
 
 /// Which actions group an item belongs to.
@@ -1411,7 +1422,9 @@ pub(crate) mod tests {
     #[test]
     fn this_tab_alone_is_never_selected_first() {
         let items: Vec<Item> = connections_items().into_iter().filter(|i| i.label != "shop-pg").collect();
-        let rows = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
+        // The groups in the order they were made: Shop first.
+        let live = Live { scanning: false, folders: folders(&[]), pin: None };
+        let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let selectable = selectable(&rows);
         let pick = first_pick(&items, &rows, &selectable);
         // Group headers are selectable (Enter folds them), never picked first.
@@ -1425,7 +1438,7 @@ pub(crate) mod tests {
         let rows0 = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
         // reports is selected, second of those in no group.
         let reports = rows0.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
-        let at = place_in_group(&rows0, reports).unwrap();
+        let at = place_in_group(&items, &rows0, reports).unwrap();
         // A new one arrives (just found): it sorts first.
         let mut crm = conn("crm", ConnGroup::Found, S::Sign(Sign::Ok { user: "u".into(), server: String::new() }));
         crm.conn.as_mut().unwrap().fresh = true;
@@ -1434,7 +1447,8 @@ pub(crate) mod tests {
         let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)) };
         let rows1 = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let reports1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
-        assert_eq!(place_in_group(&rows1, reports1), Some(at), "the selected row keeps its place");
+        assert_eq!(place_in_group(&items, &rows1, reports1), Some(at), "the selected row keeps its place");
+        assert_eq!(at, 1, "second of those in no group, past the last group's rows");
     }
 
     #[test]

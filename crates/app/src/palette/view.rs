@@ -354,7 +354,7 @@ impl PaletteView {
         let keep = self.selected_key();
         if self.scope == Scope::Connections
             && let Some(&row) = self.selectable.get(self.selected)
-            && let (Some(item), Some(at)) = (self.rows[row].item(), index::place_in_group(&self.rows, row))
+            && let (Some(item), Some(at)) = (self.rows[row].item(), index::place_in_group(&self.items, &self.rows, row))
         {
             self.pin = Some((self.items[item].key.clone(), at));
         }

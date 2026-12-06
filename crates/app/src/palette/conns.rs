@@ -303,16 +303,20 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
     if let Some(group) = &p.group {
         facts.push(fact("Group", folder_label(group)));
     }
+    // Board ConnGroups: Group, Opens in, Host, …; a refused one says who
+    // it tried as after the host.
+    let refused = matches!(sign, Sign::Refused { .. }) && !p.user.is_empty();
+    if !refused && let Some(schema) = &p.opens_in {
+        let at = if p.database.is_empty() { schema.clone() } else { format!("{} › {schema}", p.database) };
+        facts.push(fact("Opens in", at));
+    }
     let host = if p.host.is_empty() { String::new() } else { format!("{}:{}", p.host, p.port) };
     if !host.is_empty() {
         facts.push(fact("Host", host));
     }
-    if matches!(sign, Sign::Refused { .. }) && !p.user.is_empty() {
+    if refused {
         facts.push(fact("Tried as", p.user.clone()));
-    } else if let Some(schema) = &p.opens_in {
-        let at = if p.database.is_empty() { schema.clone() } else { format!("{} › {schema}", p.database) };
-        facts.push(fact("Opens in", at));
-    } else if !p.database.is_empty() {
+    } else if p.opens_in.is_none() && !p.database.is_empty() {
         facts.push(fact("Database", p.database.clone()));
     }
     let server = match &sign {

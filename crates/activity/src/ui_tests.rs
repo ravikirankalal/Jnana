@@ -23,6 +23,10 @@ fn setup(cx: &mut TestAppContext) {
         unsafe {
             std::env::set_var("JNANA_CONFIG_DIR", &dir);
             std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            // No scan for databases on this computer: it would save what it finds
+            // into the shared config folder (other tests then see an active
+            // connection) and wake the test scheduler from its own thread.
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
         }
         dir
     });
