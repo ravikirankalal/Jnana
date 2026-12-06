@@ -319,7 +319,7 @@ impl RenderOnce for QueryRow {
                     };
                     div().flex_none().w(rems(TICK_W)).h(rems(TICK_H * t.height.clamp(0.25, 1.))).bg(color)
                 }))
-                .children(self.runs_label.clone().map(|l| div().ml(rems(0.4)).text_xs().text_color(muted).child(l)))
+                .children(self.runs_label.clone().map(|l| div().ml(rems(0.4)).min_w_0().truncate().text_xs().text_color(muted).child(l)))
         });
 
         let right = if self.columns {
@@ -328,7 +328,7 @@ impl RenderOnce for QueryRow {
                 .items_start()
                 .gap(rems(0.9333))
                 .child(div().w(rems(PLACE_W)).truncate().text_sm().text_color(muted).children(self.place.clone()))
-                .child(div().w(rems(RUNS_W)).pt(rems(0.1333)).children(strip))
+                .child(div().w(rems(RUNS_W)).overflow_hidden().pt(rems(0.1333)).children(strip))
                 .child(
                     div()
                         .w(rems(META_W))

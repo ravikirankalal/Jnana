@@ -94,9 +94,7 @@ impl Workspace {
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
             }
-            // TODO(query-owner): a plain "go to line" without the agent's tint;
-            // reveal_lines selects the line and tints it until the next edit.
-            _ = tab.update_in(cx, |t, window, cx| t.reveal_lines(line, line, window, cx));
+            _ = tab.update_in(cx, |t, window, cx| t.go_to_line(line, window, cx));
         })
         .detach();
     }

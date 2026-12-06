@@ -358,7 +358,7 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
         assert!(shown(w, "start-commands"));
         assert_eq!(w.find("start-run").label(), Some("Run a statement"));
         assert_eq!(w.find("start-palette").label(), Some("Open a table or command"));
-        assert_eq!(w.find("start-history").label(), Some("Recent queries"));
+        assert_eq!(w.find("start-history").label(), Some("Queries"));
         assert!(!shown(w, "start-view"));
     });
     let tab = ui.front(cx);
