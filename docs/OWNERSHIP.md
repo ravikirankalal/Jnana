@@ -344,6 +344,9 @@ impl History {
 }
 pub struct OftenUsed { pub schema: Option<String>, pub table: String, pub uses: u64 }
 // QuerySummary gains `source_kind: SourceKind` of its latest run or import, `runs == 0` when imported only.
+// QuerySummary gains `imported: Option<ImportedFrom>`; `pub struct ImportedFrom { pub from: String, pub path: Option<PathBuf>,
+//   pub line: Option<u32>, pub at: DateTime<Local> }`, Some for an imported query and kept after it runs.
+// An imported statement is a query row only (run_count 0), never a run row.
 
 // import::dbeaver
 pub struct PlanRow { pub imported: Imported, pub key: String /* found::key */,
