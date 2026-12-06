@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Where query names are made and used</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:26px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:18px;font-weight:600">Where query names are made, changed and used</h1>
+  <div style="color:#5B616C;margin-top:4px">Every way in, what each does, and what’s new. No new shortcuts: F2 still renames a tab, ⌘E still lists statements, ⌘Y (Ctrl+H) still opens the ! scope.</div>
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:44px;margin-top:16px">
+    <div>
+      <div style="font-weight:600;font-size:14px;margin-bottom:4px">A name is made or changed</div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Run statement</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Names it if it has no comment; renames a Jnana name when the query changed.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘↵</span> <span style="color:#2D56C8;font-size:11px">now names</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Run script, Run file</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Each statement it runs, the same way. Messages lists them by name.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘⇧↵</span> <span style="color:#2D56C8;font-size:11px">now names</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">The note after a run</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Rename, Undo ⌘Z, Keep the old name.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Rename query…</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Command palette, the statement’s ⋯ in ⌘E, the palette’s ⌘K on a query. Edits the comment; the name is then yours. Its menu has Let Jnana name it.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Name queries in this file</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Palette action and a Preferences button: names every unnamed statement without running it.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Typing in the comment</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Change the text after -- jnana: and it’s yours from then on.</div></div><div></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">An agent over MCP</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">name is required on every tool that takes SQL; Jnana writes it.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div>
+    </div>
+    <div>
+      <div style="font-weight:600;font-size:14px;margin-bottom:4px">A query is found by its name</div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Command palette, All</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">A Named queries group; Enter goes to it, ⌘Enter runs it.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘K</span> <span style="color:#2D56C8;font-size:11px">new group</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Command palette, Queries</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">The ! scope, renamed from Recent queries: named statements in tabs and files, then History.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">!</span> <span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘Y</span> <span style="color:#2D56C8;font-size:11px">renamed</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Statements in this file</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Lists them by name, then line; the filter matches names.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘E</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">History</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Each run shows its name then; the filter matches old and new names.</div></div><div></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Scripts sidebar</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">The filter now matches names inside files, and opens the file at the statement.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">⌘⇧E</span> <span style="color:#2D56C8;font-size:11px">new matches</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">The query tab and its location row</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">A query tab with one statement takes its name. A tab you renamed with F2 keeps yours.</div></div><div><span style="padding:2px 7px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace;font-size:12px;background:#FFFFFF">F2</span> <span style="color:#5B616C;font-size:11px">unchanged</span></div></div>
+      <div style="display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Agents</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">read_file and read_terminal return each query’s name, so agents find queries by name too.</div></div><div></div></div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

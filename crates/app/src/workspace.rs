@@ -1728,7 +1728,7 @@ impl Workspace {
         // looking for databases (board ConnPlusScanning).
         let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
         let theme = cx.theme().clone();
-        let add = div()
+        let add = h_flex()
             .relative()
             .child(
                 Button::new("open-connection")

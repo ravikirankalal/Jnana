@@ -1,0 +1,24 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-06T08:12:00Z"},
+  "title": "Jnana query names",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "Run a query without a comment: Jnana names it in a comment above (light)"},
+    "EditedRerun.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "Edit it and run again: the name follows the query (dark)"},
+    "FileScript.dc.html": {"x": 2720, "y": 0, "w": 1280, "h": 800, "title": "A .sql file, Run script: each statement named, other comments left alone (light)"},
+    "Rules.dc.html": {"x": 0, "y": 920, "w": 1280, "h": 800, "title": "The Jnana name comment: when Jnana adds, updates or leaves a name (light)"},
+    "Search.dc.html": {"x": 1360, "y": 920, "w": 1280, "h": 800, "title": "Find a query by its name in the command palette (dark)"},
+    "Elsewhere.dc.html": {"x": 2720, "y": 920, "w": 1280, "h": 800, "title": "Names everywhere: statements list, History, Scripts sidebar (light)"},
+    "Prefs.dc.html": {"x": 0, "y": 1840, "w": 1280, "h": 800, "title": "Preferences: name queries when you run them (dark)"},
+    "EntryPoints.dc.html": {"x": 1360, "y": 1840, "w": 1280, "h": 800, "title": "Where names are made, changed and used: every way in (light)"},
+    "AgentNames.dc.html": {"x": 2720, "y": 1840, "w": 1280, "h": 800, "title": "Agents over MCP must name every query they add, edit or run (dark)"}
+  },
+  "order": ["Main.dc.html", "EditedRerun.dc.html", "FileScript.dc.html", "Rules.dc.html", "Search.dc.html", "Elsewhere.dc.html", "Prefs.dc.html", "EntryPoints.dc.html", "AgentNames.dc.html"],
+  "notes": {
+    "title": {"x": 0, "y": -300, "text": "Query names", "kind": "title1", "maxW": 4000},
+    "idea": {"x": -640, "y": 0, "w": 520, "size": "l", "fill": "blue", "text": "Query names\n\nEvery query gets a name as a comment on the line above it: -- jnana: Refunds in the last 7 days. It works in query tabs, scratch tabs and .sql files alike, and the name is how you find the query later: the command palette, the statements list (⌘E), History and the Scripts sidebar all search it.\n\nJnana adds the name when you run a query that has no comment directly above it, and rewrites it when you edit the query and run it again.\n\nIt never touches any other comment: a plain -- note, a /* block */, sqlc's -- name:, anything. And once you change the text of a jnana: name yourself, it is yours: Jnana keeps it from then on.\n\nNames are made on this computer from the SQL itself (tables, filters, grouping, what a write changes). Nothing is sent anywhere.\n\nOne ⌘Z after a run takes the new name out again. Preferences › Editor turns it off.\n\nAgents over MCP must name every query they add, edit or run: name is a required field on every tool that takes SQL, and a call without one is refused with a hint. A name you set still wins over an agent's."}
+  },
+  "designSystems": []
+}

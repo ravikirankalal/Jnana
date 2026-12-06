@@ -115,13 +115,14 @@ pub fn rows(progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(6.))
                     .truncate()
                     .when(quiet, |d| d.text_color(theme.muted_foreground))
                     .when(looking, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(place.label),
             )
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(trailing(place)))
+            // The note gives way before the place's name does.
+            .child(div().flex_shrink_0().min_w_0().max_w(rems(7.5)).truncate().text_xs().text_color(theme.muted_foreground).child(trailing(place)))
     }))
 }
 

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agents name every query</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:28px 44px;background:#17191E;color:#E4E2DC;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:20px;font-weight:600">Agents name every query they add, edit or run</h1>
+  <div style="color:#9AA0AB;margin-top:4px">Over MCP, <span style="font-family:'JetBrains Mono',monospace;color:#E4E2DC">name</span> is a required field on every tool that takes SQL. Jnana writes it as the query’s <span style="font-family:'JetBrains Mono',monospace;color:#E4E2DC">-- jnana:</span> comment, so an agent’s queries are found by name like yours.</div>
+
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px;margin-top:20px">
+    <div>
+      <div style="font-weight:600;margin-bottom:6px">What the agent sends</div>
+      <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:10px 12px;border-radius:8px;background:#1E2128;border:1px solid #2C3039;white-space:pre">run {
+  "terminal": "shop-pg 1",
+  <span style="color:#7D9BF0">"name": "Customers with more than two refunds"</span>,
+  "reason": "You asked who refunds most often",
+  "sql": "select c.full_name, count(*) …"
+}</div>
+      <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:10px 12px;border-radius:8px;background:#1E2128;border:1px solid #2C3039;white-space:pre;margin-top:10px">edit_file {
+  "file": "refund_audit.sql", "lines": "3-7",
+  <span style="color:#7D9BF0">"name": "Refunds without a matching payment"</span>,
+  "sql": "select r.* from refunds r left join …"
+}</div>
+      <div style="font-weight:600;margin:14px 0 6px">Without a name, the call is refused</div>
+      <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:10px 12px;border-radius:8px;background:#1E2128;border:1px solid #F07C72;white-space:pre-wrap"><span style="color:#F07C72">error</span>: name is required. Give this query a short, sentence-case name that says what it finds or changes, like “Failed payments this week”. Jnana writes it above the query.</div>
+      <div style="color:#9AA0AB;font-size:12px;margin-top:10px;line-height:17px">Tools that take SQL: run, batch, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one name per statement). The tool list and Jnana’s instructions to agents say so.</div>
+    </div>
+
+    <div>
+      <div style="font-weight:600;margin-bottom:6px">What you see</div>
+      <div style="border-radius:8px;background:#1B1E24;border:1px solid #2C3039;overflow:hidden">
+        <div style="display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid #2C3039;font-size:12.5px"><span style="color:#E4E2DC">refund_audit.sql</span><span style="color:#7D9BF0">●</span><span style="flex:1"></span><span style="color:#9AA0AB">edited by Claude Code</span></div>
+        <div style="padding:8px 0;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px">
+          <div style="display:grid;grid-template-columns:40px 1fr"><span style="color:#6B717C;text-align:right;padding-right:10px">2</span><span></span></div>
+          <div style="display:grid;grid-template-columns:40px 1fr;background:rgba(125,155,240,0.09)"><span style="color:#6B717C;text-align:right;padding-right:10px">3</span><span><span style="color:#9AA0AB">-- jnana: </span>Refunds without a matching payment</span></div>
+          <div style="display:grid;grid-template-columns:40px 1fr"><span style="color:#6B717C;text-align:right;padding-right:10px">4</span><span><span style="color:#8EA8F5">select</span> r.* <span style="color:#8EA8F5">from</span> refunds r</span></div>
+          <div style="display:grid;grid-template-columns:40px 1fr"><span style="color:#6B717C;text-align:right;padding-right:10px">5</span><span><span style="color:#8EA8F5">left join</span> payments p <span style="color:#8EA8F5">on</span> p.order_id = r.order_id</span></div>
+          <div style="display:grid;grid-template-columns:40px 1fr"><span style="color:#6B717C;text-align:right;padding-right:10px">6</span><span><span style="color:#8EA8F5">where</span> p.id <span style="color:#8EA8F5">is null</span>;</span></div>
+        </div>
+      </div>
+      <div style="border-radius:8px;background:#1B1E24;border:1px solid #2C3039;margin-top:10px;padding:10px 12px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px">
+        <div style="font-family:Inter,sans-serif;color:#9AA0AB;font-size:12px">Terminal · shop-pg 1</div>
+        <div><span style="color:#7D9BF0">Claude Code</span> <span style="color:#9AA0AB">· Customers with more than two refunds</span></div>
+        <div style="color:#9AA0AB">You asked who refunds most often</div>
+        <div>jnana@shop ❯ <span style="color:#8EA8F5">select</span> c.full_name, count(*) …</div>
+        <div style="color:#9AA0AB">14 rows · 22 ms</div>
+      </div>
+      <div style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:6px 8px;margin-top:14px;font-size:12px;line-height:17px;color:#9AA0AB">
+        <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">A name you set wins.</span> When the agent edits a query whose name you changed, your name stays, and the tool answers “kept the user’s name”.</span>
+        <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">Other comments stay.</span> A query that already has another comment above it keeps it: the agent’s name is kept with the run in History, and the tool answers “kept the existing comment”.</span>
+        <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">History shows who named it:</span> “named by Claude Code”, findable by name like the rest.</span>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

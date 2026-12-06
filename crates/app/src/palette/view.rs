@@ -161,6 +161,8 @@ pub struct PaletteView {
     /// The Connections scope: the selected row's key and place in its
     /// group, kept there by the next rebuild (rows arriving live).
     pin: Option<(String, usize)>,
+    /// A scan was running when the rows were last laid out.
+    scanning: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +274,7 @@ impl PaletteView {
             preview_for: RefCell::default(),
             first_render: true,
             pin: None,
+            scanning: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
@@ -325,7 +328,9 @@ impl PaletteView {
             let old: Vec<&Item> = self.items.iter().filter(|i| i.kind == Kind::Conn).collect();
             old.len() == fresh.len() && old.iter().zip(&fresh).all(|(a, b)| *a == b)
         };
-        if same {
+        // Scanning starts or ends: the found group counts "so far" or not.
+        let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
+        if same && scanning == self.scanning {
             self.pin = None;
             cx.notify();
             return;
@@ -342,6 +347,7 @@ impl PaletteView {
         let query = self.query(cx);
         let front = ConnectionRegistry::global(cx).read(cx).active();
         let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
+        self.scanning = scanning;
         let live = index::Live { scanning, pin: self.pin.take() };
         let before = self.selected_item().map(|i| i.key.clone());
         self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);

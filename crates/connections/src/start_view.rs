@@ -439,13 +439,13 @@ impl StartView {
         let ok = rows.iter().filter(|r| matches!(r.sign_in, SignIn::Ok { .. })).count();
         let trying = rows.iter().filter(|r| matches!(r.sign_in, SignIn::Trying)).count();
         let text = if progress.running {
-            let mut t = format!("{found} so far · {ok} sign in");
+            let mut t = format!("{} so far · {ok} sign in", progress.found);
             if trying > 0 {
                 t.push_str(&format!(" · {trying} being tried"));
             }
             t
         } else {
-            format!("{saved} saved · {found} found · {ok} sign in")
+            if saved == 0 { format!("{found} found · {ok} sign in") } else { format!("{saved} saved · {found} found · {ok} sign in") }
         };
         div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
     }
