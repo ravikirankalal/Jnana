@@ -99,6 +99,8 @@ pub struct Discovery {
     scan: Option<Task<()>>,
     queue: VecDeque<Uuid>,
     trying: HashMap<Uuid, Task<()>>,
+    /// Tests: sign-in tries wait in the queue.
+    hold: bool,
     _profiles: gpui_kit::Subscription,
 }
 
@@ -125,6 +127,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             scan: None,
             queue: VecDeque::new(),
             trying: HashMap::new(),
+            hold: false,
             _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
                 if *e == ProfileEvent::Changed {
                     this.sync_last_sign_ins(cx);
@@ -138,7 +141,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
     entity.update(cx, |this, cx| {
-        if this.dir.is_some() && !this.scanned_once {
+        if this.dir.is_some() && !this.scanned_once && std::env::var_os("JNANA_NO_DISCOVERY").is_none() {
             this.scan_again(cx);
         }
     });
@@ -241,6 +244,24 @@ impl Discovery {
         cx.notify();
     }
 
+    /// Tries signing in to profile `id` again (Try again on a refused or
+    /// unreachable one). Nothing while a try for it runs.
+    pub fn try_again(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if ProfileStore::global(cx).read(cx).profile(id).is_none() {
+            return;
+        }
+        self.try_sign_in(id, cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Tests: queue sign-in tries without running them (rows stay "Trying
+    /// sign-in…" until [`Self::signed_in`] is called by hand).
+    #[doc(hidden)]
+    pub fn hold_sign_ins(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
     /// Applies one scanner event: what the scanner task does with each, and
     /// what tests call to drive a scan without a computer to scan.
     pub fn apply(&mut self, event: ScanEvent, cx: &mut Context<Self>) {
@@ -338,7 +359,7 @@ impl Discovery {
             }
             None => {
                 let mut p = candidate.profile;
-                p.origin = Some(jnana_db::Origin {
+                p.origin = Some(jnana_db::found::Origin {
                     key: candidate.key,
                     sources: candidate.sources,
                     imported_at: SystemTime::now(),
@@ -366,7 +387,7 @@ impl Discovery {
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.trying.len() < SIGN_IN_AT_ONCE {
+        while !self.hold && self.trying.len() < SIGN_IN_AT_ONCE {
             let Some(id) = self.queue.pop_front() else { return };
             let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
             let task = cx.spawn(async move |this, cx| {
