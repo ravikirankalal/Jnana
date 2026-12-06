@@ -801,7 +801,11 @@ mod suggestions {
         assert!(tab.read_with(cx, |t, _| t.suggestions().grey().is_none()));
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
-        assert!(!text(&tab, cx).contains("status"));
+        let after = text(&tab, cx);
+        assert!(!after.contains("status"), "no suggestion taken: {after:?}");
+        // The editor took the Tab itself (an indent), the line kept as typed.
+        assert_ne!(after, sql, "Tab reached the editor");
+        assert!(after.ends_with(" -- note") && after.contains(WHERE.trim_end()), "{after:?}");
     }
 
     #[gpui_kit::test]
@@ -818,13 +822,28 @@ mod suggestions {
     }
 
     #[gpui_kit::test]
-    fn losing_focus_closes_the_suggestions(cx: &mut TestAppContext) {
-        // The editor's focus-out listener calls this (a test window does not
-        // deliver focus events; the real app was checked on :97).
+    fn the_focus_out_handler_closes_the_suggestions(cx: &mut TestAppContext) {
+        // Tests the handler, not the wiring: the editor's focus-out listener
+        // calls it, but a test window does not deliver focus-out events (the
+        // wiring was checked in the real app on :97).
         let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
         assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
         tab.update(cx, |t, cx| t.on_editor_focus_out(cx));
         cx.run_until_parked();
         assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on blur");
+    }
+
+    #[gpui_kit::test]
+    fn clearing_history_drops_the_rows_shown_from_it(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        // Another connection's history: this tab (no connection) keeps its rows.
+        cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(uuid::Uuid::new_v4()), cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()), "kept: not this tab's history");
+        // All history: the rows go.
+        cx.update(|_, cx| jnana_ui::HistoryCleared::notify(None, cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "dropped with the history");
     }
 }
