@@ -846,4 +846,26 @@ mod suggestions {
         cx.run_until_parked();
         assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "dropped with the history");
     }
+
+    #[gpui_kit::test]
+    fn a_row_click_inserts_after_focus_out_cleared_the_list(cx: &mut TestAppContext) {
+        // Review M3: a mouse-down on the list blurs the editor, whose
+        // focus-out clears the model before the click lands. The row's click
+        // carries its edit and the text and caret it is for, so it still
+        // inserts; a click for text that changed since does nothing.
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        let (effect, at) = tab.read_with(cx, |t, cx| {
+            let editor = t.editor().read(cx);
+            (t.suggestions().insert_row(0).expect("a row"), (editor.value().to_string(), editor.cursor()))
+        });
+        tab.update(cx, |t, cx| t.on_editor_focus_out(cx));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "the blur cleared the list");
+        let stale = (format!("{WHERE}x"), at.1);
+        tab.update_in(cx, |t, window, cx| t.click_suggestion(effect.clone(), &stale, window, cx));
+        assert_eq!(text(&tab, cx), WHERE, "a click for other text does nothing");
+        tab.update_in(cx, |t, window, cx| t.click_suggestion(effect, &at, window, cx));
+        cx.run_until_parked();
+        let after = text(&tab, cx);
+        assert_ne!(after, WHERE, "the row was inserted");
+    }
 }
