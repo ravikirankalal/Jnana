@@ -56,12 +56,12 @@ impl QueryTab {
     /// Never a table tab's table query (it is not in the editor).
     fn names_allowed(&self, cx: &App) -> bool {
         let user_file = self.file.is_some() && !self.scratch && !self.needs_name();
-        !user_file || AppPrefs::global(cx).prefs().names_in_files
+        !user_file || AppPrefs::global(cx).prefs().names.in_files
     }
 
     fn name_options(&self, cx: &App) -> Options {
         let prefs = AppPrefs::global(cx).prefs();
-        Options { add: prefs.names_on_run, rename: prefs.rename_on_change }
+        Options { add: prefs.names.on_run, rename: prefs.names.rename_on_change }
     }
 
     /// Plans names for statements `which` of the editor's text.
@@ -160,7 +160,7 @@ impl QueryTab {
         if self.statements.is_empty() {
             return;
         }
-        let rename = AppPrefs::global(cx).prefs().rename_on_change;
+        let rename = AppPrefs::global(cx).prefs().names.rename_on_change;
         let which: Vec<usize> = (0..self.statements.len()).collect();
         let plan = self.plan_names(&which, engine, Options { add: true, rename }, cx);
         if plan.edits.is_empty() {
@@ -315,6 +315,13 @@ impl QueryTab {
         }
         match names::above(&text, stmt_start, engine).0 {
             Above::OtherComment => return AgentNameOutcome::KeptComment,
+            // The agent's edit already wrote this name: record it as the agent's.
+            Above::Jnana(current) if current.trim() == name.trim() => {
+                if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {
+                    history.record_name(connection, Some(engine), &sql, name.trim(), NamedBy::Agent(agent.to_string()));
+                }
+                return AgentNameOutcome::Written;
+            }
             Above::Jnana(current) => {
                 let record = match (self.history(cx), self.connection(cx)) {
                     (Some(history), Some(connection)) => history.name_record(connection, &current).ok().flatten(),

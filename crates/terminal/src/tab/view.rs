@@ -711,6 +711,7 @@ impl TerminalTab {
                             // Who ran it (phase 9): once an agent worked in
                             // this terminal, every block says so.
                             .when(kinds, |d| d.child(self.run_header(block, by, cx)))
+                            .children(self.name_line(block, by, cx))
                             .child(input_rows)
                             .map(|d| match shaped {
                                 Some(panel) => d.child(panel),
@@ -1113,10 +1114,23 @@ impl TerminalTab {
             }
         }
         let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        if let Some(a) = agent.filter(|a| !a.reason.is_empty()) {
-            parts.push(div().flex_none().child("·").into_any_element());
-            parts.push(div().min_w_0().truncate().child(a.reason.clone()).into_any_element());
+        // The query's name, then (below) the agent's reason in italics,
+        // unless the reason says the same (board TerminalRules).
+        let named = agent.and(block.name.as_ref());
+        if let Some(n) = named {
+            parts.push(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(n.text.clone()).into_any_element());
         }
+        let reason = agent.filter(|a| !a.reason.is_empty()).map(|a| a.reason.clone());
+        let reason_line = match (named, reason) {
+            (Some(n), Some(r)) if crate::names::reason_repeats_name(&n.text, &r) => None,
+            (Some(_), Some(r)) => Some(r),
+            (None, Some(r)) => {
+                parts.push(div().flex_none().child("·").into_any_element());
+                parts.push(div().min_w_0().truncate().child(r).into_any_element());
+                None
+            }
+            _ => None,
+        };
         if let Some(how) = agent.and_then(|a| a.approved.clone()) {
             parts.push(div().flex_none().text_color(theme.foreground).child(format!("· {how}")).into_any_element());
         }
@@ -1130,14 +1144,82 @@ impl TerminalTab {
                     .into_any_element(),
             );
         }
-        h_flex()
+        let header = h_flex()
             .gap(rems(0.375))
             .items_center()
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
-            .children(parts)
-            .into_any_element()
+            .children(parts);
+        match reason_line {
+            None => header.into_any_element(),
+            Some(r) => v_flex()
+                .child(header)
+                .child(
+                    div()
+                        .font_family(theme.font_family.clone())
+                        .text_size(theme.font_size * 0.9)
+                        .text_color(theme.muted_foreground)
+                        .italic()
+                        .min_w_0()
+                        .truncate()
+                        .child(r),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// The name of a statement the user ran (phase 12d): greyed above its
+    /// prompt line once it ran, with Rename; a field in its place while
+    /// renaming. Agents' names are in their header instead.
+    fn name_line(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let id = block.id;
+        if let Some((_, field, _)) = self.renaming.as_ref().filter(|(b, ..)| *b == id) {
+            return Some(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .py(rems(0.125))
+                    .font_family(theme.font_family.clone())
+                    .child(div().w(rems(20.)).child(Input::new(field).xsmall()))
+                    .child(
+                        Button::new(("terminal-name-jnana", id as usize))
+                            .ghost()
+                            .xsmall()
+                            .label("Let Jnana name it")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.renaming = None;
+                                this.rename_block(id, None, cx);
+                                this.focus_prompt(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let name = block.name.as_ref()?;
+        if matches!(by, RunBy::Agent | RunBy::Assisted) && block.agent.is_some() || block.is_running() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .font_family(theme.font_family.clone())
+                .text_size(theme.font_size * 0.9)
+                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(name.text.clone()))
+                .child(
+                    Button::new(("terminal-name-rename", id as usize))
+                        .ghost()
+                        .xsmall()
+                        .label("Rename")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The agent's own input line, above the user's prompt (phase 9

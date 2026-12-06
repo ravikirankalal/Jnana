@@ -3460,6 +3460,14 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
+            // Query names (phase 12): the palette and menus dispatch these.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::NameQueriesInFile, window, cx| this.name_queries_in_file(window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::RenameQuery, window, cx| {
+                let start = this.cursor_statement.and_then(|ix| this.statements.get(ix)).map(|s| s.range().start);
+                if let Some(start) = start {
+                    this.rename_query_at(start, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {

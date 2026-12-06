@@ -194,11 +194,25 @@ impl HistoryTab {
         let theme = cx.theme().clone();
         let lines = self.sql().lines().count().clamp(1, SQL_LINES);
         let meta = text::meta_line(self.summary.as_ref(), self.kept, &self.connection_name(cx), Local::now());
+        // The query's name heads its SQL, never replacing it (phase 12).
+        let name = self.summary.as_ref().and_then(|s| s.name.clone()).map(SharedString::from);
+        let tag = self.summary.as_ref().and_then(|s| text::name_tag(s.named_by.as_ref())).map(SharedString::from);
         v_flex()
             .flex_none()
             .w_full()
             .border_b_1()
             .border_color(theme.border)
+            .when_some(name, |this, name| {
+                this.child(
+                    h_flex()
+                        .px_3()
+                        .pt_2()
+                        .gap_2()
+                        .items_center()
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                        .when_some(tag, |this, tag| this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tag))),
+                )
+            })
             .child(
                 div()
                     .h(rems(lines as f32 * 1.4 + 0.8))
@@ -674,7 +688,11 @@ impl HistoryTab {
                     .min_w_0()
                     .gap_1()
                     .child(source_icon(run.source.kind()).xsmall().flex_none().text_color(theme.muted_foreground))
-                    .child(div().truncate().child(SharedString::from(run.source.label()))),
+                    .child(div().flex_none().max_w(rems(10.)).truncate().child(SharedString::from(run.source.label())))
+                    // The name this run had, when it is not the query's name now.
+                    .children(text::run_name_note(run, self.summary.as_ref().and_then(|s| s.name.as_deref())).map(|note| {
+                        div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(SharedString::from(note))
+                    })),
             )
             .child(
                 div()
