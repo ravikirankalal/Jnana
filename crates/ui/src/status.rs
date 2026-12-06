@@ -54,6 +54,7 @@ impl ConnState {
             ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
             ConnState::Failed(e) if is_not_answering(e) => "Not answering",
+            ConnState::Failed(e) if is_refused_sign_in(e) => "Password refused",
             ConnState::Failed(_) => "Couldn’t connect",
         }
     }
@@ -156,6 +157,15 @@ pub fn is_not_answering(error: &str) -> bool {
         .any(|w| e.contains(w))
 }
 
+/// Whether a connect error says the server refused the sign-in (the
+/// password, or the user), not that it never answered.
+pub fn is_refused_sign_in(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    ["password authentication failed", "access denied for user", "ora-01017", "authentication failed", "invalid username/password", "password refused"]
+        .iter()
+        .any(|w| e.contains(w))
+}
+
 /// "10:08", local time.
 pub fn clock(at: std::time::SystemTime) -> String {
     chrono::DateTime::<chrono::Local>::from(at).format("%H:%M").to_string()
@@ -241,6 +251,18 @@ mod tests {
             ConnState::Failed("password authentication failed\nDETAIL".into()).tooltip(None),
             "Couldn’t connect: password authentication failed. Click to try again"
         );
+    }
+
+    #[test]
+    fn not_answering_and_a_refused_password_read_apart() {
+        let refused = ConnState::Failed("Connection refused".into());
+        assert!(refused.is_not_answering());
+        assert_eq!(refused.words(), "Not answering");
+        assert!(refused.status_text("shop", Some(Duration::from_secs(5))).starts_with("shop isn’t answering. Tried at "));
+        let password = ConnState::Failed("password authentication failed for user \"jnana\"".into());
+        assert!(!password.is_not_answering());
+        assert_eq!(password.words(), "Password refused");
+        assert!(ConnState::Lost.is_not_answering(), "a dropped session is ochre too");
     }
 
     #[test]
