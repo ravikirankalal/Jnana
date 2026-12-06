@@ -1,7 +1,7 @@
 //! The start of a new connection: paste a connection string, pick an engine,
 //! find local databases, or enter details manually. [`StartPanel`] is the
-//! content, shared by the dialog's first step and [`StartView`], the window
-//! the shell shows on first run.
+//! content of the dialog's first step. (The window's start view, with what
+//! Jnana found on this computer, is `crate::start_view`.)
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex,
@@ -337,65 +337,5 @@ impl Render for StartPanel {
             .child(self.render_engines(cx))
             .child(self.render_actions(cx))
             .children(self.render_scan(cx))
-    }
-}
-
-/// The first-run window content: no saved connections yet, so the start
-/// screen is the window. The shell places it between its title bar and
-/// status bar ("No connections yet").
-pub struct StartView {
-    panel: Entity<StartPanel>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl StartView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let panel = cx.new(|cx| StartPanel::new(true, window, cx));
-        let subscriptions = vec![cx.subscribe_in(&panel, window, |_, _, event: &StartEvent, window, cx| {
-            let (entry, connect) = match event.clone() {
-                StartEvent::Pasted(p) => (Entry::Pasted(p), false),
-                StartEvent::Submitted(p) => (Entry::Pasted(p), true),
-                StartEvent::Engine(e) => (Entry::Engine(e), false),
-                StartEvent::Manual => (Entry::ChooseEngine, false),
-                StartEvent::Local(f) => (Entry::Local(f), false),
-            };
-            open_with(Mode::New, entry, connect, window, cx);
-        })];
-        Self { panel, _subscriptions: subscriptions }
-    }
-
-    /// Starts finding local databases (the window's own button does too).
-    pub fn find_local(&mut self, cx: &mut Context<Self>) {
-        self.panel.update(cx, |p, cx| p.scan(cx));
-    }
-}
-
-impl Focusable for StartView {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.panel.read(cx).focus_handle(cx)
-    }
-}
-
-impl Render for StartView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div().size_full().flex().items_center().justify_center().bg(theme.background).child(
-            v_flex()
-                .w(cv(super::style::DIALOG_WIDTH))
-                .gap(cv(20.))
-                .child(
-                    v_flex()
-                        .gap(cv(6.))
-                        .child(div().pb(cv(14.)).child(jnana_ui::BrandMark::new("start-mark", gpui_kit::px(56.))))
-                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Where’s your database?"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child("Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install."),
-                        ),
-                )
-                .child(self.panel.clone()),
-        )
     }
 }

@@ -10,6 +10,7 @@
 //! - `sources`: where the items come from (cached catalogs only; files are
 //!   walked in the background);
 //! - `commands`: the actions;
+//! - `conns`: the Connections scope's rows, strip and details, as data;
 //! - `actions`: a row's actions (↵, ⌘↵, the actions panel) and what they do;
 //! - `preview`: what the preview pane shows;
 //! - `sql_hl`: recent queries' SQL in the editor's colours;
@@ -17,6 +18,7 @@
 
 mod actions;
 mod commands;
+mod conns;
 mod index;
 mod matcher;
 mod memory;
@@ -37,8 +39,8 @@ pub use sources::{OpenConnection, OpenTabs};
 
 use crate::workspace::Workspace;
 use view::{
-    CONTEXT, CloseActions, Confirm, ConfirmSecondary, CopyRow, NextScope, PaletteView, PrevScope, RemoveScope,
-    SelectNext, SelectPrev, ToggleActions,
+    CONTEXT, CloseActions, Confirm, ConfirmSecondary, CopyRow, NewConnectionHere, NextScope, PaletteView, PrevScope,
+    RemoveScope, ScanAgain, SelectNext, SelectPrev, ToggleActions,
 };
 
 /// Registers the palette's key bindings. Call once at startup. They live in
@@ -59,6 +61,10 @@ pub fn init(cx: &mut App) {
         key_binding("secondary-k", Box::new(ToggleActions), context, cx),
         key_binding("escape", Box::new(CloseActions), context, cx),
         key_binding("secondary-c", Box::new(CopyRow), context, cx),
+        // The Connections scope (`+`): ⌘R scans again; ⌘N opens it, and
+        // inside it opens the New connection dialog.
+        key_binding("secondary-r", Box::new(ScanAgain), context, cx),
+        key_binding("secondary-n", Box::new(NewConnectionHere), context, cx),
     ]);
     // Headless runs (screenshots, UI tests) never get the frame after the
     // palette opens, where the SQL highlighter is otherwise made.
@@ -86,7 +92,10 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &m
 }
 
 /// Opens the palette in `scope`, its chip already in the box: ⌘Y opens it
-/// in [`Scope::Queries`], Recent queries (phase 7 decision 8).
+/// in [`Scope::Queries`], Recent queries (phase 7 decision 8); ⌘N, the +
+/// after the tabs and the status bar's scan progress in
+/// [`Scope::Connections`] (phase 11b), with the tab you were on before
+/// selected.
 pub fn open_palette_in(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| open_now(workspace, scope, open, window, cx));
 }

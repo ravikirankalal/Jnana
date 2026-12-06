@@ -5,8 +5,8 @@
 //! The dialog owns the flow; these are the only calls the shell makes, so
 //! the dialog's entry point changes in one place.
 
-use gpui_kit::{AnyView, App, AppContext as _, Window};
-use jnana_connections::{Mode, Section, StartView, open_connection_dialog};
+use gpui_kit::{App, Window};
+use jnana_connections::{Mode, Section, open_connection_dialog};
 use uuid::Uuid;
 
 /// The part of the Edit connection form the dialog opens on.
@@ -49,7 +49,9 @@ pub fn fix_section(error: &str) -> EditSection {
     }
 }
 
-/// New connection… (⌘N).
+/// The New connection dialog: the palette's "+ New connection…" row and
+/// ⌘N inside the palette's Connections scope (⌘N elsewhere opens the
+/// palette at Connections: `Workspace::open_connections_palette`).
 pub fn new_connection(window: &mut Window, cx: &mut App) {
     open_connection_dialog(Mode::New, window, cx);
 }
@@ -72,14 +74,10 @@ pub fn duplicate_connection(id: Uuid, window: &mut Window, cx: &mut App) {
     open_connection_dialog(Mode::Duplicate(id), window, cx);
 }
 
-/// The first-run start screen's content: the dialog's start view, made once
-/// and kept in `slot`.
-pub fn start_view(slot: &mut Option<AnyView>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
-    if slot.is_none() {
-        let view = cx.new(|cx| StartView::new(window, cx));
-        *slot = Some(view.into());
-    }
-    slot.clone()
+/// Where Jnana looks…: every place the scan reads, what each gave, and
+/// Scan again (board ConnFindSources; this round the places list only).
+pub fn where_jnana_looks(window: &mut Window, cx: &mut App) {
+    jnana_connections::open_where_jnana_looks(window, cx);
 }
 
 #[cfg(test)]

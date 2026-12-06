@@ -17,12 +17,16 @@ mod model;
 pub mod profiles;
 mod projection;
 pub mod schema_menu;
+pub mod places;
 pub mod pool_ui;
 pub mod sessions;
+mod start_view;
 mod status;
 
 pub use discovery::{Discovery, DiscoveryEvent, PlaceState, PlaceStatus, Progress, SignIn};
-pub use dialog::{Mode, Section, StartView, open_connection_dialog};
+pub use dialog::{Mode, Section, open_connection_dialog};
+pub use places::open_where_jnana_looks;
+pub use start_view::StartView;
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
 pub use jnana_db::LogPage;
@@ -38,4 +42,5 @@ pub use status::StatusIndicator;
 pub fn init(cx: &mut gpui_kit::App) {
     model::init(cx);
     dialog::bind_keys(cx);
+    start_view::bind_keys(cx);
 }

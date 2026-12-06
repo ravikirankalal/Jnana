@@ -313,8 +313,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Tab", "Previous tab"));
             }
         }
-        (Kind::ConnTab | Kind::SavedConn, _) => {
-            out.place = if item.kind == Kind::ConnTab { "connection tab".into() } else { "saved connection, not open".into() };
+        (Kind::ConnTab, _) => {
+            out.place = "connection tab".into();
             if let Some(p) = cx.profile {
                 out.facts.push(fact("Engine", p.engine.label()));
                 if !p.host.is_empty() {

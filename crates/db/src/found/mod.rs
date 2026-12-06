@@ -92,9 +92,9 @@ pub fn default_project_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// Where one connection was found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SourceRefFile")]
 pub struct SourceRef {
     /// The [`Place::id`].
-    #[serde(deserialize_with = "de_place")]
     pub place: &'static str,
     /// "DBeaver", ".env in ~/code/shop-api".
     pub label: String,
@@ -245,9 +245,21 @@ pub fn places(opts: &ScanOptions) -> Vec<Place> {
         .collect()
 }
 
-/// The `&'static` place id for a saved one (ids of places that no longer
-/// exist read as "other").
-fn de_place<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
-    let s = String::deserialize(d)?;
-    Ok(readers::PLACES.iter().map(|r| r.id).chain(readers::EXTRA_IDS.iter().copied()).find(|id| *id == s).unwrap_or("other"))
+/// The file form of [`SourceRef`]: the place id as an owned string.
+#[derive(Deserialize)]
+struct SourceRefFile {
+    place: String,
+    label: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    has_password: bool,
+}
+
+impl From<SourceRefFile> for SourceRef {
+    /// Ids of places that no longer exist read as "other".
+    fn from(f: SourceRefFile) -> Self {
+        let place = readers::PLACES.iter().map(|r| r.id).chain(readers::EXTRA_IDS.iter().copied()).find(|id| *id == f.place).unwrap_or("other");
+        SourceRef { place, label: f.label, detail: f.detail, has_password: f.has_password }
+    }
 }

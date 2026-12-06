@@ -380,6 +380,8 @@ mod shots {
                 std::env::set_var("JNANA_CONFIG_DIR", &dir);
                 std::env::set_var("JNANA_NO_KEYCHAIN", "1");
                 std::env::set_var("JNANA_NO_SESSION", "1");
+                // Never scan this machine for databases in a screenshot run (phase 11b).
+                std::env::set_var("JNANA_NO_DISCOVERY", "1");
             }
             let profiles = profiles();
             if !empty {

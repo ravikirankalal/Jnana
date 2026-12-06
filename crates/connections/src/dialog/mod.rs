@@ -1,6 +1,6 @@
 //! The New / Edit / Duplicate connection dialog (approved canvas "Jnana v2
 //! phase 3: connections", `ConnDialog.dc.html`), and the start screen the
-//! shell shows on first run ([`StartView`]).
+//! dialog opens on (`start`).
 //!
 //! One entity, [`ConnectionDialog`], walks the steps: Start (paste, an engine,
 //! find local databases, or enter details) → Which database? → the form
@@ -65,7 +65,6 @@ impl From<StageState> for RowState {
 }
 use logic::{ErrorCopy, Page, SectionKey};
 use pickers::{RecentHostsDelegate, TnsItem};
-pub use start::StartView;
 use start::{StartEvent, StartPanel};
 
 actions!(connection_dialog, [

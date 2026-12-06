@@ -15,6 +15,7 @@ use jnana_ui::intent::{Intent, TabTarget};
 use uuid::Uuid;
 
 use super::commands::{PaletteCommand, Route};
+use super::conns::{ConnGroup, Sign};
 use super::index::{Item, Kind, Target};
 use super::sources;
 use crate::workspace::Workspace;
@@ -31,6 +32,16 @@ pub enum RowAction {
     /// (decision 8: no key).
     ShowResultHistory,
     ShowDetails,
+    /// Connections: Edit connection… opened at the password (no password
+    /// that works).
+    EnterPassword,
+    Duplicate,
+    NewTerminal,
+    Disconnect,
+    /// A found connection: delete it and skip it in later scans.
+    Forget,
+    /// Try a found connection's sign-in again.
+    TryAgain,
 }
 
 /// One entry of a row's actions panel.
@@ -42,10 +53,48 @@ pub struct ActionEntry {
     pub key: Option<&'static str>,
     /// A divider above it, setting it apart from the entries before.
     pub separated: bool,
+    /// The footer's shorter label ("Edit" for Edit connection…).
+    pub short: Option<&'static str>,
 }
 
 fn entry(action: RowAction, label: impl Into<SharedString>, icon: AppIcon, key: Option<&'static str>) -> ActionEntry {
-    ActionEntry { action, label: label.into(), icon, key, separated: false }
+    ActionEntry { action, label: label.into(), icon, key, separated: false, short: None }
+}
+
+/// A connection's actions (boards `ConnPlusMenu`, `ConnPlusSwitch`,
+/// `ConnPlusScanning`): open ones switch, the others connect, or, with no
+/// password that works, open Edit at the password.
+fn connection_actions(item: &Item) -> Vec<ActionEntry> {
+    use RowAction as A;
+    let Some(info) = item.conn.as_ref() else { return Vec::new() };
+    let edit = ActionEntry { short: Some("Edit"), ..entry(A::Secondary, "Edit connection…", AppIcon::Settings, Some("secondary-enter")) };
+    if info.group == ConnGroup::Open {
+        return vec![
+            entry(A::Primary, "Switch to", AppIcon::Database, Some("enter")),
+            entry(A::NewTerminal, "New terminal", AppIcon::Terminal, None),
+            edit,
+            entry(A::Disconnect, "Disconnect", AppIcon::Power, None),
+        ];
+    }
+    let mut out = if info.needs_password() {
+        vec![entry(A::EnterPassword, "Enter password…", AppIcon::Lock, Some("enter")), edit]
+    } else {
+        vec![entry(A::Primary, "Connect", AppIcon::Database, Some("enter")), edit]
+    };
+    if matches!(info.sign(), Some(Sign::Refused { .. } | Sign::Unreachable { .. })) {
+        out.push(entry(A::TryAgain, "Try again", AppIcon::Refresh, None));
+    }
+    out.push(entry(A::Duplicate, "Duplicate…", AppIcon::Copy, None));
+    out.push(entry(A::Copy, "Copy connection string", AppIcon::Copy, Some("secondary-c")));
+    if info.group == ConnGroup::Found {
+        out.push(entry(A::Forget, "Forget", AppIcon::Close, None));
+    }
+    out
+}
+
+/// The action ↵ runs on `item` (the first of its actions).
+pub fn default_action(item: &Item) -> RowAction {
+    actions_for(item).first().map(|e| e.action).unwrap_or(RowAction::Primary)
 }
 
 /// Every action of an item, the default first.
@@ -98,11 +147,45 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
             entry(A::Primary, "Switch to tab", AppIcon::Database, enter),
             entry(A::Copy, "Copy name", AppIcon::Copy, copy),
         ],
-        Kind::SavedConn => vec![
-            entry(A::Primary, "Open connection", AppIcon::Database, enter),
-            entry(A::Copy, "Copy name", AppIcon::Copy, copy),
-        ],
+        Kind::Conn => connection_actions(item),
         Kind::Action => vec![entry(A::Primary, "Run action", AppIcon::Run, enter)],
+    }
+}
+
+/// A connection's action, after the palette closed.
+fn perform_on_connection(action: RowAction, id: Uuid, ws: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    use crate::dialogs::{self, EditSection};
+    match action {
+        RowAction::Primary => {
+            _ = ws.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenConnection(id), window, cx));
+        }
+        RowAction::Secondary => dialogs::edit_connection(id, EditSection::Connection, window, cx),
+        RowAction::EnterPassword => dialogs::edit_connection(id, EditSection::Password, window, cx),
+        RowAction::Duplicate => dialogs::duplicate_connection(id, window, cx),
+        RowAction::Copy => {
+            // The connection string without its password.
+            let url = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.to_url(false));
+            if let Some(url) = url {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+            }
+        }
+        RowAction::NewTerminal => {
+            _ = ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx));
+        }
+        RowAction::Disconnect => {
+            _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
+        }
+        RowAction::Forget => {
+            if let Some(d) = jnana_connections::Discovery::try_global(cx) {
+                d.update(cx, |d, cx| d.forget(id, cx));
+            }
+        }
+        RowAction::TryAgain => {
+            if let Some(d) = jnana_connections::Discovery::try_global(cx) {
+                d.update(cx, |d, cx| d.try_again(id, cx));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -120,6 +203,12 @@ pub fn perform(
     let intent = |ws: &WeakEntity<Workspace>, intent: Intent, window: &mut Window, cx: &mut App| {
         _ = ws.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx));
     };
+    if item.kind == Kind::Conn
+        && let Target::Connection(id) = item.target
+    {
+        perform_on_connection(action, id, ws, window, cx);
+        return;
+    }
     match (action, &item.target) {
         (RowAction::Copy, target) => {
             let text = match target {
@@ -236,7 +325,7 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
         }
         (Route::TerminalPreferences, _) => crate::preferences::open_terminal_preferences(window, cx),
         // The palette switches its own scope and stays open (view::run).
-        (Route::RecentQueries, _) => {}
+        (Route::RecentQueries | Route::ScanForDatabases, _) => {}
         (_, None) => {}
     }
 }
@@ -366,11 +455,47 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_default_action_first() {
-        for kind in [Kind::Action, Kind::QueryTab, Kind::ConnTab, Kind::SavedConn, Kind::Table, Kind::Query, Kind::File, Kind::Scratch] {
+        for kind in [Kind::Action, Kind::QueryTab, Kind::ConnTab, Kind::Table, Kind::Query, Kind::File, Kind::Scratch] {
             let entries = actions_for(&item(kind, "x"));
             assert_eq!(entries[0].action, RowAction::Primary, "{kind:?}");
             assert_eq!(entries[0].key, Some("enter"));
         }
+    }
+
+    fn connection(group: ConnGroup, sign: Sign) -> Item {
+        use crate::palette::conns::{ConnInfo, ConnState};
+        let mut c = item(Kind::Conn, "BILL");
+        let state = if group == ConnGroup::Open { ConnState::Connected } else { ConnState::Sign(sign) };
+        c.conn = Some(ConnInfo {
+            group,
+            engine: jnana_db::Engine::Oracle,
+            address: "ora-bill:1521/BILL".into(),
+            state,
+            fresh: false,
+            visit: u32::MAX,
+            origin: None,
+        });
+        c
+    }
+
+    #[test]
+    fn connections_switch_connect_or_ask_for_the_password() {
+        let ok = Sign::Ok { user: "u".into(), server: String::new() };
+        assert_eq!(labels(&connection(ConnGroup::Open, Sign::Untried)), vec!["Switch to", "New terminal", "Edit connection…", "Disconnect"]);
+        assert_eq!(
+            labels(&connection(ConnGroup::Found, ok.clone())),
+            vec!["Connect", "Edit connection…", "Duplicate…", "Copy connection string", "Forget"],
+            "board ConnPlusMenu"
+        );
+        assert_eq!(labels(&connection(ConnGroup::Saved, ok)), vec!["Connect", "Edit connection…", "Duplicate…", "Copy connection string"]);
+        let refused = connection(ConnGroup::Found, Sign::Refused { message: String::new(), server: None });
+        assert_eq!(
+            labels(&refused),
+            vec!["Enter password…", "Edit connection…", "Try again", "Duplicate…", "Copy connection string", "Forget"],
+            "board ConnPlusScanning"
+        );
+        assert_eq!(default_action(&refused), RowAction::EnterPassword);
+        assert_eq!(actions_for(&refused)[1].short, Some("Edit"));
     }
 
     #[test]

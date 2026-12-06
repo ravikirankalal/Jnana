@@ -35,6 +35,9 @@ pub enum Route {
     TerminalPreferences,
     /// The palette's Recent queries scope (`!`): the palette stays open.
     RecentQueries,
+    /// Scan again for databases on this computer; the palette stays open,
+    /// in its Connections scope (`+`), to show them arrive.
+    ScanForDatabases,
 }
 
 /// The terminal in front when the palette opened: its title and its
@@ -197,6 +200,10 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             ..command("search-terminal-history", "Search terminal history", AppIcon::History, Route::Dispatch, Some(Box::new(jnana_terminal::SearchHistory)))
         },
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
+        PaletteCommand {
+            keywords: "find discover import found",
+            ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
+        },
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         // Recent queries (decision 8): the palette's own `!` scope, shown
         // with ⌘Y, the key that opens it from anywhere.

@@ -444,13 +444,9 @@ impl Discovery {
     }
 
     fn options(&self) -> ScanOptions {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let project_dirs = ["code", "src", "projects", "dev", "work", "repos", "git"]
-            .iter()
-            .map(|d| home.join(d))
-            .filter(|d| d.is_dir())
-            .collect();
-        ScanOptions { home, shell_history: true, project_dirs, forgotten: self.forgotten.clone() }
+        let mut opts = ScanOptions::for_this_user();
+        opts.forgotten = self.forgotten.clone();
+        opts
     }
 
     fn save_state(&self) {
