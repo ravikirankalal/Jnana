@@ -129,6 +129,24 @@ pub(crate) fn open_for_test(mode: Mode, window: &mut Window, cx: &mut App) -> En
     open_with(mode, Entry::Start, false, window, cx)
 }
 
+/// New connection with its Group set to `group` (the Connections page's
+/// "New connection in Billing").
+pub fn open_new_connection_in(group: Option<String>, window: &mut Window, cx: &mut App) {
+    let dialog = open_with(Mode::New, Entry::Start, false, window, cx);
+    dialog.update(cx, |d, cx| {
+        d.preset_group = group.as_deref().and_then(crate::normalize_group);
+        let label = d.preset_group.as_deref().map(crate::group_label).unwrap_or_default();
+        d.inputs.group.update(cx, |s, cx| s.set_value(label, window, cx));
+    });
+}
+
+/// Delete connection `id`, asking first (its scratch file kept unless the
+/// user unticks it; scripts and History stay).
+pub fn confirm_delete_connection(id: Uuid, window: &mut Window, cx: &mut App) {
+    let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    ConnectionDialog::ask_delete(id, profile.display_name(), false, window, cx);
+}
+
 /// Where a New dialog starts.
 #[derive(Debug, Clone)]
 pub(crate) enum Entry {
@@ -299,6 +317,10 @@ pub(crate) struct Inputs {
     pub nls_timestamp: Entity<InputState>,
     pub nls_numeric: Entity<InputState>,
     pub pick_filter: Entity<InputState>,
+    /// Group (phase 11f): a group path, typed or chosen from its list.
+    pub group: Entity<InputState>,
+    /// Opens in (phase 11f): the schema tabs and the sidebar start in.
+    pub opens_in: Entity<InputState>,
 }
 
 /// The NLS settings the dialog offers, in order.
@@ -321,6 +343,11 @@ pub struct ConnectionDialog {
     pub(crate) start: Entity<StartPanel>,
     pub(crate) inputs: Inputs,
     pub(crate) recent: Entity<ListState<RecentHostsDelegate>>,
+    pub(crate) group_list: Entity<ListState<pickers::GroupsDelegate>>,
+    pub(crate) schema_list: Entity<ListState<pickers::SchemasDelegate>>,
+    /// New connection in a group (the Connections page's group menu): the
+    /// Group a new form starts with.
+    pub(crate) preset_group: Option<String>,
     pub(crate) tns: Entity<SelectState<Vec<TnsItem>>>,
     pub(crate) tns_aliases: Vec<TnsAlias>,
     /// Whether the user picked a reconnect mode; until then it follows the
@@ -402,6 +429,8 @@ impl ConnectionDialog {
             nls_timestamp: input("Session default", window, cx),
             nls_numeric: input("Session default", window, cx),
             pick_filter: input("Filter", window, cx),
+            group: input("No group", window, cx),
+            opens_in: input("Server default", window, cx),
         };
         let row_limit = connections.read(cx).row_limit(cx);
         inputs.row_limit.update(cx, |s, cx| s.set_placeholder(logic::thousands(row_limit), window, cx));
@@ -409,6 +438,15 @@ impl ConnectionDialog {
         let hosts = ProfileStore::global(cx).read(cx).recent_hosts();
         let host_input = inputs.host.clone();
         let recent = cx.new(|cx| ListState::new(RecentHostsDelegate::new(hosts, host_input), window, cx));
+        let group_list = {
+            let groups = ProfileStore::global(cx).read(cx).groups();
+            let input = inputs.group.clone();
+            cx.new(|cx| ListState::new(pickers::GroupsDelegate::new(groups, input), window, cx))
+        };
+        let schema_list = {
+            let input = inputs.opens_in.clone();
+            cx.new(|cx| ListState::new(pickers::SchemasDelegate::new(input), window, cx))
+        };
         let tns_aliases = core_api::aliases();
         let items: Vec<TnsItem> = tns_aliases.iter().map(TnsItem::from).collect();
         let tns = cx.new(|cx| SelectState::new(items, None, window, cx));
@@ -450,6 +488,8 @@ impl ConnectionDialog {
             &inputs.nls_date,
             &inputs.nls_timestamp,
             &inputs.nls_numeric,
+            &inputs.group,
+            &inputs.opens_in,
         ];
         for field in fields {
             subscriptions.push(cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -505,6 +545,9 @@ impl ConnectionDialog {
             start,
             inputs,
             recent,
+            group_list,
+            schema_list,
+            preset_group: None,
             tns,
             tns_aliases,
             reconnect_chosen: false,
@@ -729,6 +772,9 @@ impl ConnectionDialog {
         set(&i.nls_date, nls(NLS_KEYS[0]), window, cx);
         set(&i.nls_timestamp, nls(NLS_KEYS[1]), window, cx);
         set(&i.nls_numeric, nls(NLS_KEYS[2]), window, cx);
+        let group = p.group.clone().or_else(|| self.preset_group.clone().filter(|_| matches!(self.kind, Kind::New)));
+        set(&i.group, group.as_deref().map(crate::group_label).unwrap_or_default(), window, cx);
+        set(&i.opens_in, p.opens_in.clone().unwrap_or_default(), window, cx);
         let user_placeholder = p.engine.default_user();
         i.user.update(cx, |s, cx| s.set_placeholder(user_placeholder, window, cx));
         let db_placeholder = match p.engine {
@@ -836,6 +882,8 @@ impl ConnectionDialog {
         }
         es.oracle.nls = nls;
         p.session_sql = i.session_sql.read(cx).value().trim().to_string();
+        p.group = crate::normalize_group(&Self::value(&i.group, cx));
+        p.opens_in = Some(Self::value(&i.opens_in, cx)).filter(|s| !s.is_empty() && p.engine != Engine::MySql);
         Ok(p)
     }
 
@@ -1397,6 +1445,7 @@ impl ConnectionDialog {
                     Ok(list) => {
                         let first = list.iter().find(|s| s.current).or(list.iter().find(|s| s.name == "public")).or(list.first()).map(|s| s.name.clone());
                         this.picked_schema = first;
+                        this.offer_schemas(list.iter().map(|s| (s.name.clone(), s.meta.clone())).collect(), cx);
                         this.schemas = Loading::Ready(list);
                     }
                     Err(e) => this.schemas = Loading::Failed(e),
@@ -1405,6 +1454,11 @@ impl ConnectionDialog {
             });
         }));
         cx.notify();
+    }
+
+    /// The schemas Opens in lists: (name, "9 tables").
+    pub(crate) fn offer_schemas(&mut self, schemas: Vec<(String, String)>, cx: &mut Context<Self>) {
+        self.schema_list.update(cx, |l, _| l.delegate_mut().set_schemas(schemas));
     }
 
     pub(crate) fn pick_schema(&mut self, schema: String, cx: &mut Context<Self>) {
@@ -1418,12 +1472,14 @@ impl ConnectionDialog {
             profile.database = db.clone();
         }
         let schema = self.picked_schema.clone();
-        if profile.engine == Engine::Postgres
+        // The schema picked is where it opens (phase 11f), unless it is the
+        // server's default anyway.
+        if profile.engine != Engine::MySql
+            && profile.opens_in.is_none()
             && let Some(schema) = &schema
-            && profile.engine_settings.postgres.search_path.is_empty()
             && schema != "public"
         {
-            profile.engine_settings.postgres.search_path = schema.clone();
+            profile.opens_in = Some(schema.clone());
         }
         self.finish(profile, schema, true, window, cx);
     }
@@ -1522,8 +1578,13 @@ impl ConnectionDialog {
 
     pub(crate) fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Kind::Edit { original, .. } = &self.kind else { return };
-        let id = original.id;
-        let name = original.display_name();
+        let (id, name) = (original.id, original.display_name());
+        Self::ask_delete(id, name, true, window, cx);
+    }
+
+    /// The Delete connection alert; `in_dialog`: the Edit dialog under it
+    /// closes too.
+    fn ask_delete(id: Uuid, name: String, in_dialog: bool, window: &mut Window, cx: &mut App) {
         let title: SharedString = format!("Delete connection {name}?").into();
         let keep_label: SharedString = format!("Keep its scratch file, {name} scratch").into();
         // Kept unless the user unticks it.
@@ -1560,7 +1621,9 @@ impl ConnectionDialog {
                     let keep_scratch = read.get();
                     ProfileStore::global(cx).update(cx, |s, cx| s.delete_by_user(id, keep_scratch, cx));
                     // The alert closes itself; the Edit dialog under it goes too.
-                    window.defer(cx, |window, cx| window.close_dialog(cx));
+                    if in_dialog {
+                        window.defer(cx, |window, cx| window.close_dialog(cx));
+                    }
                     true
                 })
         });
