@@ -217,3 +217,72 @@ fn ctrl_r_searches_history_and_puts_the_pick_in_the_prompt(cx: &mut TestAppConte
     assert!(tab.read_with(cx, |t, _| t.search().is_none()), "Esc closes the search");
     assert_eq!(tab.read_with(cx, |t, cx| t.input(cx)), picked);
 }
+
+// ---------------------------------------------------------------------------
+// Phase 12d: query names in the terminal (board TerminalRules).
+// ---------------------------------------------------------------------------
+
+/// Opens a terminal with ⌃` whose runs are simulated and answer at once.
+fn open_answering(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(ui, cx).expect("in front");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Read,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Affected(0),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                }))
+            }))
+        })
+    });
+    tab
+}
+
+#[gpui_kit::test]
+fn several_statements_are_one_block_each_with_its_own_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select * from payments where status = 'failed';\n-- jnana: My refunds\nselect * from refunds;\n-- a note\nselect 1;", window, cx)));
+    cx.run_until_parked();
+    let blocks = tab.read_with(cx, |t, _| t.blocks().iter().map(|b| (b.input.clone(), b.name.clone())).collect::<Vec<_>>());
+    assert_eq!(blocks.len(), 3, "one block per statement");
+    assert_eq!(blocks[0].1.as_ref().map(|n| n.by.clone()), Some(jnana_terminal::NameBy::Jnana), "named by Jnana");
+    assert_eq!(blocks[1].1.as_ref().map(|n| n.text.as_str()), Some("My refunds"), "the typed name, as is");
+    assert_eq!(blocks[1].1.as_ref().map(|n| n.by.clone()), Some(jnana_terminal::NameBy::User));
+    assert_eq!(blocks[2].1, None, "another comment above: no name");
+    assert!(blocks[1].0.starts_with("-- jnana: My refunds"), "each block shows its statement as typed");
+    // ↑ brings back the SQL only.
+    ui.press(cx, "up");
+    assert!(!tab.read_with(cx, |t, cx| t.input(cx)).contains("-- jnana:"));
+}
+
+#[gpui_kit::test]
+fn commands_and_transaction_control_are_not_named(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    for input in ["BEGIN;", "SET search_path TO public;", "SHOW timezone;", "COMMIT;"] {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(input, window, cx)));
+        cx.run_until_parked();
+    }
+    assert!(tab.read_with(cx, |t, _| t.blocks().iter().all(|b| b.name.is_none())));
+}
+
+#[gpui_kit::test]
+fn rename_on_the_block_is_the_users_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select * from orders;", window, cx)));
+    cx.run_until_parked();
+    let id = tab.read_with(cx, |t, _| t.blocks()[0].id);
+    let before = tab.read_with(cx, |t, _| t.blocks()[0].name.clone()).expect("named by Jnana");
+    let new = tab.update(cx, |t, cx| t.rename_block(id, Some("All the orders"), cx)).expect("renamed");
+    assert_eq!((new.text.as_str(), new.by.clone(), new.was.clone()), ("All the orders", jnana_terminal::NameBy::User, Some(before.text.clone())));
+    let back = tab.update(cx, |t, cx| t.rename_block(id, None, cx)).expect("Let Jnana name it");
+    assert_eq!(back.text, before.text);
+}

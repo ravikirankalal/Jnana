@@ -334,6 +334,22 @@ impl Workspace {
         let subscriptions = vec![
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // Phase 12: a query renamed elsewhere (the editor, ⌘K, History):
+            // the open terminals of its connection rename their blocks of it.
+            {
+                let ws = cx.entity().downgrade();
+                jnana_ui::QueryRenamed::observe(cx, move |r, cx| {
+                    let Some(ws) = ws.upgrade() else { return };
+                    let by = match &r.by {
+                        jnana_db::history::NamedBy::Jnana => jnana_terminal::block::NameBy::Jnana,
+                        jnana_db::history::NamedBy::User => jnana_terminal::block::NameBy::User,
+                        jnana_db::history::NamedBy::Agent(a) => jnana_terminal::block::NameBy::Agent(a.clone()),
+                    };
+                    for tab in ws.read(cx).terminals_of(r.connection) {
+                        tab.update(cx, |t, cx| t.apply_rename(&r.sql, &r.name, by.clone(), cx));
+                    }
+                })
+            },
             cx.subscribe_in(&scripts_view, window, |this, _, event: &ScriptsViewEvent, _, cx| match event {
                 // Tabs on any connection showing the renamed file follow it.
                 ScriptsViewEvent::Renamed { from, to } => {
@@ -1504,6 +1520,14 @@ impl Workspace {
             let focus = tab.focus_handle(cx);
             focus.focus(window, cx);
             focus.dispatch_action(action, window, cx);
+        } else if action.as_any().is::<jnana_ui::actions::RenameQuery>()
+            && let Some(terminal) = self.front_terminal()
+        {
+            // Phase 12: ⌘K › Rename query… on a terminal renames the
+            // selected block's query (else its last named one) in place.
+            terminal.update(cx, |t, cx| {
+                t.rename_selected(window, cx);
+            });
         }
     }
 

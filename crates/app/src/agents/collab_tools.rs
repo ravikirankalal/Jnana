@@ -388,7 +388,7 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         let rows: Vec<Value> = hits
             .into_iter()
             .enumerate()
-            .map(|(i, h)| json!({ "index": i, "by": h.by.word(), "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
+            .map(|(i, h)| json!({ "index": i, "by": h.by.word(), "name": h.name, "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
             .collect();
         json!({ "history": rows, "hint": "To run one, pass its sql to run with from_history: its index; your line shows it was recalled." })
     }))
@@ -469,7 +469,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "history_search",
-            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it: you, agent, assisted, jnana.",
+            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (you, agent, assisted, jnana) and the query's name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

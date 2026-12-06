@@ -710,7 +710,9 @@ impl TerminalTab {
                             .restrict_scroll_to_axis()
                             // Who ran it (phase 9): once an agent worked in
                             // this terminal, every block says so.
-                            .when(kinds, |d| d.child(self.run_header(block, by, cx)))
+                            // The user's own named statement shows its name
+                            // line alone (board TerminalAgent), not "You".
+                            .when(kinds && !(by == RunBy::You && block.name.is_some()), |d| d.child(self.run_header(block, by, cx)))
                             .children(self.name_line(block, by, cx))
                             .child(input_rows)
                             .map(|d| match shaped {
