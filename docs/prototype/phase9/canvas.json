@@ -365,6 +365,20 @@
       "w": 1280,
       "h": 800,
       "title": "Not answering, entry points: where it shows, when Jnana checks, shortcuts (light)"
+    },
+    "ConnEngineMarks.dc.html": {
+      "x": -1360,
+      "y": 14720,
+      "w": 1280,
+      "h": 800,
+      "title": "Database marks instead of letters: Connections page light and dark, three options compared (light)"
+    },
+    "ConnEngineMarksWhere.dc.html": {
+      "x": 0,
+      "y": 14720,
+      "w": 1280,
+      "h": 800,
+      "title": "Database marks, where they show: every place a connection is named (light)"
     }
   },
   "createdOnFiles": {
@@ -506,7 +520,9 @@
     "ConnNoSource.dc.html",
     "ConnStartDown.dc.html",
     "ConnRefusedClean.dc.html",
-    "ConnReachEntry.dc.html"
+    "ConnReachEntry.dc.html",
+    "ConnEngineMarks.dc.html",
+    "ConnEngineMarksWhere.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
