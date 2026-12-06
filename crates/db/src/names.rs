@@ -517,7 +517,7 @@ fn read_condition(c: &[Tok], f: &mut Filter) {
                     f.after.push(format!("not for {lit}"));
                 }
             } else if let Some(n) = next.filter(|t| t.kind == TokenKind::Number) {
-                if eq && (raw_col == "id" || raw_col.ends_with("_id") && raw_col.len() <= 3) {
+                if eq && raw_col == "id" {
                     f.id = Some(n.text.to_string());
                 } else if eq {
                     f.after.push(format!("with {col} {}", n.text));
@@ -693,7 +693,7 @@ fn aggregate_head(ts: &[Tok], select: usize, from: usize) -> Option<String> {
     if let Some(a) = alias {
         return Some(words_of(a.text));
     }
-    let inner: Vec<&Tok> = it[2..close.saturating_sub(1).max(2)].iter().filter(|t| t.kind == TokenKind::Ident || t.kind == TokenKind::QuotedIdent).collect();
+    let inner: Vec<&Tok> = it.get(2..close.saturating_sub(1).max(2)).unwrap_or_default().iter().filter(|t| t.kind == TokenKind::Ident || t.kind == TokenKind::QuotedIdent).collect();
     match (fname.as_str(), inner.last()) {
         ("COUNT", _) => Some("count".into()),
         ("SUM", Some(c)) => Some(format!("total {}", words_of(c.text))),
@@ -762,14 +762,17 @@ fn name_select(ts: &[Tok], sel: usize) -> Option<String> {
     let (main, joined) = from_tables(ts, from);
     let table = main?;
     if table == "dual" {
-        let what = ts.get(sel + 1).filter(|t| t.wordish()).map(|t| words_of(t.text)).unwrap_or_else(|| "value".into());
-        return Some(format!("Value of {what}"));
+        return Some(match ts.get(sel + 1).filter(|t| t.wordish()) {
+            Some(t) => format!("Value of {}", words_of(t.text)),
+            None => "Value".into(),
+        });
     }
     let f = read_where(ts, find_top(ts, from + 1, &["WHERE"]));
     let group = group_by(ts, find_top(ts, from + 1, &["GROUP"]));
     let rows = rows_phrase(&table, &f);
     let time = f.time.clone();
-    let head = aggregate_head(ts, sel, from);
+    // `count(*) … group by status` lists the rows by status: no "Count of".
+    let head = aggregate_head(ts, sel, from).filter(|h| !(h == "count" && group.is_some()));
     let mut s = match head.as_deref() {
         Some("count") => format!("Count of {rows}"),
         // "Revenue by country this month".
@@ -905,7 +908,7 @@ fn name_insert(ts: &[Tok]) -> Option<String> {
         n
     });
     finish(match rows {
-        Some(1) => format!("Add a {}", singular(&table)),
+        Some(1) => format!("Add one {}", singular(&table)),
         Some(n) if n > 1 => format!("Add {n} {table}"),
         _ => format!("Add {table}"),
     })

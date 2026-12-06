@@ -4,6 +4,7 @@
 
 mod complete;
 pub mod default_schema;
+pub mod naming;
 mod edit;
 mod export;
 mod file;

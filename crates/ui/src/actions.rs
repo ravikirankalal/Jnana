@@ -83,6 +83,13 @@ actions!(
         /// selected block (a terminal). No key: menus and buttons reach it.
         /// `jnana_query` re-exports it.
         ShowStatementHistory,
+        /// Phase 12: name every unnamed statement of the front tab without
+        /// running it (palette, Preferences › Editor › Name them). No key.
+        /// The query tab handles it.
+        NameQueriesInFile,
+        /// Phase 12: Rename query… on the statement at the cursor (palette,
+        /// the ⋯ of a statement in ⌘E). No key. The query tab handles it.
+        RenameQuery,
     ]
 );
 

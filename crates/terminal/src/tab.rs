@@ -42,11 +42,11 @@ use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, Fi
 use jnana_db::{AgentSession, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
+use crate::block::{self, Block, BlockAt, BlockName, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
 use crate::history::Recall;
 use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
-use crate::{files, messages, record, store};
+use crate::{files, messages, names, record, store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
@@ -108,12 +108,29 @@ struct Queued {
     /// The `.sql` file being run (relative paths resolve from its folder).
     file: Option<PathBuf>,
     depth: u8,
+    /// The statement's query name, sent to History with its run (phase 12d).
+    name: Option<BlockName>,
 }
 
 impl Queued {
     fn typed(step: Step) -> Self {
-        Self { step, file: None, depth: 0 }
+        Self { step, file: None, depth: 0, name: None }
     }
+
+    fn named(step: Step, name: Option<BlockName>) -> Self {
+        Self { name, ..Self::typed(step) }
+    }
+}
+
+/// A statement of a split input, waiting for the block before it (phase
+/// 12d: several statements in one go are one block each).
+struct PendingBlock {
+    input: String,
+    steps: VecDeque<Queued>,
+    name: Option<BlockName>,
+    /// Who ran the input (the first block's stamp).
+    run_by: block::RunBy,
+    agent: Option<block::BlockAgent>,
 }
 
 /// What a step leaves for the rest of the input.
@@ -204,6 +221,10 @@ pub struct TerminalTab {
     sheet: Option<settings_ui::SettingsSheet>,
     /// Commands the sheet still has to run, one block each (Reset).
     settings_queue: VecDeque<String>,
+    /// The rest of a split input, one block each, run after the current one.
+    rest: VecDeque<PendingBlock>,
+    /// A block's name being renamed in place: the block and its field.
+    renaming: Option<(u64, Entity<gpui_kit::component::input::InputState>, Subscription)>,
     /// The block whose statement opened the transaction: the commit gate
     /// sits under it (board 6.2).
     txn_block: Option<u64>,
@@ -315,6 +336,8 @@ impl TerminalTab {
             title: "Terminal".into(),
             sheet: None,
             settings_queue: VecDeque::new(),
+            rest: VecDeque::new(),
+            renaming: None,
             txn_block: None,
             ticking: false,
             // A restored terminal keeps its own; a new one starts from
@@ -791,7 +814,8 @@ impl TerminalTab {
         // put in the prompt runs as assisted.
         self.take_ask_for_submit(text);
         self.confirm = None;
-        self.recall.push(text);
+        // ↑ brings back the SQL only; the name stays with the run.
+        self.recall.push(&names::strip_names(text));
         self.set_input("", window, cx);
         self.launch(text.trim_end().to_string(), window, cx);
     }
@@ -988,7 +1012,7 @@ impl TerminalTab {
         let sub = cx.subscribe_in(&search, window, |this, _, e: &SearchEvent, window, cx| {
             this.search = None;
             match e {
-                SearchEvent::Put(sql) => this.set_input(sql, window, cx),
+                SearchEvent::Put(sql) => this.set_input(&names::strip_names(sql), window, cx),
                 SearchEvent::Run(sql) => {
                     let sql = sql.clone();
                     this.focus_prompt(window, cx);
@@ -1108,16 +1132,53 @@ impl TerminalTab {
     /// Runs `input` as a new block; `from_settings`: the settings sheet ran
     /// it, and the block says so.
     fn launch_as(&mut self, input: String, from_settings: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = self.console.parse(&input);
+        let plan = self.plan_names(&input, &steps, from_settings, cx);
         let id = self.next_block;
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
+        let mut queued: VecDeque<Queued> = steps.into_iter().zip(plan.names).map(|(s, n)| Queued::named(s, n)).collect();
+        // Several statements in one go: one block each, with its own name;
+        // the rest wait for the block before them.
+        if let Some(pieces) = plan.pieces {
+            let mut pieces = pieces.into_iter();
+            block.input = pieces.next().unwrap_or(input);
+            let first = queued.pop_front();
+            self.rest = pieces
+                .zip(queued.drain(..))
+                .map(|(input, q)| PendingBlock { input, name: q.name.clone(), steps: VecDeque::from([q]), run_by: block.run_by, agent: block.agent.clone() })
+                .collect();
+            queued.extend(first);
+        }
+        block.name = block_name(&queued);
         self.blocks.push(block);
         self.selected = None;
-        let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
-        self.run_queued(id, steps, window, cx);
+        self.run_queued(id, queued, window, cx);
+    }
+
+    /// The next statement of a split input, as its own block.
+    fn launch_pending(&mut self, next: PendingBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut block = Block::new(id, self.native_prompt(cx), next.input);
+        block.run_by = next.run_by;
+        block.agent = next.agent;
+        block.name = next.name;
+        block.at = Some(self.block_at(cx));
+        self.blocks.push(block);
+        self.selected = None;
+        self.run_queued(id, next.steps, window, cx);
+    }
+
+    /// Drops the rest of a split input (a block stopped, or Esc); how many
+    /// statements were left.
+    fn drop_rest(&mut self) -> usize {
+        let left = self.rest.len();
+        self.rest.clear();
+        left
     }
 
     /// Runs `steps` (built, not parsed) as a new block showing `input`.
@@ -1145,6 +1206,8 @@ impl TerminalTab {
                         }
                     }
                     Some(Flow::Stop) => {
+                        // A split input's later statements stop too.
+                        let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
                         let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
                         if !confirming && left > 0 {
                             let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
@@ -1176,8 +1239,10 @@ impl TerminalTab {
     /// Esc / ⌃C while running: asks the server to cancel; a run that can't
     /// be reached (still waiting, between `\watch` rounds) stops at once.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        // Stopping a Reset stops its remaining commands too.
+        // Stopping a Reset stops its remaining commands too, and a split
+        // input its remaining statements.
         self.settings_queue.clear();
+        self.rest.clear();
         let Some(running) = self.running.as_mut() else { return };
         running.cancelling = true;
         match &running.handle {
@@ -1240,6 +1305,14 @@ impl TerminalTab {
         }
         if let Some(text) = self.put_back.take() {
             self.set_input(&text, window, cx);
+        }
+        // The next statement of a split input (not after Esc or a stop:
+        // those cleared it).
+        if mark != Mark::Cancelled
+            && let Some(next) = self.rest.pop_front()
+        {
+            self.launch_pending(next, window, cx);
+            return;
         }
         // The sheet's next command (Reset runs one block per command).
         if let Some(command) = self.settings_queue.pop_front() {
@@ -1431,6 +1504,14 @@ enum Attach {
     Failed(String),
     #[cfg(feature = "test-support")]
     Simulated,
+}
+
+/// A block's name: its one named statement's (a dry run's BEGIN and
+/// ROLLBACK aren't named); none when it holds several.
+fn block_name(queued: &VecDeque<Queued>) -> Option<BlockName> {
+    let mut named = queued.iter().filter_map(|q| q.name.clone());
+    let first = named.next()?;
+    named.next().is_none().then_some(first)
 }
 
 /// Colour results as Preferences › Terminal sets it for `engine`.
@@ -1626,7 +1707,8 @@ async fn run_sql(
     }
     let gated = match &session {
         Some(session) => {
-            let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, record::request(&title, token, q.file.clone()));
+            let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref());
+            let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
@@ -1835,10 +1917,10 @@ async fn run_file(
                             i += 1;
                             let first = text.lines().next().unwrap_or_default();
                             let line = format!("{i} of {n}   {first}");
-                            out.push(Queued { step: Step::Output(String::new()), file: Some(path.clone()), depth: q.depth + 1 });
-                            out.push(Queued { step: Step::Output(line), file: Some(path.clone()), depth: q.depth + 1 });
+                            out.push(Queued { step: Step::Output(String::new()), file: Some(path.clone()), depth: q.depth + 1, name: None });
+                            out.push(Queued { step: Step::Output(line), file: Some(path.clone()), depth: q.depth + 1, name: None });
                         }
-                        out.push(Queued { step: s, file: Some(path.clone()), depth: q.depth + 1 });
+                        out.push(Queued { step: s, file: Some(path.clone()), depth: q.depth + 1, name: None });
                     }
                     return Some(Flow::Next(out));
                 }

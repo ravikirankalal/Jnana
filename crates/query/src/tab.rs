@@ -65,6 +65,7 @@ pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
+mod names_ui;
 mod statements_dialog;
 mod waiting;
 #[cfg(test)]
@@ -459,6 +460,8 @@ pub struct QueryTab {
     run_notice: Option<bool>,
     /// What the session lost, shown under the output bar (3.0a, 3.0d).
     lost_strip: Option<session_ui::LostStrip>,
+    /// The note under the editor after a run that named its query (phase 12).
+    name_note: Option<names_ui::NameNote>,
     /// Settings and temporary tables a fresh session did not restore,
     /// with Replay (3.0c).
     not_restored: Option<session_ui::NotRestored>,
@@ -623,6 +626,7 @@ impl QueryTab {
             awaiting_reconnect: None,
             run_notice: None,
             lost_strip: None,
+            name_note: None,
             not_restored: None,
             agent_strip: None,
             lost_in_flight: None,
@@ -1187,7 +1191,7 @@ impl QueryTab {
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-        let req = self.run_request(cx);
+        let req = RunRequest { names, ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
@@ -1379,6 +1383,10 @@ impl QueryTab {
         if let Some(target) = self.table_target() {
             return target.name().clone();
         }
+        // A query tab with one named statement takes its name (phase 12).
+        if let Some(name) = self.title_from_name() {
+            return name;
+        }
         // A script is named after its file.
         if let Some(name) = self.file.as_ref().and_then(|f| f.file_name()) {
             return name;
@@ -1440,7 +1448,7 @@ impl QueryTab {
             self.agent_text = None;
         }
         self.file_marks = false;
-        self.update_title(cx);
+        // Splitting again also updates the title (a query's name).
         self.refresh_text_marks(cx);
         self.schedule_save(window, cx);
     }
@@ -1456,6 +1464,8 @@ impl QueryTab {
         self.mark_extra_keywords(cx);
         self.cursor_statement = None;
         self.sync_cursor_statement(cx);
+        // A one-statement tab's title is its query's name (phase 12).
+        self.update_title(cx);
         cx.notify();
     }
 
@@ -1567,13 +1577,16 @@ impl QueryTab {
             self.launch(sql, 1, kind, None, connection, row_limit, req, window, cx);
             return;
         }
+        if self.editor.read(cx).value().trim().is_empty() {
+            return;
+        }
+        // Names first (phase 12): the `-- jnana:` lines are part of the
+        // run's edit, one undo step, and History records them with the run.
+        let names = self.name_before_run(kind, connection.engine(), window, cx);
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
         let cursor = editor.cursor();
-        if text.trim().is_empty() {
-            return;
-        }
         let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
             self.statements.get(ix).map(|s| s.range().clone())
         });
@@ -1603,7 +1616,7 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        let req = self.run_request(cx);
+        let req = RunRequest { names, ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
@@ -3425,7 +3438,8 @@ impl Render for QueryTab {
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
                 .children(gutter),
-        );
+            )
+            .children(self.render_name_note(cx));
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));

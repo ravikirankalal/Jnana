@@ -1,7 +1,10 @@
-//! The Statements dialog (⌘E): the file's statements, numbered, in the
-//! frame of Query history (⌘Y). The cursor's statement is preselected;
-//! Enter runs the selected one, ⌥Enter moves the cursor to it, Esc closes.
-//! In a table tab the first row is the table query (⌘0).
+//! The Statements dialog (⌘E): the file's statements, in the frame of Query
+//! history (⌘Y). Each is a query row (phase 12, board Elsewhere): its name,
+//! the SQL under it, the line on the right, and ⋯ for Rename query…; a
+//! statement without a name shows its SQL first. The filter matches names
+//! and SQL. The cursor's statement is preselected; Enter runs the selected
+//! one, ⌥Enter moves the cursor to it, Esc closes. In a table tab the first
+//! row is the table query (⌘0).
 
 use std::cell::Cell;
 
@@ -13,11 +16,12 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyledText,
     Styled as _, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_ui::actions::{QUERY_CONTEXT, RunStatementN, RunTableQuery};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
 use jnana_ui::{AppIcon, Shortcut};
 
 use super::QueryTab;
-use crate::statements::{first_line_of, matches_search};
+use crate::statements::{compact_sql, matches_search};
 
 /// The dialog's width: the mockup's 800 px on the 15 px base.
 const WIDTH_REMS: f32 = 53.333;
@@ -28,7 +32,7 @@ enum Entry {
     /// A table tab's table query (⌘0).
     TableQuery,
     /// Statement `ix` (0-based) of the file.
-    Statement { ix: usize, line: usize, start: usize, first_line: SharedString, kind: crate::StatementKind },
+    Statement { ix: usize, line: usize, start: usize, name: Option<SharedString>, sql: SharedString, kind: crate::StatementKind },
 }
 
 pub(super) struct StatementsView {
@@ -59,7 +63,8 @@ impl QueryTab {
                 ix,
                 line: statement.first_line() + 1,
                 start: statement.range().start,
-                first_line: SharedString::from(first_line_of(&text, statement).to_string()),
+                name: statement.name().map(|n| SharedString::from(n.to_string())),
+                sql: SharedString::from(compact_sql(&text, statement)),
                 kind: statement.kind(),
             });
         }
@@ -108,7 +113,7 @@ impl StatementsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search statements"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by name or SQL"));
         let subscription = cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.filter(cx);
@@ -176,7 +181,7 @@ impl StatementsView {
         cx.notify();
     }
 
-    fn render_row(&self, row: usize, entry: &Entry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_row(&self, row: usize, entry: &Entry, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let selected = row == self.selected;
         let mono = theme.mono_font_family.clone();
@@ -202,40 +207,41 @@ impl StatementsView {
                 None,
                 Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)).plain(),
             ),
-            Entry::Statement { ix, line, first_line, kind, .. } => {
-                let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-                let number = theme.highlight_theme.style("number").unwrap_or_default();
-                let highlights: Vec<_> = crate::logic::keyword_and_number_ranges(first_line, self.engine)
-                    .into_iter()
-                    .map(|(range, is_keyword)| (range, if is_keyword { keyword } else { number }))
-                    .collect();
-                (
-                    format!("statement-row-{}", ix + 1).into(),
-                    badge(
-                        div()
-                            .text_size(rems(0.6667))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if kind.is_change() {
-                                theme.warning
-                            } else if selected {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(SharedString::from((ix + 1).to_string()))
-                            .into_any_element(),
-                        kind.is_change(),
-                    ),
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono.clone())
-                        .child(StyledText::new(first_line.clone()).with_highlights(highlights))
-                        .into_any_element(),
-                    Some(format!("Ln {line}").into()),
-                    Shortcut::new(Box::new(RunStatementN(ix + 1)), Some(QUERY_CONTEXT)).plain(),
-                )
+            Entry::Statement { ix, line, start, name, sql, kind } => {
+                // A query row (board Elsewhere): the name over its SQL, the
+                // line on the right, ⋯ for Rename query….
+                let (ix, start) = (*ix, *start);
+                let tab = self.tab.clone();
+                let row_ix = row;
+                let query = jnana_ui::QueryRow::new(("statement-query", ix), sql.clone())
+                    .name(name.clone())
+                    .engine(self.engine)
+                    .mark(Some(if kind.is_change() { jnana_ui::QueryMark::Write } else { jnana_ui::QueryMark::Read }))
+                    .place(Some(format!("line {line}").into()))
+                    .selected(selected)
+                    .preview_elsewhere();
+                let more = Button::new(("statement-more", ix))
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::More)
+                    .tooltip("Rename query…")
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        _ = tab.update(cx, |tab, cx| tab.rename_query_at(start, window, cx));
+                    });
+                return ListItem::new(SharedString::from(format!("statement-row-{}", ix + 1)))
+                    .selected(selected)
+                    .rounded(theme.radius)
+                    .px_2()
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        this.selected = row_ix;
+                        if event.click_count() >= 2 {
+                            this.run_selected(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(h_flex().w_full().gap_2().items_center().child(div().flex_1().min_w_0().child(query)).child(more))
+                    .into_any_element();
             }
         };
         let numbered = match entry {
@@ -280,6 +286,7 @@ impl StatementsView {
                             .when(numbered, |d| d.child(keys)),
                     ),
             )
+            .into_any_element()
     }
 }
 

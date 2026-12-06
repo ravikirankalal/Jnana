@@ -72,6 +72,29 @@ pub struct Preferences {
     pub terminal: crate::console::TerminalDefaults,
     /// What AI agents may do over MCP (docs/AGENTS.md); off by default.
     pub agents: crate::agents::AgentPrefs,
+    /// Query names (phase 12, Preferences › Editor › Query names).
+    pub names: NamePrefs,
+}
+
+/// When Jnana names queries (phase 12). All on by default; a preferences
+/// file from before phase 12 loads with these defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NamePrefs {
+    /// Name a query without a name when it runs.
+    pub on_run: bool,
+    /// Rewrite a Jnana name when the query changed since it was named.
+    pub rename_on_change: bool,
+    /// Name queries in .sql files too, not only query and scratch tabs.
+    pub in_files: bool,
+    /// Name terminal runs (kept in History).
+    pub in_terminal: bool,
+}
+
+impl Default for NamePrefs {
+    fn default() -> Self {
+        Self { on_run: true, rename_on_change: true, in_files: true, in_terminal: true }
+    }
 }
 
 /// The sidebar's Group and sort menu.
@@ -118,6 +141,7 @@ impl Default for Preferences {
             history: crate::history::HistoryLimits::default(),
             terminal: crate::console::TerminalDefaults::default(),
             agents: crate::agents::AgentPrefs::default(),
+            names: NamePrefs::default(),
         }
     }
 }
@@ -959,6 +983,7 @@ mod tests {
                 ..Default::default()
             },
             agents: crate::agents::AgentPrefs { enabled: true, ..Default::default() },
+            names: NamePrefs { in_files: false, ..Default::default() },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);
@@ -972,6 +997,25 @@ mod tests {
         assert_eq!(p.row_limit, 10_000);
         assert!(p.show_internal_activity && p.confirm_unbounded_writes);
         assert_eq!(p.sidebar, SidebarPrefs::default());
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn preferences_from_before_query_names_load() {
+        let store = temp_store();
+        // A file as phase 11 wrote it: no "names".
+        fs::write(
+            store.preferences_path(),
+            r#"{"row_limit":500,"theme":"dark","editor_font_size":14.0,"show_internal_activity":true,"confirm_unbounded_writes":true,"show_column_types":false,"sidebar":{"group_by":"schema","sort_by":"name"}}"#,
+        )
+        .unwrap();
+        let p = store.load_preferences().unwrap();
+        assert_eq!((p.row_limit, p.theme), (500, ThemeMode::Dark));
+        assert_eq!(p.names, NamePrefs { on_run: true, rename_on_change: true, in_files: true, in_terminal: true });
+        // A partial "names" keeps the rest on.
+        fs::write(store.preferences_path(), r#"{"names":{"in_terminal":false}}"#).unwrap();
+        let p = store.load_preferences().unwrap();
+        assert_eq!(p.names, NamePrefs { in_terminal: false, ..NamePrefs::default() });
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

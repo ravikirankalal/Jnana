@@ -51,6 +51,26 @@ impl AppPrefs {
         self.prefs.show_column_types
     }
 
+    /// Name queries when you run them (Preferences › Editor › Query names).
+    pub fn names_on_run(&self) -> bool {
+        self.prefs.names.on_run
+    }
+
+    /// Rename a query (its Jnana name) when it changed since it was named.
+    pub fn rename_on_change(&self) -> bool {
+        self.prefs.names.rename_on_change
+    }
+
+    /// Name queries in .sql files too; off: query and scratch tabs only.
+    pub fn names_in_files(&self) -> bool {
+        self.prefs.names.in_files
+    }
+
+    /// Name terminal runs in History.
+    pub fn names_in_terminal(&self) -> bool {
+        self.prefs.names.in_terminal
+    }
+
     pub fn store(&self) -> Option<&Store> {
         self.store.as_ref()
     }
@@ -115,6 +135,21 @@ mod tests {
         assert_eq!(fresh.is_confirm_unsafe_dml(), Preferences::default().confirm_unbounded_writes);
         assert_eq!(fresh.is_show_column_types(), Preferences::default().show_column_types);
         assert!(fresh.row_limit() >= 1);
+        // Phase 12: every query-name preference is on by default.
+        assert!(fresh.names_on_run() && fresh.rename_on_change() && fresh.names_in_files() && fresh.names_in_terminal());
+    }
+
+    #[test]
+    fn name_preferences_are_saved_and_read_back() {
+        let (dir, store) = temp_store();
+        let mut prefs = AppPrefs::load(Some(store));
+        prefs.edit(|p| {
+            p.names.on_run = false;
+            p.names.in_terminal = false;
+        });
+        let again = AppPrefs::load(Some(Store::at(&dir).with_password_storage(jnana_db::PasswordStorage::File)));
+        assert!(!again.names_on_run() && !again.names_in_terminal());
+        assert!(again.rename_on_change() && again.names_in_files());
     }
 
     #[test]

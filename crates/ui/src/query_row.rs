@@ -276,7 +276,7 @@ impl RenderOnce for QueryRow {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .flex_shrink()
+                                    .flex_shrink(1.)
                                     .truncate()
                                     .text_size(rems(0.9))
                                     .font_weight(FontWeight::MEDIUM)

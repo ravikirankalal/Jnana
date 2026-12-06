@@ -3,6 +3,7 @@
 #[cfg(unix)]
 mod agents;
 mod history;
+mod names;
 mod terminal;
 
 use gpui_kit::component::{
@@ -221,7 +222,7 @@ impl PreferencesView {
             .into_any_element()
     }
 
-    fn render_editor(&self) -> AnyElement {
+    fn render_editor(&self, window: &Window, cx: &App) -> AnyElement {
         v_flex()
             .gap_5()
             .child(Self::heading("Editor"))
@@ -231,6 +232,8 @@ impl PreferencesView {
                     .description("Size of SQL text in the editor, in points.")
                     .child(div().w(rems(10.)).child(NumberInput::new(&self.font_size))),
             ))
+            // Phase 12: Query names (board Prefs).
+            .child(names::render(window, cx))
             .into_any_element()
     }
 
@@ -468,7 +471,7 @@ impl Render for PreferencesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.section {
             Section::General => self.render_general(cx),
-            Section::Editor => self.render_editor(),
+            Section::Editor => self.render_editor(window, cx),
             Section::Results => self.render_results(cx),
             Section::History => self.history.clone().into_any_element(),
             Section::Terminal => self.terminal.clone().into_any_element(),
