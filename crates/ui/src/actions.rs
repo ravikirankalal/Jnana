@@ -59,6 +59,8 @@ actions!(
         SaveAll,
         /// Open a .sql file into a tab (⌘O).
         OpenScriptFile,
+        /// Show the sidebar's Connections page (⌘⇧O, phase 11f).
+        ShowConnectionsView,
         /// Show the sidebar's Database view (⌘⇧D).
         ShowDatabaseView,
         /// Show the sidebar's Scripts view (⌘⇧E).
@@ -145,6 +147,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-alt-s", Box::new(SaveAll), None, cx),
         key_binding("secondary-o", Box::new(OpenScriptFile), None, cx),
         // Sidebar views and refresh. F5 last: menus show the ⌘R binding first.
+        key_binding("secondary-shift-o", Box::new(ShowConnectionsView), None, cx),
         key_binding("secondary-shift-d", Box::new(ShowDatabaseView), None, cx),
         key_binding("secondary-shift-e", Box::new(ShowScriptsView), None, cx),
         key_binding("f5", Box::new(RefreshSidebar), None, cx),
@@ -234,6 +237,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Forward to next tab", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
+        ("Show Connections page", Box::new(ShowConnectionsView), None),
         ("Show Database view", Box::new(ShowDatabaseView), None),
         ("Show Scripts view", Box::new(ShowScriptsView), None),
         ("Refresh sidebar view", Box::new(RefreshSidebar), None),

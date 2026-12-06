@@ -20,7 +20,11 @@ use gpui_kit::{
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::found::{SignIn, SourceRef};
+use jnana_db::found::SignIn;
+use jnana_db::found::reach::Reach;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use crate::profiles::group_label;
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use jnana_ui::actions::NewConnection;
 use jnana_ui::Shortcut;
@@ -108,7 +112,7 @@ impl Row {
 }
 
 /// One group of the list: `None` holds the connections without a group.
-struct Section {
+struct GroupSection {
     group: Option<String>,
     rows: Vec<Row>,
     /// All its connections (the filter may show fewer).
@@ -180,7 +184,7 @@ impl StartView {
     /// The list by group (phase 11f): the groups in the order they were
     /// made, then the connections without one; last used first in each.
     /// Folded groups show no rows unless the filter is on.
-    fn sections(&self, cx: &App) -> Vec<Section> {
+    fn sections(&self, cx: &App) -> Vec<GroupSection> {
         let discovery = Discovery::try_global(cx);
         let discovery = discovery.as_ref().map(|d| d.read(cx));
         let needle = self.find.read(cx).value().trim().to_lowercase();
@@ -205,7 +209,7 @@ impl StartView {
                 continue;
             }
             let folded = needle.is_empty() && group.as_deref().is_some_and(|g| store.is_folded(g));
-            out.push(Section { total: all.len(), folded, group, rows });
+            out.push(GroupSection { total: all.len(), folded, group, rows });
         }
         out
     }
@@ -262,12 +266,11 @@ impl Focusable for StartView {
     }
 }
 
-/// "PostgreSQL 15.6, local" style server text, else `host:port`.
+/// "PostgreSQL 15.6" style server text, else `host:port`.
 fn server_text(row: &Row) -> String {
-    match &row.sign_in {
-        SignIn::Ok { server, .. } if !server.is_empty() => server.clone(),
-        SignIn::Refused { server: Some(server), .. } => server.clone(),
-        _ => format!("{}:{}", row.profile.host, row.profile.port),
+    match row.server() {
+        Some(server) => server.to_string(),
+        None => format!("{}:{}", row.profile.host, row.profile.port),
     }
 }
 
@@ -277,47 +280,90 @@ fn address(p: &ConnectionProfile) -> String {
     if p.database.is_empty() { host } else { format!("{host}/{}", p.database) }
 }
 
-/// "DBeaver · also ~/.pgpass · SSH via bastion".
-fn sources_line(row: &Row) -> String {
-    let sources = row.sources();
-    let mut parts = Vec::new();
-    if let Some(first) = sources.first() {
-        parts.push(first.label.clone());
-        if let Some(d) = &first.detail {
-            parts.push(d.clone());
-        }
+/// A row's second line: where it connects and when it was last used.
+/// Where it came from is never shown here (phase 11f).
+fn second_line(row: &Row) -> String {
+    let mut line = address(&row.profile);
+    if row.profile.ssh.is_some() {
+        line.push_str(" over SSH");
     }
-    if sources.len() > 1 {
-        parts.push(format!("also {}", sources[1..].iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(", ")));
+    if let Some(at) = row.profile.last_used {
+        line.push_str(&format!(", last used {}", places::ago(at)));
     }
-    if row.profile.ssh.is_some() && !parts.iter().any(|p| p.contains("SSH")) {
-        parts.push("SSH".into());
-    }
-    if parts.is_empty() {
-        parts.push(row.profile.engine.label().to_string());
-    }
-    if !row.found
-        && let Some(at) = row.profile.last_used
-    {
-        parts.push(format!("last used {}", places::ago(at)));
-    }
-    parts.join(" · ")
+    line
 }
 
-/// The status at a row's right: mark, words and their color.
+/// The status at a row's right: mark, words and their color. Quiet when
+/// the server answers and the sign-in works.
 fn status(row: &Row, theme: &Theme) -> (&'static str, String, Hsla) {
+    match &row.reach {
+        Reach::Checking => return ("○", "Checking…".into(), theme.muted_foreground),
+        Reach::NotAnswering { .. } => return ("", "Not answering".into(), theme.warning),
+        Reach::Answering => {}
+    }
     match &row.sign_in {
         SignIn::Ok { .. } if !row.this_run => ("✓", "Signed in last time".into(), theme.success),
-        SignIn::Ok { user, .. } => ("✓", format!("Signs in as {user}"), theme.success),
+        SignIn::Ok { user, .. } if row.fresh => ("✓", format!("Signs in as {user}"), theme.success),
+        SignIn::Ok { .. } | SignIn::Untried | SignIn::Unreachable { .. } => ("", String::new(), theme.muted_foreground),
         SignIn::Trying => ("○", "Trying sign-in…".into(), theme.muted_foreground),
-        SignIn::Untried if row.found => ("", "Not tried".into(), theme.muted_foreground),
-        SignIn::Untried => ("", String::new(), theme.muted_foreground),
-        SignIn::NoPassword => ("–", "No password".into(), theme.muted_foreground),
-        SignIn::Refused { .. } => ("✕", "Saved password refused".into(), theme.danger),
-        SignIn::Unreachable { .. } => ("✕", "Can’t reach".into(), theme.warning),
+        SignIn::NoPassword => ("!", "Needs a password".into(), theme.warning),
+        SignIn::Refused { .. } => ("✕", "Password refused".into(), theme.danger),
         SignIn::NeedsYou { what } if what.is_empty() => ("!", "Needs you".into(), theme.warning),
         SignIn::NeedsYou { what } => ("!", what.clone(), theme.warning),
     }
+}
+
+/// "PostgreSQL", "MySQL", "MariaDB" (once the server said so), "Oracle".
+fn engine_name(row: &Row) -> &'static str {
+    match row.profile.engine {
+        Engine::Postgres => "PostgreSQL",
+        Engine::MySql if row.server().is_some_and(|s| s.contains("MariaDB")) => "MariaDB",
+        Engine::MySql => "MySQL",
+        Engine::Oracle => "Oracle",
+    }
+}
+
+/// The engine's two letters; "Ma" once the server said it is MariaDB.
+fn engine_mark(row: &Row) -> &'static str {
+    if row.server().is_some_and(|s| s.contains("MariaDB")) { "Ma" } else { logic::engine_glyph(row.profile.engine) }
+}
+
+/// "Nothing listens on localhost at 5432, 3306 or 1521": the summary
+/// above the list when servers don't answer (board ConnStartDown).
+fn not_answering_summary(rows: &[&Row]) -> Option<String> {
+    let down: Vec<&&Row> = rows.iter().filter(|r| r.reach.is_not_answering()).collect();
+    if down.is_empty() {
+        return None;
+    }
+    let n = down.len();
+    let mut text = if n == 1 {
+        "1 of your connections isn’t answering.".to_string()
+    } else {
+        format!("{n} of your connections aren’t answering.")
+    };
+    let mut local: Vec<u16> = down
+        .iter()
+        .filter_map(|r| r.profile.reach_target())
+        .filter(|(host, _)| crate::discovery::is_local(host))
+        .map(|(_, port)| port)
+        .collect();
+    local.sort_unstable();
+    local.dedup();
+    if !local.is_empty() {
+        let ports: Vec<String> = local.iter().map(|p| p.to_string()).collect();
+        let list = match ports.len() {
+            1 => ports[0].clone(),
+            n => format!("{} or {}", ports[..n - 1].join(", "), ports[n - 1]),
+        };
+        let all_local = down.iter().all(|r| r.profile.reach_target().is_some_and(|(h, _)| crate::discovery::is_local(&h)));
+        let tail = if local.len() == 1 { "so that server is probably stopped" } else { "so those servers are probably stopped" };
+        if all_local {
+            text.push_str(&format!(" Nothing listens on localhost at {list}, {tail}."));
+        } else {
+            text.push_str(&format!(" Nothing listens on localhost at {list}."));
+        }
+    }
+    Some(text)
 }
 
 fn env_color(env: Environment, theme: &Theme) -> Hsla {
@@ -332,7 +378,7 @@ fn row_id(prefix: &str, id: Uuid) -> ElementId {
 }
 
 /// The two-letter engine mark on a muted square.
-fn glyph(engine: Engine, theme: &Theme) -> impl IntoElement + use<> {
+fn glyph(mark: &'static str, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .size(rems(1.75))
         .flex_none()
@@ -345,7 +391,7 @@ fn glyph(engine: Engine, theme: &Theme) -> impl IntoElement + use<> {
         .bg(theme.muted)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .child(logic::engine_glyph(engine))
+        .child(mark)
 }
 
 /// One label/value pair of the open row's details.
@@ -364,7 +410,7 @@ impl StartView {
         let subtitle = if nothing {
             "Jnana found no databases on this computer. Make one yourself: it takes a host, a user and a password."
         } else {
-            "Everything Jnana found on this computer is already in it. Connect opens one; Edit changes it first."
+            "Connect opens one; Edit changes it first."
         };
         let scan = Discovery::try_global(cx);
         h_flex()
@@ -409,21 +455,49 @@ impl StartView {
             )
     }
 
-    fn render_counts(&self, rows: &[Row], progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
-        let found = rows.iter().filter(|r| r.found).count();
-        let saved = rows.len() - found;
-        let ok = rows.iter().filter(|r| matches!(r.sign_in, SignIn::Ok { .. })).count();
-        let trying = rows.iter().filter(|r| matches!(r.sign_in, SignIn::Trying)).count();
+    fn render_counts(&self, rows: &[&Row], progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
+        let n = rows.len();
         let text = if progress.running {
-            let mut t = format!("{} so far · {ok} sign in", progress.found);
-            if trying > 0 {
-                t.push_str(&format!(" · {trying} being tried"));
-            }
-            t
+            format!("{} found so far", progress.found)
+        } else if n == 1 {
+            "1 connection".to_string()
         } else {
-            if saved == 0 { format!("{found} found · {ok} sign in") } else { format!("{saved} saved · {found} found · {ok} sign in") }
+            format!("{n} connections")
         };
         div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
+    }
+
+    /// The summary of servers that don't answer, with Check again.
+    fn render_reach_summary(&self, rows: &[&Row], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = not_answering_summary(rows)?;
+        let theme = cx.theme().clone();
+        let checking = Discovery::try_global(cx).is_some_and(|d| d.read(cx).is_checking());
+        Some(
+            h_flex()
+                .id("start-not-answering")
+                .test_support()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .bg(theme.warning.opacity(0.1))
+                .text_sm()
+                .child(div().flex_none().size(rems(0.5)).rounded_full().bg(theme.warning))
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    Button::new("start-check-again")
+                        .link()
+                        .small()
+                        .label("Check again")
+                        .disabled(checking)
+                        .on_click(|_, _, cx| {
+                            if let Some(d) = Discovery::try_global(cx) {
+                                d.update(cx, |d, cx| d.check_again(cx));
+                            }
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_row(&self, row: &Row, open: bool, top: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -463,7 +537,7 @@ impl StartView {
         let environment = p.environment.filter(|e| e.is_marked());
         let line = h_flex()
             .gap_3()
-            .child(glyph(p.engine, &theme))
+            .child(glyph(engine_mark(row), &theme))
             .child(
                 v_flex()
                     .flex_1()
@@ -472,17 +546,8 @@ impl StartView {
                         h_flex()
                             .gap_2()
                             .min_w_0()
-                            .child(div().flex_none().text_sm().font_weight(FontWeight::MEDIUM).child(p.display_name()))
+                            .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(p.display_name()))
                             .children(environment.map(|e| div().flex_none().text_sm().text_color(env_color(e, &theme)).child(e.label())))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(address(p)),
-                            )
                             .when(row.fresh, |line| {
                                 line.child(
                                     div()
@@ -496,7 +561,14 @@ impl StartView {
                                 )
                             }),
                     )
-                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(sources_line(row))),
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(second_line(row)),
+                    ),
             )
             .child(
                 h_flex()
@@ -532,72 +604,107 @@ impl StartView {
             .into_any_element()
     }
 
-    /// The open row's details and actions.
+    /// The open row's details and actions. A server that doesn't answer
+    /// gets a note and Check again / Connect anyway first.
     fn render_details(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let p = &row.profile;
         let id = p.id;
-        let origin = p.origin.as_ref();
-        let tried = origin.and_then(|o| o.last_sign_in.as_ref()).map(|(_, at)| format!(" · tried read only {}", places::ago(*at)));
         let user = match &row.sign_in {
             SignIn::Ok { user, .. } => user.clone(),
+            _ if p.user.is_empty() => p.engine.default_user().to_string(),
             _ => p.user.clone(),
         };
-        let password_from = row
-            .sources()
-            .iter()
-            .find(|s| s.has_password)
-            .map(|s| match &s.detail {
-                Some(d) => format!("{} {d}", s.label),
-                None => s.label.clone(),
-            })
-            .unwrap_or_else(|| if p.password.is_empty() { "None saved".into() } else { "Saved in Jnana".into() });
         let safety = format!(
             "{} · {}",
             p.environment.map(|e| e.label()).unwrap_or("No environment"),
             if p.read_only { "read only" } else { "defaults" }
         );
         let database = if p.database.is_empty() { "—".to_string() } else { p.database.clone() };
-        let found = row.found;
-        let imported = origin.map(|o| places::ago(o.imported_at));
+        let group = p.group.as_deref().map(group_label).unwrap_or_else(|| "No group".into());
+        let opens_in = p.opens_in().map(|s| s.to_string()).unwrap_or_else(|| "Server default".into());
         let url = p.to_url(false);
-        let connect_label = if row.fix() == Fix::Password { "Enter password…" } else { "Connect" };
+        let down = match &row.reach {
+            Reach::NotAnswering { at, detail } => Some((*at, detail.clone())),
+            _ => None,
+        };
+        let note = down.as_ref().map(|(at, detail)| {
+            let target = p.reach_target().map(|(h, port)| format!("{h}:{port}")).unwrap_or_else(|| address(p));
+            let launch = Discovery::try_global(cx).and_then(|d| d.read(cx).checked_at()).is_some_and(|(_, launch)| launch);
+            let when = format!("Checked at {}{}", jnana_ui::status::clock(*at), if launch { ", when Jnana started" } else { "" });
+            let usual = (p.ssh.is_none() && p.port == p.engine.default_port())
+                .then(|| format!(" {} usually listens on {}; start the server, then Check again.", engine_name(row), p.port))
+                .unwrap_or_else(|| " Start the server, then Check again.".into());
+            let first = if detail == "Connection refused" {
+                format!("Nothing answers on {target}.")
+            } else {
+                format!("{target}: {detail}.")
+            };
+            v_flex()
+                .id("start-row-note")
+                .gap_0p5()
+                .child(div().text_sm().text_color(theme.warning).child(first))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{when}.{usual}")))
+        });
+        let connect_label = match (down.is_some(), row.fix()) {
+            (true, _) => "Connect anyway",
+            (_, Fix::Password) => "Enter password…",
+            _ => "Connect",
+        };
+        let last = p.last_used.map(|at| format!("Last used {}", places::ago(at)));
         v_flex()
             .pl(rems(2.5))
             .gap_3()
             .child(
                 h_flex()
                     .gap_4()
-                    .child(detail("Signs in as", format!("{user}{}", tried.unwrap_or_default()), &theme))
+                    .child(detail("Signs in as", user, &theme))
                     .child(detail("Database", database, &theme))
                     .child(detail("Server", server_text(row), &theme)),
             )
             .child(
                 h_flex()
                     .gap_4()
-                    .child(detail("Password from", password_from, &theme))
-                    .child(detail("Safety", safety, &theme))
-                    .child(match imported {
-                        Some(when) => detail("Imported", when, &theme).into_any_element(),
-                        None => div().flex_1().into_any_element(),
-                    }),
+                    .child(detail("Group", group, &theme))
+                    .child(detail("Opens in", opens_in, &theme))
+                    .child(detail("Safety", safety, &theme)),
             )
+            .children(note)
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
-                        Button::new("start-open-connect")
-                            .primary()
-                            .small()
-                            .label(connect_label)
-                            .on_click(cx.listener(move |this, _, window, cx| this.connect(id, window, cx))),
-                    )
+                    .flex_wrap()
+                    .when(down.is_some(), |r| {
+                        r.child(
+                            Button::new("start-open-check-again")
+                                .primary()
+                                .small()
+                                .label("Check again")
+                                .on_click(|_, _, cx| {
+                                    if let Some(d) = Discovery::try_global(cx) {
+                                        d.update(cx, |d, cx| d.check_again(cx));
+                                    }
+                                }),
+                        )
+                    })
+                    .child({
+                        let b = Button::new("start-open-connect").small().label(connect_label);
+                        let b = if down.is_some() { b.outline() } else { b.primary() };
+                        b.on_click(cx.listener(move |this, _, window, cx| this.connect(id, window, cx)))
+                    })
                     .child(
                         Button::new("start-open-edit")
                             .ghost()
                             .small()
                             .label("Edit…")
                             .on_click(move |_, window, cx| open_connection_dialog(Mode::Edit(id, None), window, cx)),
+                    )
+                    .child(
+                        Button::new("start-open-move")
+                            .ghost()
+                            .small()
+                            .label("Move to group…")
+                            .on_click(move |_, window, cx| crate::groups_ui::open_move_to_group(id, window, cx)),
                     )
                     .child(
                         Button::new("start-open-duplicate")
@@ -613,54 +720,104 @@ impl StartView {
                             .label("Copy connection string")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))),
                     )
-                    .when(found, |row| {
-                        row.child(
-                            Button::new("start-open-forget")
-                                .ghost()
-                                .small()
-                                .label("Forget")
-                                .on_click(move |_, _, cx| {
-                                    if let Some(d) = Discovery::try_global(cx) {
-                                        d.update(cx, |d, cx| d.forget(id, cx));
-                                    }
-                                }),
-                        )
-                    }),
+                    .child(
+                        Button::new("start-open-delete")
+                            .ghost()
+                            .small()
+                            .label("Delete…")
+                            .on_click(move |_, window, cx| crate::dialog::confirm_delete_connection(id, window, cx)),
+                    )
+                    .children(last.map(|l| div().ml_auto().text_xs().text_color(theme.muted_foreground).child(l))),
             )
     }
 
-    fn render_list(&self, rows: &[Row], progress: &Progress, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A group's heading: fold mark, name, count; right-click for Rename,
+    /// Ungroup, Delete. Click folds and unfolds.
+    fn render_group_header(&self, section: &GroupSection, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected = self.selected_in(rows, cx);
-        let saved = rows.iter().filter(|r| !r.found).count();
-        let found = rows.len() - saved;
-        let ok = rows.iter().filter(|r| r.found && matches!(r.sign_in, SignIn::Ok { .. })).count();
-        let heading = |id: &'static str, title: &'static str, right: String| {
-            h_flex()
-                .id(id)
-                .justify_between()
-                .px_2p5()
-                .pt_2()
-                .pb_1()
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(right))
-        };
+        let label = section.group.as_deref().map(group_label).unwrap_or_else(|| "No group".into());
+        let id_text = section.group.clone().unwrap_or_else(|| "none".into());
+        let path = section.group.clone();
+        let fold_path = path.clone();
+        let folded = section.folded;
+        h_flex()
+            .id(ElementId::Name(format!("start-group-{id_text}").into()))
+            .test_support()
+            .gap_1p5()
+            .px_2p5()
+            .pt_2()
+            .pb_1()
+            .text_xs()
+            .when(path.is_some(), |h| {
+                h.cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(move |_, _, cx| {
+                        if let Some(g) = &fold_path {
+                            ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(g, !folded, cx));
+                        }
+                    })
+            })
+            .when_some(path.clone(), |h, g| {
+                h.context_menu(move |menu, _, _| {
+                    let (rename, ungroup, delete) = (g.clone(), g.clone(), g.clone());
+                    menu.item(PopupMenuItem::new("Rename group…").on_click(move |_, window, cx| {
+                        crate::groups_ui::open_rename_group(rename.clone(), window, cx)
+                    }))
+                    .item(PopupMenuItem::new("Ungroup").on_click(move |_, _, cx| {
+                        ProfileStore::global(cx).update(cx, |s, cx| s.ungroup(&ungroup, cx))
+                    }))
+                    .separator()
+                    .item(PopupMenuItem::new("Delete group…").on_click(move |_, window, cx| {
+                        crate::groups_ui::confirm_delete_group(delete.clone(), window, cx)
+                    }))
+                })
+            })
+            .child(
+                div()
+                    .w(rems(0.75))
+                    .text_color(theme.muted_foreground)
+                    .child(if path.is_none() { "" } else if folded { "▸" } else { "▾" }),
+            )
+            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .child(div().text_color(theme.muted_foreground).child(section.total.to_string()))
+            .into_any_element()
+    }
+
+    fn render_list(&self, sections: &[GroupSection], progress: &Progress, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let flat: Vec<&Row> = sections.iter().filter(|s| !s.folded).flat_map(|s| s.rows.iter()).collect();
+        let selected = self.selected.filter(|id| flat.iter().any(|r| r.profile.id == *id)).or_else(|| flat.first().map(|r| r.profile.id));
+        // Headings only when there are groups to tell apart.
+        let headed = sections.iter().any(|s| s.group.is_some());
         let mut children: Vec<AnyElement> = Vec::new();
-        let grouped = saved > 0;
-        for (ix, row) in rows.iter().enumerate() {
-            if grouped && ix == 0 {
-                children.push(heading("start-group-saved", "Saved", "last used first".into()).into_any_element());
+        for section in sections {
+            if headed {
+                children.push(self.render_group_header(section, cx));
             }
-            if grouped && ix == saved && found > 0 {
+            if section.folded {
+                continue;
+            }
+            if section.rows.is_empty() {
                 children.push(
-                    heading("start-group-found", "Found on this computer, imported", format!("{found} · {ok} sign in")).into_any_element(),
+                    div()
+                        .px_2p5()
+                        .py_2()
+                        .pl(rems(2.25))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Empty. Move to group… on a connection puts it here.")
+                        .into_any_element(),
                 );
             }
-            children.push(self.render_row(row, selected == Some(row.profile.id), !grouped && ix == 0, cx));
+            for row in &section.rows {
+                let top = !headed && children.is_empty();
+                children.push(self.render_row(row, selected == Some(row.profile.id), top, cx));
+            }
         }
-        let footer = if rows.is_empty() && progress.running {
+        let empty = flat.is_empty() && !sections.iter().any(|s| s.folded);
+        let footer = if empty && progress.running {
             "Nothing yet · each is in Jnana as soon as it shows up"
-        } else if rows.is_empty() {
+        } else if empty {
             "No connection matches"
         } else if progress.running {
             "Each is in Jnana as soon as it shows up"
@@ -836,7 +993,7 @@ impl StartView {
                     .child(note)
                     .child(
                         Button::new("start-where-jnana-looks")
-                            .ghost()
+                            .link()
                             .xsmall()
                             .label("Where Jnana looks…")
                             .on_click(|_, window, cx| places::open_where_jnana_looks(window, cx)),
@@ -850,7 +1007,8 @@ impl Render for StartView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let progress = Discovery::try_global(cx).map(|d| d.read(cx).progress().clone()).unwrap_or_default();
-        let rows = self.rows(cx);
+        let sections = self.sections(cx);
+        let all: Vec<&Row> = sections.iter().flat_map(|s| s.rows.iter()).collect();
         let any = !ProfileStore::global(cx).read(cx).profiles().is_empty();
         let nothing = !any && !progress.running;
         let main: AnyElement = if nothing {
@@ -858,6 +1016,7 @@ impl Render for StartView {
         } else {
             v_flex()
                 .gap_3()
+                .children(self.render_reach_summary(&all, cx))
                 .child(
                     h_flex()
                         .gap_3()
@@ -868,9 +1027,9 @@ impl Render for StartView {
                                 .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
                                 .aria_label("Find a connection, or paste a connection string"),
                         )
-                        .child(self.render_counts(&rows, &progress, &theme)),
+                        .child(self.render_counts(&all, &progress, &theme)),
                 )
-                .child(self.render_list(&rows, &progress, cx))
+                .child(self.render_list(&sections, &progress, cx))
                 .children(self.render_dbeaver_card(cx))
                 .into_any_element()
         };

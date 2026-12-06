@@ -19,6 +19,10 @@ use jnana_db::ObjectKind;
 pub enum AppIcon {
     /// The Jnana mark.
     Brand,
+    /// The Connections page on the rail (phase 11f).
+    Connections,
+    /// New group, on the Connections page's toolbar.
+    NewGroup,
 
     // Schema objects.
     Schema,
@@ -145,8 +149,10 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 66] = [
+    pub const ALL: [AppIcon; 68] = [
         Self::Brand,
+        Self::Connections,
+        Self::NewGroup,
         Self::Schema,
         Self::SchemaOpen,
         Self::Table,
@@ -274,6 +280,8 @@ impl IconNamed for AppIcon {
             Self::Error => Lucide::CircleX,
             Self::Info => Lucide::Info,
             Self::Database => Lucide::Database,
+            Self::Connections => Lucide::Plug,
+            Self::NewGroup => Lucide::FolderPlus,
             Self::Scripts => Lucide::FileText,
             Self::Refresh => Lucide::RotateCw,
             Self::Refreshing => Lucide::LoaderCircle,

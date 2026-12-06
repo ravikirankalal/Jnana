@@ -48,7 +48,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowDatabaseView, ShowScriptsView, Quit,
+    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -127,6 +127,8 @@ pub enum ShellCommand {
 /// The view the sidebar shows: the schema tree or the connection's scripts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarView {
+    /// Every connection, in its groups (phase 11f; explorer's page).
+    Connections,
     #[default]
     Database,
     Scripts,
@@ -261,6 +263,8 @@ pub struct Workspace {
     /// The start view (no connection tab open): saved and found
     /// connections, the scan's places (boards `ConnStart*`).
     start_view: Entity<jnana_connections::StartView>,
+    /// The side panel's Connections page (⌘⇧O).
+    connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
     /// notices go to it (else to the connection's front tab).
     last_ran: HashMap<SessionKey, gpui_kit::WeakEntity<QueryTab>>,
@@ -407,6 +411,17 @@ impl Workspace {
         subscriptions.push(cx.subscribe_in(&start_view, window, |this, _, intent: &Intent, window, cx| {
             this.handle_intent(intent, window, cx)
         }));
+        // The Connections page asks; the shell goes.
+        let connections_page = cx.new(|cx| jnana_explorer::ConnectionsPage::new(window, cx));
+        subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
+            use jnana_explorer::ConnectionsPageEvent as E;
+            match event {
+                E::Open(id) => this.open_connection(*id, window, cx),
+                E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
+                E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
+                E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+            }
+        }));
         // The scan's progress in the status bar and the dot on +.
         if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
@@ -444,6 +459,7 @@ impl Workspace {
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
+            connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
             _subscriptions: subscriptions,
@@ -846,6 +862,9 @@ impl Workspace {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
+            if view == SidebarView::Connections {
+                self.connections_page.update(cx, |page, cx| page.refresh(cx));
+            }
         }
     }
 
@@ -860,6 +879,7 @@ impl Workspace {
         match self.shown_sidebar_view(cx) {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
+            SidebarView::Connections => self.connections_page.update(cx, |page, cx| page.refresh(cx)),
             SidebarView::Agent => cx.notify(),
         }
     }
@@ -2206,7 +2226,7 @@ impl Workspace {
                     .label(label)
                     .dropdown_caret(true)
                     .accessibility_label("Schema for this session")
-                    .dropdown_menu(move |menu, window, _| {
+                    .dropdown_menu(move |menu, window, cx| {
                         let menu = menu.min_w(rems(16.25).to_pixels(window.rem_size()));
                         // On the front tab's own session: a tab without one
                         // attaches first, so another tab's session never changes.
@@ -2221,7 +2241,9 @@ impl Workspace {
                             }
                             _ = ws.update(cx, |_, cx| cx.notify());
                         });
-                        SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick)
+                        let menu = SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick);
+                        // "Make this the default" (phase 11f): sets Opens in.
+                        jnana_query::default_schema::menu_item(menu, key.connection, current.clone(), cx)
                     }),
             );
         }
@@ -2424,6 +2446,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
             // The Agent page, while the connection in front is in agent mode.
@@ -2456,6 +2479,23 @@ impl Workspace {
         {
             return self.render_agent_page(connection, cx);
         }
+        if view == SidebarView::Connections {
+            // The page shows which connections have tabs, in tab order.
+            let active = self.conns.active_id();
+            let open: Vec<jnana_explorer::OpenConnection> = self
+                .conns
+                .tabs()
+                .iter()
+                .map(|t| jnana_explorer::OpenConnection { id: t.id, tabs: 1 + t.all().count(), current: Some(t.id) == active })
+                .collect();
+            self.connections_page.update(cx, |page, cx| page.set_open(open, cx));
+            return v_flex()
+                .size_full()
+                .bg(theme.sidebar)
+                .text_color(theme.sidebar_foreground)
+                .child(self.connections_page.clone())
+                .into_any_element();
+        }
         if view == SidebarView::Scripts {
             return v_flex()
                 .size_full()
@@ -2469,12 +2509,8 @@ impl Workspace {
             .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
         let refreshing = self.explorer.read(cx).is_refreshing(cx);
         let state = connection.map(|id| self.connection_state(id, cx));
-        let note = state.as_ref().and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
         let down = state.as_ref().is_some_and(|s| s.is_down());
-        let fix = match &state {
-            Some(ConnState::Failed(error)) => Some(crate::dialogs::fix_section(error)),
-            _ => None,
-        };
+        let note = state.as_ref().filter(|_| !down).and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
         let header = h_flex()
             .id("sidebar-header")
             .flex_none()
@@ -2526,30 +2562,8 @@ impl Workspace {
                     })),
                     ),
             )
-            // A connect that failed: open the dialog where it is fixed.
-            .when_some(connection.zip(fix), |this, (id, section)| {
-                this.child(
-                    Button::new("sidebar-edit-connection")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .flex_none()
-                        .label(section.command_label())
-                        .on_click(move |_, window, cx| crate::dialogs::edit_connection(id, section, window, cx)),
-                )
-            })
-            .when_some(connection.filter(|_| down), |this, id| {
-                this.child(
-                    Button::new("sidebar-reconnect")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .flex_none()
-                        .label("Reconnect")
-                        .text_color(theme.primary)
-                        .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
-                )
-            })
+            // Down: the header only names the connection; the panel below
+            // holds Try again and Edit connection… (phase 11f).
             .when(connection.is_some() && !down, |this| {
                 if refreshing {
                     // A primary arc that spins in the button's place, as drawn.
@@ -3128,6 +3142,12 @@ impl Render for Workspace {
                 } else {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ShowConnectionsView, window, cx| {
+                this.show_sidebar_view(SidebarView::Connections, cx);
+                this.connections_page.update(cx, |page, cx| page.refresh(cx));
+                let handle = this.connections_page.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowDatabaseView, window, cx| {
                 this.run_command(ShellCommand::ShowDatabaseView, window, cx)
