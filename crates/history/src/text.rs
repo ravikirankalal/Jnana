@@ -341,6 +341,8 @@ mod tests {
             last_ok: true,
             source_kind: jnana_db::history::SourceKind::File,
             imported: None,
+            name: None,
+            named_by: None,
         };
         assert_eq!(meta_line(Some(&summary), 0, "shop", now), "48 runs since 27 Nov · last run today 14:32");
         assert_eq!(
@@ -369,6 +371,8 @@ mod tests {
             last_ok: true,
             source_kind: jnana_db::history::SourceKind::Imported,
             imported: Some(from.clone()),
+            name: None,
+            named_by: None,
         };
         assert_eq!(imported_not_run(&from), "A statement from refund_audit.sql, line 12, not run yet");
         let meta = meta_line(Some(&summary), 0, "shop", now);

@@ -115,7 +115,7 @@ impl Filters {
     pub fn run_filter(&self, now: DateTime<Local>) -> RunFilter {
         let (since, until) = self.time.bounds(now);
         let sources = self.sources.as_ref().map(|s| s.iter().copied().filter(|k| *k != SourceKind::Imported).collect());
-        RunFilter { sources, since, until, status: self.outcome }
+        RunFilter { sources, since, until, status: self.outcome, ..RunFilter::default() }
     }
 
     /// Whether the timeline shows the query's import row ("A statement from

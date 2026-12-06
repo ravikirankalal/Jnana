@@ -209,7 +209,7 @@ impl EventEmitter<jnana_ui::intent::Intent> for ScriptsView {}
 impl ScriptsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scripts = Scripts::global(cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter scripts"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files and queries"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
             cx.subscribe(&scripts, Self::on_scripts_event),
@@ -1455,13 +1455,34 @@ fn render_row(
         Some(Node::Script { path, .. }) => Some(path.clone()),
         _ => None,
     };
-    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
-        this.child(
-            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                .xsmall()
-                .text_color(muted),
-        )
-    });
+    // A query under its script (Phase 12): opens the file at its line.
+    let query_at = match &node {
+        Some(Node::Query { path, line, .. }) => Some((path.clone(), *line)),
+        _ => None,
+    };
+    let caret = div()
+        .id(ElementId::Name(format!("scripts-caret-{}", item.id).into()))
+        .flex_none()
+        .w(rems(0.75))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(entry.is_folder(), |this| {
+            this.child(
+                Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .xsmall()
+                    .text_color(muted),
+            )
+        })
+        // A script's caret opens it to its queries; the row itself opens the file.
+        .when_some(script_path.clone().filter(|_| entry.is_folder()), |this, path| {
+            let view = view.clone();
+            this.on_click(move |_: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                _ = view.update(cx, |this, cx| this.toggle_script(&path, cx));
+            })
+        });
     let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(icon, |this, icon| {
         this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))
     });
@@ -1472,14 +1493,17 @@ fn render_row(
             Some((format!("Table tab for {}", header.table).into(), Some(header.line().into())))
         }
         Some(Node::Script { path, .. }) => Some((paths::display_path(path).into(), None)),
+        Some(Node::Query { sql, .. }) => Some((sql.clone(), None)),
         _ => None,
     };
     let meta = match &node {
         Some(Node::Script { meta, .. }) if !meta.is_empty() => Some(meta.clone()),
+        Some(Node::Query { line, .. }) => Some(SharedString::from(line.to_string())),
         _ => None,
     };
     let group = SharedString::from(format!("scripts-row-{}", item.id));
     let more = target.map(|t| more_button(view, &item.id, t, menu_open));
+    let query_line = meta.clone().filter(|_| query_at.is_some()).map(|line| div().flex_none().text_xs().text_color(muted).child(line));
     let trailing = more.map(|more| {
         div()
             .flex_none()
@@ -1581,8 +1605,21 @@ fn render_row(
                             .tooltip(|window, cx| Tooltip::new("Open in a tab").build(window, cx)),
                     )
                 })
-                .children(trailing),
+                .children(trailing)
+                .children(query_line),
         )
+        .when_some(query_at, |this, (path, line)| {
+            let tree = tree.clone();
+            let open_view = open_view.clone();
+            this.on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                tree.update(cx, |tree, cx| {
+                    tree.set_selected_index(Some(ix), cx);
+                    tree.focus(window, cx);
+                });
+                _ = open_view.update(cx, |this, cx| this.open_at(&path, line, cx));
+            })
+        })
         .when_some(script_path, |this, path| {
             this.on_click(move |_: &ClickEvent, window, cx| {
                 // A script opens on a click; the tree would only select it.

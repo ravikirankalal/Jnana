@@ -2250,12 +2250,13 @@ impl Workspace {
             }
         });
         let last = parts.len() - 1;
+        let named = tab.read(cx).location_name().is_some();
         let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
                 path = path.child("/");
             }
-            let brightest = ix == last && !show_schema && table.is_none();
+            let brightest = ix == last && !show_schema && table.is_none() && !named;
             path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
         }
         if show_schema {
@@ -2294,6 +2295,12 @@ impl Workspace {
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
+        } else if let Some(name) = tab.read(cx).location_name() {
+            // Phase 12: a query or scratch tab's query name (its only
+            // statement's, else the one at the cursor), last and brightest.
+            path = path.child("/").child(
+                div().id("path-query").test_support().aria_label(name.clone()).min_w_0().truncate().text_color(theme.foreground).child(name),
+            );
         } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
             // A script: its file name, the whole path on hover. Not a scratch
             // tab: its file is named by an id, and the row stays
