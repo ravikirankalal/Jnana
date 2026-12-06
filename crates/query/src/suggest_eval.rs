@@ -490,7 +490,10 @@ fn run_scenario(ctx: &Ctx, s: &Scenario) -> (Tally, Vec<Miss>) {
         let i = text.len();
         if sug.grey().is_some() {
             t.grey_shown += 1;
-            if !on_track || grey_right(&sug, &f, i) != Some(true) {
+            // Wrong: the grey text's first word is not what comes next. A
+            // longer insert that fits (a join condition) is not wrong, only
+            // not top-1 (`grey_right`).
+            if !on_track || !sug.grey().is_some_and(|g| fits(&f, i, g.first())) {
                 t.grey_wrong += 1;
             }
         }
