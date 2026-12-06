@@ -20,6 +20,7 @@ sqlformat.workspace = true
 lsp-types = "=0.97.0"
 jnana-connections = { path = "../connections" }
 jnana-scripts = { path = "../scripts" }
+log.workspace = true
 
 [features]
 # Fixtures for headless UI tests (QueryTab::replay_run); see src/tab/test_support.rs.

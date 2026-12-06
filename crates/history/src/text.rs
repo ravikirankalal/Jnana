@@ -209,6 +209,34 @@ pub fn title_of(sql: &str) -> String {
     format!("Results · {}", first_words(sql))
 }
 
+/// The tab's label for a named query: "Results · " and its name (phase 12).
+pub fn title_of_named(name: &str) -> String {
+    format!("Results · {}", first_words(name))
+}
+
+/// What follows a name to say who gave it (boards RowAnatomy, Activity):
+/// "by Claude Code" for an agent, "your name" for the user's; nothing for
+/// a name Jnana made.
+pub fn name_tag(by: Option<&jnana_db::history::NamedBy>) -> Option<String> {
+    match by? {
+        jnana_db::history::NamedBy::Jnana => None,
+        jnana_db::history::NamedBy::User => Some("your name".into()),
+        jnana_db::history::NamedBy::Agent(agent) => Some(format!("by {agent}")),
+    }
+}
+
+/// A run's name when it is not the query's name now (each run keeps the
+/// name it had then, board Elsewhere): "renamed from Refunds in the last 7
+/// days" for the run that renamed it, else "named Refunds in the last 7
+/// days". Nothing when it is the current name or the run had none.
+pub fn run_name_note(run: &RunRecord, current: Option<&str>) -> Option<String> {
+    if let Some(was) = &run.name_was {
+        return Some(format!("renamed from {was}"));
+    }
+    let name = run.name.as_deref()?;
+    (Some(name) != current).then(|| format!("named {name}"))
+}
+
 /// The query's first words, about 24 characters, on one line.
 pub fn first_words(sql: &str) -> String {
     let flat = sql.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -313,6 +341,8 @@ mod tests {
             last_ok: true,
             source_kind: jnana_db::history::SourceKind::File,
             imported: None,
+            name: None,
+            named_by: None,
         };
         assert_eq!(meta_line(Some(&summary), 0, "shop", now), "48 runs since 27 Nov · last run today 14:32");
         assert_eq!(
@@ -341,6 +371,8 @@ mod tests {
             last_ok: true,
             source_kind: jnana_db::history::SourceKind::Imported,
             imported: Some(from.clone()),
+            name: None,
+            named_by: None,
         };
         assert_eq!(imported_not_run(&from), "A statement from refund_audit.sql, line 12, not run yet");
         let meta = meta_line(Some(&summary), 0, "shop", now);
@@ -356,6 +388,22 @@ mod tests {
         // Once it ran, the line counts its runs as any query's.
         let ran = QuerySummary { run_count: 2, last_run: at(2026, 12, 4, 14, 0, 0), ..summary };
         assert!(meta_line(Some(&ran), 0, "shop", now).starts_with("2 runs since "));
+    }
+
+    #[test]
+    fn names_say_who_gave_them_and_runs_keep_the_name_they_had() {
+        use jnana_db::history::NamedBy;
+        assert_eq!(name_tag(Some(&NamedBy::Agent("Claude Code".into()))).as_deref(), Some("by Claude Code"));
+        assert_eq!(name_tag(Some(&NamedBy::User)).as_deref(), Some("your name"));
+        assert_eq!(name_tag(Some(&NamedBy::Jnana)), None);
+        assert_eq!(name_tag(None), None);
+        let now = at(2026, 12, 4, 15, 0, 0);
+        let old = RunRecord { name: Some("Refunds in the last 7 days".into()), ..run(now, true, Some(3)) };
+        assert_eq!(run_name_note(&old, Some("Approved refunds in the last 30 days")).as_deref(), Some("named Refunds in the last 7 days"));
+        assert_eq!(run_name_note(&old, Some("Refunds in the last 7 days")), None);
+        let renamed = RunRecord { name_was: Some("Refunds in the last 7 days".into()), ..old.clone() };
+        assert_eq!(run_name_note(&renamed, None).as_deref(), Some("renamed from Refunds in the last 7 days"));
+        assert_eq!(title_of_named("Revenue by country this month"), "Results · Revenue by country this…");
     }
 
     #[test]

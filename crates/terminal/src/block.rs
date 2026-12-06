@@ -347,6 +347,52 @@ pub struct Block {
     /// "Would update 3 rows" and the run's "Changed 3 rows".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub affected: Vec<Affected>,
+    /// The query's name (phase 12d, board TerminalRules): the agent's, the
+    /// `-- jnana:` line typed above it, or Jnana's from the SQL. `None` for
+    /// commands, transaction control, a statement under another comment,
+    /// and blocks saved before names. `read_terminal` returns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<BlockName>,
+}
+
+/// A block's query name and who gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockName {
+    pub text: String,
+    pub by: NameBy,
+    /// The name before the user renamed it on the block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+}
+
+impl BlockName {
+    pub fn new(text: impl Into<String>, by: NameBy) -> Self {
+        Self { text: text.into(), by, was: None }
+    }
+}
+
+/// Who named a query (History's `named_by`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameBy {
+    /// Made by Jnana from the SQL.
+    Jnana,
+    /// Typed as `-- jnana:` above the statement, or renamed on the block.
+    User,
+    /// An agent's name (its MCP `name`), with the agent's name.
+    Agent(String),
+}
+
+impl NameBy {
+    /// The word agents read (`named_by` in `read_terminal`): `jnana`,
+    /// `user`, or the agent's name.
+    pub fn word(&self) -> &str {
+        match self {
+            NameBy::Jnana => "jnana",
+            NameBy::User => "user",
+            NameBy::Agent(name) => name,
+        }
+    }
 }
 
 /// One write statement of a block and the rows it changed.
@@ -585,7 +631,13 @@ impl Block {
             note_by: None,
             show_as: ShowAs::Table,
             affected: Vec::new(),
+            name: None,
         }
+    }
+
+    /// The query's name, if it has one (`read_terminal`).
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_ref().map(|n| n.text.as_str())
     }
 
     /// The result as text in `show_as` (CSV, TSV, Raw, JSON); `None` for
@@ -759,6 +811,19 @@ mod tests {
         assert_eq!(b.by(), RunBy::Assisted);
         assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
         assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
+    }
+
+    #[test]
+    fn names_are_kept_and_old_blocks_have_none() {
+        let old: Block = serde_json::from_str(r#"{"id":1,"prompt":"p","input":"select 1;","mark":"Ok","lines":[]}"#).unwrap();
+        assert_eq!(old.name, None);
+        let mut b = Block::new(2, "p".into(), "select 1;".into());
+        b.name = Some(BlockName { was: Some("Old".into()), ..BlockName::new("Orders this week", NameBy::Agent("Claude Code".into())) });
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.name, b.name);
+        assert_eq!(back.name(), Some("Orders this week"));
+        assert_eq!(NameBy::Agent("Claude Code".into()).word(), "Claude Code");
+        assert_eq!((NameBy::Jnana.word(), NameBy::User.word()), ("jnana", "user"));
     }
 
     fn table() -> Table {

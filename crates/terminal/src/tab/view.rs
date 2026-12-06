@@ -710,7 +710,10 @@ impl TerminalTab {
                             .restrict_scroll_to_axis()
                             // Who ran it (phase 9): once an agent worked in
                             // this terminal, every block says so.
-                            .when(kinds, |d| d.child(self.run_header(block, by, cx)))
+                            // The user's own named statement shows its name
+                            // line alone (board TerminalAgent), not "You".
+                            .when(kinds && !(by == RunBy::You && block.name.is_some()), |d| d.child(self.run_header(block, by, cx)))
+                            .children(self.name_line(block, by, cx))
                             .child(input_rows)
                             .map(|d| match shaped {
                                 Some(panel) => d.child(panel),
@@ -1006,8 +1009,16 @@ fn copy_menu(
     let grid_tab = tab.clone();
     let history_tab = tab.clone();
     let show_tab = tab.clone();
+    let rename_tab = tab.clone();
+    // A query's block can be renamed (phase 12d); commands can't.
+    let rename_id = tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).filter(|b| b.statements.iter().any(|s| !crate::names::is_command(s))).map(|b| b.id));
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
+        .when_some(rename_id, |menu, id| {
+            menu.item(PopupMenuItem::new("Rename query…").on_click(move |_, window, cx| {
+                _ = rename_tab.update(cx, |t, cx| t.start_rename(id, window, cx));
+            }))
+        })
         .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
         }))
@@ -1113,10 +1124,23 @@ impl TerminalTab {
             }
         }
         let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        if let Some(a) = agent.filter(|a| !a.reason.is_empty()) {
-            parts.push(div().flex_none().child("·").into_any_element());
-            parts.push(div().min_w_0().truncate().child(a.reason.clone()).into_any_element());
+        // The query's name, then (below) the agent's reason in italics,
+        // unless the reason says the same (board TerminalRules).
+        let named = agent.and(block.name.as_ref());
+        if let Some(n) = named {
+            parts.push(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(n.text.clone()).into_any_element());
         }
+        let reason = agent.filter(|a| !a.reason.is_empty()).map(|a| a.reason.clone());
+        let reason_line = match (named, reason) {
+            (Some(n), Some(r)) if crate::names::reason_repeats_name(&n.text, &r) => None,
+            (Some(_), Some(r)) => Some(r),
+            (None, Some(r)) => {
+                parts.push(div().flex_none().child("·").into_any_element());
+                parts.push(div().min_w_0().truncate().child(r).into_any_element());
+                None
+            }
+            _ => None,
+        };
         if let Some(how) = agent.and_then(|a| a.approved.clone()) {
             parts.push(div().flex_none().text_color(theme.foreground).child(format!("· {how}")).into_any_element());
         }
@@ -1130,14 +1154,87 @@ impl TerminalTab {
                     .into_any_element(),
             );
         }
-        h_flex()
+        let header = h_flex()
             .gap(rems(0.375))
             .items_center()
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
-            .children(parts)
-            .into_any_element()
+            .children(parts);
+        match reason_line {
+            None => header.into_any_element(),
+            Some(r) => v_flex()
+                .child(header)
+                .child(
+                    div()
+                        .font_family(theme.font_family.clone())
+                        .text_size(theme.font_size * 0.9)
+                        .text_color(theme.muted_foreground)
+                        .italic()
+                        .min_w_0()
+                        .truncate()
+                        .child(r),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// The name of a statement the user ran (phase 12d): greyed above its
+    /// prompt line once it ran, with Rename; a field in its place while
+    /// renaming. Agents' names are in their header instead.
+    fn name_line(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let id = block.id;
+        if let Some((_, field, _)) = self.renaming.as_ref().filter(|(b, ..)| *b == id) {
+            return Some(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .py(rems(0.125))
+                    .font_family(theme.font_family.clone())
+                    .child(div().w(rems(20.)).child(Input::new(field).xsmall()))
+                    .child(
+                        Button::new(("terminal-name-jnana", id as usize))
+                            .ghost()
+                            .xsmall()
+                            .label("Let Jnana name it")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.renaming = None;
+                                this.rename_block(id, None, cx);
+                                this.focus_prompt(window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let name = block.name.as_ref()?;
+        if matches!(by, RunBy::Agent | RunBy::Assisted) && block.agent.is_some() || block.is_running() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .font_family(theme.font_family.clone())
+                .text_size(theme.font_size * 0.9)
+                // Greyed and at regular weight: the medium weight made the
+                // muted colour read as normal text (QA round 2).
+                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).font_weight(FontWeight::NORMAL).child(name.text.clone()))
+                .child(
+                    // Greyed like the name (board TerminalRules: "greyed,
+                    // with Rename"); the ghost hover still says it's a button.
+                    Button::new(("terminal-name-rename", id as usize))
+                        .ghost()
+                        .xsmall()
+                        .text_color(theme.muted_foreground)
+                        .child("Rename")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The agent's own input line, above the user's prompt (phase 9
@@ -1222,8 +1319,13 @@ impl TerminalTab {
             .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
             .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
             .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
-            .child(div().flex_none().child("·"))
-            .child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone()))
+            // Board TerminalAsk: the agent, the query's name, then its
+            // reason in italics below (unless it says the same).
+            .when(!ask.name.is_empty(), |d| {
+                d.child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(ask.name.clone()))
+            })
+            .when(ask.name.is_empty(), |d| d.child(div().flex_none().child("·")).child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone())))
             .when_some(ask.step, |d, step| {
                 d.child(
                     Button::new("ask-step")
@@ -1239,7 +1341,7 @@ impl TerminalTab {
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().child(format!(
-                "{name} put it in your prompt below. Edit it if you like; ↑ brings back what you had typed."
+                "{name} put it in your prompt below, name and all. Edit either; ↑ brings back what you had typed."
             )))
             .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
             .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
@@ -1260,6 +1362,9 @@ impl TerminalTab {
                         .font_family(theme.font_family.clone())
                         .whitespace_normal()
                         .child(header)
+                        .when(!ask.name.is_empty() && !ask.reason.is_empty() && !crate::names::reason_repeats_name(&ask.name, &ask.reason), |d| {
+                            d.child(div().text_size(theme.font_size * 0.9).text_color(theme.muted_foreground).italic().child(ask.reason.clone()))
+                        })
                         .child(guidance),
                 )
                 .into_any_element(),

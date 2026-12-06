@@ -352,6 +352,47 @@ fn class_from(code: i64) -> Option<StatementClass> {
     })
 }
 
+/// Who gave a query its name (phase 12).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NamedBy {
+    /// Made by Jnana from the SQL.
+    Jnana,
+    /// Typed or kept by the user.
+    User,
+    /// An AI agent, by the name it gave ("Claude Code").
+    Agent(String),
+}
+
+impl NamedBy {
+    /// As stored: "jnana", "user", or the agent's name.
+    pub fn as_text(&self) -> &str {
+        match self {
+            NamedBy::Jnana => "jnana",
+            NamedBy::User => "user",
+            NamedBy::Agent(name) => name,
+        }
+    }
+
+    /// From its stored text.
+    pub fn from_text(s: &str) -> Self {
+        match s {
+            "jnana" => NamedBy::Jnana,
+            "user" => NamedBy::User,
+            other => NamedBy::Agent(other.to_string()),
+        }
+    }
+}
+
+/// Who last wrote a name on a connection, and the (normalised) SQL it
+/// named then ([`History::name_record`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameRecord {
+    pub by: NamedBy,
+    /// The normalised SQL it named.
+    pub sql: String,
+    pub at: DateTime<Local>,
+}
+
 /// One query's entry (Recent, the palette, the history tab's header).
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuerySummary {
@@ -369,6 +410,10 @@ pub struct QuerySummary {
     pub source_kind: SourceKind,
     /// Where it was imported from; stays after the query is run.
     pub imported: Option<ImportedFrom>,
+    /// Its name (phase 12): the latest named run's, or the latest name
+    /// record for this text, whichever is newer.
+    pub name: Option<String>,
+    pub named_by: Option<NamedBy>,
 }
 
 /// Where an imported query came from (phase 11d).
@@ -454,6 +499,14 @@ pub struct RunRecord {
     /// 1,616", "3 changed, 1 added", "No change"); `None` when this run kept
     /// no result or none came before it.
     pub change: Option<String>,
+    /// The query's name when it ran (phase 12), who gave it, and the name
+    /// it replaced when this run renamed the query.
+    pub name: Option<String>,
+    pub named_by: Option<NamedBy>,
+    pub name_was: Option<String>,
+    /// The reason an agent gave for this run (phase 12); `None` for the
+    /// user's own runs.
+    pub reason: Option<String>,
 }
 
 /// What a run produced, as recorded.
@@ -495,6 +548,14 @@ pub struct NewRun {
     pub error: Option<String>,
     /// See [`RunRecord::key`]; `None`: the first column.
     pub key: KeyRule,
+    /// See [`RunRecord::name`]. A run with a name and `named_by` also
+    /// records who wrote the name ([`History::name_record`]).
+    pub name: Option<String>,
+    pub named_by: Option<NamedBy>,
+    pub name_was: Option<String>,
+    /// The reason an agent gave for this run (phase 12); `None` for the
+    /// user's own runs.
+    pub reason: Option<String>,
 }
 
 /// A change of a connection's Keep results switch ([`History::keep_results_changes`]).
@@ -514,6 +575,9 @@ pub struct RunFilter {
     /// Runs before.
     pub until: Option<DateTime<Local>>,
     pub status: StatusFilter,
+    /// Every word in the query's text or the run's name (old or new),
+    /// case-insensitive (phase 12).
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -684,7 +748,7 @@ fn local(us: i64) -> DateTime<Local> {
 
 const RUN_COLUMNS: &str = "r.id, q.key, q.connection, r.at, r.source_kind, r.source_detail, r.class, r.elapsed_us, \
      r.rows, r.ok, r.summary, r.result_state, r.result_id, r.shape, r.columns, r.command, r.affected, r.error_text, \
-     r.key_rule, r.change";
+     r.key_rule, r.change, r.name, r.named_by, r.name_was, r.reason";
 
 fn key_of(b: Vec<u8>) -> QueryKey {
     let mut k = [0u8; 16];
@@ -719,6 +783,10 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         error: row.get::<_, Option<String>>(17)?.map(|t| RunError::parse(&t)),
         key: shape::decode_key(row.get(18)?),
         change: row.get(19)?,
+        name: row.get(20)?,
+        named_by: row.get::<_, Option<String>>(21)?.map(|b| NamedBy::from_text(&b)),
+        name_was: row.get(22)?,
+        reason: row.get(23)?,
     })
 }
 
@@ -726,7 +794,13 @@ const QUERY_COLUMNS: &str = "q.key, q.connection, q.text, q.first_run, q.last_ru
      q.imported_from, q.imported_path, q.imported_line, q.imported_at, \
      (SELECT r.source_kind FROM runs r WHERE r.query_id = q.id ORDER BY r.id DESC LIMIT 1), \
      (SELECT r.source_detail FROM runs r WHERE r.query_id = q.id ORDER BY r.id DESC LIMIT 1), \
-     (SELECT max(r.at) FROM runs r WHERE r.query_id = q.id)";
+     (SELECT max(r.at) FROM runs r WHERE r.query_id = q.id), \
+     (SELECT r.name FROM runs r WHERE r.query_id = q.id AND r.name IS NOT NULL ORDER BY r.id DESC LIMIT 1), \
+     (SELECT r.named_by FROM runs r WHERE r.query_id = q.id AND r.name IS NOT NULL ORDER BY r.id DESC LIMIT 1), \
+     (SELECT r.at FROM runs r WHERE r.query_id = q.id AND r.name IS NOT NULL ORDER BY r.id DESC LIMIT 1), \
+     (SELECT n.name FROM names n WHERE n.key = q.key ORDER BY n.at DESC LIMIT 1), \
+     (SELECT n.named_by FROM names n WHERE n.key = q.key ORDER BY n.at DESC LIMIT 1), \
+     (SELECT n.at FROM names n WHERE n.key = q.key ORDER BY n.at DESC LIMIT 1)";
 
 fn query_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuerySummary> {
     let run_count = row.get::<_, i64>(5)?.max(0) as u64;
@@ -742,6 +816,20 @@ fn query_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuerySummary> {
     let last_kind: Option<i64> = row.get(11)?;
     let last_detail: Option<String> = row.get(12)?;
     let last_run_at: Option<i64> = row.get(13)?;
+    // The newer of the latest named run and the latest name record.
+    let run_name: Option<(String, Option<String>, i64)> =
+        row.get::<_, Option<String>>(14)?.map(|n| Ok::<_, rusqlite::Error>((n, row.get(15)?, row.get::<_, Option<i64>>(16)?.unwrap_or(0)))).transpose()?;
+    let rec_name: Option<(String, Option<String>, i64)> =
+        row.get::<_, Option<String>>(17)?.map(|n| Ok::<_, rusqlite::Error>((n, row.get(18)?, row.get::<_, Option<i64>>(19)?.unwrap_or(0)))).transpose()?;
+    let (name, named_by) = match (run_name, rec_name) {
+        (Some(r), Some(n)) => {
+            let (name, by, _) = if n.2 > r.2 { n } else { r };
+            (Some(name), by)
+        }
+        (Some((name, by, _)), None) | (None, Some((name, by, _))) => (Some(name), by),
+        (None, None) => (None, None),
+    };
+    let named_by = name.as_ref().map(|_| NamedBy::from_text(named_by.as_deref().unwrap_or("jnana")));
     let source_kind = match (&imported, last_kind) {
         (Some(_), None) => SourceKind::Imported,
         (Some(i), Some(_)) if last_run_at.is_some_and(|at| micros(i.at) > at) => SourceKind::Imported,
@@ -758,6 +846,8 @@ fn query_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuerySummary> {
         last_ok: row.get(6)?,
         source_kind,
         imported,
+        name,
+        named_by,
     })
 }
 
@@ -785,6 +875,15 @@ fn filter_sql(filter: &RunFilter, params: &mut Vec<Value>) -> String {
         StatusFilter::Ok => sql.push_str(" AND ok = 1"),
         StatusFilter::Error => sql.push_str(" AND ok = 0"),
     }
+    // Each word in the query's text, or the run's name, new or old.
+    for w in filter.text.as_deref().unwrap_or_default().split_whitespace() {
+        params.push(Value::Text(w.to_lowercase()));
+        let n = params.len();
+        sql.push_str(&format!(
+            " AND (instr(lower(coalesce(name, '')), ?{n}) > 0 OR instr(lower(coalesce(name_was, '')), ?{n}) > 0 \
+              OR instr(lower((SELECT qt.text FROM queries qt WHERE qt.id = query_id)), ?{n}) > 0)"
+        ));
+    }
     sql
 }
 
@@ -797,15 +896,22 @@ fn text_condition(text: &str, params: &mut Vec<Value>) -> Option<String> {
         return None;
     }
     let mut sql = String::new();
-    let long: Vec<String> =
-        words.iter().filter(|w| w.chars().count() >= 3).map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
-    if !long.is_empty() {
-        params.push(Value::Text(long.join(" AND ")));
-        sql.push_str(&format!(" AND q.id IN (SELECT rowid FROM queries_fts WHERE queries_fts MATCH ?{})", params.len()));
-    }
-    for w in words.iter().filter(|w| w.chars().count() < 3) {
+    for w in words {
+        // The query's name, in any of its runs (new or old) or its name
+        // records (phase 12).
         params.push(Value::Text(w.to_lowercase()));
-        sql.push_str(&format!(" AND instr(lower(q.text), ?{}) > 0", params.len()));
+        let lower = params.len();
+        let names = format!(
+            "EXISTS (SELECT 1 FROM runs r WHERE r.query_id = q.id AND (instr(lower(coalesce(r.name, '')), ?{lower}) > 0 \
+               OR instr(lower(coalesce(r.name_was, '')), ?{lower}) > 0)) \
+             OR EXISTS (SELECT 1 FROM names n WHERE n.key = q.key AND instr(lower(n.name), ?{lower}) > 0)"
+        );
+        if w.chars().count() >= 3 {
+            params.push(Value::Text(format!("\"{}\"", w.replace('"', "\"\""))));
+            sql.push_str(&format!(" AND (q.id IN (SELECT rowid FROM queries_fts WHERE queries_fts MATCH ?{}) OR {names})", params.len()));
+        } else {
+            sql.push_str(&format!(" AND (instr(lower(q.text), ?{lower}) > 0 OR {names})"));
+        }
     }
     Some(sql)
 }
@@ -900,6 +1006,36 @@ impl History {
     /// marker on its timeline; nothing when it already was).
     pub fn record_keep_results(&self, connection: uuid::Uuid, keep: bool) {
         self.send(writer::Msg::KeepResults { connection, at: micros(Local::now()), keep });
+    }
+
+    /// Records that `by` wrote `name` on `connection` for `sql` (written in
+    /// the background, like runs). `engine`: the rules `sql` is normalised
+    /// by (`None`: guessed from the text). Replaces the name's earlier
+    /// record.
+    pub fn record_name(&self, connection: uuid::Uuid, engine: Option<Engine>, sql: &str, name: &str, by: NamedBy) {
+        if name.trim().is_empty() {
+            return;
+        }
+        self.send(writer::Msg::Name(writer::NameRow {
+            connection,
+            engine,
+            sql: sql.to_string(),
+            name: name.trim().to_string(),
+            by: by.as_text().to_string(),
+            at: micros(Local::now()),
+        }));
+    }
+
+    /// Who last wrote `name` on `connection`, and the normalised SQL it
+    /// named then; `None` when no one did (as far as History knows).
+    pub fn name_record(&self, connection: uuid::Uuid, name: &str) -> Result<Option<NameRecord>> {
+        let db = self.read.lock();
+        Ok(db
+            .prepare_cached("SELECT named_by, sql, at FROM names WHERE connection = ?1 AND name = ?2")?
+            .query_row(rusqlite::params![connection.as_bytes().as_slice(), name.trim()], |r| {
+                Ok(NameRecord { by: NamedBy::from_text(&r.get::<_, String>(0)?), sql: r.get(1)?, at: local(r.get(2)?) })
+            })
+            .optional()?)
     }
 
     /// Waits until every run queued before it is committed.

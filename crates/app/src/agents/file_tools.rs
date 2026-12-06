@@ -126,7 +126,7 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
         let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by: RunBy::Agent, title: title.to_string(), reason: reason.to_string(), tab: None, block: None, file: Some(file.downgrade()), outcome: None };
+            let entry = Entry { step: Some(step), by: RunBy::Agent, title: title.to_string(), reason: reason.to_string(), tab: None, block: None, file: Some(file.downgrade()), outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -146,6 +146,48 @@ pub(super) fn finish(file: &Entity<QueryTab>, ix: usize, outcome: Option<String>
             s.set_state(connection, AgentState::Idle, cx);
         });
     });
+}
+
+/// The queries a file step touched, listed under its action (board
+/// AgentActivity).
+fn set_queries(file: &Entity<QueryTab>, ix: usize, queries: Vec<(String, String)>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let Some(connection) = file.read(cx).connection(cx) else { return };
+        AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.queries = queries, cx));
+    });
+}
+
+/// The engine of the file's connection.
+fn engine_of(file: &Entity<QueryTab>, cx: &mut AsyncApp) -> Option<jnana_db::Engine> {
+    cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine)
+    })
+}
+
+/// Byte offset of the start of 1-based `line` in `text` (its end when the
+/// text has fewer lines).
+fn line_offset(text: &str, line: usize) -> usize {
+    text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum()
+}
+
+/// The agent names the statements starting at `starts` (bytes in the
+/// file's text now), last first so earlier offsets hold: each answer is
+/// (name, what happened).
+fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &str, t: &Target, cx: &mut AsyncApp) -> Result<Vec<(String, &'static str)>, String> {
+    let mut out = Vec::with_capacity(starts.len());
+    for (start, name) in starts.iter().rev() {
+        let outcome = cx
+            .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.name_statement_for_agent(*start, name, agent, window, cx)))
+            .map_err(window_gone)?;
+        out.push((name.clone(), super::names::outcome_word(&outcome)));
+    }
+    out.reverse();
+    Ok(out)
+}
+
+fn names_json(answers: &[(String, &'static str)]) -> Value {
+    json!(answers.iter().map(|(name, result)| json!({ "name": name, "result": result })).collect::<Vec<_>>())
 }
 
 /// Back to the resting strip once the step is done.
@@ -174,6 +216,17 @@ fn file_json(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Value {
     })
 }
 
+/// [`file_json`] with each statement's name (Phase 12): `queries` holds
+/// its number, line, name (`null` without a `-- jnana:` comment) and label
+/// ("Query N" for one without a name, as the Scripts tree shows it).
+fn file_json_named(file: &Entity<QueryTab>, engine: Option<jnana_db::Engine>, cx: &gpui_kit::App) -> Value {
+    let mut out = file_json(file, cx);
+    if let Some(engine) = engine {
+        out["queries"] = json!(super::names::file_queries(&file.read(cx).sql(cx), engine));
+    }
+    out
+}
+
 /// Opens (or creates, with `text`) a file in the connection's Jnana folder.
 fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     if args.get("file").is_some_and(|f| !f.is_null()) && str_arg(args, "path").is_none() {
@@ -186,8 +239,21 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
     let path = file_in(&folder, &name)?;
     let created = !path.exists();
+    let engine = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine));
+    let mut answers = Vec::new();
     if created {
-        let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+        let given = args.get("text").and_then(Value::as_str).unwrap_or("");
+        // Phase 12: the new file's queries carry the agent's names.
+        let named = match engine {
+            Some(engine) if !given.trim().is_empty() => {
+                let names = super::names::require(args, given, engine)?;
+                let (named, report) = super::names::write_into(given, &names, engine);
+                answers = report;
+                named
+            }
+            _ => given.to_string(),
+        };
+        let text = named.as_str();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
         }
@@ -208,9 +274,14 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let (step, ix) = begin_step(client, &file, &title, &reason, strip, AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
     // The file reads in a moment; its text is in the tab once loaded.
-    let mut out = cx.update(|cx| file_json(&file, cx));
+    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
     out["step"] = json!(step);
     out["created"] = json!(created);
+    if !answers.is_empty() {
+        out["names"] = names_json(&answers);
+        let listed: Vec<(String, String)> = engine.map(|e| super::names::listed(&cx.update(|cx| file.read(cx).sql(cx)), e, None)).unwrap_or_default();
+        set_queries(&file, ix, listed, cx);
+    }
     Ok(out)
 }
 
@@ -232,7 +303,8 @@ fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> 
 fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = readable_file(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
-    let mut out = cx.update(|cx| file_json(&file, cx));
+    let engine = engine_of(&file, cx);
+    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
     out["yours"] = json!(mine);
     Ok(out)
 }
@@ -245,6 +317,21 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let end = args.get("end_line").and_then(Value::as_u64).map_or(start, |e| e as usize);
     let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required: the new lines (empty deletes them)")?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    // Phase 12: one name per statement in the new lines.
+    let engine = engine_of(&file, cx);
+    let names = match engine {
+        Some(engine) => super::names::require(args, &text, engine)?,
+        None => Vec::new(),
+    };
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    // The `-- jnana:` lines go into the edit itself (one ⌘Z undoes both)
+    // where nothing sits above a statement; the tab then records them.
+    let before = cx.update(|cx| file.read(cx).sql(cx));
+    let prefix = line_offset(&before, start);
+    let text = match engine {
+        Some(engine) => with_names(&before, prefix, line_offset(&before, end.max(start.saturating_sub(1)) + 1), &text, &names, engine),
+        None => text,
+    };
     show(&file, t, cx)?;
     let name = cx.update(|cx| name_of(&file, cx));
     let what = if end < start { format!("Inserted at line {start} of {name}") } else if start == end { format!("Edited line {start} of {name}") } else { format!("Edited lines {start}–{end} of {name}") };
@@ -262,13 +349,66 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
             return Err(e);
         }
     };
+    // Each new statement's name: written, or the user's / another comment kept.
+    let mut answers = Vec::new();
+    if let Some(engine) = engine
+        && !names.is_empty()
+    {
+        let after = cx.update(|cx| file.read(cx).sql(cx));
+        let span = prefix..prefix + text.len();
+        let starts: Vec<(usize, String)> =
+            super::names::nameable(&after, engine).into_iter().filter(|r| span.contains(&r.start)).map(|r| r.start).zip(names.iter().cloned()).collect();
+        answers = name_statements(&file, &starts, &agent, t, cx)?;
+        let now = cx.update(|cx| file.read(cx).sql(cx));
+        let touched: Vec<usize> = super::names::file_queries(&now, engine)
+            .iter()
+            .filter(|q| {
+                let line = q["line"].as_u64().unwrap_or(0) as usize;
+                line >= start && line < start + text.lines().count().max(1)
+            })
+            .filter_map(|q| q["statement"].as_u64().map(|n| n as usize))
+            .collect();
+        set_queries(&file, ix, super::names::listed(&now, engine, Some(&touched)), cx);
+    }
     finish(&file, ix, Some(format!("−{} +{}", edit.removed, edit.added)), cx);
     calm_strip(client, &file, step, cx);
-    let mut out = cx.update(|cx| file_json(&file, cx));
+    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
     out["step"] = json!(step);
     out["removed"] = json!(edit.removed);
     out["added"] = json!(edit.added);
+    if !answers.is_empty() {
+        out["names"] = names_json(&answers);
+    }
     Ok(out)
+}
+
+/// `text` (replacing bytes `prefix..rest` of the file's `before`) with a
+/// `-- jnana:` line above each of its nameable statements that has nothing
+/// above it in the file as it will be. A name above the edited lines (the
+/// user's, say) is left to the tab, which keeps a user's name.
+fn with_names(before: &str, prefix: usize, rest: usize, text: &str, names: &[String], engine: jnana_db::Engine) -> String {
+    let (prefix, rest) = (prefix.min(before.len()), rest.clamp(prefix.min(before.len()), before.len()));
+    let tail = &before[rest..];
+    let joined = if text.is_empty() || text.ends_with('\n') || tail.is_empty() { format!("{}{text}{tail}", &before[..prefix]) } else { format!("{}{text}\n{tail}", &before[..prefix]) };
+    let stmts: Vec<_> = super::names::nameable(&joined, engine).into_iter().filter(|r| r.start >= prefix && r.start < prefix + text.len()).collect();
+    let mut edits = Vec::new();
+    for (r, name) in stmts.iter().zip(names) {
+        if let (jnana_db::names::Above::Nothing, _) = jnana_db::names::above(&joined, r.start, engine)
+            && let Some((range, insert)) = jnana_db::names::edit(&joined, r.start, &jnana_db::names::Decision::Add(name.clone()), engine)
+            && range.start >= prefix
+            && range.end <= prefix + text.len()
+        {
+            edits.push((range.start - prefix..range.end - prefix, insert));
+        }
+    }
+    let mut out = text.to_string();
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    for (r, s) in edits {
+        if out.is_char_boundary(r.start) && out.is_char_boundary(r.end) {
+            out.replace_range(r, &s);
+        }
+    }
+    out
 }
 
 fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -336,12 +476,47 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     {
         return Err(format!("the file has {count} statements; \"statement\" is 1-based"));
     }
+    // Phase 12: one name per statement that runs (one already named in the
+    // file needs none), written above it before the run.
+    let engine = engine_of(&file, cx).ok_or("the file's connection is gone")?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let text_now = cx.update(|cx| file.read(cx).sql(cx));
+    let all = jnana_db::sql::split_with_ranges(&text_now, engine);
+    let chosen: Vec<usize> = match statement {
+        Some(n) => vec![n],
+        None => (1..=all.len()).collect(),
+    };
+    let nameable: Vec<std::ops::Range<usize>> = chosen
+        .iter()
+        .filter_map(|n| all.get(n - 1).cloned())
+        .filter(|r| text_now.get(r.clone()).is_some_and(|s| jnana_db::names::generate(s, engine).is_some()))
+        .collect();
+    let sent = super::names::sent(args);
+    let mut starts: Vec<(usize, String)> = Vec::new();
+    for (i, r) in nameable.iter().enumerate() {
+        let given = if nameable.len() == 1 { sent.first() } else { sent.get(i) }.filter(|s| !s.is_empty());
+        match (given, jnana_db::names::above(&text_now, r.start, engine).0) {
+            (Some(n), _) => starts.push((r.start, n.clone())),
+            (None, jnana_db::names::Above::Jnana(_)) => {}
+            (None, _) if nameable.len() > 1 => {
+                return Err(format!(
+                    "{} Running the file runs {} statements: give name as a list, one per statement in order (null for one that already has a -- jnana: name).",
+                    super::names::NAME_REQUIRED,
+                    nameable.len()
+                ));
+            }
+            (None, _) => return Err(super::names::NAME_REQUIRED.to_string()),
+        }
+    }
+    let answers = name_statements(&file, &starts, &agent, t, cx)?;
     show(&file, t, cx)?;
     let title = match statement {
         Some(n) => format!("Ran statement {n} of {name}"),
         None => format!("Ran {name}"),
     };
     let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results and Messages show below.", AgentState::Working("Running a file".into()), cx)?;
+    let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    set_queries(&file, ix, super::names::listed(&named_text, engine, Some(&chosen)), cx);
     cx.update_window(t.window, |_, window, cx| {
         file.update(cx, |f, cx| match statement {
             Some(n) => f.reveal_statement(n, window, cx),
@@ -354,9 +529,13 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     .map_err(window_gone)?;
     sleep(cx, LOOK).await;
     cx.update_window(t.window, |_, window, cx| {
-        file.update(cx, |f, cx| match statement {
-            Some(n) => f.run_statement_number(n, window, cx),
-            None => f.run_script(window, cx),
+        file.update(cx, |f, cx| {
+            // History keeps the agent's reason with the run's name ("Why").
+            f.set_next_run_reason(Some(reason.clone()));
+            match statement {
+                Some(n) => f.run_statement_number(n, window, cx),
+                None => f.run_script(window, cx),
+            }
         })
     })
     .map_err(window_gone)?;
@@ -395,7 +574,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
         });
-        json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result })
+        json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result, "names": names_json(&answers) })
     });
     let outcome = if timed_out {
         "still running".to_string()
@@ -419,25 +598,26 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "open_file",
-            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. Returns its id and numbered text.",
+            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. With text, name is required: one per statement, written above each as its -- jnana: comment. Returns its id, numbered text and each query's name.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "A name inside the connection's Jnana folder, like fixes/orders.sql" },
                 "file": file,
                 "text": { "type": "string", "description": "The new file's text (only when it is created)" },
+                "name": super::names::schema(),
                 "terminal": { "type": ["integer", "string"], "description": "One of your terminals; its connection is the file's. Default: the latest." },
                 "reason": reason,
             } },
         }),
         json!({
             "name": "read_file",
-            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any open on a connection in agent mode (the user's).",
+            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any open on a connection in agent mode (the user's). queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
             "inputSchema": { "type": "object", "properties": { "file": file } },
         }),
         json!({
             "name": "edit_file",
-            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed.",
+            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name is required for each statement in text (a list for several): Jnana writes it above the query. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which.",
             "inputSchema": { "type": "object", "properties": {
-                "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "reason": reason,
+                "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["start_line", "text"] },
         }),
         json!({
@@ -447,10 +627,10 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. Returns Messages and the first 50 rows of the shown result as TSV.",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name is required: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name.",
             "inputSchema": { "type": "object", "properties": {
-                "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "reason": reason,
-            }, "required": ["reason"] },
+                "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
+            }, "required": ["name", "reason"] },
         }),
     ]
 }

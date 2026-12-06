@@ -355,7 +355,7 @@ pub const SAMPLE_HISTORY: [(&str, usize); 5] = [
 /// ```ignore
 /// let ui = boot(cx);
 /// seed_history(&ui, cx, profile().id, &SAMPLE_HISTORY);
-/// ui.press(cx, "secondary-y"); // Recent queries
+/// ui.press(cx, "secondary-y"); // Queries
 /// ```
 pub fn seed_history(
     ui: &Ui,

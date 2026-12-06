@@ -58,6 +58,12 @@ pub fn unique_script_path(dir: &Path, title: &str, exists: impl Fn(&Path) -> boo
     unique_path(dir, &stem, Some(SCRIPT_EXTENSION), |n| format!(" ({n})"), exists)
 }
 
+/// `<dir>/Query <number>.sql`, or the first `Query M.sql` with M above
+/// `number` that is free.
+pub fn next_query_path(dir: &Path, number: usize, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    (number.max(1)..).map(|n| dir.join(format!("Query {n}.{SCRIPT_EXTENSION}"))).find(|p| !exists(p)).expect("an unused name")
+}
+
 /// The copy of `path` that Duplicate creates beside it: `orders copy.sql`,
 /// then `orders copy 2.sql`, …
 pub fn duplicate_path(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
@@ -194,6 +200,20 @@ pub fn normalize(path: &Path) -> PathBuf {
 /// Whether `path` is `base` or lies inside it.
 pub fn is_inside(path: &Path, base: &Path) -> bool {
     normalize(path).starts_with(normalize(base))
+}
+
+#[cfg(test)]
+mod query_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_taken_query_number_moves_on_instead_of_doubling_up() {
+        let dir = Path::new("/j/Shop");
+        let taken = [dir.join("Query 2.sql"), dir.join("Query 3.sql")];
+        let exists = |p: &Path| taken.iter().any(|t| t == p);
+        assert_eq!(next_query_path(dir, 1, exists), dir.join("Query 1.sql"));
+        assert_eq!(next_query_path(dir, 2, exists), dir.join("Query 4.sql"));
+    }
 }
 
 #[cfg(test)]

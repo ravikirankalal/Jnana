@@ -44,6 +44,15 @@ pub struct Entry {
     pub file: Option<WeakEntity<jnana_query::QueryTab>>,
     /// An outcome that isn't a block's ("declined", "answered").
     pub outcome: Option<String>,
+    /// Phase 12 (board AgentActivity): a step that runs or hands over SQL
+    /// takes its query's name as header, with the SQL under it.
+    pub name: Option<String>,
+    pub sql: Option<String>,
+    /// A word after the name: "dry run", "explain", "waiting", "approved".
+    pub tag: Option<String>,
+    /// A step on a file or tab keeps its action as header and lists the
+    /// queries it touched: (name, or "Query N", and SQL).
+    pub queries: Vec<(String, String)>,
 }
 
 #[derive(Default)]

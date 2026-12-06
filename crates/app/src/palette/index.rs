@@ -6,8 +6,9 @@
 //!
 //! - nothing typed in All: the Recent view, each group capped at
 //!   [`RECENT_CAP`] with a Show all link (the previous tab first);
-//! - something typed in All: a Top hit, then groups in a fixed order
-//!   (Tables, Tabs, Saved connections, Recent queries, Files, Actions);
+//! - something typed in All: a Top hit, the best named queries (phase 12),
+//!   then groups in a fixed order (Tables, Tabs, Connections, Files,
+//!   Actions);
 //! - a scope (`>` `@` `#` `/` `!`): only its kind, grouped as that scope
 //!   draws it; `?` lists the prefixes.
 //!
@@ -26,6 +27,7 @@ use uuid::Uuid;
 use super::conns::{self, ConnGroup, ConnInfo};
 use super::matcher::{self, Match};
 use super::memory::Memory;
+use super::qnames::QName;
 
 /// Rows per group in the Recent view.
 pub const RECENT_CAP: usize = 3;
@@ -80,7 +82,7 @@ impl Scope {
             Scope::Connections => "Connections",
             Scope::Tables => "Tables",
             Scope::Files => "Files",
-            Scope::Queries => "Recent queries",
+            Scope::Queries => "Queries",
             Scope::Help => "Prefixes",
         }
     }
@@ -93,20 +95,20 @@ impl Scope {
             Scope::Connections => "open, saved and found connections",
             Scope::Tables => "tables, views and functions in every open connection",
             Scope::Files => "saved .sql scripts",
-            Scope::Queries => "from query history",
+            Scope::Queries => "queries in open tabs and files, then History",
             Scope::All | Scope::Help => "",
         }
     }
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Scope::All | Scope::Help => "Search actions, tabs, connections, tables, files and recent queries",
+            Scope::All | Scope::Help => "Search actions, tabs, connections, tables, files and queries",
             Scope::Actions => "Search actions",
             Scope::Tabs => "Search query tabs and connection tabs",
             Scope::Connections => "Switch to or connect to a database…",
             Scope::Tables => "Search tables",
             Scope::Files => "Search files",
-            Scope::Queries => "Search recent queries",
+            Scope::Queries => "Search names, tables or SQL",
         }
     }
 
@@ -176,8 +178,62 @@ pub enum Target {
         runs: u64,
         /// The script file it ran from, if it ran from one.
         file: Option<QueryFile>,
+        /// The open query tab it is in, at its statement (phase 12).
+        tab: Option<InTab>,
     },
     File { path: PathBuf, connection: Uuid },
+}
+
+/// Where a query sits in an open query tab: Enter goes there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InTab {
+    pub id: EntityId,
+    /// The statement's first byte in the tab's text.
+    pub start: usize,
+    /// Its first line (1-based).
+    pub line: usize,
+    /// The tab in front.
+    pub current: bool,
+    /// The file the tab shows.
+    pub file: Option<PathBuf>,
+}
+
+/// A query's row and preview (phase 12, board RowAnatomy): its name, where
+/// it lives, its mark and its runs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueryInfo {
+    pub name: Option<QName>,
+    /// Another comment above it ("Your comment: …"): never a name.
+    pub comment: Option<SharedString>,
+    /// Where it lives, on the right: "this tab", "month_end.sql:12",
+    /// "Terminal 1, 07:31", "07:12".
+    pub place: SharedString,
+    /// Its latest run wrote (the ochre dot; a ring reads).
+    pub write: bool,
+    /// Its runs, newest first: time and whether it worked.
+    pub ticks: Vec<(Duration, bool)>,
+    /// The distinct names its runs carried.
+    pub run_names: usize,
+    /// Its file as people know it ("month_end.sql", "shop scratch"):
+    /// never a scratch file's id.
+    pub file_label: SharedString,
+    /// In an open tab or an open file: listed first in Queries.
+    pub open: bool,
+    /// The day of its latest run, as its group says it ("Today").
+    pub day: SharedString,
+    /// A read Jnana made itself (the catalog): hidden unless "Show Jnana's
+    /// reads" is on.
+    pub by_jnana: bool,
+    pub engine: Option<jnana_db::Engine>,
+    /// The tables it names (the preview's Tables).
+    pub tables: SharedString,
+}
+
+impl QueryInfo {
+    /// The name's text, if it has one.
+    pub fn name_text(&self) -> Option<&SharedString> {
+        self.name.as_ref().map(|n| &n.name)
+    }
 }
 
 /// The script file a recent query ran from.
@@ -245,6 +301,8 @@ pub struct Item {
     pub used: Option<i64>,
     /// Connections (`Kind::Conn`): its group, address and sign-in.
     pub conn: Option<ConnInfo>,
+    /// Queries (`Kind::Query`): name, place, mark and runs (phase 12).
+    pub q: Option<Box<QueryInfo>>,
     /// The order when nothing is typed: lower first (tab visits, history
     /// time, file time, catalog order).
     pub rank: u32,
@@ -297,7 +355,10 @@ impl Item {
         {
             return Some(Match { score: m.score / 2, hits: Vec::new() });
         }
-        if self.kind == Kind::Query || !query.contains(' ') {
+        if self.kind == Kind::Query {
+            return self.query_match(query).map(|(m, _)| m);
+        }
+        if !query.contains(' ') {
             return None;
         }
         let mut words = query.split_whitespace();
@@ -308,6 +369,26 @@ impl Item {
                 || self.keywords.split(' ').any(|k| matcher::fuzzy(w, k).is_some())
         };
         words.all(beside).then_some(m)
+    }
+
+    /// A query matched by its name (its label), a name it had, or its SQL;
+    /// with whether the match was on a name (the Names group) rather than
+    /// only in the SQL. Hits are on the label only.
+    pub fn query_match(&self, query: &str) -> Option<(Match, bool)> {
+        let named = self.q.as_ref().and_then(|q| q.name.as_ref());
+        if let Some(m) = matcher::substring(query, &self.label) {
+            return Some((m, named.is_some()));
+        }
+        let named = named?;
+        if let Some(m) = named.was.as_ref().and_then(|was| matcher::substring(query, was)) {
+            // An old name still finds it (board HistoryPaletteSearch).
+            return Some((Match { score: m.score * 3 / 4, hits: Vec::new() }, true));
+        }
+        let sql = match &self.target {
+            Target::Query { sql, .. } => sql,
+            _ => return None,
+        };
+        matcher::substring(query, &super::sources::one_line(sql)).map(|m| (Match { score: m.score / 2, hits: Vec::new() }, false))
     }
 
     /// The query matched against the shown name (a table's qualified name
@@ -339,6 +420,9 @@ pub enum Row {
     Item { item: usize, hits: Vec<usize>, with_conn: bool },
     /// A `?` row: Enter puts the prefix in the box.
     Prefix(Scope),
+    /// A query group's header (phase 12): its label, then quieter words
+    /// after it ("4 · ! shows all", "shop-pg, latest first").
+    Section { label: SharedString, after: SharedString },
     /// A connections section's header ("Open", "Connections"): its label
     /// and, on the right, how many ("12 in 3 groups").
     Group { label: SharedString, meta: SharedString },
@@ -357,11 +441,8 @@ pub enum Row {
     Hint { text: SharedString, meta: SharedString },
 }
 
-/// The Recent queries list's header, with the keys that open it: "Recent
-/// queries · ⌘Y" (Ctrl+H off macOS; phase 7 decision 8, board 7.10).
-pub fn recent_queries_label() -> String {
-    format!("Recent queries · {}", chord_text(jnana_ui::actions::SHOW_HISTORY_KEYS))
-}
+/// Named queries a typed All search lists (board Search: the best three).
+pub const NAMED_CAP: usize = 3;
 
 /// A binding's keystroke as a label reads it: "cmd-y" is ⌘Y on macOS,
 /// "ctrl-h" is Ctrl+H elsewhere.
@@ -521,6 +602,8 @@ pub struct Live {
     /// The selected item's key and its place in its group: it stays there
     /// while the others re-sort (rows arriving live).
     pub pin: Option<(String, usize)>,
+    /// Queries: "Show Jnana's reads" is on.
+    pub jnana_reads: bool,
 }
 
 /// [`rows`], with what the Connections scope's rows need of the scan.
@@ -539,6 +622,7 @@ pub fn rows_with(
         Scope::Connections => connection_rows(items, query, live),
         Scope::All if query.is_empty() => recent_rows(items),
         Scope::All => typed_rows(items, query, memory, now),
+        Scope::Queries => query_rows(items, query, live.jnana_reads),
         scope => scope_rows(items, scope, query, memory, now, front),
     };
     // "terminal set": after the commands, what prints the settings when
@@ -656,7 +740,7 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
     let mut queries: Vec<usize> = (0..items.len()).filter(|&ix| items[ix].kind == Kind::Query).collect();
     queries.sort_by_key(|&ix| items[ix].rank);
     queries.truncate(RECENT_CAP);
-    push_group(&mut out, items, "Recent queries", plain(queries), Some((count(Scope::Queries), Scope::Queries)));
+    push_group(&mut out, items, "Queries", plain(queries), Some((count(Scope::Queries), Scope::Queries)));
 
     let mut files: Vec<usize> =
         (0..items.len()).filter(|&ix| matches!(items[ix].kind, Kind::File | Kind::Scratch)).collect();
@@ -668,21 +752,40 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
 
 /// Something typed in All: the Top hit, then each kind's best matches.
 fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row> {
-    // A connection tab is listed once, as its connection.
-    let mut scored = score_all(items, query, memory, now, |i| i.kind != Kind::ConnTab);
-    if scored.is_empty() {
+    // A connection tab is listed once, as its connection; queries only in
+    // the Named queries group (phase 12), by a name they have or had.
+    let mut scored = score_all(items, query, memory, now, |i| !matches!(i.kind, Kind::ConnTab | Kind::Query));
+    let mut out = Vec::new();
+    let mut named: Vec<(i32, usize, Vec<usize>)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.kind == Kind::Query && !i.q.as_ref().is_some_and(|q| q.by_jnana))
+        .filter_map(|(ix, i)| {
+            let (m, by_name) = i.query_match(query)?;
+            by_name.then(|| (m.score + memory.boost(&i.key, now) + if open_query(i) { 50 } else { 0 }, ix, m.hits))
+        })
+        .collect();
+    named.sort_by(|a, b| b.0.cmp(&a.0).then(items[a.1].rank.cmp(&items[b.1].rank)));
+    if scored.is_empty() && named.is_empty() {
         return Vec::new();
     }
     by_score(items, &mut scored);
     // The best match that isn't the tab you are on.
-    let top_pos = scored.iter().position(|s| !items[s.item].current).unwrap_or(0);
-    let top = scored.remove(top_pos);
-    let mut out = vec![Row::Header { label: "Top hit".into(), conn: None, show_all: None }, Row::Top { item: top.item, hits: top.hits }];
-    let groups: [(&str, &[Kind]); 6] = [
+    if let Some(top_pos) = scored.iter().position(|s| !items[s.item].current).or((!scored.is_empty()).then_some(0)) {
+        let top = scored.remove(top_pos);
+        out.push(Row::Header { label: "Top hit".into(), conn: None, show_all: None });
+        out.push(Row::Top { item: top.item, hits: top.hits });
+    }
+    // Named queries, the best three (board Search): `!` shows all.
+    if !named.is_empty() {
+        let after = format!("{} · ! shows all", named.len());
+        out.push(Row::Section { label: "Named queries".into(), after: after.into() });
+        out.extend(named.into_iter().take(NAMED_CAP).map(|(_, item, hits)| Row::Item { item, hits, with_conn: false }));
+    }
+    let groups: [(&str, &[Kind]); 5] = [
         ("Tables", &[Kind::Table]),
         ("Tabs", &[Kind::QueryTab]),
         ("Connections", &[Kind::Conn]),
-        ("Recent queries", &[Kind::Query]),
         ("Files", &[Kind::Scratch, Kind::File]),
         ("Actions", &[Kind::Action]),
     ];
@@ -704,21 +807,12 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
     // The scope's items in order: by score when typed, else by recency.
     let (ordered, hits): (Vec<usize>, Vec<Vec<usize>>) = if query.is_empty() {
         let mut ixs: Vec<usize> = (0..items.len()).filter(|&ix| in_scope(&items[ix])).collect();
-        if scope == Scope::Queries {
-            ixs.sort_by_key(|&ix| items[ix].rank);
-        } else {
-            by_recency(items, &mut ixs);
-        }
+        by_recency(items, &mut ixs);
         let hits = vec![Vec::new(); ixs.len()];
         (ixs, hits)
     } else {
         let mut scored = score_all(items, query, memory, now, in_scope);
-        if scope == Scope::Queries {
-            // Recent queries keep their time order.
-            scored.sort_by_key(|s| items[s.item].rank);
-        } else {
-            by_score(items, &mut scored);
-        }
+        by_score(items, &mut scored);
         scored.into_iter().map(|s| (s.item, s.hits)).unzip()
     };
     let total = ordered.len();
@@ -776,17 +870,93 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
                 push_group(&mut out, items, label, with_hits(group), None);
             }
         }
-        Scope::Queries => {
-            // One list, newest first; each row's time says the day (board
-            // 7.10). The header names the shortcut that opens it.
-            push_group(&mut out, items, recent_queries_label(), with_hits(ordered.clone()), None);
-        }
-        Scope::All | Scope::Connections | Scope::Help => {}
+        Scope::All | Scope::Queries | Scope::Connections | Scope::Help => {}
     }
     if total > shown {
         out.push(Row::More { shown, total });
     }
     out
+}
+
+/// Whether a query sits in an open tab or file.
+fn open_query(item: &Item) -> bool {
+    item.q.as_ref().is_some_and(|q| q.open)
+}
+
+/// The Queries scope (`!`, phase 12, boards HistoryPalette and
+/// HistoryPaletteSearch). Nothing typed: "In open tabs and files" (the tab
+/// in front first), then History by day, latest first, one row per query.
+/// Typed: "Names" (a name it has or had matches), then "Only in the SQL".
+/// Jnana's own reads only with `jnana_reads`.
+fn query_rows(items: &[Item], query: &str, jnana_reads: bool) -> Vec<Row> {
+    let shown = |i: &Item| i.kind == Kind::Query && (jnana_reads || !i.q.as_ref().is_some_and(|q| q.by_jnana));
+    let mut out = Vec::new();
+    let item_row = |(item, hits): (usize, Vec<usize>)| Row::Item { item, hits, with_conn: false };
+    // Open ones first (the tab in front first), then newest first.
+    let order = |a: &usize, b: &usize| {
+        let (a, b) = (&items[*a], &items[*b]);
+        let front = |i: &Item| matches!(&i.target, Target::Query { tab: Some(t), .. } if t.current);
+        open_query(b).cmp(&open_query(a)).then(front(b).cmp(&front(a))).then(a.rank.cmp(&b.rank))
+    };
+    let total;
+    if query.is_empty() {
+        let mut ixs: Vec<usize> = (0..items.len()).filter(|&ix| shown(&items[ix])).collect();
+        ixs.sort_by(order);
+        total = ixs.len();
+        ixs.truncate(SCOPE_CAP);
+        let (open, rest): (Vec<usize>, Vec<usize>) = ixs.into_iter().partition(|&ix| open_query(&items[ix]));
+        if !open.is_empty() {
+            out.push(Row::Section { label: "In open tabs and files".into(), after: open.len().to_string().into() });
+            out.extend(open.into_iter().map(|ix| item_row((ix, Vec::new()))));
+        }
+        let days = group_by(&rest, |ix| items[ix].q.as_ref().map(|q| q.day.clone()).unwrap_or_default());
+        for (n, (day, group)) in days.into_iter().enumerate() {
+            // The first day says how the list runs, and the connection when
+            // they all share one.
+            let after = if n == 0 {
+                match shared_conn(items, group.iter().copied()) {
+                    Some(conn) => format!("{conn}, latest first"),
+                    None => "latest first".into(),
+                }
+            } else {
+                String::new()
+            };
+            let label = if day.is_empty() { SharedString::from("Earlier") } else { day };
+            out.push(Row::Section { label, after: after.into() });
+            out.extend(group.into_iter().map(|ix| item_row((ix, Vec::new()))));
+        }
+    } else {
+        let mut by_name: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut in_sql: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut found: Vec<(usize, Match, bool)> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| shown(i))
+            .filter_map(|(ix, i)| i.query_match(query).map(|(m, name)| (ix, m, name)))
+            .collect();
+        found.sort_by(|a, b| order(&a.0, &b.0));
+        total = found.len();
+        for (ix, m, name) in found.into_iter().take(SCOPE_CAP) {
+            if name { by_name.push((ix, m.hits)) } else { in_sql.push((ix, m.hits)) }
+        }
+        if !by_name.is_empty() {
+            out.push(Row::Section { label: "Names".into(), after: by_name.len().to_string().into() });
+            out.extend(by_name.into_iter().map(item_row));
+        }
+        if !in_sql.is_empty() {
+            out.push(Row::Section { label: "Only in the SQL".into(), after: in_sql.len().to_string().into() });
+            out.extend(in_sql.into_iter().map(item_row));
+        }
+    }
+    if total > SCOPE_CAP {
+        out.push(Row::More { shown: SCOPE_CAP, total });
+    }
+    out
+}
+
+/// How many queries the Queries scope's rows list ("6 matches").
+pub fn query_count(items: &[Item], rows: &[Row]) -> usize {
+    rows.iter().filter(|r| r.item().is_some_and(|i| items[i].kind == Kind::Query)).count()
 }
 
 /// The Connections scope (board `ConnGroups`): Open, then every other
@@ -957,6 +1127,7 @@ pub(crate) mod tests {
             favorite: false,
             used: None,
             conn: None,
+            q: None,
             rank: 0,
             target: Target::Command(0),
         }
@@ -992,6 +1163,8 @@ pub(crate) mod tests {
                 Row::Item { item, .. } => items[*item].label.to_string(),
                 Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
                 Row::Group { label, meta } => format!("## {label} [{meta}]"),
+                Row::Section { label, after } if after.is_empty() => format!("§ {label}"),
+                Row::Section { label, after } => format!("§ {label} [{after}]"),
                 Row::Folder { path, count, folded } => format!("{} {} {count}", if *folded { ">" } else { "v" }, conns::folder_label(path)),
                 Row::NewConn { item } => format!("NEW {}", items[*item].label),
                 Row::More { shown, total } => format!("more {shown}/{total}"),
@@ -1118,7 +1291,7 @@ pub(crate) mod tests {
                 "Query 3",
                 "# Tables · shop [2 #]",
                 "customers",
-                "# Recent queries · shop [5 !]",
+                "# Queries · shop [5 !]",
                 "SELECT 0",
                 "SELECT 1",
                 "SELECT 2",
@@ -1182,30 +1355,130 @@ pub(crate) mod tests {
         assert_eq!(labels(&items, &typed), vec!["# Panes", "Toggle sidebar"]);
     }
 
-    #[test]
-    fn recent_queries_are_one_list_in_time_order_under_their_shortcut() {
-        let s = Uuid::new_v4();
-        let mut items = Vec::new();
-        for (i, sql) in ["SELECT * FROM dispute_txn", "SELECT 1", "UPDATE dispute_txn SET x = 1", "SELECT dispute"].iter().enumerate() {
-            let mut q = on(item(Kind::Query, sql), s, "shop");
-            q.rank = i as u32;
-            items.push(q);
+    /// A query row: `name` (if any) over `sql`, on shop, ranked `rank`.
+    pub fn query_item(name: Option<&str>, sql: &str, rank: u32, day: &str) -> Item {
+        use crate::palette::qnames::{NamedBy, QName};
+        let s = Uuid::from_u128(7);
+        let mut q = on(item(Kind::Query, name.unwrap_or(sql)), s, "shop-pg");
+        q.key = format!("query:{rank}");
+        q.rank = rank;
+        q.mono = name.is_none();
+        q.target = Target::Query {
+            connection: s,
+            key: jnana_db::QueryKey([rank as u8; 16]),
+            sql: sql.to_string().into(),
+            at: chrono::Local::now(),
+            elapsed: Duration::from_millis(5),
+            summary: "1 row".into(),
+            ok: true,
+            runs: 1,
+            file: None,
+            tab: None,
+        };
+        q.q = Some(Box::new(QueryInfo {
+            name: name.map(|n| QName::new(n.to_string(), NamedBy::Jnana)),
+            day: day.to_string().into(),
+            ..Default::default()
+        }));
+        q
+    }
+
+    fn in_tab(mut q: Item, current: bool) -> Item {
+        if let Target::Query { tab, .. } = &mut q.target {
+            *tab = Some(InTab { id: EntityId::from(1u64), start: 0, line: 1, current, file: None });
         }
-        let rows = rows(&items, Scope::Queries, "disp", &Memory::default(), 0, None);
-        let header = format!("# {} · shop", recent_queries_label());
-        assert_eq!(
-            labels(&items, &rows),
-            vec![header.as_str(), "SELECT * FROM dispute_txn", "UPDATE dispute_txn SET x = 1", "SELECT dispute"]
-        );
+        q.q.as_mut().unwrap().open = true;
+        q
+    }
+
+    fn history_items() -> Vec<Item> {
+        vec![
+            in_tab(query_item(Some("Orders still open, by status"), "select status from orders", 5, "Today"), false),
+            in_tab(query_item(Some("Approved refunds in the last 30 days"), "select r.id from refunds r", 9, "Today"), true),
+            query_item(Some("Mark this month’s paid orders as closed"), "update orders set status = 'closed'", 0, "Today"),
+            query_item(None, "select count(*) from customers", 1, "Today"),
+            query_item(Some("Customers with more than two refunds"), "select c.full_name from refunds r", 2, "Yesterday"),
+        ]
     }
 
     #[test]
-    fn the_recent_queries_header_names_its_keys_as_drawn() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(recent_queries_label(), "Recent queries · ⌘Y", "board 7.10");
-        } else {
-            assert_eq!(recent_queries_label(), "Recent queries · Ctrl+H");
-        }
+    fn queries_list_open_tabs_first_then_history_by_day() {
+        let items = history_items();
+        let rows = rows(&items, Scope::Queries, "", &Memory::default(), 0, None);
+        assert_eq!(
+            labels(&items, &rows),
+            vec![
+                "§ In open tabs and files [2]",
+                "Approved refunds in the last 30 days",
+                "Orders still open, by status",
+                "§ Today [shop-pg, latest first]",
+                "Mark this month’s paid orders as closed",
+                "select count(*) from customers",
+                "§ Yesterday",
+                "Customers with more than two refunds",
+            ],
+            "board HistoryPalette: the tab in front first"
+        );
+        assert_eq!(query_count(&items, &rows), 5);
+    }
+
+    #[test]
+    fn typed_queries_list_names_then_only_in_the_sql() {
+        let mut items = history_items();
+        items.push(query_item(None, "select * from refunds where amount > 500", 3, "28 Nov"));
+        // An old name still finds it.
+        items[4].q.as_mut().unwrap().name.as_mut().unwrap().was = Some("Who refunds most".into());
+        let rows = rows(&items, Scope::Queries, "refund", &Memory::default(), 0, None);
+        assert_eq!(
+            labels(&items, &rows),
+            vec![
+                "§ Names [2]",
+                "Approved refunds in the last 30 days",
+                "Customers with more than two refunds",
+                "§ Only in the SQL [1]",
+                "select * from refunds where amount > 500",
+            ],
+            "board HistoryPaletteSearch"
+        );
+        assert!(matches!(&rows[1], Row::Item { hits, .. } if hits == &vec![9, 10, 11, 12, 13, 14]), "the hit is on the name");
+        let old = labels(&items, &super::rows(&items, Scope::Queries, "who refunds", &Memory::default(), 0, None));
+        assert_eq!(old, vec!["§ Names [1]", "Customers with more than two refunds"], "found by the name it had");
+    }
+
+    #[test]
+    fn all_lists_the_best_three_named_queries() {
+        let mut items = history_items();
+        items.push(query_item(Some("Refunded payments"), "select p.* from payments p", 4, "Today"));
+        items.push(query_item(None, "select * from refunds", 6, "Today"));
+        items.push(table("refunds", Uuid::from_u128(7), "shop-pg"));
+        let rows = rows(&items, Scope::All, "refund", &Memory::default(), 0, None);
+        let shown = labels(&items, &rows);
+        assert_eq!(&shown[..2], ["# Top hit", "TOP refunds"], "queries are not the Top hit");
+        assert_eq!(shown[2], "§ Named queries [3 · ! shows all]");
+        assert_eq!(shown[3], "Approved refunds in the last 30 days", "an open one first");
+        assert_eq!(rows.iter().filter(|r| r.item().is_some_and(|i| items[i].kind == Kind::Query)).count(), NAMED_CAP);
+        assert!(!shown.iter().any(|l| l == "select * from refunds"), "unnamed queries only in !");
+    }
+
+    #[test]
+    fn jnana_s_own_reads_show_only_when_asked() {
+        let mut items = history_items();
+        let mut catalog = query_item(None, "select a.attname from pg_attribute a", 4, "Today");
+        catalog.q.as_mut().unwrap().by_jnana = true;
+        items.push(catalog);
+        let count = |reads| {
+            let live = Live { jnana_reads: reads, ..Live::default() };
+            query_count(&items, &rows_with(&items, Scope::Queries, "", &Memory::default(), 0, None, &live))
+        };
+        assert_eq!(count(false), 5);
+        assert_eq!(count(true), 6);
+    }
+
+    #[test]
+    fn the_queries_scope_reads_as_drawn() {
+        assert_eq!(Scope::Queries.label(), "Queries", "renamed from Recent queries");
+        assert_eq!(Scope::Queries.placeholder(), "Search names, tables or SQL");
+        assert_eq!(Scope::Queries.prefix(), Some('!'));
     }
 
     #[test]
@@ -1361,7 +1634,7 @@ pub(crate) mod tests {
     #[test]
     fn connections_are_open_then_by_group_with_no_sources() {
         let items = connections_items();
-        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None };
+        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None, jnana_reads: false };
         let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         assert_eq!(
             labels(&items, &rows),
@@ -1402,7 +1675,7 @@ pub(crate) mod tests {
         // QA 11e: Shop holds only the open one, Reports is empty; the
         // others are in no group. Still "3 in 2 groups" with both headers.
         let items = connections_items();
-        let live = Live { scanning: false, folders: vec![("Shop".into(), false), ("Reports".into(), true)], pin: None };
+        let live = Live { scanning: false, folders: vec![("Shop".into(), false), ("Reports".into(), true)], pin: None, jnana_reads: false };
         let plain: Vec<Item> = items
             .into_iter()
             .map(|mut i| {
@@ -1423,7 +1696,7 @@ pub(crate) mod tests {
     fn this_tab_alone_is_never_selected_first() {
         let items: Vec<Item> = connections_items().into_iter().filter(|i| i.label != "shop-pg").collect();
         // The groups in the order they were made: Shop first.
-        let live = Live { scanning: false, folders: folders(&[]), pin: None };
+        let live = Live { scanning: false, folders: folders(&[]), pin: None, jnana_reads: false };
         let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let selectable = selectable(&rows);
         let pick = first_pick(&items, &rows, &selectable);
@@ -1444,7 +1717,7 @@ pub(crate) mod tests {
         crm.conn.as_mut().unwrap().fresh = true;
         items.push(crm);
         let key = items.iter().find(|i| i.label == "reports").unwrap().key.clone();
-        let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)) };
+        let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)), jnana_reads: false };
         let rows1 = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let reports1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
         assert_eq!(place_in_group(&items, &rows1, reports1), Some(at), "the selected row keeps its place");

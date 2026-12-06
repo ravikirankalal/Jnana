@@ -4594,6 +4594,7 @@ dependencies = [
  "jnana-db",
  "jnana-scripts",
  "jnana-ui",
+ "log",
  "lsp-types",
  "serde_json",
  "sqlformat",

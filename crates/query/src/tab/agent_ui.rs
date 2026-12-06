@@ -5,7 +5,7 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
-use gpui_kit::{AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::{AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 use jnana_ui::AppIcon;
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
@@ -71,6 +71,19 @@ impl QueryTab {
         // Without the last line break, so the selection ends on the line.
         let end = if text[range.clone()].ends_with('\n') { range.end - 1 } else { range.end };
         self.reveal_range(range.start..end.max(range.start), window, cx);
+    }
+
+    /// Puts the caret at the start of line `line` (1-based; past the end
+    /// goes to the last line), scrolls it into view and focuses the
+    /// editor. Nothing is selected or tinted (the Scripts tree, Go to line).
+    pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.sql(cx).split('\n').count().max(1);
+        let line = line.clamp(1, count) - 1;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(lsp_types::Position::new(line as u32, 0), window, cx);
+        });
+        self.editor.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     /// Scrolls to statement `number` (1-based) and selects it.

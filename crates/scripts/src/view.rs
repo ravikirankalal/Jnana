@@ -38,7 +38,7 @@ use gpui_kit::{
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 
-use crate::scan::{Entry, EntryKind, Listing};
+use crate::scan::{Entry, EntryKind, Listing, QueryEntry};
 use crate::watch::FolderWatcher;
 use crate::{ScriptFolder, ScriptHeader, Scripts, ScriptsEvent, paths, scan};
 
@@ -85,6 +85,9 @@ enum Node {
     Root { folder: ScriptFolder, meta: SharedString },
     Folder { path: PathBuf },
     Script { path: PathBuf, header: Option<ScriptHeader>, meta: SharedString },
+    /// A statement of a script (Phase 12): its name, or "Query N"; the
+    /// line on the right; its SQL on hover.
+    Query { path: PathBuf, line: usize, sql: SharedString },
     Note { error: bool },
 }
 
@@ -119,6 +122,8 @@ struct ConnState {
     expanded: HashSet<PathBuf>,
     /// Connection folders the user closed (open by default).
     collapsed_roots: HashSet<PathBuf>,
+    /// Scripts the user opened to their queries (closed by default).
+    expanded_scripts: HashSet<PathBuf>,
 }
 
 /// What a name dialog creates or changes.
@@ -130,6 +135,9 @@ enum NameAction {
 }
 
 const SEP: char = '\u{1f}';
+
+/// Folders watched at most for the filter's matches.
+const MAX_FILTER_WATCHED: usize = 200;
 
 /// Characters of a folder's location shown beside its name; longer ones lose
 /// their middle ("~/repos/…/reports").
@@ -146,6 +154,9 @@ fn folder_id(path: &Path) -> SharedString {
 }
 fn script_id(path: &Path) -> SharedString {
     format!("f{SEP}{}", path.display()).into()
+}
+fn query_id(path: &Path, number: usize) -> SharedString {
+    format!("q{SEP}{}{SEP}{number}", path.display()).into()
 }
 fn note_id(parent: &SharedString) -> SharedString {
     format!("n{SEP}{parent}").into()
@@ -168,6 +179,13 @@ pub struct ScriptsView {
     /// Every script under each connection folder, for the filter.
     searches: HashMap<PathBuf, Vec<Entry>>,
     searching: HashSet<PathBuf>,
+    /// Each script's statements (Phase 12), read when it opens in the tree
+    /// or the filter searches its folder.
+    queries: HashMap<PathBuf, Vec<QueryEntry>>,
+    reading_queries: HashSet<PathBuf>,
+    /// Bumped whenever cached statements may be out of date (a save, a
+    /// change on disk, Refresh): reads begun before it are dropped.
+    index_gen: u64,
     nodes: HashMap<SharedString, Node>,
     /// The front tab's file (selected in the tree).
     revealed: Option<PathBuf>,
@@ -197,7 +215,7 @@ impl EventEmitter<jnana_ui::intent::Intent> for ScriptsView {}
 impl ScriptsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scripts = Scripts::global(cx);
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter scripts"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files and queries"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
             cx.subscribe(&scripts, Self::on_scripts_event),
@@ -226,6 +244,9 @@ impl ScriptsView {
             stale: HashSet::new(),
             searches: HashMap::new(),
             searching: HashSet::new(),
+            queries: HashMap::new(),
+            reading_queries: HashSet::new(),
+            index_gen: 0,
             nodes: HashMap::new(),
             revealed: None,
             select: None,
@@ -316,9 +337,27 @@ impl ScriptsView {
         let open: HashSet<PathBuf> = open.into_iter().map(|p| paths::normalize(&p)).collect();
         let dirty: HashSet<PathBuf> = dirty.into_iter().map(|p| paths::normalize(&p)).collect();
         if open != self.open_files || dirty != self.dirty_files {
+            // A file saved (no longer unsaved) or closed may hold other
+            // statements now: its query names are read again.
+            let changed: HashSet<PathBuf> =
+                self.dirty_files.iter().filter(|p| !dirty.contains(*p)).chain(self.open_files.iter().filter(|p| !open.contains(*p))).cloned().collect();
             self.open_files = open;
             self.dirty_files = dirty;
+            if !changed.is_empty() {
+                self.forget_queries(Some(&changed));
+                self.rebuild(cx);
+            }
             cx.notify();
+        }
+    }
+
+    /// Drops the cached statements of `files` (all when `None`), so they are
+    /// read again, and drops reads already under way.
+    fn forget_queries(&mut self, files: Option<&HashSet<PathBuf>>) {
+        self.index_gen += 1;
+        match files {
+            None => self.queries.clear(),
+            Some(files) => self.queries.retain(|script, _| !files.contains(&paths::normalize(script))),
         }
     }
 
@@ -327,6 +366,7 @@ impl ScriptsView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.stale.extend(self.listings.keys().cloned());
         self.searches.clear();
+        self.forget_queries(None);
         self.refreshing = true;
         self.rebuild(cx);
         if self.loading.is_empty() && self.searching.is_empty() {
@@ -446,6 +486,23 @@ impl ScriptsView {
 
     fn on_disk_change(&mut self, changed: HashSet<PathBuf>, cx: &mut Context<Self>) {
         let mut any = false;
+        // A changed script, or any script in a changed folder: its query
+        // names are read again (an edit elsewhere, a rename on run, a save).
+        let touched: HashSet<PathBuf> = changed.iter().map(|p| paths::normalize(p)).collect();
+        let stale_scripts: HashSet<PathBuf> = self
+            .queries
+            .keys()
+            .map(|s| paths::normalize(s))
+            .filter(|s| touched.contains(s) || s.parent().is_some_and(|d| touched.contains(d)))
+            .collect();
+        if !stale_scripts.is_empty() || !self.reading_queries.is_empty() || !self.searching.is_empty() {
+            self.forget_queries(Some(&stale_scripts));
+            any = true;
+        }
+        if !self.query.is_empty() {
+            // The filter's file list may have changed too.
+            any = true;
+        }
         for path in changed {
             if self.listings.contains_key(&path) {
                 self.stale.insert(path);
@@ -481,6 +538,13 @@ impl ScriptsView {
                     state.expanded.remove(path);
                 }
             }
+            Some(Node::Script { path, .. }) => {
+                if expanded {
+                    state.expanded_scripts.insert(path.clone());
+                } else {
+                    state.expanded_scripts.remove(path);
+                }
+            }
             _ => return,
         }
         if expanded {
@@ -497,6 +561,7 @@ impl ScriptsView {
         let mut nodes = HashMap::new();
         let mut items = Vec::new();
         let mut needed = Vec::new();
+        let mut needed_queries = Vec::new();
         let mut search = Vec::new();
         let mut watched = HashSet::new();
         let mut shown = 0;
@@ -524,22 +589,44 @@ impl ScriptsView {
                 } else if filtering {
                     match self.searches.get(&path) {
                         Some(found) => {
-                            let hits: Vec<&Entry> =
-                                found.iter().filter(|e| e.name.to_lowercase().contains(&self.query)).collect();
+                            // A script matches by its file name or by the
+                            // names of its queries (Phase 12); matching
+                            // queries show under it, open.
+                            let query = self.query.as_str();
+                            let queries = &self.queries;
+                            let hits: Vec<(&Entry, Vec<&QueryEntry>)> = found
+                                .iter()
+                                .filter_map(|e| {
+                                    if e.kind == EntryKind::Script && !queries.contains_key(&e.path) {
+                                        needed_queries.push(e.path.clone());
+                                    }
+                                    let named: Vec<&QueryEntry> = queries.get(&e.path).map(|q| q.iter().filter(|q| q.matches(query)).collect()).unwrap_or_default();
+                                    (e.name.to_lowercase().contains(query) || !named.is_empty()).then_some((e, named))
+                                })
+                                .collect();
+                            // Watch the folders the matches come from, so an
+                            // edit there re-reads their names.
+                            watched.extend(found.iter().filter_map(|e| e.path.parent().map(Path::to_path_buf)).take(MAX_FILTER_WATCHED));
                             if hits.is_empty() {
                                 // Folders without a match drop out while filtering.
                                 continue;
                             }
                             shown += hits.len();
                             hits.into_iter()
-                                .map(|e| {
+                                .map(|(e, named)| {
                                     let rel = e
                                         .path
                                         .parent()
                                         .and_then(|p| p.strip_prefix(&path).ok())
                                         .map(|p| p.display().to_string())
                                         .unwrap_or_default();
-                                    script_item(e, rel.into(), &mut nodes)
+                                    let item = script_item(e, rel.into(), &mut nodes);
+                                    if named.is_empty() {
+                                        item
+                                    } else {
+                                        let children = named.into_iter().map(|q| query_item(&e.path, q, &mut nodes)).collect::<Vec<_>>();
+                                        item.expanded(true).children(children)
+                                    }
                                 })
                                 .collect()
                         }
@@ -555,6 +642,9 @@ impl ScriptsView {
                         listings: &self.listings,
                         stale: &self.stale,
                         expanded: &state.expanded,
+                        expanded_scripts: &state.expanded_scripts,
+                        queries: &self.queries,
+                        needed_queries: &mut needed_queries,
                         needed: &mut needed,
                         watched: &mut watched,
                         nodes: &mut nodes,
@@ -586,7 +676,56 @@ impl ScriptsView {
         }
         self.load(needed, cx);
         self.search(search, cx);
+        self.read_queries(needed_queries, cx);
         cx.notify();
+    }
+
+    /// The engine of the connection shown, for splitting scripts into
+    /// statements.
+    fn engine(&self, cx: &App) -> Option<jnana_db::Engine> {
+        let conn = self.connection?;
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(conn).map(|p| p.engine)
+    }
+
+    /// Reads the statements of `scripts` in the background, then shows them.
+    fn read_queries(&mut self, scripts: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine(cx) else { return };
+        let scripts: Vec<PathBuf> = scripts.into_iter().filter(|s| self.reading_queries.insert(s.clone())).collect();
+        if scripts.is_empty() {
+            return;
+        }
+        let generation = self.index_gen;
+        let read = cx.background_spawn(async move { scripts.into_iter().map(|s| { let q = scan::read_queries(&s, engine); (s, q) }).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| {
+            let results = read.await;
+            _ = this.update(cx, |this, cx| {
+                // Read before a change: dropped, and read again by the rebuild.
+                let current = generation == this.index_gen;
+                for (script, queries) in results {
+                    this.reading_queries.remove(&script);
+                    if current {
+                        this.queries.insert(script, queries);
+                    }
+                }
+                this.rebuild(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Opens or closes a script's queries in the tree (its caret).
+    fn toggle_script(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        let state = self.states.entry(conn).or_default();
+        if !state.expanded_scripts.remove(path) {
+            state.expanded_scripts.insert(path.to_path_buf());
+        }
+        self.rebuild(cx);
+    }
+
+    /// Opens the script at a query's line.
+    fn open_at(&mut self, path: &Path, line: usize, cx: &mut Context<Self>) {
+        cx.emit(jnana_ui::intent::Intent::OpenFileAt { path: path.to_path_buf(), connection: None, line });
     }
 
     fn scroll_to_revealed(&mut self, cx: &mut Context<Self>) {
@@ -639,18 +778,30 @@ impl ScriptsView {
         if roots.is_empty() {
             return;
         }
+        let engine = self.engine(cx);
+        let generation = self.index_gen;
         let found = cx.background_spawn(async move {
             roots.into_iter().map(|r| {
                 let found = scan::search_scripts(&r);
-                (r, found)
+                // The filter matches query names inside the files too.
+                let queries: Vec<(PathBuf, Vec<QueryEntry>)> = match engine {
+                    Some(engine) => found.iter().filter(|e| e.kind == EntryKind::Script).map(|e| (e.path.clone(), scan::read_queries(&e.path, engine))).collect(),
+                    None => Vec::new(),
+                };
+                (r, found, queries)
             }).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let results = found.await;
             _ = this.update(cx, |this, cx| {
-                for (root, found) in results {
+                let current = generation == this.index_gen;
+                for (root, found, queries) in results {
                     this.searching.remove(&root);
-                    this.searches.insert(root, found);
+                    // Searched before a change: searched again by the rebuild.
+                    if current {
+                        this.searches.insert(root, found);
+                        this.queries.extend(queries);
+                    }
                 }
                 this.settle_refresh();
                 this.rebuild(cx);
@@ -688,7 +839,7 @@ impl ScriptsView {
             Node::Root { folder, .. } => Some(Target::Root { path: folder.path().to_path_buf(), jnana: folder.is_jnana() }),
             Node::Folder { path } => Some(Target::Folder(path.clone())),
             Node::Script { path, header, .. } => Some(Target::Script { path: path.clone(), table: header.is_some() }),
-            Node::Note { .. } => None,
+            Node::Query { .. } | Node::Note { .. } => None,
         }
     }
 
@@ -699,6 +850,7 @@ impl ScriptsView {
     fn on_open_script(&mut self, _: &OpenScript, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected_node(cx) {
             Some(Node::Script { path, .. }) => self.open(&path, cx),
+            Some(Node::Query { path, line, .. }) => self.open_at(&path, line, cx),
             Some(Node::Root { folder, .. }) => self.toggle(&root_id(folder.path()), cx),
             Some(Node::Folder { path }) => self.toggle(&folder_id(&path), cx),
             _ => {}
@@ -1091,6 +1243,9 @@ struct Build<'a> {
     listings: &'a HashMap<PathBuf, Listing>,
     stale: &'a HashSet<PathBuf>,
     expanded: &'a HashSet<PathBuf>,
+    expanded_scripts: &'a HashSet<PathBuf>,
+    queries: &'a HashMap<PathBuf, Vec<QueryEntry>>,
+    needed_queries: &'a mut Vec<PathBuf>,
     needed: &'a mut Vec<PathBuf>,
     watched: &'a mut HashSet<PathBuf>,
     nodes: &'a mut HashMap<SharedString, Node>,
@@ -1121,7 +1276,7 @@ impl Build<'_> {
                         self.nodes.insert(id.clone(), Node::Folder { path: e.path.clone() });
                         TreeItem::new(id, e.name.clone()).expanded(expanded).children(children)
                     } else {
-                        script_item(e, SharedString::default(), self.nodes)
+                        self.script(e)
                     }
                 })
                 .collect(),
@@ -1137,6 +1292,38 @@ impl Build<'_> {
             }
         }
     }
+}
+
+impl Build<'_> {
+    /// A script, open to its queries when the user opened it (Phase 12):
+    /// each by name, or "Query N" by its place, with its line. A table
+    /// tab's script has none.
+    fn script(&mut self, e: &Entry) -> TreeItem {
+        let item = script_item(e, SharedString::default(), self.nodes);
+        if e.kind != EntryKind::Script {
+            return item;
+        }
+        let id = script_id(&e.path);
+        if !self.expanded_scripts.contains(&e.path) {
+            return item.children(vec![placeholder(&id)]);
+        }
+        let children = match self.queries.get(&e.path) {
+            Some(queries) if queries.is_empty() => vec![note_item(&id, "No queries", false, self.nodes)],
+            Some(queries) => queries.iter().map(|q| query_item(&e.path, q, self.nodes)).collect(),
+            None => {
+                self.needed_queries.push(e.path.clone());
+                vec![note_item(&id, "Loading…", false, self.nodes)]
+            }
+        };
+        item.expanded(true).children(children)
+    }
+}
+
+/// A query row under its script.
+fn query_item(path: &Path, q: &QueryEntry, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
+    let id = query_id(path, q.number);
+    nodes.insert(id.clone(), Node::Query { path: path.to_path_buf(), line: q.line, sql: q.sql.clone().into() });
+    TreeItem::new(id, q.label())
 }
 
 fn script_item(e: &Entry, meta: SharedString, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
@@ -1324,13 +1511,34 @@ fn render_row(
         Some(Node::Script { path, .. }) => Some(path.clone()),
         _ => None,
     };
-    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
-        this.child(
-            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                .xsmall()
-                .text_color(muted),
-        )
-    });
+    // A query under its script (Phase 12): opens the file at its line.
+    let query_at = match &node {
+        Some(Node::Query { path, line, .. }) => Some((path.clone(), *line)),
+        _ => None,
+    };
+    let caret = div()
+        .id(ElementId::Name(format!("scripts-caret-{}", item.id).into()))
+        .flex_none()
+        .w(rems(0.75))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(entry.is_folder(), |this| {
+            this.child(
+                Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .xsmall()
+                    .text_color(muted),
+            )
+        })
+        // A script's caret opens it to its queries; the row itself opens the file.
+        .when_some(script_path.clone().filter(|_| entry.is_folder()), |this, path| {
+            let view = view.clone();
+            this.on_click(move |_: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                _ = view.update(cx, |this, cx| this.toggle_script(&path, cx));
+            })
+        });
     let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(icon, |this, icon| {
         this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))
     });
@@ -1341,14 +1549,17 @@ fn render_row(
             Some((format!("Table tab for {}", header.table).into(), Some(header.line().into())))
         }
         Some(Node::Script { path, .. }) => Some((paths::display_path(path).into(), None)),
+        Some(Node::Query { sql, .. }) => Some((sql.clone(), None)),
         _ => None,
     };
     let meta = match &node {
         Some(Node::Script { meta, .. }) if !meta.is_empty() => Some(meta.clone()),
+        Some(Node::Query { line, .. }) => Some(SharedString::from(line.to_string())),
         _ => None,
     };
     let group = SharedString::from(format!("scripts-row-{}", item.id));
     let more = target.map(|t| more_button(view, &item.id, t, menu_open));
+    let query_line = meta.clone().filter(|_| query_at.is_some()).map(|line| div().flex_none().text_xs().text_color(muted).child(line));
     let trailing = more.map(|more| {
         div()
             .flex_none()
@@ -1450,8 +1661,21 @@ fn render_row(
                             .tooltip(|window, cx| Tooltip::new("Open in a tab").build(window, cx)),
                     )
                 })
-                .children(trailing),
+                .children(trailing)
+                .children(query_line),
         )
+        .when_some(query_at, |this, (path, line)| {
+            let tree = tree.clone();
+            let open_view = open_view.clone();
+            this.on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                tree.update(cx, |tree, cx| {
+                    tree.set_selected_index(Some(ix), cx);
+                    tree.focus(window, cx);
+                });
+                _ = open_view.update(cx, |this, cx| this.open_at(&path, line, cx));
+            })
+        })
         .when_some(script_path, |this, path| {
             this.on_click(move |_: &ClickEvent, window, cx| {
                 // A script opens on a click; the tree would only select it.
@@ -1701,6 +1925,52 @@ mod tests {
             v.rebuild(cx);
         });
         assert_eq!(view.read_with(cx, |v, _| v.shown), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_finds_query_names_and_opens_at_the_statement(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let month_end = jnana.join("month_end.sql");
+        std::fs::write(&month_end, "-- jnana: Revenue by country this month\nselect 1;\n\nselect 2;\n-- jnana: Orders still open\nselect 3;\n").unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = opened.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &jnana_ui::intent::Intent, _| sink.borrow_mut().push(event.clone())).detach();
+        });
+        view.update(cx, |v, cx| {
+            v.searches.clear();
+            v.query = "still open".into();
+            v.rebuild(cx);
+        });
+        cx.run_until_parked();
+        assert!(has(&view, cx, script_id(&month_end)), "the file shows for a query's name");
+        assert!(has(&view, cx, query_id(&month_end, 3)), "with the matching query under it");
+        assert!(!has(&view, cx, query_id(&month_end, 1)), "only the matches");
+        view.update(cx, |v, cx| {
+            let Some(Node::Query { path, line, .. }) = v.nodes.get(&query_id(&month_end, 3)).cloned() else { panic!("a query row") };
+            assert_eq!(line, 6, "the statement's own line, 1-based");
+            v.open_at(&path, line, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(opened.borrow().as_slice(), [jnana_ui::intent::Intent::OpenFileAt { path: month_end.clone(), connection: None, line: 6 }]);
+    }
+
+    #[gpui_kit::test]
+    fn a_script_opens_to_its_queries_with_query_n_labels(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let refunds = jnana.join("refund_audit.sql");
+        std::fs::write(&refunds, "select 1;\n-- jnana: Refunds without a matching payment\nselect 2;\n").unwrap();
+        view.update(cx, |v, cx| v.refresh_folder(&jnana, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.toggle_script(&refunds, cx));
+        cx.run_until_parked();
+        let labels = view.read_with(cx, |v, cx| {
+            let tree = v.tree.read(cx);
+            [query_id(&refunds, 1), query_id(&refunds, 2)].map(|id| tree.index_of(&id).and_then(|ix| tree.entry(ix)).map(|e| e.item().label.to_string()))
+        });
+        assert_eq!(labels, [Some("Query 1".to_string()), Some("Refunds without a matching payment".to_string())]);
+        // Query N is a label only: the file is unchanged.
+        assert_eq!(std::fs::read_to_string(&refunds).unwrap(), "select 1;\n-- jnana: Refunds without a matching payment\nselect 2;\n");
     }
 
     #[gpui_kit::test]

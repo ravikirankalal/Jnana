@@ -325,6 +325,9 @@ impl HistoryTab {
     /// The tab's label: "Results · " and the query's first words.
     pub fn title(&self) -> SharedString {
         let sql = self.sql();
+        if let Some(name) = self.summary.as_ref().and_then(|s| s.name.as_deref()) {
+            return text::title_of_named(name).into();
+        }
         if sql.trim().is_empty() { "Result history".into() } else { text::title_of(sql).into() }
     }
 

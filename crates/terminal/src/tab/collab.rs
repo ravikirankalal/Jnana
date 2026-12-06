@@ -9,7 +9,7 @@ use gpui_kit::{App, Context, Window};
 use jnana_db::{HistoryEntry, Runner};
 
 use super::TerminalTab;
-use crate::block::{BlockAgent, RunBy};
+use crate::block::{BlockAgent, BlockName, RunBy};
 
 /// The agent's side of a terminal.
 #[derive(Default)]
@@ -39,6 +39,10 @@ pub(crate) struct Collab {
     pub last_dry: Option<super::approval::DryRun>,
     /// The real run's card shows the rows its dry run read.
     pub show_rows: bool,
+    /// Names of the agent's dry runs, by statement ([`crate::tab::sql_key`]):
+    /// the real run takes the same name (phase 12d). A rename on the dry
+    /// run's block changes it here too, so the user's name wins.
+    pub dry_named: HashMap<String, BlockName>,
 }
 
 /// The agent's input line.
@@ -53,6 +57,9 @@ pub struct AgentLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     pub sql: String,
+    /// The name the agent gave it, written above it in the prompt as
+    /// `-- jnana: <name>` (phase 12d).
+    pub name: String,
     pub reason: String,
     pub step: Option<u32>,
 }
@@ -78,6 +85,10 @@ pub(crate) struct NextRun {
     pub dry_run: bool,
     pub approved: Option<String>,
     pub added: Vec<String>,
+    /// The agent's names, one per nameable statement (phase 12d).
+    pub names: Vec<String>,
+    /// An ask's name, when the user runs what the agent put in the prompt.
+    pub ask_name: Option<String>,
 }
 
 /// What the agent's next run is, beyond its reason (issue #85).
@@ -87,6 +98,10 @@ pub struct RunMark {
     pub approved: Option<String>,
     /// Input lines Jnana added (see [`BlockAgent::added`]).
     pub added: Vec<String>,
+    /// The agent's query names (MCP `name`), one per nameable statement in
+    /// order: commands, BEGIN / COMMIT / ROLLBACK and the lines Jnana adds
+    /// are skipped (phase 12d).
+    pub names: Vec<String>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -94,6 +109,8 @@ pub struct RunMark {
 pub struct HistoryHit {
     pub by: RunBy,
     pub sql: String,
+    /// Its query name, when it has one (phase 12d): found by it too.
+    pub name: Option<String>,
     pub at: Option<chrono::DateTime<chrono::Local>>,
     pub ok: bool,
 }
@@ -168,7 +185,7 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None });
         self.confirm = None;
         self.launch(text.trim_end().to_string(), window, cx);
         true
@@ -188,7 +205,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None });
         self.confirm = None;
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
@@ -198,10 +215,13 @@ impl TerminalTab {
         true
     }
 
-    /// Puts `sql` in the user's prompt with the agent's request above it.
+    /// Puts `sql` in the user's prompt, its name above it as `-- jnana:
+    /// <name>` (board TerminalAsk), with the agent's request above that.
     /// What the user had typed goes to ↑ first. The prompt keeps focus where
-    /// it is: the agent brings Jnana to the front if it needs to.
-    pub fn ask_to_run(&mut self, sql: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    /// it is: the agent brings Jnana to the front if it needs to. Run with
+    /// the name line unchanged, the name stays the agent's; edited, it is
+    /// the user's; deleted, Jnana names it.
+    pub fn ask_to_run(&mut self, sql: &str, name: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.agent.is_none() {
             return Err("not an agent's terminal".into());
         }
@@ -213,8 +233,10 @@ impl TerminalTab {
             self.recall.push(&typed);
         }
         self.collab.last_ask = None;
-        self.collab.ask = Some(Ask { sql: sql.trim_end().to_string(), reason: reason.trim().to_string(), step });
-        self.set_input(sql.trim_end(), window, cx);
+        let name = crate::names::clean(name);
+        let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
+        self.collab.ask = Some(Ask { sql: text.clone(), name, reason: reason.trim().to_string(), step });
+        self.set_input(&text, window, cx);
         self.scroll.scroll_to_bottom();
         cx.notify();
         Ok(())
@@ -267,7 +289,8 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ask.take() {
             self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new() });
+            let ask_name = (!ask.name.is_empty()).then_some(ask.name);
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name });
         }
     }
 
@@ -342,15 +365,17 @@ impl TerminalTab {
             if b.input.trim().is_empty() || !seen.insert(key) {
                 continue;
             }
-            out.push(HistoryHit { by: b.by(), sql: b.input.clone(), at: b.finished, ok: b.mark == crate::Mark::Ok });
+            out.push(HistoryHit { by: b.by(), sql: crate::names::strip_names(&b.input), name: b.name().map(str::to_string), at: b.finished, ok: b.mark == crate::Mark::Ok });
         }
         let entries: Vec<HistoryEntry> = jnana_connections::StatementLog::global(cx).read(cx).history().map(|h| h.recent(Some(self.connection), 500)).unwrap_or_default();
+        let names: HashMap<String, BlockName> = crate::names::api::history_names(Some(self.connection), cx).into_iter().collect();
         for e in entries {
-            if seen.insert(sql_key(&e.sql)) {
-                out.push(HistoryHit { by: RunBy::You, sql: e.sql, at: Some(e.at), ok: e.ok });
+            let key = sql_key(&e.sql);
+            if seen.insert(key.clone()) {
+                out.push(HistoryHit { by: RunBy::You, sql: e.sql, name: names.get(&key).map(|n| n.text.clone()), at: Some(e.at), ok: e.ok });
             }
         }
-        out.into_iter().filter(|h| by.is_none_or(|b| h.by == b) && matches(&h.sql)).take(limit).collect()
+        out.into_iter().filter(|h| by.is_none_or(|b| h.by == b) && (matches(&h.sql) || h.name.as_deref().is_some_and(|n| matches(&format!("{n} {}", h.sql))))).take(limit).collect()
     }
 
     /// The user's prompt changed by hand: an ask the user cleared ends as

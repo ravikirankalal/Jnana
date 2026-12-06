@@ -39,13 +39,51 @@ pub(crate) struct ScriptFile {
     /// confirm or change the name.
     pub(crate) auto_named: bool,
     pub(crate) _subscriptions: Vec<Subscription>,
+    /// The texts this tab last handed to the file (autosave, ⌘S, Keep
+    /// mine), newest last. The watcher remembers only Jnana's latest write,
+    /// so a change event for an earlier write of ours (the file still held
+    /// it when the event was read, the next write not landed yet) must not
+    /// count as a change made elsewhere: a name written just after an
+    /// autosave would otherwise show "changed on disk".
+    pub(crate) sent: std::collections::VecDeque<u64>,
+    /// A change was reported while edits were waiting to be saved: the tab
+    /// holds its writes and checks the file again once its own writes have
+    /// landed, and only then asks (see `QueryTab::on_disk_change`).
+    pub(crate) checking: bool,
 }
 
+/// How many of a tab's own recent texts [`ScriptFile::sent`] keeps: every
+/// keystroke schedules one, so a statement typed before a run must not push
+/// out the text the file still holds (the one the tab opened with).
+const SENT_KEPT: usize = 512;
+
 impl ScriptFile {
+    /// Records `text` as written (or about to be) by this tab.
+    pub(crate) fn note_sent(&mut self, text: &str) {
+        let hash = text_hash(text);
+        self.sent.retain(|h| *h != hash);
+        self.sent.push_back(hash);
+        while self.sent.len() > SENT_KEPT {
+            self.sent.pop_front();
+        }
+    }
+
+    /// Whether `text` is one this tab wrote recently.
+    pub(crate) fn was_sent(&self, text: &str) -> bool {
+        self.sent.contains(&text_hash(text))
+    }
+
     /// The tab's title: the file's name.
     pub(crate) fn file_name(&self) -> Option<SharedString> {
         file_title(&self.path)
     }
+}
+
+fn text_hash(text: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// A file's name as a tab title: `chargebacks_daily.sql`.

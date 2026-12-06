@@ -6,20 +6,20 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnectionRegistry, StatementLog};
 use std::collections::HashMap;
 
 use jnana_db::HistoryEntry;
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, QueryMark, QueryRow};
 use jnana_ui::actions::key_binding;
 use uuid::Uuid;
 
-use crate::block::RunBy;
-use crate::history::{Scope, hits, search};
+use crate::block::{BlockName, NameBy, RunBy};
+use crate::history::{Scope, hits, search_named};
 use crate::tab::sql_key;
 
 actions!(jnana_terminal_search, [SearchPrev, SearchNext, SearchPut, SearchRun, SearchClose, SearchScope]);
@@ -59,6 +59,14 @@ pub struct HistorySearch {
     /// shows one kind. `None` in other terminals (no change there).
     kinds: Option<(HashMap<String, RunBy>, String)>,
     by: Option<RunBy>,
+    /// Query names by statement ([`sql_key`]): this terminal's blocks, then
+    /// History's (phase 12d). ⌃R finds runs by them and shows them.
+    names: HashMap<String, BlockName>,
+    /// Runs of each statement in the searched History ([`sql_key`]).
+    runs: HashMap<String, usize>,
+    /// The tables each statement names ("refunds, customers"), by
+    /// [`sql_key`]: shown on its row, and searched.
+    tables: HashMap<String, String>,
     _sub: Subscription,
 }
 
@@ -71,14 +79,26 @@ impl Focusable for HistorySearch {
 }
 
 impl HistorySearch {
-    pub fn new(connection: Uuid, initial: &str, kinds: Option<(HashMap<String, RunBy>, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search History").default_value(initial.to_string()));
+    /// `names`: the terminal's own blocks' names by statement; History's
+    /// are added under them.
+    pub fn new(
+        connection: Uuid,
+        initial: &str,
+        kinds: Option<(HashMap<String, RunBy>, String)>,
+        mut names: HashMap<String, BlockName>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        for (key, name) in crate::names::api::history_names(None, cx) {
+            names.entry(key).or_insert(name);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search History by name or SQL").default_value(initial.to_string()));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 this.refresh(cx);
             }
         });
-        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, _sub: sub };
+        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, runs: HashMap::new(), tables: HashMap::new(), _sub: sub };
         this.refresh(cx);
         this
     }
@@ -113,7 +133,21 @@ impl HistorySearch {
         let query = self.input.read(cx).value().to_string();
         let entries = StatementLog::global(cx).read(cx).history().map(|h| h.recent(None, usize::MAX)).unwrap_or_default();
         let this = (self.scope == Scope::ThisConnection).then_some(self.connection);
-        let mut results = search(&entries, &query, this, usize::MAX);
+        self.runs.clear();
+        for e in entries.iter().filter(|e| this.is_none_or(|c| e.connection == c)) {
+            let key = sql_key(&e.sql);
+            if !self.tables.contains_key(&key) {
+                self.tables.insert(key.clone(), tables_of(&e.sql));
+            }
+            *self.runs.entry(key).or_default() += 1;
+        }
+        // Each word in the name, the tables or the SQL (board TerminalSearch).
+        let beside: HashMap<&String, String> = self
+            .tables
+            .iter()
+            .map(|(key, tables)| (key, format!("{}\n{tables}", self.names.get(key).map_or("", |n| n.text.as_str()))))
+            .collect();
+        let mut results = search_named(&entries, &query, this, usize::MAX, |sql| beside.get(&sql_key(sql)).map(String::as_str));
         if let Some(by) = self.by {
             results.retain(|e| self.kind_of(&e.sql) == Some(by));
         }
@@ -128,6 +162,11 @@ impl HistorySearch {
     fn kind_of(&self, sql: &str) -> Option<RunBy> {
         let (map, _) = self.kinds.as_ref()?;
         Some(map.get(&sql_key(sql)).copied().unwrap_or(RunBy::You))
+    }
+
+    /// A statement's query name, if it has one.
+    pub fn name_of(&self, sql: &str) -> Option<&BlockName> {
+        self.names.get(&sql_key(sql))
     }
 
     pub fn set_by(&mut self, by: Option<RunBy>, cx: &mut Context<Self>) {
@@ -168,6 +207,35 @@ impl HistorySearch {
         };
         self.set_scope(next, cx);
     }
+}
+
+/// The tables a statement names, as its row lists them: "refunds,
+/// customers" (History's own extraction, schema-qualified when written so).
+fn tables_of(sql: &str) -> String {
+    jnana_db::history::tables_used(sql)
+        .into_iter()
+        .map(|(schema, table)| match schema {
+            Some(s) => format!("{s}.{table}"),
+            None => table,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// When a run was, as the board writes it: "07:31" today, "yesterday",
+/// else "Dec 2".
+fn when(at: chrono::DateTime<chrono::Local>) -> String {
+    let today = chrono::Local::now().date_naive();
+    match (today - at.date_naive()).num_days() {
+        0 => at.format("%H:%M").to_string(),
+        1 => "yesterday".into(),
+        _ => at.format("%b %-d").to_string(),
+    }
+}
+
+/// The engine for classifying a statement when the connection is gone.
+fn e_engine(engine: Option<jnana_db::Engine>) -> jnana_db::Engine {
+    engine.unwrap_or(jnana_db::Engine::DEFAULT)
 }
 
 /// "2 h ago", "just now".
@@ -214,41 +282,56 @@ impl Render for HistorySearch {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let name_of = |id: Uuid| registry.profile(id).map(|p| p.display_name()).unwrap_or_else(|| "Removed connection".into());
         let this_name = name_of(self.connection);
-        let hit = HighlightStyle { color: Some(theme.primary), font_weight: Some(gpui_kit::FontWeight::SEMIBOLD), ..Default::default() };
         let scope = self.scope;
+        let engine = registry.profile(self.connection).map(|p| p.engine);
         let rows = self.results.iter().enumerate().map(|(i, e)| {
-            let one_line: String = e.sql.split_whitespace().collect::<Vec<_>>().join(" ");
-            let highlights: Vec<_> = hits(&one_line, &query).into_iter().map(|r| (r, hit)).collect();
-            let selected = i == self.selected;
-            let kind = self.kind_of(&e.sql).zip(self.kinds.as_ref().map(|(_, n)| n.clone())).map(|(by, name)| {
-                let tone = if matches!(by, RunBy::Agent | RunBy::Assisted) { theme.primary } else { theme.muted_foreground };
-                div().text_xs().text_color(tone).child(by.label(&name))
-            });
-            div()
-                .id(("history-row", i))
-                .children(kind)
-                .px_3()
-                .py_1()
-                .rounded(theme.radius)
-                .when(selected, |d| d.bg(theme.list_active))
-                .hover(|d| d.bg(theme.list_hover))
+            // The shared query row (board TerminalSearch): the name over the
+            // SQL, "No name yet" without one, whose name it is, then where
+            // it ran, its runs, its outcome and when. The preview beside the
+            // list shows the full SQL.
+            let key = sql_key(&e.sql);
+            let compact = jnana_ui::compact_sql(&e.sql);
+            let name = self.name_of(&e.sql);
+            let tag = match name.map(|n| &n.by) {
+                Some(NameBy::Agent(agent)) => Some(format!("by {agent}")),
+                _ => self
+                    .kind_of(&e.sql)
+                    .filter(|by| matches!(by, RunBy::Agent | RunBy::Assisted))
+                    .zip(self.kinds.as_ref().map(|(_, n)| n.clone()))
+                    .map(|(by, agent)| by.label(&agent)),
+            };
+            let runs = self.runs.get(&key).copied().unwrap_or(1);
+            let write = matches!(jnana_db::safety::classify(&e.sql, e_engine(engine)), jnana_db::StatementClass::Write);
+            let id = {
+                use std::hash::{Hash as _, Hasher as _};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (e.connection, &key).hash(&mut h);
+                h.finish() as usize
+            };
+            QueryRow::new(("history-row", id), e.sql.clone())
+                .name(name.map(|n| SharedString::from(n.text.clone())))
+                .name_matches(name.map(|n| hits(&n.text, &query)).unwrap_or_default())
+                .sql_matches(hits(&compact, &query))
+                .tag(tag.map(SharedString::from))
+                .engine(engine)
+                .place(self.tables.get(&key).filter(|t| !t.is_empty()).map(|t| SharedString::from(t.clone())))
+                .runs_label(Some(format!("{runs} {}", if runs == 1 { "run" } else { "runs" }).into()))
+                .meta(
+                    (scope == Scope::AllConnections)
+                        .then(|| SharedString::from(name_of(e.connection)))
+                        .into_iter()
+                        .chain((!e.summary.is_empty()).then(|| SharedString::from(e.summary.clone())))
+                        .collect(),
+                )
+                .time(Some(when(e.at).into()))
+                .mark(Some(if write { QueryMark::Write } else { QueryMark::Read }))
+                .failed(!e.ok)
+                .selected(i == self.selected)
+                .preview_elsewhere()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = i;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_sm()
-                        .truncate()
-                        .child(StyledText::new(SharedString::from(one_line)).with_highlights(highlights)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} · {}", name_of(e.connection), ago(e.at))),
-                )
         });
         let preview = self.selected().map(|e| {
             let fact = |label: &str, value: String| {
@@ -263,7 +346,7 @@ impl Render for HistorySearch {
                         .bg(theme.muted)
                         .font_family(theme.mono_font_family.clone())
                         .text_sm()
-                        .child(e.sql.clone()),
+                        .child(jnana_ui::query_full_text(self.name_of(&e.sql).map(|n| n.text.as_str()), &e.sql)),
                 )
                 .child(fact("Ran on", name_of(e.connection)))
                 .child(fact("When", format!("{} · {}", e.at.format("%-d %b %H:%M"), ago(e.at))))
@@ -312,6 +395,11 @@ impl Render for HistorySearch {
                             ),
                     ),
             )
+            // What it searches (board TerminalSearch).
+            .child(div().px_3().pt_1().text_xs().text_color(theme.muted_foreground).child(match scope {
+                Scope::ThisConnection => "Matches names, tables and SQL on this connection",
+                Scope::AllConnections => "Matches names, tables and SQL on all connections",
+            }))
             .children(filter)
             .child(
                 h_flex()
@@ -342,10 +430,9 @@ impl Render for HistorySearch {
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("↵ Put in prompt")
-                    .child(format!("{} Run now", if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+↵" }))
-                    .child("Tab Connections")
-                    .child("Esc Close"),
+                    .child("↵ put the SQL at the prompt")
+                    .child("⌃R older matches")
+                    .child("Esc back"),
             )
     }
 }
@@ -353,6 +440,22 @@ impl Render for HistorySearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_list_the_tables_a_query_names() {
+        assert_eq!(tables_of("select c.full_name, count(*) from refunds r join customers c on c.id = r.customer_id group by 1"), "refunds, customers");
+        assert_eq!(tables_of("update shop.orders set status = 'closed'"), "shop.orders");
+        assert_eq!(tables_of("select 1"), "");
+    }
+
+    #[test]
+    fn times_read_like_the_board() {
+        let now = chrono::Local::now();
+        assert_eq!(when(now), now.format("%H:%M").to_string());
+        assert_eq!(when(now - chrono::Duration::days(1)), "yesterday");
+        let old = now - chrono::Duration::days(9);
+        assert_eq!(when(old), old.format("%b %-d").to_string());
+    }
 
     #[test]
     fn ages_read_like_the_canvas() {

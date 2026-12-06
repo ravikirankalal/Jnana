@@ -82,14 +82,24 @@ pub enum Scope {
 /// Statements matching `query` (every word, any case), newest first, each
 /// once; `this` keeps only one connection's.
 pub fn search(entries: &[HistoryEntry], query: &str, this: Option<Uuid>, limit: usize) -> Vec<HistoryEntry> {
+    search_named(entries, query, this, limit, |_| None)
+}
+
+/// [`search`] that also finds runs by text beside their SQL (phase 12d:
+/// the query's name, the tables it names): each word in that text or the
+/// SQL. `name_of` gives a statement's text beside its SQL.
+pub fn search_named<'a>(entries: &[HistoryEntry], query: &str, this: Option<Uuid>, limit: usize, name_of: impl Fn(&str) -> Option<&'a str>) -> Vec<HistoryEntry> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut seen = std::collections::HashSet::new();
     entries
         .iter()
         .filter(|e| this.is_none_or(|c| e.connection == c))
         .filter(|e| {
-            let sql = e.sql.to_lowercase();
-            words.iter().all(|w| sql.contains(w.as_str()))
+            let text = match name_of(&e.sql) {
+                Some(name) => format!("{}\n{}", name.to_lowercase(), e.sql.to_lowercase()),
+                None => e.sql.to_lowercase(),
+            };
+            words.iter().all(|w| text.contains(w.as_str()))
         })
         .filter(|e| seen.insert(e.sql.trim().to_string()))
         .take(limit)
@@ -186,6 +196,17 @@ mod tests {
         assert_eq!(r.len(), KEEP);
         r.reset();
         assert_eq!(r.older(), Some(format!("select {};", KEEP + 9).as_str()));
+    }
+
+    #[test]
+    fn search_finds_runs_by_name() {
+        let a = Uuid::new_v4();
+        let entries = vec![entry(a, "select c.full_name, count(*) from refunds r join customers c on c.id = r.customer_id group by 1 having count(*) > 2"), entry(a, "select * from payments")];
+        let name_of = |sql: &str| sql.contains("refunds").then_some("Customers with more than two refunds");
+        assert_eq!(search_named(&entries, "two refunds", None, 10, name_of).len(), 1, "words of the name");
+        assert_eq!(search_named(&entries, "customers having", None, 10, name_of).len(), 1, "name and SQL together");
+        assert_eq!(search_named(&entries, "payments", None, 10, name_of).len(), 1, "unnamed runs by their SQL");
+        assert!(search(&entries, "two refunds", None, 10).is_empty(), "without names, the SQL only");
     }
 
     #[test]

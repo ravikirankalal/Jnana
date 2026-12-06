@@ -122,6 +122,66 @@ pub fn script_kind(path: &Path) -> EntryKind {
     }
 }
 
+/// Bytes of a script read for its queries at most; a larger file shows none.
+pub const MAX_QUERY_BYTES: u64 = 1 << 20;
+/// Characters of a query's SQL kept for its tooltip.
+const QUERY_SQL_CHARS: usize = 400;
+
+/// One statement of a script, for the tree and the filter (Phase 12): its
+/// place in the file, its line and its name (the `-- jnana:` comment above
+/// it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryEntry {
+    /// 1-based place in the file.
+    pub number: usize,
+    /// 1-based line where the statement starts.
+    pub line: usize,
+    pub name: Option<String>,
+    /// The statement on one line, cut for a tooltip.
+    pub sql: String,
+}
+
+impl QueryEntry {
+    /// The name, or "Query N" by its place in the file: a label only, never
+    /// written to the file.
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| format!("Query {}", self.number))
+    }
+
+    /// Whether the filter `query` (lowercase) matches its name.
+    pub fn matches(&self, query: &str) -> bool {
+        self.name.as_ref().is_some_and(|n| n.to_lowercase().contains(query))
+    }
+}
+
+/// The statements of a script's `text`.
+pub fn queries_in(text: &str, engine: jnana_db::Engine) -> Vec<QueryEntry> {
+    jnana_db::sql::split_with_ranges(text, engine)
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let name = match jnana_db::names::above(text, r.start, engine).0 {
+                // A table tab's header line is not a query name.
+                jnana_db::names::Above::Jnana(n) if !n.trim().is_empty() && !n.trim_start().starts_with("table-tab") => Some(n.trim().to_string()),
+                _ => None,
+            };
+            let line = text[..r.start.min(text.len())].matches('\n').count() + 1;
+            let sql: String = text.get(r).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(QUERY_SQL_CHARS).collect();
+            QueryEntry { number: i + 1, line, name, sql }
+        })
+        .collect()
+}
+
+/// The statements of the script at `path`; none when it can't be read or
+/// is larger than [`MAX_QUERY_BYTES`].
+pub fn read_queries(path: &Path, engine: jnana_db::Engine) -> Vec<QueryEntry> {
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= MAX_QUERY_BYTES);
+    if !small {
+        return Vec::new();
+    }
+    std::fs::read_to_string(path).map(|text| queries_in(&text, engine)).unwrap_or_default()
+}
+
 fn compare_entries(a: &Entry, b: &Entry) -> Ordering {
     b.is_folder().cmp(&a.is_folder()).then_with(|| natural_cmp(&a.name, &b.name))
 }
@@ -168,6 +228,23 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn queries_are_named_or_labelled_by_place() {
+        let text = "-- jnana: Revenue by country this month\nselect 1;\n\nselect 2;\n-- jnana: Orders still open\nselect 3;";
+        let q = queries_in(text, jnana_db::Engine::Postgres);
+        let labels: Vec<_> = q.iter().map(QueryEntry::label).collect();
+        assert_eq!(labels, ["Revenue by country this month", "Query 2", "Orders still open"]);
+        assert_eq!(q[1].line, 4);
+        assert!(q[2].matches("open"));
+        assert!(!q[1].matches("query"), "Query N is a label, not a name");
+    }
+
+    #[test]
+    fn a_table_tab_header_is_not_a_name() {
+        let text = "-- jnana: table-tab connection=c database=shop table=public.orders\nSELECT 1;";
+        assert_eq!(queries_in(text, jnana_db::Engine::Postgres)[0].name, None);
+    }
 
     #[test]
     fn natural_order() {

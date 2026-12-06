@@ -302,6 +302,11 @@ impl Workspace {
                     self.open_script(connection, path, window, cx);
                 }
             }
+            Intent::OpenFileAt { path, connection, line } => {
+                if let Some(connection) = connection.or(self.conns.active_id()) {
+                    self.open_script_at(connection, path, *line, window, cx);
+                }
+            }
             Intent::OpenConnection(id) => self.open_connection(*id, window, cx),
             Intent::ShowDetails { connection, schema, name } => {
                 let (connection, schema, name) = (*connection, schema.clone(), name.clone());
@@ -329,6 +334,22 @@ impl Workspace {
         let subscriptions = vec![
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // Phase 12: a query renamed elsewhere (the editor, ⌘K, History):
+            // the open terminals of its connection rename their blocks of it.
+            {
+                let ws = cx.entity().downgrade();
+                jnana_ui::QueryRenamed::observe(cx, move |r, cx| {
+                    let Some(ws) = ws.upgrade() else { return };
+                    let by = match &r.by {
+                        jnana_db::history::NamedBy::Jnana => jnana_terminal::block::NameBy::Jnana,
+                        jnana_db::history::NamedBy::User => jnana_terminal::block::NameBy::User,
+                        jnana_db::history::NamedBy::Agent(a) => jnana_terminal::block::NameBy::Agent(a.clone()),
+                    };
+                    for tab in ws.read(cx).terminals_of(r.connection) {
+                        tab.update(cx, |t, cx| t.apply_rename(&r.sql, &r.name, by.clone(), cx));
+                    }
+                })
+            },
             cx.subscribe_in(&scripts_view, window, |this, _, event: &ScriptsViewEvent, _, cx| match event {
                 // Tabs on any connection showing the renamed file follow it.
                 ScriptsViewEvent::Renamed { from, to } => {
@@ -1452,7 +1473,7 @@ impl Workspace {
         crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Connections, open, window, cx);
     }
 
-    /// ⌘Y, "Recent queries": the palette in its `!` scope (phase 7,
+    /// ⌘Y, "Queries": the palette in its `!` scope (phase 7,
     /// decision 8).
     pub fn open_recent_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.palette_tabs();
@@ -1499,6 +1520,14 @@ impl Workspace {
             let focus = tab.focus_handle(cx);
             focus.focus(window, cx);
             focus.dispatch_action(action, window, cx);
+        } else if action.as_any().is::<jnana_ui::actions::RenameQuery>()
+            && let Some(terminal) = self.front_terminal()
+        {
+            // Phase 12: ⌘K › Rename query… on a terminal renames the
+            // selected block's query (else its last named one) in place.
+            terminal.update(cx, |t, cx| {
+                t.rename_selected(window, cx);
+            });
         }
     }
 
@@ -2245,12 +2274,13 @@ impl Workspace {
             }
         });
         let last = parts.len() - 1;
+        let named = tab.read(cx).location_name().is_some();
         let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
                 path = path.child("/");
             }
-            let brightest = ix == last && !show_schema && table.is_none();
+            let brightest = ix == last && !show_schema && table.is_none() && !named;
             path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
         }
         if show_schema {
@@ -2289,6 +2319,12 @@ impl Workspace {
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
+        } else if let Some(name) = tab.read(cx).location_name() {
+            // Phase 12: a query or scratch tab's query name (its only
+            // statement's, else the one at the cursor), last and brightest.
+            path = path.child("/").child(
+                div().id("path-query").test_support().aria_label(name.clone()).min_w_0().truncate().text_color(theme.foreground).child(name),
+            );
         } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
             // A script: its file name, the whole path on hover. Not a scratch
             // tab: its file is named by an id, and the row stays
@@ -3145,6 +3181,11 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.run_command(ShellCommand::NewTab, window, cx)))
+            // Phase 12: Activity's Open / Run it and Show runs.
+            .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
+                this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &jnana_activity::ShowActivityRuns, window, cx| this.show_query_runs(a.connection, &a.sql, window, cx)))
             .on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| {
                 this.run_command(ShellCommand::NewTerminal, window, cx)
             }))
@@ -3187,7 +3228,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
-            // ⌘Y: Recent queries, the palette in its `!` scope (decision 8).
+            // ⌘Y: Queries, the palette in its `!` scope (decision 8).
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
             // Show result history: a query tab answers it itself; in a
             // terminal it is the selected block's statement (else the last

@@ -134,7 +134,17 @@ impl QueryTab {
             disk_change: None,
             auto_named: false,
             _subscriptions: subscriptions,
+            sent: Default::default(),
+            checking: false,
         });
+        // What the file holds now (the text the tab opened with): a late
+        // event that reads it while the tab's first write is on its way is
+        // not a change made elsewhere.
+        let loaded = self.sql(cx);
+        if let Some(file) = self.file.as_mut() {
+            let text = file_text(file.header.as_ref(), &loaded);
+            file.note_sent(&text);
+        }
         self.file_detached = false;
         // A script is named after its file, as the Scripts tree shows it; a
         // name given before the first save became the file's name.
@@ -243,15 +253,21 @@ impl QueryTab {
             return None;
         }
         let connection = self.connection(cx)?;
-        let (title, auto_named) = match &self.custom_title {
-            Some(title) => (title.to_string(), false),
-            None => (format!("Query {}", self.number), true),
-        };
-        Some((scripts.new_script_path(connection, &title, cx), None, auto_named))
+        Some(match &self.custom_title {
+            Some(title) => (scripts.new_script_path(connection, title, cx), None, false),
+            // "Query N.sql", or the next free number above N (a file from an
+            // earlier session), never "Query 2 (2).sql".
+            None => (scripts.new_auto_script_path(connection, self.number, cx), None, true),
+        })
     }
 
     /// Makes the tab's first file (see [`Self::new_file_target`]).
     fn attach_new_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, auto_named: bool, cx: &mut Context<Self>) {
+        // The tab follows its file's number: a "Query 2" tab never sits on
+        // "Query 4.sql".
+        if auto_named && let Some(n) = auto_query_number(&path) {
+            self.number = n;
+        }
         self.attach_file(path, header, cx);
         if let Some(file) = self.file.as_mut() {
             file.auto_named = auto_named;
@@ -262,13 +278,14 @@ impl QueryTab {
     /// creates it (see [`Self::new_file_target`]).
     pub(super) fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let body = self.sql(cx);
-        if let Some(file) = &self.file {
+        if let Some(file) = &mut self.file {
             // The file changed on disk meanwhile: nothing is written until
-            // Reload or Keep mine.
-            if file.disk_change.is_some() {
+            // Reload or Keep mine (or the check finds the change was ours).
+            if file.disk_change.is_some() || file.checking {
                 return;
             }
             let text = file_text(file.header.as_ref(), &body);
+            file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
             return;
         }
@@ -279,7 +296,8 @@ impl QueryTab {
         let Some((path, header, auto_named)) = self.new_file_target(cx) else { return };
         let text = file_text(header.as_ref(), &body);
         self.attach_new_file(path, header, auto_named, cx);
-        if let Some(file) = &self.file {
+        if let Some(file) = &mut self.file {
+            file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
         }
     }
@@ -299,7 +317,7 @@ impl QueryTab {
     /// or the tab was never saved in "Ask where to save" mode.
     pub fn is_unsaved(&self, cx: &gpui_kit::App) -> bool {
         match &self.file {
-            Some(f) => f.disk_change.is_some() || crate::file::is_unsaved(f.saver.read(cx).state()),
+            Some(f) => f.disk_change.is_some() || f.checking || crate::file::is_unsaved(f.saver.read(cx).state()),
             // A trashed script, or an edited tab that waits for its first
             // ⌘S in "Ask where to save" mode.
             None => (self.file_detached && !self.sql(cx).trim().is_empty()) || self.needs_location(cx),
@@ -358,6 +376,8 @@ impl QueryTab {
         let Some(file) = self.file.as_mut() else { return SaveOutcome::NothingToSave };
         let text = file_text(file.header.as_ref(), body);
         file.disk_change = None;
+        file.checking = false;
+        file.note_sent(&text);
         let outcome = match jnana_scripts::write_script(&file.path, &text) {
             Ok(()) => {
                 file.saver.update(cx, |saver, cx| saver.discard(cx));
@@ -385,6 +405,11 @@ impl QueryTab {
             return;
         };
         let Some(file) = self.file.as_mut() else { return };
+        // A late event for an earlier write of this tab's own (see
+        // `ScriptFile::sent`): never a change made elsewhere.
+        if file.was_sent(&text) {
+            return;
+        }
         let body = match (&file.header, jnana_scripts::parse_header(&text)) {
             (Some(_), Some((_, body))) => body.to_string(),
             _ => text,
@@ -392,15 +417,99 @@ impl QueryTab {
         if body == self.editor.read(cx).value().to_string() {
             return;
         }
-        if file.saver.read(cx).is_dirty() {
+        // A check is under way: it reads the file itself when it ends.
+        if file.checking {
+            return;
+        }
+        // The bar already asks: it offers the file's latest text.
+        if file.disk_change.is_some() {
             file.disk_change = Some(body);
-            // Nothing is written while the bar asks.
-            file.saver.update(cx, |saver, cx| saver.discard(cx));
-            cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
             return;
         }
+        if file.saver.read(cx).is_dirty() {
+            // Edits are waiting to be saved, or a write of ours is on its
+            // way: the watcher may have read the file between our writes
+            // (it remembers only the latest). Hold the writes, let the one
+            // in flight land, then look at the file itself.
+            if !file.checking {
+                file.checking = true;
+                file.saver.update(cx, |saver, cx| saver.discard(cx));
+                self.check_disk_after_writes(cx);
+            }
+            return;
+        }
         self.reload_with(body, cx);
+    }
+
+    /// After a change reported under unsaved edits: once the tab's write in
+    /// flight (if any) has landed, reads the file. Text the tab wrote (or
+    /// opened with), or its current text, means the change was its own: the
+    /// held edits are saved as usual. Anything else was written elsewhere:
+    /// the bar asks, Reload or Keep mine.
+    fn check_disk_after_writes(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            // At most ~5 s for a write to land; then decide on what is there.
+            for _ in 0..100 {
+                let settled = this
+                    .update(cx, |this, cx| this.file.as_ref().is_none_or(|f| !f.saver.read(cx).is_dirty()))
+                    .unwrap_or(true);
+                if settled {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+            let Ok(Some(path)) = this.update(cx, |this, _| this.file.as_ref().map(|f| f.path.clone())) else { return };
+            let read = cx.background_executor().spawn(async move { std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) }).await;
+            _ = this.update(cx, |this, cx| this.finish_disk_check(read.ok(), cx));
+        })
+        .detach();
+    }
+
+    fn finish_disk_check(&mut self, disk: Option<String>, cx: &mut Context<Self>) {
+        let current = self.sql(cx);
+        let Some(file) = self.file.as_mut() else { return };
+        if !file.checking {
+            return;
+        }
+        file.checking = false;
+        let ours = |file: &ScriptFile, text: &str| {
+            let body = match (&file.header, jnana_scripts::parse_header(text)) {
+                (Some(_), Some((_, body))) => body.to_string(),
+                _ => text.to_string(),
+            };
+            (file.was_sent(text) || body == current).then_some(()).ok_or(body)
+        };
+        match disk.as_deref().map(|text| ours(file, text)) {
+            // Gone, or ours: the held edits are saved as usual.
+            None | Some(Ok(())) => {
+                if let Some(text) = &disk {
+                    jnana_scripts::note_contents(&file.path, text.as_bytes());
+                }
+                let text = file_text(file.header.as_ref(), &current);
+                if disk.as_deref() != Some(text.as_str()) {
+                    file.note_sent(&text);
+                    file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
+                }
+                cx.emit(QueryTabEvent::SaveStateChanged);
+                cx.notify();
+            }
+            Some(Err(body)) => {
+                log::warn!(
+                    "scripts: {} changed on disk under unsaved edits ({} bytes there, {} in the tab)",
+                    file.path.display(),
+                    body.len(),
+                    current.len(),
+                );
+                // The watcher must not report it again; Reload takes it.
+                if let Some(text) = &disk {
+                    jnana_scripts::note_contents(&file.path, text.as_bytes());
+                }
+                file.disk_change = Some(body);
+                cx.emit(QueryTabEvent::SaveStateChanged);
+                cx.notify();
+            }
+        }
     }
 
     /// Replaces the editor's text with the file's (Reload, or a quiet
@@ -410,6 +519,7 @@ impl QueryTab {
         cx.spawn(async move |this, cx| {
             _ = cx.update_window(window, |_, window, cx| {
                 _ = this.update(cx, |this, cx| {
+                    let body_text = body.clone();
                     let cursor = this.editor.read(cx).cursor().min(body.len());
                     let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
                     this.editor.update(cx, |editor, cx| {
@@ -418,6 +528,9 @@ impl QueryTab {
                     });
                     if let Some(file) = this.file.as_mut() {
                         file.disk_change = None;
+                        file.checking = false;
+                        let text = file_text(file.header.as_ref(), &body_text);
+                        file.note_sent(&text);
                         file.saver.update(cx, |saver, cx| saver.discard(cx));
                     }
                     this.ran_range.clear(cx);
@@ -442,6 +555,12 @@ impl QueryTab {
     pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
         let body = self.sql(cx);
         self.write_file_now(&body, cx);
+        // The bar goes whatever the write did (a failure shows its own).
+        if let Some(file) = self.file.as_mut() {
+            file.disk_change = None;
+        }
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
     }
 
     fn retry_save(&mut self, cx: &mut Context<Self>) {
@@ -450,11 +569,21 @@ impl QueryTab {
         }
     }
 
+    /// The file as the bars name it: a scratch file is "Shop Postgres
+    /// scratch", never the id it is stored under; else the file's name.
+    pub(super) fn file_display_name(&self) -> SharedString {
+        match (&self.custom_title, self.scratch, &self.file) {
+            (Some(title), true, _) => title.clone(),
+            (_, _, Some(file)) => file.file_name().unwrap_or_default(),
+            _ => SharedString::default(),
+        }
+    }
+
     /// The bars over the editor: a failed save, then a change on disk.
     pub(super) fn render_file_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(file) = &self.file else { return Vec::new() };
         let theme = cx.theme().clone();
-        let name = file.file_name().unwrap_or_default();
+        let name = self.file_display_name();
         let dark = theme.is_dark();
         let bar = |id: &'static str, tint: gpui_kit::Hsla| {
             h_flex()
@@ -530,5 +659,22 @@ impl QueryTab {
             );
         }
         bars
+    }
+}
+
+/// N of a file Jnana named "Query N.sql".
+fn auto_query_number(path: &Path) -> Option<usize> {
+    path.file_stem()?.to_str()?.strip_prefix("Query ")?.parse().ok()
+}
+
+#[cfg(test)]
+mod auto_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_tab_takes_its_file_s_number() {
+        assert_eq!(auto_query_number(Path::new("/j/Query 4.sql")), Some(4));
+        assert_eq!(auto_query_number(Path::new("/j/Query 2 (2).sql")), None);
+        assert_eq!(auto_query_number(Path::new("/j/refunds.sql")), None);
     }
 }

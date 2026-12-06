@@ -12,6 +12,9 @@ mod history;
 mod icons;
 mod layout;
 mod prefs;
+mod query_row;
+mod renamed;
+pub mod sql_hl;
 mod tab_line;
 mod theme;
 pub mod status;
@@ -28,6 +31,9 @@ pub use history::HistoryCleared;
 pub use icons::{AppIcon, engine_mark, engine_mark_label};
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
+pub use renamed::QueryRenamed;
+pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
+pub use sql_hl::compact as compact_sql;
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,
     tab_suffix,
 };
@@ -50,6 +56,7 @@ pub fn init(cx: &mut App) {
     prefs::init(cx);
     layout::init(cx);
     history::init(cx);
+    renamed::init(cx);
     theme::init(cx);
     actions::bind_keys(cx);
 }

@@ -22,8 +22,9 @@ use uuid::Uuid;
 
 use super::commands::PaletteCommand;
 use super::conns::{ConnGroup, ConnInfo, ConnState, Sign};
-use super::index::{Item, Kind, QueryFile, Target};
+use super::index::{InTab, Item, Kind, QueryFile, QueryInfo, Target};
 use super::memory::Memory;
+use super::qnames::{self, Above, NamedBy, QName};
 
 /// Recent queries read when the palette opens (the newest, one per query):
 /// as many as a scope lists. Typing searches History for more.
@@ -172,23 +173,6 @@ pub fn not_run_yet(imported: Option<&jnana_db::history::ImportedFrom>) -> String
     }
 }
 
-/// The preview's Results line: "48 runs on shop", "1 run on shop"; with
-/// the results kept once counted: "48 runs on shop, 3 results kept".
-pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
-    if runs == 0 {
-        return "Not run yet".into();
-    }
-    let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
-    if !connection.is_empty() {
-        runs_text.push_str(&format!(" on {connection}"));
-    }
-    match kept {
-        Some(0) | None => runs_text,
-        Some(1) => format!("{runs_text}, 1 result kept"),
-        Some(n) => format!("{runs_text}, {} results kept", fmt::count(n)),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Recent queries
 // ---------------------------------------------------------------------------
@@ -199,14 +183,20 @@ pub struct RecentQuery {
     pub summary: QuerySummary,
     /// The last run (its outcome and time), when History still has it.
     pub last: Option<RunRecord>,
+    /// Its latest runs, newest first: time and whether each worked (the
+    /// run strip).
+    pub ticks: Vec<(Duration, bool)>,
+    /// The distinct names its runs read carried ("5, under 2 names").
+    pub run_names: usize,
     /// The file it opens in: that of the newest run not started from the
     /// palette (a palette run goes back to the query's own file, so it
     /// doesn't move the query away from it).
     pub file: Option<PathBuf>,
 }
 
-/// Runs read per query to find its file past runs from the palette.
-const RUNS_READ: usize = 8;
+/// Runs read per query to find its file past runs from the palette (and
+/// drawn in its run strip).
+const RUNS_READ: usize = 12;
 
 /// The file a query opens in, from its runs (newest first): the newest
 /// run not from the palette, when it ran from a file.
@@ -220,7 +210,9 @@ fn with_runs(history: &History, summaries: Vec<QuerySummary>) -> Vec<RecentQuery
         .into_iter()
         .map(|summary| {
             let runs = history.runs(summary.key, &RunFilter::default(), None, RUNS_READ).map(|p| p.runs).unwrap_or_default();
-            RecentQuery { file: file_of(&runs), last: runs.into_iter().next(), summary }
+            let ticks = runs.iter().map(|r| (r.elapsed, r.ok)).collect();
+            let run_names = runs.iter().filter_map(|r| r.name.as_deref()).collect::<HashSet<&str>>().len();
+            RecentQuery { file: file_of(&runs), last: runs.into_iter().next(), ticks, run_names, summary }
         })
         .collect()
 }
@@ -266,10 +258,212 @@ pub fn kept_results(history: &History, key: QueryKey) -> Option<u64> {
     history.kept_results(key).ok()
 }
 
-/// The palette items for recent queries.
-pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memory: &Memory) -> Vec<Item> {
+/// Where a query's statement is in its file, once the file was read: its
+/// first line and the comment above it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub line: usize,
+    pub above: Above,
+}
+
+/// Queries' statements in their files, by file and SQL: `None` when the
+/// statement was edited away since it ran.
+pub type Spots = HashMap<(PathBuf, SharedString), Option<Spot>>;
+
+/// Where `sql` is in `text`, with the comment above it.
+pub fn spot_in(text: &str, sql: &str, engine: jnana_db::Engine) -> Option<Spot> {
+    let range = find_statement(text, sql)?;
+    Some(Spot { line: line_of(text, range.start), above: qnames::above(text, range.start, engine) })
+}
+
+/// The engine a connection runs (Postgres when it is gone), for reading
+/// its statements.
+pub fn engine_of(connection: Uuid, cx: &App) -> jnana_db::Engine {
+    ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::Postgres)
+}
+
+/// A statement in an open query tab (phase 12: Queries lists these first).
+#[derive(Clone, Debug)]
+pub struct TabStatement {
+    pub tab: EntityId,
+    pub connection: Uuid,
+    pub engine: jnana_db::Engine,
+    pub key: QueryKey,
+    pub start: usize,
+    pub line: usize,
+    pub sql: String,
+    pub above: Above,
+    pub current: bool,
+    pub file: Option<PathBuf>,
+    /// The tab's title ("Query 2"), for where it lives.
+    pub title: String,
+    /// The file as people know it ("month_end.sql", "shop scratch"):
+    /// never a scratch file's id.
+    pub file_label: Option<String>,
+    /// The tab shows its connection's scratch file.
+    pub scratch: bool,
+}
+
+/// A file as rows and previews name it: a scratch file by its connection
+/// ("shop scratch", never the id it is stored under), else its name.
+pub fn file_label(path: &Path, scratch_dir: &Path, names: &HashMap<Uuid, String>) -> String {
+    if let Some(id) = scratch_id(path, scratch_dir) {
+        return match names.get(&id) {
+            Some(name) => crate::scratch::title(name),
+            None => "Scratch file".into(),
+        };
+    }
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// The connection whose scratch file `path` is (stored as `<id>.sql` in
+/// the scratch folder).
+fn scratch_id(path: &Path, scratch_dir: &Path) -> Option<Uuid> {
+    if path.parent()? != scratch_dir || path.extension()? != "sql" {
+        return None;
+    }
+    Uuid::parse_str(path.file_stem()?.to_str()?).ok()
+}
+
+/// Statements read per tab at most, and the text read of a tab.
+const TAB_STATEMENTS: usize = 200;
+const TAB_TEXT: usize = 256 * 1024;
+
+/// Every statement of every open query tab (not table tabs), the tab in
+/// front first.
+pub fn tab_statements(open: &OpenTabs, cx: &App) -> Vec<TabStatement> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let current = open.current_tab();
+    let scratch_dir = crate::scratch::dir(cx);
+    let names = connection_names(cx);
+    let mut out = Vec::new();
+    for id in open.order() {
+        let Some(conn) = open.connections.iter().find(|c| c.id == id) else { continue };
+        let Some(engine) = registry.profile(id).map(|p| p.engine) else { continue };
+        for tab in &conn.tabs {
+            let t = tab.read(cx);
+            if t.is_table_tab() {
+                continue;
+            }
+            let text = t.sql(cx);
+            if text.len() > TAB_TEXT {
+                continue;
+            }
+            let (title, file) = (t.title().to_string(), t.file_path().map(Path::to_path_buf));
+            let scratch = t.is_scratch() || file.as_deref().is_some_and(|f| scratch_id(f, &scratch_dir).is_some());
+            let label = file.as_deref().map(|f| file_label(f, &scratch_dir, &names));
+            // A scratch tab is its connection's scratch, whatever its title.
+            let title = match (scratch, names.get(&id)) {
+                (true, Some(name)) => crate::scratch::title(name),
+                _ => title,
+            };
+            for range in jnana_db::sql::split_with_ranges(&text, engine).into_iter().take(TAB_STATEMENTS) {
+                let sql = text[range.clone()].to_string();
+                out.push(TabStatement {
+                    tab: tab.entity_id(),
+                    connection: id,
+                    engine,
+                    key: QueryKey::of(id, engine, &sql),
+                    start: range.start,
+                    line: line_of(&text, range.start),
+                    above: qnames::above(&text, range.start, engine),
+                    sql,
+                    current: Some(tab.entity_id()) == current,
+                    file: file.clone(),
+                    title: title.clone(),
+                    file_label: label.clone(),
+                    scratch,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Where a query in a tab lives, as its row says it: "this tab",
+/// "month_end.sql:12", or the tab's title ("shop scratch", "Query 2").
+pub fn tab_place(s: &TabStatement) -> String {
+    if s.current {
+        return "this tab".into();
+    }
+    match s.file_label.as_ref().filter(|_| !s.scratch) {
+        Some(name) => format!("{name}:{}", s.line),
+        None => s.title.clone(),
+    }
+}
+
+/// Where a query from History lives when no open tab has it: its file at
+/// the line, the terminal it ran in, or when it ran.
+pub fn history_place(
+    file: Option<&QueryFile>,
+    label: Option<&str>,
+    spot: Option<&Spot>,
+    last: Option<&RunRecord>,
+    at: chrono::DateTime<chrono::Local>,
+    now: chrono::DateTime<chrono::Local>,
+) -> String {
+    let time = match day_of(at, now) {
+        0 => at.format("%H:%M").to_string(),
+        1 => "yesterday".into(),
+        _ => short_date(at, now),
+    };
+    if let Some(f) = file.filter(|f| f.exists) {
+        let name = match label {
+            Some(label) => label.to_string(),
+            None => f.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        };
+        return match spot {
+            Some(s) => format!("{name}:{}", s.line),
+            None => name,
+        };
+    }
+    match last.map(|r| &r.source) {
+        Some(RunSource::Terminal { title }) => format!("{title}, {time}"),
+        _ => time,
+    }
+}
+
+/// The name a query has: written above it where it lives (its tab, its
+/// file), else the one History keeps; another comment above is kept as
+/// the user's ("Your comment: …").
+fn name_of(above: Option<&Above>, kept: Option<QName>) -> (Option<QName>, Option<SharedString>) {
+    match above {
+        Some(Above::Jnana(name)) => {
+            // The same name History has: who wrote it and what it was.
+            let q = match kept {
+                Some(k) if k.name.as_ref() == name => k,
+                Some(k) => QName { name: name.clone().into(), by: NamedBy::User, was: None, why: k.why },
+                None => QName::new(name.clone(), NamedBy::Jnana),
+            };
+            (Some(q), None)
+        }
+        Some(Above::Other(text)) if !text.is_empty() => (None, Some(text.clone().into())),
+        _ => (kept, None),
+    }
+}
+
+/// The palette items for queries: those in History, one per query, and the
+/// named statements of open tabs History hasn't seen run (phase 12). A
+/// query in an open tab goes there (`Target::Query::tab`).
+pub fn query_items(
+    queries: &[RecentQuery],
+    statements: &[TabStatement],
+    spots: &Spots,
+    scratch_dir: &Path,
+    names: &HashMap<Uuid, String>,
+    memory: &Memory,
+) -> Vec<Item> {
     let local_now = chrono::Local::now();
-    queries
+    let by_key: HashMap<QueryKey, &TabStatement> = {
+        // The tab in front wins when two tabs hold the same query.
+        let mut map = HashMap::new();
+        for s in statements.iter().rev() {
+            map.insert(s.key, s);
+        }
+        map
+    };
+    let registry_engine = |s: &TabStatement| s.engine;
+    let mut items: Vec<Item> = queries
         .iter()
         .enumerate()
         .filter_map(|(rank, q)| {
@@ -290,17 +484,52 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
                 (imported, 0) => not_run_yet(imported.as_ref()),
                 _ => query_sub(s.last_ok, &summary, elapsed, s.run_count),
             };
+            let tab = by_key.get(&s.key).copied();
+            let spot = file
+                .as_ref()
+                .filter(|f| f.exists)
+                .and_then(|f| spots.get(&(f.path.clone(), SharedString::from(s.text.clone()))))
+                .and_then(Option::as_ref);
+            let above = tab.map(|t| &t.above).or(spot.map(|s| &s.above));
+            let (name, comment) = name_of(above, qnames::summary_name(s, q.last.as_ref()));
+            let shown_file = file.as_ref().map(|f| file_label(&f.path, scratch_dir, names));
+            let place = match tab {
+                Some(t) => tab_place(t),
+                None => history_place(file.as_ref(), shown_file.as_deref(), spot, q.last.as_ref(), s.last_run, local_now),
+            };
+            let write = q.last.as_ref().and_then(|r| r.class).is_some_and(|c| c.writes());
+            let label: SharedString = name.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| line.clone().into());
             Some(Item {
                 sub: sub.into(),
-                file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
+                file_note: match (&file, &shown_file) {
+                    (Some(f), Some(l)) if scratch_id(&f.path, scratch_dir).is_some() => l.clone(),
+                    (Some(f), _) => file_note(f),
+                    _ => String::new(),
+                }
+                .into(),
                 bad: !s.last_ok && s.run_count > 0,
                 meta: ran_at(s.last_run, local_now).into(),
                 connection: Some(s.connection),
                 conn_name,
-                mono: true,
+                mono: name.is_none(),
                 icon: AppIcon::History,
                 used: memory.get(&key).map(|u| u.last),
                 rank: rank as u32,
+                q: Some(Box::new(QueryInfo {
+                    name,
+                    comment,
+                    place: place.into(),
+                    write,
+                    ticks: q.ticks.clone(),
+                    run_names: q.run_names,
+                    file_label: tab.and_then(|t| t.file_label.clone()).or(shown_file.clone()).unwrap_or_default().into(),
+                    open: tab.is_some(),
+                    day: day_label(s.last_run, local_now).into(),
+                    // Jnana's own reads come from Activity, never History.
+                    by_jnana: false,
+                    engine: tab.map(registry_engine),
+                    tables: tables_text(&s.text).into(),
+                })),
                 target: Target::Query {
                     connection: s.connection,
                     key: s.key,
@@ -311,11 +540,147 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
                     ok: s.last_ok,
                     runs: s.run_count,
                     file,
+                    tab: tab.map(in_tab),
                 },
-                ..base(Kind::Query, key, line)
+                ..base(Kind::Query, key, label)
             })
         })
+        .collect();
+    // Named statements in open tabs that History hasn't seen run: listed
+    // first, where they live.
+    let known: HashSet<QueryKey> = queries.iter().map(|q| q.summary.key).collect();
+    let mut seen: HashSet<QueryKey> = HashSet::new();
+    for st in statements {
+        let Above::Jnana(name) = &st.above else { continue };
+        if known.contains(&st.key) || !seen.insert(st.key) {
+            continue;
+        }
+        let key = format!("query:{}", st.key.to_hex());
+        let rank = items.len() as u32;
+        items.push(Item {
+            sub: "Not run yet".into(),
+            connection: Some(st.connection),
+            conn_name: names.get(&st.connection).cloned().unwrap_or_default().into(),
+            icon: AppIcon::Query,
+            used: memory.get(&key).map(|u| u.last),
+            rank,
+            q: Some(Box::new(QueryInfo {
+                name: Some(QName::new(name.clone(), NamedBy::Jnana)),
+                place: tab_place(st).into(),
+                write: jnana_db::safety::classify(&st.sql, st.engine).writes(),
+                file_label: st.file_label.clone().unwrap_or_default().into(),
+                open: true,
+                day: "Today".into(),
+                engine: Some(st.engine),
+                tables: tables_text(&st.sql).into(),
+                ..Default::default()
+            })),
+            target: Target::Query {
+                connection: st.connection,
+                key: st.key,
+                sql: st.sql.clone().into(),
+                at: local_now,
+                elapsed: Duration::ZERO,
+                summary: SharedString::default(),
+                ok: true,
+                runs: 0,
+                file: None,
+                tab: Some(in_tab(st)),
+            },
+            ..base(Kind::Query, key, name.clone())
+        });
+    }
+    items
+}
+
+/// What a folded row of Jnana's own reads is called (boards RowAnatomy,
+/// Activity).
+pub const JNANA_READS: &str = "Jnana read the catalog";
+
+/// Statements of the Activity log read for Jnana's own reads at most.
+const LOG_READ: usize = 2_000;
+
+/// Jnana's own reads on `connection` from the Activity log (History never
+/// records them, HLD D14): one row per statement, its runs folded in as
+/// Activity folds them, named "Jnana read the catalog". Shown only while
+/// "Show Jnana's reads" is on.
+pub fn jnana_read_items(entries: &[jnana_db::ActivityEntry], connection: Option<Uuid>, conn_name: &str) -> Vec<Item> {
+    let Some(connection) = connection else { return Vec::new() };
+    let local_now = chrono::Local::now();
+    // Newest first, as Activity builds its rows.
+    let mine: Vec<jnana_db::ActivityEntry> = entries
+        .iter()
+        .rev()
+        .filter(|e| e.origin == jnana_db::Origin::Internal && e.connection_id == Some(connection) && !e.sql.trim().is_empty())
+        .cloned()
+        .collect();
+    jnana_activity::groups::build(&mine, true, "")
+        .into_iter()
+        .filter_map(|row| match row {
+            jnana_activity::groups::Row::Query(g) => Some(g),
+            jnana_activity::groups::Row::JnanaReads(_) => None,
+        })
+        .enumerate()
+        .map(|(rank, g)| {
+            let latest = g.latest().clone();
+            let engine = latest.engine.unwrap_or(jnana_db::Engine::Postgres);
+            let key = QueryKey::of(connection, engine, &latest.sql);
+            let (ok, summary) = match &latest.status {
+                Ok(s) => (true, s.clone()),
+                Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+            };
+            Item {
+                connection: Some(connection),
+                conn_name: conn_name.to_string().into(),
+                icon: AppIcon::History,
+                rank: 1_000_000 + rank as u32,
+                q: Some(Box::new(QueryInfo {
+                    name: Some(QName::new(JNANA_READS, NamedBy::Jnana)),
+                    place: jnana_activity::groups::tables_label(&latest.sql).unwrap_or_default().into(),
+                    ticks: g.entries.iter().map(|e| (e.elapsed, e.status.is_ok())).collect(),
+                    day: day_label(latest.at, local_now).into(),
+                    by_jnana: true,
+                    engine: Some(engine),
+                    tables: tables_text(&latest.sql).into(),
+                    ..Default::default()
+                })),
+                target: Target::Query {
+                    connection,
+                    key,
+                    sql: latest.sql.clone().into(),
+                    at: latest.at,
+                    elapsed: latest.elapsed,
+                    summary: summary.into(),
+                    ok,
+                    runs: g.entries.len() as u64,
+                    file: None,
+                    tab: None,
+                },
+                ..base(Kind::Query, format!("jnana-read:{}", key.to_hex()), JNANA_READS)
+            }
+        })
         .collect()
+}
+
+/// Jnana's own reads on the connection in front, from the Activity log.
+fn jnana_reads(open: &OpenTabs, names: &HashMap<Uuid, String>, cx: &App) -> Vec<Item> {
+    let Some(active) = open.active else { return Vec::new() };
+    let page = jnana_connections::StatementLog::global(cx).read(cx).read(0, usize::MAX);
+    let skip = page.entries.len().saturating_sub(LOG_READ);
+    jnana_read_items(&page.entries[skip..], Some(active), names.get(&active).map(String::as_str).unwrap_or_default())
+}
+
+/// Where a tab's statement is, for Enter. A scratch tab has no file to
+/// name: the preview calls it a query tab.
+fn in_tab(t: &TabStatement) -> InTab {
+    InTab { id: t.tab, start: t.start, line: t.line, current: t.current, file: t.file.clone().filter(|_| !t.scratch) }
+}
+
+/// The tables a query names, for its preview: "refunds, customers".
+pub fn tables_text(sql: &str) -> String {
+    let mut names: Vec<String> = jnana_db::history::tables_used(sql).into_iter().map(|(_, t)| t).collect();
+    names.truncate(6);
+    names.join(", ")
 }
 
 /// A recent query's file as its row names it: its folder and name
@@ -355,11 +720,13 @@ pub fn history(cx: &App) -> Option<Arc<History>> {
 }
 
 /// Everything but the files, which [`walk`] finds in the background.
-/// `queries` are the recent queries read from History ([`recent_queries`]).
+/// `queries` are the recent queries read from History ([`recent_queries`]);
+/// `spots` where those from a file are in it, once read.
 pub fn gather(
     open: &OpenTabs,
     commands: &[PaletteCommand],
     queries: &[RecentQuery],
+    spots: &Spots,
     memory: &Memory,
     now: i64,
     cx: &mut App,
@@ -500,7 +867,9 @@ pub fn gather(
 
     // Recent queries: one per query, read from History when the palette
     // opened (and found by a search since).
-    items.extend(query_items(queries, &names, memory));
+    let statements = tab_statements(open, cx);
+    items.extend(query_items(queries, &statements, spots, &crate::scratch::dir(cx), &names, memory));
+    items.extend(jnana_reads(open, &names, cx));
 
     // Scratch files (the folder holds a handful: read here, not walked).
     items.extend(scratch_items(open, &names, memory, now, cx));
@@ -567,6 +936,7 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         favorite: false,
         used: None,
         conn: None,
+        q: None,
         rank: 0,
         target: Target::Command(0),
     }
@@ -799,12 +1169,6 @@ mod tests {
         assert_eq!(query_sub(true, "6 rows", ms, 1), "6 rows · 84.0 ms");
         assert_eq!(query_sub(true, "6 rows", ms, 48), "48 runs · 6 rows · 84.0 ms");
         assert_eq!(query_sub(false, "relation \"x\" does not exist\nLINE 1", ms, 1), "failed: relation \"x\" does not exist");
-        assert_eq!(runs_line(1, "shop", None), "1 run on shop");
-        assert_eq!(runs_line(48, "shop", Some(3)), "48 runs on shop, 3 results kept", "board 7.2");
-        assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
-        assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
-        assert_eq!(runs_line(2, "", None), "2 runs");
-        assert_eq!(runs_line(0, "shop", None), "Not run yet", "imported only");
         assert_eq!(not_run_yet(None), "Not run yet");
         let imported = jnana_db::history::ImportedFrom {
             from: "DBeaver".into(),
@@ -857,10 +1221,149 @@ mod tests {
                 last_ok: true,
                 source_kind: jnana_db::SourceKind::QueryTab,
                 imported: None,
+                name: None,
+                named_by: None,
             },
             last: None,
+            ticks: vec![(Duration::from_millis(5), true)],
+            run_names: 0,
             file: None,
         }
+    }
+
+    fn statement(key: u8, sql: &str, above: Above, current: bool) -> TabStatement {
+        TabStatement {
+            tab: EntityId::from(1u64),
+            connection: Uuid::nil(),
+            engine: jnana_db::Engine::Postgres,
+            key: QueryKey([key; 16]),
+            start: 20,
+            line: 2,
+            sql: sql.into(),
+            above,
+            current,
+            file: None,
+            title: "Query 2".into(),
+            file_label: None,
+            scratch: false,
+        }
+    }
+
+    #[test]
+    fn a_query_in_an_open_tab_goes_there_with_the_name_above_it() {
+        let queries = vec![recent(1, 1), recent(2, 30)];
+        let statements = vec![
+            statement(1, "SELECT 1", Above::Jnana("One row".into()), true),
+            statement(9, "SELECT 9", Above::Jnana("Nine, not run yet".into()), false),
+            statement(8, "SELECT 8", Above::Nothing, false),
+        ];
+        let items = query_items(&queries, &statements, &Spots::new(), Path::new("/scratch"), &HashMap::new(), &Memory::default());
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
+        assert_eq!(labels, vec!["One row", "SELECT 2", "Nine, not run yet"], "one row per query; unnamed, unrun ones stay out");
+        let q = items[0].q.as_ref().unwrap();
+        assert!(q.open && q.place == "this tab");
+        assert_eq!(q.name.as_ref().unwrap().by, NamedBy::Jnana);
+        assert!(matches!(&items[0].target, Target::Query { tab: Some(t), .. } if t.start == 20 && t.current));
+        let new = items[2].q.as_ref().unwrap();
+        assert_eq!(new.place, "Query 2");
+        assert!(matches!(items[2].target, Target::Query { runs: 0, .. }));
+        assert!(items[1].q.as_ref().unwrap().name.is_none() && items[1].mono, "no name yet: the SQL leads");
+    }
+
+    #[test]
+    fn a_scratch_file_is_named_by_its_connection_never_its_id() {
+        let dir = Path::new("/data/scratch");
+        let id = Uuid::from_u128(0x53229d7e);
+        let names: HashMap<Uuid, String> = [(id, "Shop Postgres".to_string())].into();
+        let scratch = dir.join(format!("{id}.sql"));
+        assert_eq!(file_label(&scratch, dir, &names), "Shop Postgres scratch", "QA: never the id");
+        assert_eq!(file_label(&scratch, dir, &HashMap::new()), "Scratch file");
+        assert_eq!(file_label(Path::new("/code/month_end.sql"), dir, &names), "month_end.sql");
+        let mut st = statement(1, "SELECT 1", Above::Nothing, false);
+        st.file = Some(scratch.clone());
+        st.file_label = Some("Shop Postgres scratch".into());
+        st.scratch = true;
+        st.title = "Shop Postgres scratch".into();
+        assert_eq!(tab_place(&st), "Shop Postgres scratch", "no line, no id");
+        assert_eq!(in_tab(&st).file, None, "the preview says query tab");
+        st.current = true;
+        assert_eq!(tab_place(&st), "this tab");
+        let file = QueryFile { path: scratch, exists: true };
+        let now = chrono::Local::now();
+        assert_eq!(history_place(Some(&file), Some("Shop Postgres scratch"), None, None, now, now), "Shop Postgres scratch");
+    }
+
+    #[test]
+    fn a_query_lives_in_its_file_its_terminal_or_its_time() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 6, 9, 0, 0).unwrap();
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 6, 7, 31, 0).unwrap();
+        let file = QueryFile { path: PathBuf::from("payments_checks.sql"), exists: true };
+        let spot = Spot { line: 12, above: Above::Nothing };
+        assert_eq!(history_place(Some(&file), None, Some(&spot), None, at, now), "payments_checks.sql:12");
+        assert_eq!(history_place(Some(&file), None, None, None, at, now), "payments_checks.sql");
+        let mut terminal = run(1, RunSource::Terminal { title: "Terminal 1".into() });
+        terminal.at = at;
+        assert_eq!(history_place(None, None, None, Some(&terminal), at, now), "Terminal 1, 07:31");
+        assert_eq!(history_place(None, None, None, None, at, now), "07:31");
+        let yesterday = chrono::Local.with_ymd_and_hms(2026, 12, 5, 7, 31, 0).unwrap();
+        assert_eq!(history_place(None, None, None, None, yesterday, now), "yesterday");
+    }
+
+    fn log_entry(seq: u64, origin: jnana_db::Origin, connection: Uuid, sql: &str) -> jnana_db::ActivityEntry {
+        jnana_db::ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop-pg".into(),
+            connection_id: Some(connection),
+            seq,
+            origin,
+            sql: sql.into(),
+            elapsed: Duration::from_millis(seq),
+            status: Ok("7 rows".into()),
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: Some(jnana_db::Engine::Postgres),
+            agent: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn jnana_s_own_reads_come_from_activity_one_row_per_statement() {
+        use jnana_db::Origin;
+        let (shop, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let cols = "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = $1";
+        // Oldest first, as the log reads.
+        let entries = vec![
+            log_entry(1, Origin::Internal, shop, cols),
+            log_entry(2, Origin::User, shop, "select 1"),
+            log_entry(3, Origin::Internal, shop, "select   a.attname from pg_attribute a where a.attrelid = $1"),
+            log_entry(4, Origin::Internal, other, cols),
+            log_entry(5, Origin::Internal, shop, "SELECT current_schema()"),
+        ];
+        let items = jnana_read_items(&entries, Some(shop), "shop-pg");
+        assert_eq!(items.len(), 2, "the user's statement and another connection's stay out; runs fold");
+        assert!(items.iter().all(|i| i.label == JNANA_READS && i.q.as_ref().unwrap().by_jnana));
+        assert!(matches!(items[0].target, Target::Query { ref sql, runs: 1, .. } if sql.as_ref() == "SELECT current_schema()"), "newest first");
+        assert!(matches!(items[1].target, Target::Query { runs: 2, .. }));
+        assert_eq!(items[1].q.as_ref().unwrap().ticks.len(), 2);
+        assert!(jnana_read_items(&entries, None, "").is_empty());
+    }
+
+    #[test]
+    fn a_name_above_wins_and_another_comment_is_the_user_s() {
+        let kept = QName::new("Old name", NamedBy::Jnana);
+        let (name, comment) = name_of(Some(&Above::Jnana("New name".into())), Some(kept.clone()));
+        assert_eq!(name.unwrap().by, NamedBy::User, "a name changed in the editor is yours");
+        assert!(comment.is_none());
+        let (name, comment) = name_of(Some(&Above::Other("daily check for support".into())), None);
+        assert!(name.is_none());
+        assert_eq!(comment.as_deref(), Some("daily check for support"));
+        assert_eq!(name_of(None, Some(kept.clone())).0, Some(kept));
+        let text = "-- jnana: Refunded payments\nselect 1;";
+        assert_eq!(spot_in(text, "select 1;", jnana_db::Engine::Postgres), Some(Spot { line: 2, above: Above::Jnana("Refunded payments".into()) }));
     }
 
     #[test]
@@ -870,7 +1373,7 @@ mod tests {
         let keys: Vec<u8> = queries.iter().map(|q| q.summary.key.0[0]).collect();
         assert_eq!(keys, vec![1, 3, 2]);
         assert!(!merge_queries(&mut queries, vec![recent(2, 30)]), "nothing new");
-        let items = query_items(&queries, &HashMap::new(), &Memory::default());
+        let items = query_items(&queries, &[], &Spots::new(), Path::new("/scratch"), &HashMap::new(), &Memory::default());
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].label, "SELECT 1");
         assert!(matches!(items[1].target, Target::Query { runs: 1, .. }));

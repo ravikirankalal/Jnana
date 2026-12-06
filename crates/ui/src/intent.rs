@@ -16,6 +16,9 @@ pub enum Intent {
     OpenSql { connection: Uuid, sql: String, run: bool },
     /// Open a script file, on `connection` when given.
     OpenFile { path: PathBuf, connection: Option<Uuid> },
+    /// Open a script file at the statement starting on 1-based `line`
+    /// (Phase 12: a query in the Scripts tree).
+    OpenFileAt { path: PathBuf, connection: Option<Uuid>, line: usize },
     /// Bring the connection's tab forward, opening it when needed.
     OpenConnection(Uuid),
     /// Show a table's details in the inspector.

@@ -20,6 +20,8 @@ pub struct Statement {
     range: Range<usize>,
     first_line: usize,
     kind: StatementKind,
+    /// The query's name: the `-- jnana: X` line directly above it (phase 12).
+    name: Option<String>,
 }
 
 impl Statement {
@@ -36,6 +38,11 @@ impl Statement {
     /// Read, write or schema change.
     pub fn kind(&self) -> StatementKind {
         self.kind
+    }
+
+    /// The query's name, from the `-- jnana:` comment directly above it.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }
 
@@ -72,7 +79,13 @@ impl Statements {
                 Some(engine) => engine.dialect().statement_kind(sql),
                 None => StatementKind::of(sql),
             };
-            items.push(Statement { range, first_line, kind });
+            // Without an engine the comment reads as in standard SQL.
+            let name = match jnana_db::names::above(text, range.start, engine.unwrap_or(Engine::Postgres)).0 {
+                // The table-tab script header is not a query name.
+                jnana_db::names::Above::Jnana(name) if !name.starts_with("table-tab") => Some(name),
+                _ => None,
+            };
+            items.push(Statement { range, first_line, kind, name });
         }
         Self { items }
     }
@@ -111,22 +124,22 @@ impl Statements {
     }
 }
 
-/// A statement's first line, as the Statements dialog lists it (trailing
-/// space dropped; the dialog shortens what does not fit).
-pub fn first_line_of<'a>(text: &'a str, statement: &Statement) -> &'a str {
-    let rest = text.get(statement.range.clone()).unwrap_or_default();
-    rest.lines().next().unwrap_or_default().trim_end()
-}
-
 /// Whether `statement` (number `number`, 1-based) matches the dialog's
-/// search: its number, or words of its text in any case.
+/// search: its number, or words of its name and text in any case.
 pub fn matches_search(text: &str, statement: &Statement, number: usize, query: &str) -> bool {
     let query = query.trim();
     if query.is_empty() || query == number.to_string() {
         return true;
     }
     let sql = text.get(statement.range.clone()).unwrap_or_default().to_lowercase();
-    query.to_lowercase().split_whitespace().all(|word| sql.contains(word))
+    let name = statement.name().unwrap_or_default().to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| sql.contains(word) || name.contains(word))
+}
+
+/// The statement's SQL on one line (runs of white space as one space), as
+/// a query row shows it under the name.
+pub fn compact_sql(text: &str, statement: &Statement) -> String {
+    text.get(statement.range.clone()).unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -199,6 +212,20 @@ mod tests {
     }
 
     #[test]
+    fn names_come_from_the_jnana_comment_directly_above() {
+        let text = "-- jnana: Refunds in the last 7 days\nselect * from refunds;\n\n-- a note\nselect 2;\n\nselect 3;\n";
+        let s = Statements::parse(text, Engine::Postgres);
+        let names: Vec<_> = s.iter().map(|s| s.name()).collect();
+        assert_eq!(names, [Some("Refunds in the last 7 days"), None, None]);
+        // ⌘E's filter matches names as well as SQL.
+        let first = s.get(0).unwrap();
+        assert!(matches_search(text, first, 1, "refunds last"));
+        assert!(matches_search(text, first, 1, "7 days"));
+        assert!(!matches_search(text, s.get(1).unwrap(), 2, "refunds"));
+        assert_eq!(compact_sql("select  a,\n  b from t", &Statements::parse("select  a,\n  b from t", Engine::Postgres).items[0]), "select a, b from t");
+    }
+
+    #[test]
     fn huge_text_has_no_statements() {
         let text = "SELECT 1;\n".repeat(MAX_BYTES / 10 + 1);
         assert!(Statements::parse(&text, Engine::Postgres).is_empty());
@@ -208,7 +235,6 @@ mod tests {
     fn the_dialog_shows_first_lines_and_searches_words() {
         let s = Statements::parse(FILE, Engine::Postgres);
         let update = s.get(2).unwrap();
-        assert_eq!(first_line_of(FILE, update), "UPDATE t SET a = 1");
         assert!(matches_search(FILE, update, 3, "3"));
         assert!(matches_search(FILE, update, 3, "where update"));
         assert!(!matches_search(FILE, update, 3, "select"));

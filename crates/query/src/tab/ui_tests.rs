@@ -240,19 +240,117 @@ fn a_change_on_disk_under_pending_edits_asks_and_keep_mine_writes(cx: &mut TestA
     focus_editor(&tab, cx);
     cx.simulate_input("-- mine\n");
     cx.run_until_parked();
+    // Written elsewhere: the tab checks the file once its own writes have
+    // landed, and only then asks.
+    std::fs::write(&path, "SELECT 99;").unwrap();
     tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("SELECT 99;".into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
     tab.read_with(cx, |t, cx| {
         assert!(t.file.as_ref().unwrap().disk_change.is_some(), "the bar asks");
         assert!(t.is_unsaved(cx));
     });
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;", "nothing is written while the bar asks");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 99;", "nothing is written while the bar asks");
     tab.update(cx, |t, cx| t.keep_mine(cx));
     cx.run_until_parked();
     let mine = tab.read_with(cx, |t, cx| t.sql(cx));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
     assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+}
+
+/// QA round 3: an edit, then a run straight away (its name written above
+/// the statement before the first autosave lands). The watcher can read the
+/// file between Jnana's own writes: the text the tab opened with, or one it
+/// wrote earlier. None of it is a change made elsewhere: no bar, no stuck
+/// dot, and the file ends up holding the tab's text.
+fn own_writes_never_ask(tab: &Entity<QueryTab>, path: &std::path::Path, cx: &mut gpui_kit::VisualTestContext) {
+    let opened = std::fs::read_to_string(path).unwrap();
+    focus_editor(tab, cx);
+    cx.simulate_input("select id from orders;");
+    cx.run_until_parked();
+    let edited = tab.read_with(cx, |t, cx| t.sql(cx));
+    // The name a run writes, as one replacement, with no pause.
+    tab.update_in(cx, |t, window, cx| {
+        t.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(0..0, cx);
+            editor.replace("-- jnana: Order ids\n", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let named = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert!(named.starts_with("-- jnana: Order ids\n"), "{named:?}");
+    // Late reads of the file between our writes.
+    for stale in [opened.clone(), edited.clone()] {
+        tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed(stale), cx));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    // A read the tab cannot place: it checks the file itself, which holds
+    // its own text (what it opened with), so it carries on saving.
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 1; -- half a write".into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, _| {
+        let file = t.file.as_ref().unwrap();
+        assert!(file.disk_change.is_none(), "our own writes never show \"changed on disk\"");
+        assert!(!file.checking);
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "no stuck dot");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), named, "the file holds the named text");
+}
+
+#[gpui_kit::test]
+fn a_file_tab_edited_and_run_at_once_never_reports_its_own_writes(cx: &mut TestAppContext) {
+    let path = temp_dir("own-file").join("Query 2 (2).sql");
+    std::fs::write(&path, "select 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    own_writes_never_ask(&tab, &path, cx);
+}
+
+#[gpui_kit::test]
+fn a_scratch_tab_edited_and_run_at_once_never_reports_its_own_writes(cx: &mut TestAppContext) {
+    let path = temp_dir("own-scratch").join(format!("{}.sql", Uuid::new_v4()));
+    std::fs::write(&path, "select 2;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    tab.update(cx, |t, cx| {
+        t.set_custom_title(Some("Shop Postgres scratch".into()), cx);
+        t.set_scratch(true);
+    });
+    own_writes_never_ask(&tab, &path, cx);
+}
+
+#[gpui_kit::test]
+fn a_scratch_file_is_named_by_its_connection_on_the_disk_bar(cx: &mut TestAppContext) {
+    let path = temp_dir("scratch-bar").join(format!("{}.sql", Uuid::new_v4()));
+    std::fs::write(&path, "select 3;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    tab.update(cx, |t, cx| {
+        t.set_custom_title(Some("Shop Postgres scratch".into()), cx);
+        t.set_scratch(true);
+    });
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.run_until_parked();
+    std::fs::write(&path, "select 99;").unwrap();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("select 99;".into()), cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.file.as_ref().unwrap().disk_change.is_some()), "written elsewhere: the bar asks");
+    assert_eq!(tab.read_with(cx, |t, _| t.file_display_name().to_string()), "Shop Postgres scratch", "never the id");
+    // Keep mine takes the bar away.
+    tab.update(cx, |t, cx| t.keep_mine(cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.file.as_ref().unwrap().disk_change.is_none()));
 }
 
 #[gpui_kit::test]

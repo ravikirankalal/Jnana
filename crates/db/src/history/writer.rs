@@ -31,7 +31,36 @@ pub(crate) enum Msg {
     Import { from: String, statements: Vec<ImportedStatement>, ack: mpsc::SyncSender<Result<usize>> },
     /// Undo of an import on one connection; answers how many were removed.
     RemoveImported { from: String, connection: uuid::Uuid, ack: mpsc::SyncSender<Result<usize>> },
+    /// Who wrote a query's name ([`super::History::record_name`]).
+    Name(NameRow),
     Flush(mpsc::SyncSender<()>),
+}
+
+/// A name record to write.
+pub(crate) struct NameRow {
+    pub connection: uuid::Uuid,
+    pub engine: Option<crate::Engine>,
+    pub sql: String,
+    pub name: String,
+    pub by: String,
+    pub at: i64,
+}
+
+/// Writes (or replaces) the record of who wrote `name` on `connection`.
+fn write_name(conn: &Connection, row: &NameRow) -> rusqlite::Result<()> {
+    let text = row.sql.trim();
+    let normalized = match row.engine {
+        Some(engine) => normalize(text, engine),
+        None => normalize_by(text, LexRules::hint(text)),
+    };
+    let key = QueryKey::of_normalized(row.connection, &normalized);
+    conn.prepare_cached(
+        "INSERT INTO names (connection, name, named_by, sql, key, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT (connection, name) DO UPDATE SET named_by = excluded.named_by, sql = excluded.sql, \
+            key = excluded.key, at = excluded.at",
+    )?
+    .execute(params![row.connection.as_bytes().as_slice(), row.name.trim(), row.by, normalized, key.0.as_slice(), row.at])?;
+    Ok(())
 }
 
 /// The most messages one transaction takes.
@@ -107,9 +136,26 @@ CREATE TABLE IF NOT EXISTS runs (
     key_rule TEXT,
     change TEXT,
     cell TEXT,
-    cell_kept INTEGER
+    cell_kept INTEGER,
+    name TEXT,
+    named_by TEXT,
+    name_was TEXT,
+    reason TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_query ON runs (query_id, id);
+
+-- Who wrote a query name (phase 12), by connection and name: an edited
+-- query has new text, so the name finds what it named.
+CREATE TABLE IF NOT EXISTS names (
+    connection BLOB NOT NULL,
+    name TEXT NOT NULL,
+    named_by TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    key BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (connection, name)
+);
+CREATE INDEX IF NOT EXISTS names_key ON names (key, at);
 
 CREATE TABLE IF NOT EXISTS keep_results_log (
     id INTEGER PRIMARY KEY,
@@ -135,7 +181,7 @@ WHEN old.result_id IS NOT NULL AND new.result_id IS NOT old.result_id BEGIN
 END;
 "#;
 
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 /// Columns added to `queries` in schema 3 (phase 11d: imported statements).
 const QUERIES_ADDED: &[(&str, &str)] =
@@ -153,6 +199,11 @@ const RUNS_ADDED: &[(&str, &str)] = &[
     ("change", "TEXT"),
     ("cell", "TEXT"),
     ("cell_kept", "INTEGER"),
+    // Schema 4 (phase 12: query names).
+    ("name", "TEXT"),
+    ("named_by", "TEXT"),
+    ("name_was", "TEXT"),
+    ("reason", "TEXT"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
@@ -357,7 +408,7 @@ impl Writer {
                     Msg::Prune => {}
                     Msg::Clear(None, ack) => {
                         tx.execute_batch(
-                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log;",
+                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log; DELETE FROM names;",
                         )?;
                         self.stats = Stats::default();
                         cleared = true;
@@ -369,6 +420,7 @@ impl Writer {
                         tx.execute("DELETE FROM runs WHERE query_id IN (SELECT id FROM queries WHERE connection = ?1)", [c])?;
                         tx.execute("DELETE FROM queries WHERE connection = ?1", [c])?;
                         tx.execute("DELETE FROM keep_results_log WHERE connection = ?1", [c])?;
+                        tx.execute("DELETE FROM names WHERE connection = ?1", [c])?;
                         self.stats = count(&tx)?;
                         cleared = true;
                         clears.push(ack);
@@ -389,6 +441,11 @@ impl Writer {
                             params![c, from],
                         )?;
                         counted.push((ack, n));
+                    }
+                    Msg::Name(row) => {
+                        if let Err(e) = write_name(&tx, &row) {
+                            log::warn!("history: recording a name: {e:#}");
+                        }
                     }
                     Msg::Flush(ack) => flushes.push(ack),
                 }
@@ -532,6 +589,10 @@ pub(crate) fn insert_run(
     };
     let key = QueryKey::of_normalized(run.connection, &normalized);
     let at = micros(run.at);
+    let name = run.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let named_by = name.and(run.named_by.as_ref()).map(|b| b.as_text().to_string());
+    let name_was = run.name_was.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let reason = run.reason.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let query_id: i64 = conn
         .prepare_cached(
             "INSERT INTO queries (key, connection, text, first_run, last_run, run_count, last_ok) \
@@ -598,8 +659,8 @@ pub(crate) fn insert_run(
     };
     conn.prepare_cached(
         "INSERT INTO runs (id, query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, \
-         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept) \
-         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was, reason) \
+         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24, ?25)",
     )?
     .execute(params![
         query_id,
@@ -623,7 +684,17 @@ pub(crate) fn insert_run(
         cell,
         cell_kept,
         id,
+        name,
+        named_by.as_deref(),
+        name_was,
+        reason,
     ])?;
+    // A run that carries a name also records who wrote it, with the SQL it
+    // named (what `decide` compares a later run with).
+    if let (Some(name), Some(by)) = (name, named_by) {
+        let row = NameRow { connection: run.connection, engine: run.engine, sql: text.to_string(), name: name.to_string(), by, at };
+        write_name(conn, &row)?;
+    }
     stats.runs += 1;
     Ok(())
 }

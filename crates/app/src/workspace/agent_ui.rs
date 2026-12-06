@@ -77,7 +77,7 @@ impl Workspace {
         if steps.read(cx).has_block(connection, tab, id) {
             return;
         }
-        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), file: None, outcome: None };
+        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
         steps.update(cx, |s, cx| s.push(connection, entry, cx));
     }
 
@@ -310,20 +310,64 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One Activity line: who (icons), the step number, what, the outcome,
-    /// and the reason under it.
+    /// One Activity line (board AgentActivity): who (icons); a header —
+    /// the query's name for a step that runs or hands over SQL, with a word
+    /// after it (dry run, waiting, approved) and the SQL under it, or the
+    /// action for a step on a file or tab, with the queries it touched by
+    /// name; the outcome; and the agent's reason in italics, hidden when it
+    /// says what the name says.
     fn render_entry(&self, connection: Uuid, ix: usize, e: &Entry, selected: bool, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
         let block = e.tab.as_ref().and_then(|t| t.upgrade()).and_then(|t| e.block.and_then(|id| t.read(cx).blocks().iter().find(|b| b.id == id).cloned()));
         let outcome = e.outcome.clone().or_else(|| block.as_ref().map(|b| b.outcome_word())).unwrap_or_default();
         let failed = matches!(outcome.as_str(), "error" | "not sent");
-        let sql_like = e.block.is_some();
-        let sub = match (e.step, e.reason.is_empty()) {
-            (Some(n), false) => Some(format!("Step {n} · {}", e.reason)),
-            (Some(n), true) => Some(format!("Step {n}")),
-            (None, _) => None,
-        };
+        // The user's own runs (and steps from before names): the block's name.
+        let name = e.name.clone().or_else(|| block.as_ref().and_then(|b| b.name().map(str::to_string)));
+        let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let reason = (!e.reason.is_empty() && !name.as_deref().is_some_and(|n| jnana_terminal::names::reason_repeats_name(n, &e.reason))).then(|| e.reason.clone());
         let _ = agent;
+
+        let header: AnyElement = match &name {
+            Some(name) => h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                .children(e.tag.clone().map(|tag| div().flex_none().text_xs().text_color(muted).child(tag)))
+                .into_any_element(),
+            None => {
+                let sql_like = e.block.is_some() && e.queries.is_empty();
+                div()
+                    .truncate()
+                    .text_sm()
+                    .when(sql_like, |d| d.font_family(mono.clone()).text_xs())
+                    .child(one_line(&e.title))
+                    .into_any_element()
+            }
+        };
+        let sql = name.as_ref().and(e.sql.clone().or_else(|| (e.block.is_some()).then(|| e.title.clone()))).map(|sql| {
+            div().truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(&sql))
+        });
+        let queries = e.queries.iter().map(|(label, sql)| {
+            v_flex()
+                .min_w_0()
+                .pt_0p5()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(div().flex_none().size(rems(0.375)).rounded_full().bg(muted))
+                        .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(label.clone())),
+                )
+                .child(div().pl(rems(0.875)).truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(sql)))
+        });
+        let sub = match (e.step, reason) {
+            (Some(n), Some(r)) => Some(h_flex().gap_1().min_w_0().child(div().flex_none().child(format!("Step {n} ·"))).child(div().min_w_0().truncate().italic().child(r))),
+            (Some(n), None) => Some(h_flex().child(format!("Step {n}"))),
+            (None, Some(r)) => Some(h_flex().min_w_0().child(div().min_w_0().truncate().italic().child(r))),
+            (None, None) => None,
+        };
         h_flex()
             .id(("agent-entry", ix))
             .items_start()
@@ -339,16 +383,12 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .when(sql_like, |d| d.font_family(theme.mono_font_family.clone()).text_xs())
-                            .child(e.title.split_whitespace().collect::<Vec<_>>().join(" ")),
-                    )
-                    .children(sub.map(|s| div().text_xs().text_color(theme.muted_foreground).child(s))),
+                    .child(header)
+                    .children(sql)
+                    .children(queries)
+                    .children(sub.map(|s| s.text_xs().text_color(muted))),
             )
-            .child(div().flex_none().text_xs().text_color(if failed { theme.danger } else { theme.muted_foreground }).child(outcome))
+            .child(div().flex_none().text_xs().text_color(if failed { theme.danger } else { muted }).child(outcome))
             .into_any_element()
     }
 

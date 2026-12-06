@@ -23,6 +23,7 @@ mod index;
 mod matcher;
 mod memory;
 mod preview;
+mod qnames;
 mod sources;
 mod sql_hl;
 mod view;
@@ -74,7 +75,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// Makes the shared SQL highlighter now (tens of ms, once per thread), so
-/// Recent queries and SQL previews show highlighted on the palette's first
+/// Queries and SQL previews show highlighted on the palette's first
 /// frame. The app makes it on the frame after the palette first opens;
 /// headless windows never draw that frame, so screenshots and UI tests call
 /// this (or set `JNANA_WARM_SQL_HIGHLIGHTER=1` before `init`).
@@ -92,7 +93,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &m
 }
 
 /// Opens the palette in `scope`, its chip already in the box: ⌘Y opens it
-/// in [`Scope::Queries`], Recent queries (phase 7 decision 8); ⌘N, the +
+/// in [`Scope::Queries`], Queries (phase 7 decision 8, renamed in phase 12); ⌘N, the +
 /// after the tabs and the status bar's scan progress in
 /// [`Scope::Connections`] (phase 11b), with the tab you were on before
 /// selected.

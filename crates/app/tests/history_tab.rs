@@ -3,7 +3,7 @@
 //! query) in the connection's strip, after its terminals, titled
 //! "Results · " and the query's first words; showing the same query again
 //! brings that tab to the front; ⌘W closes the one in front; a query tab
-//! chosen comes back in front; ⌘Y opens Recent queries, never a tab. No
+//! chosen comes back in front; ⌘Y opens Queries, never a tab. No
 //! display and no database.
 //!
 //! Run: `cargo test -p jnana --test app history_tab::`.
@@ -77,7 +77,7 @@ fn close_tab_closes_the_history_tab_in_front(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn secondary_y_opens_no_history_tab(cx: &mut TestAppContext) {
-    // Decision 8: ⌘Y is Recent queries (the palette), in a query tab too;
+    // Decision 8: ⌘Y is Queries (the palette), in a query tab too;
     // Show result history has no key.
     let ui = boot(cx);
     ui.press(cx, "secondary-y");

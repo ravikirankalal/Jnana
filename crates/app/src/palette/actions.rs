@@ -26,11 +26,11 @@ pub enum RowAction {
     Primary,
     Secondary,
     Copy,
-    /// A recent query in a new query tab on its connection, not run.
-    OpenInNewTab,
-    /// A recent query's runs and kept results, in its Result history tab
-    /// (decision 8: no key).
+    /// A query's runs and kept results, in its Result history tab
+    /// (decision 8: no key): "Show all runs" (phase 12).
     ShowResultHistory,
+    /// Rename query… on its comment, where the query lives (phase 12).
+    RenameQuery,
     ShowDetails,
     /// Connections: Edit connection… opened at the password (no password
     /// that works).
@@ -104,26 +104,29 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
     let run = Some("secondary-enter");
     let copy = Some("secondary-c");
     match item.kind {
-        // A recent query goes back to the file it ran from while that file
-        // is there ("Open in monthly.sql"), else to its connection's scratch
-        // file ("Open in shop scratch").
+        // A query goes where it lives (phase 12, boards Search and
+        // HistoryPalette): its open tab, its file at the statement, else a
+        // new tab. ⌘↵ runs it there.
         Kind::Query => {
-            let name = item.target.live_file().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string());
-            let (name, open_icon) = match name {
-                Some(name) => (name, AppIcon::Scripts),
-                None => (orphan_target(item), AppIcon::Scratch),
+            let (open, open_icon) = match open_place(item) {
+                OpenPlace::Tab => ("Open in its tab".to_string(), AppIcon::Query),
+                OpenPlace::File(name) => (format!("Open in {name}"), AppIcon::Scripts),
+                OpenPlace::NewTab => ("Open in a new tab".to_string(), AppIcon::Add),
             };
-            // As drawn on board 7.10 (decision 8).
-            vec![
-                entry(A::Primary, format!("Open in {name}"), open_icon, enter),
-                entry(A::Secondary, "Open and run", AppIcon::Run, run),
-                entry(A::OpenInNewTab, "Open in new tab", AppIcon::Add, None),
-                entry(A::Copy, "Copy SQL", AppIcon::Copy, copy),
-                ActionEntry {
-                    separated: true,
-                    ..entry(A::ShowResultHistory, "Show result history", AppIcon::ResultHistory, None)
-                },
-            ]
+            let mut out = vec![
+                ActionEntry { short: Some("Open"), ..entry(A::Primary, open, open_icon, enter) },
+                entry(A::Secondary, "Run it", AppIcon::Run, run),
+            ];
+            // Renaming edits the comment above it, so it needs a tab or file.
+            if open_place(item) != OpenPlace::NewTab {
+                out.push(entry(A::RenameQuery, "Rename…", AppIcon::Write, None));
+            }
+            // Jnana's own reads are not in History: no runs to show there.
+            if !item.q.as_ref().is_some_and(|q| q.by_jnana) {
+                out.push(entry(A::ShowResultHistory, "Show all runs", AppIcon::ResultHistory, None));
+            }
+            out.push(entry(A::Copy, "Copy SQL", AppIcon::Copy, copy));
+            out
         }
         Kind::Table => vec![
             entry(A::Primary, "Open table", AppIcon::Table, enter),
@@ -149,6 +152,30 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
         ],
         Kind::Conn => connection_actions(item),
         Kind::Action => vec![entry(A::Primary, "Run action", AppIcon::Run, enter)],
+    }
+}
+
+/// Where a query opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenPlace {
+    /// The open tab it is in.
+    Tab,
+    /// Its file (still there), by name.
+    File(String),
+    NewTab,
+}
+
+pub fn open_place(item: &Item) -> OpenPlace {
+    match &item.target {
+        Target::Query { tab: Some(_), .. } => OpenPlace::Tab,
+        target => match target.live_file().and_then(Path::file_name) {
+            // As people know it: "shop scratch", never its id.
+            Some(name) => OpenPlace::File(match item.q.as_ref().map(|q| &q.file_label).filter(|l| !l.is_empty()) {
+                Some(label) => label.to_string(),
+                None => name.to_string_lossy().to_string(),
+            }),
+            None => OpenPlace::NewTab,
+        },
     }
 }
 
@@ -221,9 +248,18 @@ pub fn perform(
             let (connection, key, sql) = (*connection, *key, sql.to_string());
             _ = ws.update(cx, |ws, cx| ws.show_history(connection, key, Some(sql), window, cx));
         }
-        (RowAction::OpenInNewTab, Target::Query { connection, sql, .. }) => {
+        (RowAction::RenameQuery, target @ Target::Query { connection, sql, tab, .. }) => {
             let (connection, sql) = (*connection, sql.to_string());
-            _ = ws.update(cx, |ws, cx| ws.open_sql_tab(connection, sql, window, cx));
+            if let Some(t) = tab {
+                if let Some(qt) = go_to_statement(&ws, tabs, t, false, window, cx) {
+                    let start = t.start;
+                    qt.update(cx, |qt, cx| qt.rename_query_at(start, window, cx));
+                }
+            } else if let Some(path) = target.live_file()
+                && let Some((qt, start)) = open_in_file(&ws, connection, path, sql, false, window, cx)
+            {
+                qt.update(cx, |qt, cx| qt.rename_query_at(start, window, cx));
+            }
         }
         (RowAction::ShowDetails, Target::Table { connection, schema, name, .. }) => {
             let i = Intent::ShowDetails { connection: *connection, schema: schema.clone(), name: name.clone() };
@@ -236,12 +272,25 @@ pub fn perform(
             let i = Intent::OpenTable { connection: *connection, schema: schema.clone(), name: name.clone() };
             intent(&ws, i, window, cx);
         }
-        (action @ (RowAction::Primary | RowAction::Secondary), target @ Target::Query { connection, sql, .. }) => {
+        (action @ (RowAction::Primary | RowAction::Secondary), target @ Target::Query { connection, sql, tab, .. }) => {
             let run = action == RowAction::Secondary;
             let (connection, sql) = (*connection, sql.to_string());
+            if let Some(t) = tab
+                && go_to_statement(&ws, tabs, t, run, window, cx).is_some()
+            {
+                return;
+            }
             match target.live_file() {
-                Some(path) => open_in_file(&ws, connection, path, sql, run, window, cx),
-                None => open_without_file(&ws, connection, sql, run, window, cx),
+                Some(path) => {
+                    open_in_file(&ws, connection, path, sql, run, window, cx);
+                }
+                // As Activity does it (phase 12): an open tab whose text
+                // holds it, else a new tab under its `-- jnana:` name.
+                None => {
+                    let name = item.q.as_ref().and_then(|q| q.name_text()).filter(|_| !item.q.as_ref().is_some_and(|q| q.by_jnana));
+                    let name = name.map(|n| n.to_string());
+                    _ = ws.update(cx, |ws, cx| ws.open_query_where_it_lives(Some(connection), &sql, name.as_deref(), run, window, cx));
+                }
             }
         }
         (RowAction::Primary, Target::File { path, connection }) => {
@@ -333,27 +382,52 @@ fn front_terminal(ws: &WeakEntity<Workspace>, cx: &App) -> Option<Entity<jnana_t
     ws.upgrade()?.read(cx).front_terminal()
 }
 
-/// What a recent query with no file to go back to (it ran in an unsaved
-/// tab, or its file was moved or deleted) opens in, as its actions name
-/// it: its connection's scratch file.
-pub fn orphan_target(item: &Item) -> String {
-    crate::scratch::title(&item.conn_name)
-}
-
-/// Where a recent query goes when it has no file to go back to: added at
-/// the end of its connection's scratch file and selected there, run (as a
-/// palette run) when `run`. The one place that decides it.
-fn open_without_file(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut App) {
-    _ = ws.update(cx, |ws, cx| ws.open_in_scratch(connection, &sql, false, window, cx));
+/// Where a query goes with no tab or file to go back to (board
+/// HistoryPalette: "a run with no tab or file left opens in a new tab"): a
+/// new query tab on its connection, run (as a palette run) when `run`.
+fn open_in_new_tab(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut App) {
+    _ = ws.update(cx, |ws, cx| ws.open_sql_tab(connection, sql, window, cx));
     if run {
         run_front_on(ws, connection, window, cx);
     }
 }
 
+/// Brings forward the open tab a query is in and selects its statement;
+/// with `run`, runs it there, so the run lands in that tab's History. The
+/// tab, or `None` when it was closed or its text changed under the
+/// statement.
+fn go_to_statement(
+    ws: &WeakEntity<Workspace>,
+    tabs: &HashMap<EntityId, Entity<QueryTab>>,
+    at: &super::index::InTab,
+    run: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<QueryTab>> {
+    let tab = tabs.get(&at.id)?.clone();
+    let range = {
+        let text = tab.read(cx).sql(cx);
+        let engine = tab.read(cx).connection(cx).and_then(|c| ConnectionRegistry::global(cx).read(cx).profile(c).map(|p| p.engine))?;
+        jnana_db::sql::split_with_ranges(&text, engine).into_iter().find(|r| r.start == at.start)?
+    };
+    _ = ws.update(cx, |ws, cx| ws.handle_intent(&Intent::GoToTab(TabTarget::Tab(at.id)), window, cx));
+    tab.update(cx, |t, cx| {
+        let editor = t.editor().clone();
+        editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+        if run {
+            run_from_palette(t, false, window, cx);
+        }
+        let focus = t.focus_handle(cx);
+        focus.focus(window, cx);
+    });
+    Some(tab)
+}
+
 /// Brings forward the tab showing `path` on `connection` (opening the file
 /// when no tab shows it) and selects the statement where it still is in
 /// the file. With `run` it runs there: the statement in place, or, edited
-/// away since, added after the file's text.
+/// away since, added after the file's text. The tab and where the statement
+/// starts, when it is still in the file.
 fn open_in_file(
     ws: &WeakEntity<Workspace>,
     connection: Uuid,
@@ -362,7 +436,7 @@ fn open_in_file(
     run: bool,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Option<(Entity<QueryTab>, usize)> {
     let tab = ws
         .update(cx, |ws, cx| {
             ws.open_script(connection, path, window, cx);
@@ -372,30 +446,35 @@ fn open_in_file(
         .flatten();
     // The connection is gone: the file can't open on it.
     let Some(tab) = tab else {
-        open_without_file(ws, connection, sql, run, window, cx);
-        return;
+        open_in_new_tab(ws, connection, sql, run, window, cx);
+        return None;
     };
-    tab.update(cx, |tab, cx| {
+    let start = tab.update(cx, |tab, cx| {
         let editor = tab.editor().clone();
         let text = editor.read(cx).value().to_string();
-        match sources::find_statement(&text, &sql) {
+        let start = match sources::find_statement(&text, &sql) {
             Some(range) => {
+                let start = range.start;
                 editor.update(cx, |e, cx| e.set_selected_range(range, cx));
                 if run {
                     run_from_palette(tab, false, window, cx);
                 }
+                Some(start)
             }
             None if run => {
                 crate::workspace::append_sql(tab, &sql, false, window, cx);
                 run_from_palette(tab, false, window, cx);
+                None
             }
-            None => {}
-        }
+            None => None,
+        };
         // The keyboard goes to the statement just selected, whether the tab
         // was opened or only brought forward.
         let focus = tab.focus_handle(cx);
         focus.focus(window, cx);
+        start
     });
+    start.map(|s| (tab, s))
 }
 
 /// Runs `sql` in the query tab in front when it is on `connection`: added
@@ -443,6 +522,7 @@ mod tests {
             ok: true,
             runs: 3,
             file,
+            tab: None,
         };
         q
     }
@@ -502,46 +582,40 @@ mod tests {
     }
 
     #[test]
-    fn a_query_without_a_file_opens_and_runs_in_its_connection_s_scratch_file() {
+    fn a_query_without_a_tab_or_file_opens_in_a_new_tab() {
         let q = query(None);
         assert_eq!(
             labels(&q),
-            vec!["Open in shop scratch", "Open and run", "Open in new tab", "Copy SQL", "Show result history"],
-            "as drawn on board 7.10"
+            vec!["Open in a new tab", "Run it", "Show all runs", "Copy SQL"],
+            "board HistoryPaletteSearch: no comment to rename"
         );
-        assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
+        assert_eq!(actions_for(&q)[0].short, Some("Open"), "the footer says Open");
+        assert_eq!(actions_for(&q)[1].key, Some("secondary-enter"));
     }
 
     #[test]
     fn a_query_from_a_file_opens_and_runs_there_while_it_exists() {
         let path = std::path::PathBuf::from("reports").join("monthly.sql");
         let here = query(Some(QueryFile { path: path.clone(), exists: true }));
-        assert_eq!(
-            labels(&here),
-            vec!["Open in monthly.sql", "Open and run", "Open in new tab", "Copy SQL", "Show result history"],
-            "as drawn on board 7.10"
-        );
+        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run it", "Rename…", "Show all runs", "Copy SQL"]);
         assert_eq!(here.target.live_file(), Some(path.as_path()));
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
         let gone = query(Some(QueryFile { path, exists: false }));
-        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to the scratch file");
+        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to a new tab");
         assert_eq!(gone.target.live_file(), None);
     }
 
     #[test]
-    fn a_recent_query_shows_its_result_history_with_no_key() {
-        let q = query(None);
-        let entries = actions_for(&q);
-        let show = entries.iter().find(|e| e.action == RowAction::ShowResultHistory).expect("Show result history is listed");
-        assert_eq!(show.label, "Show result history", "decision 8");
+    fn a_query_in_an_open_tab_opens_in_its_tab_as_drawn() {
+        let mut q = query(None);
+        if let Target::Query { tab, .. } = &mut q.target {
+            *tab = Some(crate::palette::index::InTab { id: EntityId::from(3u64), start: 0, line: 1, current: true, file: None });
+        }
+        assert_eq!(labels(&q), vec!["Open in its tab", "Run it", "Rename…", "Show all runs", "Copy SQL"], "board Search");
+        let show = actions_for(&q).into_iter().find(|e| e.action == RowAction::ShowResultHistory).unwrap();
         assert_eq!(show.key, None, "Result history has no keyboard shortcut");
-        assert_eq!(show.icon, AppIcon::ResultHistory);
-        assert!(show.separated, "set apart, as drawn");
-        assert_eq!(entries.iter().filter(|e| e.separated).count(), 1);
-        let new_tab = entries.iter().find(|e| e.action == RowAction::OpenInNewTab).expect("Open in new tab is listed");
-        assert_eq!(new_tab.key, None);
-        // Only recent queries have results to show.
+        // Only queries have runs to show.
         assert!(!actions_for(&item(Kind::Table, "orders")).iter().any(|e| e.action == RowAction::ShowResultHistory));
     }
 }

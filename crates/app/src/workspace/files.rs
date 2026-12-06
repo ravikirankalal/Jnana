@@ -80,6 +80,74 @@ impl Workspace {
         self.add_tab(connection, tab, window, cx);
     }
 
+    /// Opens a script at the statement starting on 1-based `line` (Phase
+    /// 12: a query in the Scripts tree). A file still reading from disk is
+    /// waited for, briefly.
+    pub fn open_script_at(&mut self, connection: Uuid, path: &Path, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_script(connection, path, window, cx);
+        let Some(tab) = self.front_query().filter(|q| scripts::tab_file(q, cx).as_deref() == Some(path)) else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            for _ in 0..40 {
+                let ready = tab.read_with(cx, |t, cx| t.sql(cx).lines().count() >= line);
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+            _ = tab.update_in(cx, |t, window, cx| t.go_to_line(line, window, cx));
+        })
+        .detach();
+    }
+
+    /// Goes to a query where it lives (Phase 12, Activity's Open and Run
+    /// it): the front tab, else another open tab on its connection, whose
+    /// text holds it, brought forward with the statement selected; with no
+    /// such tab, a new tab holding it under its `-- jnana:` name. With
+    /// `run`, it runs there.
+    pub fn open_query_where_it_lives(&mut self, connection: Option<Uuid>, sql: &str, name: Option<&str>, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = connection.or(self.conns.active_id()) else { return };
+        let front = self.front_query();
+        let found = {
+            let mut tabs: Vec<Entity<QueryTab>> = front.iter().cloned().collect();
+            if let Some(c) = self.conns.get(connection) {
+                tabs.extend(c.all().filter(|q| Some(*q) != front.as_ref()).cloned());
+            }
+            tabs.into_iter()
+                .filter(|q| q.read(cx).connection(cx) == Some(connection))
+                .find_map(|q| statement_in(&q.read(cx).sql(cx), connection, sql, cx).map(|r| (q, r)))
+        };
+        match found {
+            Some((tab, range)) => {
+                self.conns.open(connection);
+                self.conns.show_query(&tab);
+                self.sync_open_tables(cx);
+                tab.update(cx, |t, cx| {
+                    let editor = t.editor().clone();
+                    editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+                    t.focus_handle(cx).focus(window, cx);
+                    if run {
+                        t.run_statement(window, cx);
+                    }
+                });
+                cx.notify();
+            }
+            None => {
+                let text = match name.map(str::trim).filter(|n| !n.is_empty()) {
+                    Some(name) => format!("{} {name}\n{}", jnana_db::names::PREFIX, sql.trim()),
+                    None => sql.trim().to_string(),
+                };
+                self.open_sql_on(connection, text, run, window, cx);
+            }
+        }
+    }
+
+    /// Show runs (Activity): the query's History tab.
+    pub fn show_query_runs(&mut self, connection: Uuid, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine) else { return };
+        let key = jnana_db::history::QueryKey::of(connection, engine, sql);
+        self.show_history(connection, key, Some(sql.to_string()), window, cx);
+    }
+
     /// ⌘O: picks `.sql` files and opens each on the connection in front.
     pub(super) fn open_script_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.conns.active_id() else { return };
@@ -569,4 +637,13 @@ pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Opti
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
     let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
     open.then_some(key)
+}
+
+/// Where the statement `sql` (the same query by History's identity:
+/// whitespace and keyword case don't count) starts and ends in `text`.
+fn statement_in(text: &str, connection: Uuid, sql: &str, cx: &App) -> Option<std::ops::Range<usize>> {
+    use jnana_db::history::QueryKey;
+    let engine = ConnectionRegistry::global(cx).read(cx).profile(connection)?.engine;
+    let want = QueryKey::of(connection, engine, sql);
+    jnana_db::sql::split_with_ranges(text, engine).into_iter().find(|r| text.get(r.clone()).is_some_and(|s| QueryKey::of(connection, engine, s) == want))
 }

@@ -27,7 +27,11 @@ With ask_writes, your reads run at once; each write you run is first dry-run (ro
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe and search_objects read the catalog; explain shows a plan and dry_run what a write would change. \
-For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it.";
+For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
+Name every query: name is required on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
+a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
+so the user finds your queries by name. A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
+read_file and read_terminal return each query's name.";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {
@@ -200,6 +204,7 @@ mod tests {
         let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &mut call).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "jnana");
         assert!(init["result"]["instructions"].as_str().unwrap().contains("reason"));
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("name is required"));
         assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut call).is_none());
         let list = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), &mut call).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

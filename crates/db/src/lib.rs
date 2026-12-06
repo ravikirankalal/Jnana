@@ -16,6 +16,7 @@ pub mod import;
 pub mod inspect;
 pub mod parse;
 pub mod meta;
+pub mod names;
 pub mod plan;
 pub mod preview;
 pub mod pool;
@@ -45,7 +46,7 @@ pub use profile::{
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };
 pub use store::{
-    ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    ColumnPins, FavoriteTable, FavoriteTables, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
@@ -313,6 +314,17 @@ tokio::task_local! {
     /// Where the current run comes from ([`RunRequest::run_source`]),
     /// written with each statement it records in History.
     pub(crate) static RUN_SOURCE: history::RunSource;
+    /// The current run's statement names ([`gate::RunRequest::names`]).
+    pub(crate) static RUN_NAMES: Arc<Vec<gate::RunName>>;
+    /// The place in the run's script (split order) of the statement now
+    /// running, for [`RUN_NAMES`].
+    pub(crate) static RUN_STATEMENT: usize;
+}
+
+/// The name the current run gave the statement now running, if any.
+pub(crate) fn current_run_name() -> Option<gate::RunName> {
+    let ix = RUN_STATEMENT.try_with(|i| *i).unwrap_or(0);
+    RUN_NAMES.try_with(|names| names.iter().find(|n| n.statement == ix).cloned()).ok().flatten()
 }
 
 /// A statement not sent because its run's handle was dropped.
@@ -509,6 +521,9 @@ pub struct ActivityEntry {
     /// terminal, docs/AGENTS.md); `None` for the user's own and Jnana's
     /// statements.
     pub agent: Option<AgentNote>,
+    /// The query's name (phase 12), from the run's [`gate::RunRequest::names`];
+    /// `None` for Jnana's own statements and unnamed ones.
+    pub name: Option<String>,
 }
 
 /// Who sent a statement for an agent, and why (Activity's agent lines).
@@ -842,6 +857,8 @@ impl Tracer {
             binds,
             engine: self.engine,
             agent: self.agent.as_ref().and_then(|a| a.active_note()),
+            // Only the user's statements carry the run's names.
+            name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -1250,6 +1267,12 @@ impl Shared {
             columns,
             ..Default::default()
         };
+        if let Some(n) = current_run_name() {
+            run.name = Some(n.name);
+            run.named_by = Some(n.by);
+            run.name_was = n.was;
+            run.reason = n.reason;
+        }
         // History is a convenience: queued, never failing the statement.
         let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {
             history::single_table(stmt, self.profile.engine)
@@ -2206,6 +2229,7 @@ mod tests {
             binds: None,
             engine: None,
             agent: None,
+            name: None,
         }
     }
 

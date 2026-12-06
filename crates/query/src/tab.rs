@@ -65,6 +65,8 @@ pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
+mod names_ui;
+pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
 mod waiting;
 #[cfg(test)]
@@ -420,6 +422,9 @@ pub struct QueryTab {
     explaining: Option<Task<()>>,
     /// The text last sent, for "Reconnect and run again".
     last_script: Option<String>,
+    /// The names the last run sent, sent again when it is relaunched
+    /// after a reconnect.
+    last_run_names: Vec<jnana_db::gate::RunName>,
     /// A name the user gave the tab; replaces the title derived from its SQL.
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
@@ -459,6 +464,11 @@ pub struct QueryTab {
     run_notice: Option<bool>,
     /// What the session lost, shown under the output bar (3.0a, 3.0d).
     lost_strip: Option<session_ui::LostStrip>,
+    /// The note under the editor after a run that named its query (phase 12).
+    name_note: Option<names_ui::NameNote>,
+    /// The reason an agent gave for the next run (MCP run_file), kept with
+    /// its names in History; cleared by that run.
+    next_run_reason: Option<String>,
     /// Settings and temporary tables a fresh session did not restore,
     /// with Replay (3.0c).
     not_restored: Option<session_ui::NotRestored>,
@@ -602,6 +612,7 @@ impl QueryTab {
             last_session: None,
             explain_run: None,
             last_script: None,
+            last_run_names: Vec::new(),
             custom_title: None,
             word_wrap: false,
             steps_open: false,
@@ -623,6 +634,8 @@ impl QueryTab {
             awaiting_reconnect: None,
             run_notice: None,
             lost_strip: None,
+            name_note: None,
+            next_run_reason: None,
             not_restored: None,
             agent_strip: None,
             lost_in_flight: None,
@@ -790,6 +803,13 @@ impl QueryTab {
     /// The SQL in the editor.
     pub fn sql(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
+    }
+
+    /// The reason an agent gave for the next run (run_statement_number,
+    /// run_script): History keeps it with the run's names ("Why"). The run
+    /// clears it.
+    pub fn set_next_run_reason(&mut self, reason: Option<String>) {
+        self.next_run_reason = reason;
     }
 
     /// The name the user gave the tab, if any.
@@ -1187,7 +1207,7 @@ impl QueryTab {
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-        let req = self.run_request(cx);
+        let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
@@ -1372,12 +1392,24 @@ impl QueryTab {
     }
 
     fn compute_title(&self, cx: &App) -> SharedString {
+        // A scratch tab's custom title is the workspace's "shop scratch"
+        // (it keeps it in sync, so F2 does not hold there): its one named
+        // statement's name comes first, as on board Main.
+        if self.scratch
+            && let Some(name) = self.title_from_name()
+        {
+            return name;
+        }
         if let Some(title) = &self.custom_title {
             return title.clone();
         }
         // A table tab is named after its table; the schema is in the path bar.
         if let Some(target) = self.table_target() {
             return target.name().clone();
+        }
+        // A query tab with one named statement takes its name (phase 12).
+        if let Some(name) = self.title_from_name() {
+            return name;
         }
         // A script is named after its file.
         if let Some(name) = self.file.as_ref().and_then(|f| f.file_name()) {
@@ -1440,7 +1472,7 @@ impl QueryTab {
             self.agent_text = None;
         }
         self.file_marks = false;
-        self.update_title(cx);
+        // Splitting again also updates the title (a query's name).
         self.refresh_text_marks(cx);
         self.schedule_save(window, cx);
     }
@@ -1456,6 +1488,8 @@ impl QueryTab {
         self.mark_extra_keywords(cx);
         self.cursor_statement = None;
         self.sync_cursor_statement(cx);
+        // A one-statement tab's title is its query's name (phase 12).
+        self.update_title(cx);
         cx.notify();
     }
 
@@ -1567,13 +1601,21 @@ impl QueryTab {
             self.launch(sql, 1, kind, None, connection, row_limit, req, window, cx);
             return;
         }
+        if self.editor.read(cx).value().trim().is_empty() {
+            return;
+        }
+        // Names first (phase 12): the `-- jnana:` lines are part of the
+        // run's edit, one undo step, and History records them with the run.
+        let reason = self.next_run_reason.take();
+        let names: Vec<_> = self
+            .name_before_run(kind, connection.engine(), window, cx)
+            .into_iter()
+            .map(|n| jnana_db::gate::RunName { reason: reason.clone(), ..n })
+            .collect();
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
         let cursor = editor.cursor();
-        if text.trim().is_empty() {
-            return;
-        }
         let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
             self.statements.get(ix).map(|s| s.range().clone())
         });
@@ -1603,7 +1645,7 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        let req = self.run_request(cx);
+        let req = RunRequest { names, ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
@@ -1623,6 +1665,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.last_script = Some(script.clone());
+        self.last_run_names = req.names.clone();
         self.run_notice = None;
         let relaunch = Relaunch {
             script: script.clone(),
@@ -2453,7 +2496,16 @@ impl QueryTab {
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, o)| (i, format!("{}  {}", self.output_label(i).0, output_summary(o, cx))))
+            .map(|(i, o)| {
+                // A named statement reads by its name (phase 12, board FileScript).
+                let name = o.statement.and_then(|ix| self.statements.get(ix)).and_then(|s| s.name());
+                let summary = output_summary(o, cx);
+                let text = match name {
+                    Some(name) => format!("{}  {name} · {summary}", self.output_label(i).0),
+                    None => format!("{}  {summary}", self.output_label(i).0),
+                };
+                (i, text)
+            })
             .collect();
         let entity = cx.entity().downgrade();
         Button::new("output-picker")
@@ -2839,7 +2891,7 @@ impl QueryTab {
         let entries = [
             Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
-            Entry { id: "start-history", icon: AppIcon::History, label: "Recent queries", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-history", icon: AppIcon::History, label: "Queries", action: Box::new(ShowHistory), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];
@@ -3424,8 +3476,10 @@ impl Render for QueryTab {
                 )
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
-                .children(gutter),
-        );
+                .children(gutter)
+                // The note after a run floats over the editor's top right.
+                .children(self.render_name_note(cx)),
+            );
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
@@ -3445,6 +3499,14 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
+            // Query names (phase 12): the palette and menus dispatch these.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::NameQueriesInFile, window, cx| this.name_queries_in_file(window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::RenameQuery, window, cx| {
+                let start = this.cursor_statement.and_then(|ix| this.statements.get(ix)).map(|s| s.range().start);
+                if let Some(start) = start {
+                    this.rename_query_at(start, window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {

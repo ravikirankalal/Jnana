@@ -247,6 +247,24 @@ pub struct RunRequest {
     /// palette), kept with each statement in History. `None`: a file when
     /// `source_file` is set, else unknown.
     pub source: Option<crate::history::RunSource>,
+    /// The statements' query names (phase 12), by their place in the
+    /// script as sent (split order): History and Activity keep each with
+    /// its statement. The recorded SQL never holds the `-- jnana:` line.
+    pub names: Vec<RunName>,
+}
+
+/// A statement's name for History (phase 12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunName {
+    /// 0-based, in split order of the script sent.
+    pub statement: usize,
+    pub name: String,
+    pub by: crate::history::NamedBy,
+    /// The name this run replaced (Jnana renamed it).
+    pub was: Option<String>,
+    /// The reason an agent gave for running it (its MCP `reason`); `None`
+    /// for the user's own runs. Kept with the run in History.
+    pub reason: Option<String>,
 }
 
 impl RunRequest {
