@@ -56,8 +56,13 @@ pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> 
     .filter(|r| r.start <= caret)
     .map_or(caret..caret, |r| r.start..r.end.max(caret));
     let typed = text[statement.start..caret].to_string();
-    // A whole keyword typed (`from`, `where`): the next word, after a space.
-    if crate::complete::completes_keyword(text, caret, engine) {
+    // A whole keyword typed (`from`, `where`), or right after a closing
+    // bracket, a quote or a number: the next word, after a space.
+    let closed = |q: char| text[statement.start..caret].matches(q).count() % 2 == 0;
+    let token_end = site.prefix.is_empty()
+        && site.qualifier.is_none()
+        && (text[..caret].ends_with(')') || [('\'', '\''), ('"', '"'), ('`', '`')].iter().any(|(q, _)| text[..caret].ends_with(*q) && closed(*q)));
+    if token_end || crate::complete::completes_keyword(text, caret, engine) {
         let words_text = format!("{} {}", &text[..caret], &text[caret..]);
         let after = caret + 1;
         let sure = after_on(&words_text[..after]) || crate::complete::next_is_known(&words_text, after, engine);
@@ -854,6 +859,9 @@ mod tests {
         let p = plan("select * from", 13, Some(Engine::Postgres), false).unwrap();
         assert!(p.space && p.want_words && p.prefix.is_empty());
         assert_eq!((p.words_text.as_str(), p.words_offset), ("select * from ", 14));
+        // After a closing quote, a space comes first; not after an opening one.
+        assert!(plan("select * from t where a = 'x'", 29, Some(Engine::Postgres), false).unwrap().space);
+        assert!(!plan("select * from t where a = '", 27, Some(Engine::Postgres), false).unwrap().space);
         // `or` might be `order`: still a word being typed.
         let p = plan("select * from t where a = 1 or", 30, Some(Engine::Postgres), false).unwrap();
         assert!(!p.space && p.prefix == "or");

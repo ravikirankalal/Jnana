@@ -452,6 +452,38 @@ fn join_conditions(refs: &[TableRef], columns: &dyn Fn(&TableRef) -> Option<Rc<V
     out
 }
 
+/// The names (identifiers, lower-cased) in `before`, the statement up to
+/// the word being typed: all of them, and those since the clause's last
+/// keyword (SELECT, WHERE, ON, AND, SET, BY, …).
+fn used_names(before: &str, engine: Option<Engine>) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let tokens = match engine {
+        Some(engine) => jnana_db::sql::tokenize(before, engine),
+        None => crate::logic::tokenize_unknown(before),
+    };
+    let mut all = std::collections::HashSet::new();
+    let mut clause = std::collections::HashSet::new();
+    for t in tokens {
+        let text = &before[t.start..t.end];
+        match t.kind {
+            TokenKind::Ident | TokenKind::QuotedIdent => {
+                let name = text.trim_matches(|c| c == '"' || c == '`').to_lowercase();
+                all.insert(name.clone());
+                clause.insert(name);
+            }
+            TokenKind::Keyword
+                if matches!(
+                    text.to_ascii_uppercase().as_str(),
+                    "SELECT" | "WHERE" | "ON" | "AND" | "OR" | "SET" | "BY" | "HAVING" | "FROM" | "JOIN"
+                ) =>
+            {
+                clause.clear();
+            }
+            _ => {}
+        }
+    }
+    (all, clause)
+}
+
 /// The words for the word at `offset` in `source`, best first: what fits
 /// where the caret is (see [`crate::spot`]).
 pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem> {
@@ -481,8 +513,15 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     {
         return Vec::new();
     }
-    let wanted = column_tables(source, offset, engine, src.objects, src.often);
+    let mut wanted = column_tables(source, offset, engine, src.objects, src.often);
     let columns_of = |s: &str, t: &str| src.columns.get(&(s.to_lowercase(), t.to_lowercase())).cloned();
+    // Names the statement already uses: in all of it, and in this clause.
+    let (used, clause_used) = used_names(&source[stmt.start..site.start], engine);
+    let used_cols = |s: &str, t: &str| columns_of(s, t).map_or(0, |cols| cols.iter().filter(|c| used.contains(&c.name.to_lowercase())).count());
+    if refs.is_empty() {
+        // Tables guessed before FROM: those with the columns already typed first.
+        wanted.sort_by_key(|(s, t)| std::cmp::Reverse(used_cols(s, t)));
+    }
     let mut candidates = Vec::new();
     let columns_fit = matches!(spot, Spot::Column | Spot::Other);
     if columns_fit {
@@ -498,8 +537,14 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         detail: Some(format!("{} · {t}", c.data_type)),
                         rank: RANK_COLUMN,
                         schema: None,
-                        // A key is rarely what SET changes.
-                        uses: 1_000_000u64.saturating_sub(ti as u64 * 1000 + ci as u64 + if clause == Clause::Set && c.primary_key { 500 } else { 0 }),
+                        // A key is rarely what SET changes; a column already
+                        // used here is less likely again.
+                        uses: 1_000_000u64.saturating_sub(
+                            ti as u64 * 1000
+                                + ci as u64
+                                + if clause == Clause::Set && c.primary_key { 500 } else { 0 }
+                                + if used.contains(&c.name.to_lowercase()) { 100_000 } else { 0 },
+                        ),
                     });
                 }
             }
@@ -516,7 +561,8 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                     detail: Some(format!("alias of {}", r.table)),
                     rank: RANK_COLUMN,
                     schema: None,
-                    uses: 2_000_000,
+                    // After `c.id = `, the other table's alias.
+                    uses: if clause_used.contains(&a.to_lowercase()) { 900_000 } else { 2_000_000 },
                 });
             }
         }
@@ -575,6 +621,14 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                     });
                 }
                 for o in objects {
+                    // After FROM: tables with the columns (or the aliases'
+                    // initials) the select list already names come first.
+                    let fit = if spot == Spot::Table {
+                        let initials = crate::spot::initials(&o.name);
+                        used_cols(&o.schema, &o.name) as u64 * 10 + used.contains(&initials) as u64 * 10
+                    } else {
+                        0
+                    };
                     candidates.push(Candidate {
                         label: o.name.clone(),
                         insert: insert_ident(&o.name, engine),
@@ -582,7 +636,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         detail: Some(format!("{} in {}", o.kind.label(), o.schema)),
                         rank: RANK_TABLE,
                         schema: Some(o.schema.clone()),
-                        uses: 0,
+                        uses: fit * 1_000_000,
                     });
                 }
             }
