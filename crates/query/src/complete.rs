@@ -489,7 +489,10 @@ pub fn column_tables(
             let mut tables: Vec<(String, String)> = Vec::new();
             // Nothing used yet: a small schema's tables, all of them.
             if often.is_empty() && objects.is_some_and(|o| o.len() <= SMALL_SCHEMA) {
-                return objects.unwrap_or_default().iter().map(|o| (o.schema.clone(), o.name.clone())).collect();
+                // Tables before views, the biggest first: the likeliest to be queried.
+                let mut all: Vec<&DbObject> = objects.unwrap_or_default().iter().collect();
+                all.sort_by_key(|o| (o.kind != jnana_db::ObjectKind::Table, std::cmp::Reverse(o.row_estimate.unwrap_or(0))));
+                return all.into_iter().map(|o| (o.schema.clone(), o.name.clone())).collect();
             }
             for u in often {
                 if let Some(o) = objects.unwrap_or_default().iter().find(|o| is_often_used(u, Some(&o.schema), &o.name)) {
