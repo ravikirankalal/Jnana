@@ -3071,8 +3071,11 @@ impl Render for Workspace {
         // A dialog that closes hands focus back to what had it, which may be
         // gone by then (a menu, the palette's field): focus outside the
         // window's tree with no dialog or sheet open is lost too (phase 11e).
+        // The Connections page focused before its first frame isn't in the
+        // last frame's tree yet: not lost.
+        let page = self.connections_page.read(cx).focus_handle(cx).is_focused(window);
         let lost = window.focused(cx).is_none()
-            || (!self.focus_handle.contains_focused(window, cx) && !window.has_active_dialog(cx) && !window.has_active_sheet(cx));
+            || (!page && !self.focus_handle.contains_focused(window, cx) && !window.has_active_dialog(cx) && !window.has_active_sheet(cx));
         if lost
             && let Some(tab) = self.active_tab().cloned()
         {
@@ -3188,6 +3191,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowConnectionsView, window, cx| {
                 this.show_sidebar_view(SidebarView::Connections, cx);
                 this.connections_page.update(cx, |page, cx| page.refresh(cx));
+                // The render fallback leaves it there (see `lost`).
                 let handle = this.connections_page.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
             }))
