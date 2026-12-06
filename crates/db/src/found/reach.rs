@@ -1,0 +1,160 @@
+//! Whether a connection's server answers at all (phase 11f, "Not
+//! answering"): a plain TCP connect to the saved host and port, or to the
+//! first SSH host of a tunnelled profile. Never a sign-in. The app runs it
+//! at launch, on Scan again and on Check again, never on a timer.
+
+use std::time::{Duration, SystemTime};
+
+use tokio::net::TcpStream;
+
+use crate::{ConnectionProfile, Engine, OracleConnectBy};
+
+/// The limit of each check in [`check_all`].
+pub const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What a check found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Reach {
+    /// Not known yet, or being checked.
+    #[default]
+    Checking,
+    /// Something accepts connections on the port.
+    Answering,
+    /// Nothing did: when it was tried, and why in plain words
+    /// ("Connection refused", "No answer within 2 s").
+    NotAnswering { at: SystemTime, detail: String },
+}
+
+impl Reach {
+    pub fn is_not_answering(&self) -> bool {
+        matches!(self, Reach::NotAnswering { .. })
+    }
+}
+
+impl ConnectionProfile {
+    /// Where a reachability check connects: the first SSH hop when the
+    /// profile is tunnelled (the database is only reachable through it),
+    /// else the database's host and port (a TNS alias resolved). `None`
+    /// when there is no host to try.
+    pub fn reach_target(&self) -> Option<(String, u16)> {
+        if let Some(ssh) = &self.ssh {
+            let hop = ssh.hops().into_iter().next()?;
+            return (!hop.host.trim().is_empty()).then(|| (hop.host.trim().to_string(), hop.port));
+        }
+        if self.engine == Engine::Oracle
+            && let OracleConnectBy::Tns(alias) = &self.engine_settings.oracle.connect_by
+        {
+            let a = crate::tns::find(alias, None)?;
+            return Some((a.host, a.port));
+        }
+        let host = self.host.trim().trim_start_matches('[').trim_end_matches(']');
+        (!host.is_empty()).then(|| (host.to_string(), self.port))
+    }
+}
+
+/// A plain TCP connect to `host:port` within `timeout`, closed at once.
+pub async fn check(host: &str, port: u16, timeout: Duration) -> Reach {
+    let addr = crate::connect::host_port(host, port);
+    let detail = match tokio::time::timeout(timeout, TcpStream::connect(&addr)).await {
+        Ok(Ok(_)) => return Reach::Answering,
+        Ok(Err(e)) => io_detail(host, &e),
+        Err(_) => format!("No answer within {}", seconds(timeout)),
+    };
+    Reach::NotAnswering { at: SystemTime::now(), detail }
+}
+
+/// [`check`] for every profile at once, [`TIMEOUT`] each; a profile with
+/// no host to try is reported as not answering.
+pub async fn check_all(profiles: &[ConnectionProfile]) -> Vec<(uuid::Uuid, Reach)> {
+    let checks = profiles.iter().map(|p| {
+        let id = p.id;
+        let target = p.reach_target();
+        async move {
+            let reach = match target {
+                Some((host, port)) => check(&host, port, TIMEOUT).await,
+                None => Reach::NotAnswering { at: SystemTime::now(), detail: "No host to try".into() },
+            };
+            (id, reach)
+        }
+    });
+    futures::future::join_all(checks).await
+}
+
+/// The error in plain words, without the OS error number.
+fn io_detail(host: &str, e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::ConnectionRefused => "Connection refused".into(),
+        std::io::ErrorKind::TimedOut => "No answer".into(),
+        _ => {
+            let msg = crate::connect::plain_os_error(&e.to_string());
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("lookup") || lower.contains("resolve") || lower.contains("name or service") || lower.contains("nodename") {
+                format!("There is no host named {host}")
+            } else {
+                msg
+            }
+        }
+    }
+}
+
+fn seconds(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms % 1000 == 0 { format!("{} s", ms / 1000) } else { format!("{:.1} s", d.as_secs_f64()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SshHop, SshTunnel};
+
+    #[test]
+    fn targets_the_ssh_host_when_tunnelled() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.host = "db.internal".into();
+        p.port = 5433;
+        assert_eq!(p.reach_target(), Some(("db.internal".into(), 5433)));
+        let mut t = SshTunnel::new("bastion", "ops");
+        t.port = 2222;
+        p.ssh = Some(t.clone());
+        assert_eq!(p.reach_target(), Some(("bastion".into(), 2222)));
+        t.jumps.push(SshHop { host: "jump".into(), port: 22, user: "u".into(), auth: Default::default(), secret: String::new() });
+        p.ssh = Some(t);
+        assert_eq!(p.reach_target(), Some(("jump".into(), 22)), "the first hop is what is reached");
+        let mut empty = ConnectionProfile::new(Engine::MySql);
+        empty.host = " ".into();
+        assert_eq!(empty.reach_target(), None);
+    }
+
+    #[test]
+    fn checks_a_closed_and_an_open_port() {
+        crate::runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let open = listener.local_addr().unwrap().port();
+            assert_eq!(check("127.0.0.1", open, TIMEOUT).await, Reach::Answering);
+            drop(listener);
+            match check("127.0.0.1", open, TIMEOUT).await {
+                Reach::NotAnswering { detail, .. } => assert_eq!(detail, "Connection refused"),
+                other => panic!("{other:?}"),
+            }
+            let mut a = ConnectionProfile::new(Engine::Postgres);
+            a.host = "127.0.0.1".into();
+            a.port = open;
+            let mut b = a.clone();
+            b.id = uuid::Uuid::new_v4();
+            b.host.clear();
+            let all = check_all(&[a.clone(), b.clone()]).await;
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[0].0, a.id);
+            assert!(all.iter().all(|(_, r)| r.is_not_answering()));
+        });
+    }
+
+    #[test]
+    fn os_error_numbers_are_dropped() {
+        use crate::connect::plain_os_error;
+        assert_eq!(plain_os_error("Connection refused (os error 111)"), "Connection refused");
+        assert_eq!(plain_os_error("io: Connection reset by peer (os error 104); retry"), "io: Connection reset by peer; retry");
+        assert_eq!(plain_os_error("keep (os error x) as is"), "keep (os error x) as is");
+        assert_eq!(seconds(Duration::from_secs(2)), "2 s");
+    }
+}

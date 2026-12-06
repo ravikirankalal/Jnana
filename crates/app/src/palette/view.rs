@@ -232,6 +232,43 @@ impl PaletteView {
             }));
         }
         subscriptions.push(cx.observe(&ConnectionRegistry::global(cx), |this, _, cx| this.connections_changed(cx)));
+        // Groups (phase 11f): a fold redraws the rows; a move, a rename or a
+        // new group changes the connections.
+        subscriptions.push(cx.subscribe(&jnana_connections::ProfileStore::global(cx), |this, _, event: &jnana_connections::ProfileEvent, cx| {
+            if matches!(event, jnana_connections::ProfileEvent::Folded) {
+                let keep = this.selected_key();
+                this.rebuild_rows(keep, cx);
+            } else {
+                this.connections_changed(cx);
+            }
+        }));
+        // ← → fold the selected group in Connections while the box is empty
+        // (the input keeps them otherwise).
+        let fold_view = cx.entity().downgrade();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            let fold = match k.key.as_str() {
+                "left" => true,
+                "right" => false,
+                _ => return,
+            };
+            if k.modifiers.modified() {
+                return;
+            }
+            let Some(view) = fold_view.upgrade() else { return };
+            let target = {
+                let this = view.read(cx);
+                (this.input.read(cx).focus_handle(cx).is_focused(window)
+                    && this.scope == Scope::Connections
+                    && this.input.read(cx).value().is_empty())
+                .then(|| this.fold_target(cx))
+                .flatten()
+            };
+            if let Some(path) = target {
+                view.update(cx, |this, cx| this.fold(&path, fold, cx));
+                cx.stop_propagation();
+            }
+        }));
         let files_task = cx.spawn(async move |this, cx| {
             let found = cx.background_spawn(async move { sources::walk(roots) }).await;
             _ = this.update(cx, |this, cx| {
@@ -303,7 +340,7 @@ impl PaletteView {
     /// Everything again (a catalog arrived, the files were found), keeping
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
-        let keep = self.selected_item().map(|i| i.key.clone());
+        let keep = self.selected_key();
         let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
@@ -314,7 +351,7 @@ impl PaletteView {
     /// The connections again (a scan found one, a sign-in ended, one was
     /// forgotten, a session changed), keeping the selected row where it is.
     fn connections_changed(&mut self, cx: &mut Context<Self>) {
-        let keep = self.selected_item().map(|i| i.key.clone());
+        let keep = self.selected_key();
         if self.scope == Scope::Connections
             && let Some(&row) = self.selectable.get(self.selected)
             && let (Some(item), Some(at)) = (self.rows[row].item(), index::place_in_group(&self.rows, row))
@@ -348,13 +385,21 @@ impl PaletteView {
         let front = ConnectionRegistry::global(cx).read(cx).active();
         let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
         self.scanning = scanning;
-        let live = index::Live { scanning, pin: self.pin.take() };
+        let folders = {
+            let store = jnana_connections::ProfileStore::global(cx);
+            let store = store.read(cx);
+            store.groups().into_iter().map(|(g, _)| { let folded = store.is_folded(&g); (g, folded) }).collect()
+        };
+        let live = index::Live { scanning, folders, pin: self.pin.take() };
         let before = self.selected_item().map(|i| i.key.clone());
         self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);
         self.selectable = index::selectable(&self.rows);
         self.selected = keep
             .and_then(|key| {
-                self.selectable.iter().position(|&r| self.rows[r].item().is_some_and(|i| self.items[i].key == key))
+                self.selectable.iter().position(|&r| match &self.rows[r] {
+                    Row::Folder { path, .. } => key == folder_key(path),
+                    row => row.item().is_some_and(|i| self.items[i].key == key),
+                })
             })
             .unwrap_or_else(|| index::first_pick(&self.items, &self.rows, &self.selectable));
         // The actions panel stays open over the same row.
@@ -456,6 +501,15 @@ impl PaletteView {
 
     fn selected_item(&self) -> Option<&Item> {
         self.selected_row().and_then(Row::item).map(|i| &self.items[i])
+    }
+
+    /// What keeps the selection across a rebuild: the item's key, or a
+    /// group's (`folder_key`).
+    fn selected_key(&self) -> Option<String> {
+        match self.selected_row()? {
+            Row::Folder { path, .. } => Some(folder_key(path)),
+            row => row.item().map(|i| self.items[i].key.clone()),
+        }
     }
 
     fn scroll_to_selected(&self) {
@@ -660,6 +714,12 @@ impl PaletteView {
     /// Runs `action` on the selected row: closes the palette, then goes
     /// where the row points.
     fn run(&mut self, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+        // A group's header: Enter folds or unfolds it.
+        if let Some(Row::Folder { path, folded, .. }) = self.selected_row() {
+            let (path, folded) = (path.clone(), *folded);
+            self.fold(&path, !folded, cx);
+            return;
+        }
         if let Some(Row::Prefix(scope)) = self.selected_row() {
             let scope = *scope;
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -809,6 +869,7 @@ impl PaletteView {
                     }
                     Row::Prefix(scope) => self.render_prefix(ix, *scope, selected, cx),
                     Row::Group { label, meta } => self.render_group(label, meta, cx),
+                    Row::Folder { path, count, folded } => self.render_folder(ix, path, *count, *folded, selected, cx),
                     Row::NewConn { item } => self.render_new_conn(ix, &self.items[*item], selected, cx),
                     Row::Note { title, help } => v_flex()
                         .px(rems(0.5333))
@@ -1284,6 +1345,7 @@ impl PaletteView {
                     }
                     Row::Prefix(scope) => json!({ "row": "prefix", "index": index, "selected": selected, "scope": scope.label() }),
                     Row::Group { label, meta } => json!({ "row": "group", "label": label, "meta": meta }),
+                    Row::Folder { path, count, folded } => json!({ "row": "folder", "path": path, "count": count, "folded": folded }),
                     Row::NewConn { item } => {
                         json!({ "row": "new_connection", "index": index, "selected": selected, "label": self.items[*item].label })
                     }
@@ -2012,4 +2074,9 @@ mod tests {
             "the last line is inside the box: {late:?} in {viewport:?}"
         );
     }
+}
+
+/// The selection key of a group's header row.
+fn folder_key(path: &str) -> String {
+    format!("folder:{path}")
 }

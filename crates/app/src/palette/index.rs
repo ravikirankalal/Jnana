@@ -876,7 +876,10 @@ pub const NEW_CONNECTION: &str = "action:new-connection";
 /// The row selected when the rows are new: the first that isn't the tab
 /// you are on ("This tab" is listed, never selected first).
 pub fn first_pick(items: &[Item], rows: &[Row], selectable: &[usize]) -> usize {
-    selectable.iter().position(|&r| rows[r].item().is_none_or(|i| !items[i].current)).unwrap_or(0)
+    selectable
+        .iter()
+        .position(|&r| !matches!(rows[r], Row::Folder { .. }) && rows[r].item().is_none_or(|i| !items[i].current))
+        .unwrap_or(0)
 }
 
 /// The place of row `row` in its connections list (0 the first after the
@@ -976,6 +979,7 @@ pub(crate) mod tests {
                 Row::Item { item, .. } => items[*item].label.to_string(),
                 Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
                 Row::Group { label, meta } => format!("## {label} [{meta}]"),
+                Row::Folder { path, count, folded } => format!("{} {} {count}", if *folded { ">" } else { "v" }, conns::folder_label(path)),
                 Row::NewConn { item } => format!("NEW {}", items[*item].label),
                 Row::More { shown, total } => format!("more {shown}/{total}"),
                 Row::Note { title, .. } => format!("NOTE {title}"),
@@ -1299,10 +1303,16 @@ pub(crate) mod tests {
             state,
             fresh: false,
             visit: u32::MAX,
-            origin: None,
+            tried_at: None,
+            folder: None,
             last_used: None,
             earlier: false,
         });
+        i
+    }
+
+    fn in_folder(mut i: Item, folder: &str) -> Item {
+        i.conn.as_mut().unwrap().folder = Some(folder.into());
         i
     }
 
@@ -1319,46 +1329,57 @@ pub(crate) mod tests {
         new_conn.key = NEW_CONNECTION.into();
         vec![
             this_tab,
-            conn("analytics", ConnGroup::Found, S::Sign(Sign::NoPassword)),
-            conn("shop-prod", ConnGroup::Found, ok()),
+            in_folder(conn("analytics", ConnGroup::Found, S::Sign(Sign::NoPassword)), "prod/finance"),
+            in_folder(conn("shop-prod", ConnGroup::Found, ok()), "Shop"),
             previous,
             conn("ora-free", ConnGroup::Saved, ok()),
-            conn("BILL", ConnGroup::Found, S::Sign(Sign::Refused { message: String::new(), server: None })),
+            in_folder(conn("BILL", ConnGroup::Found, S::Sign(Sign::Refused { message: String::new(), server: None })), "Billing"),
             conn("reports", ConnGroup::Found, ok()),
             new_conn,
         ]
     }
 
+    fn folders(folded: &[&str]) -> Vec<(String, bool)> {
+        ["Shop", "Billing", "prod/finance"].iter().map(|f| (f.to_string(), folded.contains(f))).collect()
+    }
+
     #[test]
-    fn connections_are_open_saved_then_found_by_sign_in() {
+    fn connections_are_open_then_by_group_with_no_sources() {
         let items = connections_items();
-        let rows = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
+        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None };
+        let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         assert_eq!(
             labels(&items, &rows),
             vec![
                 "## Open [2]",
                 "shop-pg",
                 "shop-maria",
-                "## Saved [1]",
-                "ora-free",
-                "## Found on this computer, imported [4 · 2 sign in]",
-                "reports",
+                "## Connections [7 in 3 groups]",
+                "v Shop 1",
                 "shop-prod",
-                "analytics",
+                "v Billing 1",
                 "BILL",
+                "> prod / finance 1",
+                "ora-free",
+                "reports",
                 "NEW New connection…",
             ],
-            "board ConnPlusMenu"
+            "board ConnGroups: no Saved or Found"
         );
         let selectable = selectable(&rows);
         assert_eq!(first_pick(&items, &rows, &selectable), 0, "the previous tab first");
-        // Typed: groups keep their order, New connection stays last.
-        let typed = labels(&items, &super::rows(&items, Scope::Connections, "shop", &Memory::default(), 0, None));
-        assert_eq!(typed, vec!["## Open [2]", "shop-pg", "shop-maria", "## Found on this computer, imported [1 · 1 sign in]", "shop-prod", "NEW New connection…"]);
-        // While scanning the found ones count "so far".
-        let live = Live { scanning: true, pin: None };
+        // Typed: folded groups open, New connection stays last.
+        let typed = labels(&items, &rows_with(&items, Scope::Connections, "a", &Memory::default(), 0, None, &live));
+        assert!(typed.contains(&"analytics".to_string()), "a folded group opens while typing: {typed:?}");
+        // A group's name lists its connections.
+        let by_group = labels(&items, &rows_with(&items, Scope::Connections, "billing", &Memory::default(), 0, None, &live));
+        assert_eq!(by_group, vec!["## Connections [1 in 1 group]", "v Billing 1", "BILL", "NEW New connection…"]);
+        let nested = labels(&items, &rows_with(&items, Scope::Connections, "prod / fin", &Memory::default(), 0, None, &live));
+        assert!(nested.contains(&"analytics".to_string()), "{nested:?}");
+        // While scanning the count is "so far".
+        let live = Live { scanning: true, ..live };
         let scanning = labels(&items, &rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live));
-        assert!(scanning.contains(&"## Found on this computer, imported [4 so far · 2 sign in]".to_string()));
+        assert!(scanning.contains(&"## Connections [7 so far in 3 groups]".to_string()), "{scanning:?}");
     }
 
     #[test]
@@ -1367,7 +1388,8 @@ pub(crate) mod tests {
         let rows = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
         let selectable = selectable(&rows);
         let pick = first_pick(&items, &rows, &selectable);
-        assert_eq!(rows[selectable[pick]].item().map(|i| items[i].label.to_string()).as_deref(), Some("ora-free"));
+        // Group headers are selectable (Enter folds them), never picked first.
+        assert_eq!(rows[selectable[pick]].item().map(|i| items[i].label.to_string()).as_deref(), Some("shop-prod"));
     }
 
     #[test]
@@ -1375,18 +1397,18 @@ pub(crate) mod tests {
         use conns::{ConnState as S, Sign};
         let mut items = connections_items();
         let rows0 = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
-        // BILL is selected, last of the found ones.
-        let bill = rows0.iter().position(|r| r.item().is_some_and(|i| items[i].label == "BILL")).unwrap();
-        let at = place_in_group(&rows0, bill).unwrap();
-        assert_eq!(at, 3);
-        // A new one arrives and signs in: it sorts ahead of BILL.
-        items.push(conn("crm", ConnGroup::Found, S::Sign(Sign::Ok { user: "u".into(), server: String::new() })));
-        let key = items.iter().find(|i| i.label == "BILL").unwrap().key.clone();
-        let live = Live { scanning: true, pin: Some((key, at)) };
+        // reports is selected, second of those in no group.
+        let reports = rows0.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
+        let at = place_in_group(&rows0, reports).unwrap();
+        // A new one arrives (just found): it sorts first.
+        let mut crm = conn("crm", ConnGroup::Found, S::Sign(Sign::Ok { user: "u".into(), server: String::new() }));
+        crm.conn.as_mut().unwrap().fresh = true;
+        items.push(crm);
+        let key = items.iter().find(|i| i.label == "reports").unwrap().key.clone();
+        let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)) };
         let rows1 = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
-        let bill1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "BILL")).unwrap();
-        assert_eq!(bill1, bill, "the selected row doesn't move");
-        assert_eq!(place_in_group(&rows1, bill1), Some(at));
+        let reports1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
+        assert_eq!(place_in_group(&rows1, reports1), Some(at), "the selected row keeps its place");
     }
 
     #[test]
@@ -1396,7 +1418,7 @@ pub(crate) mod tests {
         assert_eq!(
             labels(&items, &rows),
             vec!["# Connections [7 +]", "shop-pg", "ora-free", "reports"],
-            "the tab you are on is left out; open, saved, then found"
+            "the tab you are on is left out; open, then the others"
         );
     }
 

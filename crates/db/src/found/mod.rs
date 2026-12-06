@@ -8,6 +8,7 @@
 //! own host. Every reader is bounded in time and size and never fails the
 //! scan: what went wrong becomes the place's note.
 
+pub mod reach;
 mod readers;
 mod scan;
 mod signin;
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ConnectionProfile, Engine, OracleConnectBy};
 
+pub use reach::{Reach, check, check_all};
 pub use scan::scan;
 pub use signin::try_sign_in;
 

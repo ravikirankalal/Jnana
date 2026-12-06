@@ -652,63 +652,19 @@ impl ConnectionsPage {
         ProfileStore::global(cx).update(cx, |s, cx| s.set_group(id, group, cx));
     }
 
-    /// Delete group: asks whether its connections go too or stay, ungrouped.
+    /// Delete group: asks whether its connections go too or stay, ungrouped
+    /// (the shared prompt; an empty group goes at once).
     fn ask_delete_group(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let store = ProfileStore::global(cx);
-        let inside = store
+        let empty = !ProfileStore::global(cx)
             .read(cx)
             .profiles()
             .iter()
-            .filter(|p| p.group.as_deref().is_some_and(|g| g == path || g.starts_with(&format!("{path}/"))))
-            .count();
-        if inside == 0 {
-            store.update(cx, |s, cx| s.delete_group(&path, false, cx));
-            return;
+            .any(|p| p.group.as_deref().is_some_and(|g| g == path || g.starts_with(&format!("{path}/"))));
+        if empty {
+            ProfileStore::global(cx).update(cx, |s, cx| s.delete_group(&path, false, cx));
+        } else {
+            jnana_connections::groups_ui::confirm_delete_group(path, window, cx);
         }
-        let title: SharedString = format!("Delete group {}?", group_label(&path)).into();
-        let them = if inside == 1 { "its connection".to_string() } else { format!("its {inside} connections") };
-        let also: SharedString = format!("Also delete {them}").into();
-        let also_delete = std::rc::Rc::new(std::cell::Cell::new(false));
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            let (toggle, read) = (also_delete.clone(), also_delete.clone());
-            let path = path.clone();
-            let body = v_flex()
-                .gap_3()
-                .child("Its connections stay, in no group, unless you delete them too.")
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            gpui_kit::component::checkbox::Checkbox::new("delete-group-connections")
-                                .label(also.clone())
-                                .checked(toggle.get())
-                                .on_change(move |v: &bool, window, _| {
-                                    toggle.set(*v);
-                                    window.refresh();
-                                }),
-                        )
-                        .child(
-                            div()
-                                .pl(rems(1.375))
-                                .text_xs()
-                                .text_color(muted)
-                                .child("Their scripts and History are kept."),
-                        ),
-                );
-            dialog
-                .confirm()
-                .title(title.clone())
-                .description(body)
-                .ok_text("Delete group")
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .on_ok(move |_, _, cx| {
-                    let delete_connections = read.get();
-                    ProfileStore::global(cx).update(cx, |s, cx| s.delete_group(&path, delete_connections, cx));
-                    true
-                })
-        });
     }
 
     // -- Rendering ---------------------------------------------------------

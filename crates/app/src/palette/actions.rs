@@ -42,6 +42,8 @@ pub enum RowAction {
     Forget,
     /// Try a found connection's sign-in again.
     TryAgain,
+    /// Move to group…: the group list, or a new name (phase 11f).
+    MoveToGroup,
 }
 
 /// One entry of a row's actions panel.
@@ -62,8 +64,9 @@ fn entry(action: RowAction, label: impl Into<SharedString>, icon: AppIcon, key: 
 }
 
 /// A connection's actions (boards `ConnPlusMenu`, `ConnPlusSwitch`,
-/// `ConnPlusScanning`): open ones switch, the others connect, or, with no
-/// password that works, open Edit at the password.
+/// `ConnPlusScanning`, `ConnGroups`): open ones switch, the others connect,
+/// or, with no password that works, open Edit at the password. Found ones
+/// have no actions of their own (phase 11f: they are just connections).
 fn connection_actions(item: &Item) -> Vec<ActionEntry> {
     use RowAction as A;
     let Some(info) = item.conn.as_ref() else { return Vec::new() };
@@ -73,6 +76,7 @@ fn connection_actions(item: &Item) -> Vec<ActionEntry> {
             entry(A::Primary, "Switch to", AppIcon::Database, Some("enter")),
             entry(A::NewTerminal, "New terminal", AppIcon::Terminal, None),
             edit,
+            entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None),
             entry(A::Disconnect, "Disconnect", AppIcon::Power, None),
         ];
     }
@@ -84,11 +88,9 @@ fn connection_actions(item: &Item) -> Vec<ActionEntry> {
     if matches!(info.sign(), Some(Sign::Refused { .. } | Sign::Unreachable { .. })) {
         out.push(entry(A::TryAgain, "Try again", AppIcon::Refresh, None));
     }
+    out.push(entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None));
     out.push(entry(A::Duplicate, "Duplicate…", AppIcon::Copy, None));
     out.push(entry(A::Copy, "Copy connection string", AppIcon::Copy, Some("secondary-c")));
-    if info.group == ConnGroup::Found {
-        out.push(entry(A::Forget, "Forget", AppIcon::Close, None));
-    }
     out
 }
 
@@ -162,6 +164,7 @@ fn perform_on_connection(action: RowAction, id: Uuid, ws: WeakEntity<Workspace>,
         RowAction::Secondary => dialogs::edit_connection(id, EditSection::Connection, window, cx),
         RowAction::EnterPassword => dialogs::edit_connection(id, EditSection::Password, window, cx),
         RowAction::Duplicate => dialogs::duplicate_connection(id, window, cx),
+        RowAction::MoveToGroup => jnana_connections::groups_ui::open_move_to_group(id, window, cx),
         RowAction::Copy => {
             // The connection string without its password.
             let url = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.to_url(false));
@@ -474,7 +477,8 @@ mod tests {
             state,
             fresh: false,
             visit: u32::MAX,
-            origin: None,
+            tried_at: None,
+            folder: None,
             last_used: None,
             earlier: false,
         });
@@ -484,18 +488,18 @@ mod tests {
     #[test]
     fn connections_switch_connect_or_ask_for_the_password() {
         let ok = Sign::Ok { user: "u".into(), server: String::new() };
-        assert_eq!(labels(&connection(ConnGroup::Open, Sign::Untried)), vec!["Switch to", "New terminal", "Edit connection…", "Disconnect"]);
         assert_eq!(
-            labels(&connection(ConnGroup::Found, ok.clone())),
-            vec!["Connect", "Edit connection…", "Duplicate…", "Copy connection string", "Forget"],
-            "board ConnPlusMenu"
+            labels(&connection(ConnGroup::Open, Sign::Untried)),
+            vec!["Switch to", "New terminal", "Edit connection…", "Move to group…", "Disconnect"]
         );
-        assert_eq!(labels(&connection(ConnGroup::Saved, ok)), vec!["Connect", "Edit connection…", "Duplicate…", "Copy connection string"]);
+        let connect = vec!["Connect", "Edit connection…", "Move to group…", "Duplicate…", "Copy connection string"];
+        assert_eq!(labels(&connection(ConnGroup::Found, ok.clone())), connect, "board ConnGroups: found ones are just connections");
+        assert_eq!(labels(&connection(ConnGroup::Saved, ok)), connect);
         let refused = connection(ConnGroup::Found, Sign::Refused { message: String::new(), server: None });
         assert_eq!(
             labels(&refused),
-            vec!["Enter password…", "Edit connection…", "Try again", "Duplicate…", "Copy connection string", "Forget"],
-            "board ConnPlusScanning"
+            vec!["Enter password…", "Edit connection…", "Try again", "Move to group…", "Duplicate…", "Copy connection string"],
+            "board ConnPlusScanning, less Forget"
         );
         assert_eq!(default_action(&refused), RowAction::EnterPassword);
         assert_eq!(actions_for(&refused)[1].short, Some("Edit"));
