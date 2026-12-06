@@ -80,22 +80,40 @@ while true; do
   #   tests -> unit tests of every crate that compiles
   #   test-<crate> -> tests of one crate (per-ticket runs; the full suite is for step ends)
   #   live  -> jnana-db live integration tests against the local servers
-  extra=""
+  extra=""; test_logs=""
   if echo "$owners" | grep -qw tests; then
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --bins --tests --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
-    extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"
+    extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/tests.log"
   fi
   # test-<crate> -> unit and integration tests of that one crate only (jnana-<crate>)
   for t in $(echo "$owners" | tr ' ' '\n' | grep '^test-' || true); do
     crate=${t#test-}
     pkg="jnana-$crate"; [ "$crate" = app ] && pkg=jnana   # the app crate's package is `jnana`
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p "$pkg" --lib --bins --tests --no-fail-fast --message-format=short -- --skip keychain > "$B/$t.log" 2>&1
-    extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"
+    extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/$t.log"
   done
   if echo "$owners" | grep -qw live; then
     JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
-    extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
+    extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/live.log"
   fi
+  # Test binaries are ~1-1.5 GB each and a full run leaves ~20 GB in
+  # target/debug/deps, which fills the disk long before the 12 h prune. Once a
+  # run's results are in its log, delete exactly the binaries that run executed
+  # (the "Running ... (target/debug/deps/<name>-<hash>)" lines), never the app
+  # binary itself; the next run rebuilds only those test targets, not the
+  # dependencies. KEEP_TEST_BINS=1 keeps them (e.g. to rerun one by hand).
+  if [ -n "$test_logs" ] && [ "${KEEP_TEST_BINS:-0}" != 1 ]; then
+    app_inode=$(stat -c %i target/debug/jnana 2>/dev/null || echo none)
+    freed=0; n=0
+    for bin in $(grep -hoE '\(target/debug/deps/[A-Za-z0-9_]+-[0-9a-f]{16}\)' $test_logs | tr -d '()' | sort -u); do
+      [ -f "$bin" ] || continue
+      [ "$(stat -c %i "$bin")" = "$app_inode" ] && continue
+      size=$(stat -c %s "$bin"); echo "$(now_iso) removed $bin $size" >> "$B/clean-tests.log"
+      rm -f -- "$bin" && freed=$((freed + size)) && n=$((n + 1))
+    done
+    if [ $n -gt 0 ]; then echo "cleaned $n test binaries, $((freed / 1048576)) MB"; fi
+  fi
+
   # Test runs relink target/debug/jnana (integration tests use the binary) with
   # an ad-hoc signature, which makes the app block on a keychain prompt. Re-sign
   # whenever the binary is no longer dev-signed.
