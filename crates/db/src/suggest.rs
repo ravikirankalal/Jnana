@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 
 use crate::Engine;
-use crate::history::{NamedBy, NormWord, QuerySummary, norm_words};
+use crate::history::{NamedBy, NormWord, norm_words};
 use crate::sql::TokenKind;
 
 pub use crate::fuzzy::Match;
@@ -124,7 +124,7 @@ impl Cache {
         &self,
         connection: uuid::Uuid,
         generation: u64,
-        load: impl FnOnce() -> anyhow::Result<Vec<QuerySummary>>,
+        load: impl FnOnce() -> anyhow::Result<Vec<Row>>,
     ) -> anyhow::Result<Arc<Pool>> {
         if let Some(p) = self.pools.lock().get(&connection)
             && p.generation == generation
@@ -132,16 +132,7 @@ impl Cache {
             return Ok(p.clone());
         }
         // Read without holding the map: other connections stay served.
-        let rows = load()?
-            .into_iter()
-            .map(|q| Row {
-                text: q.text,
-                name: q.name,
-                named_by: q.named_by,
-                run_count: q.run_count.min(u32::MAX as u64) as u32,
-                last_run: q.last_run.with_timezone(&Utc),
-            })
-            .collect();
+        let rows = load()?;
         let pool = Arc::new(Pool { generation, rows, words: Mutex::new(HashMap::new()) });
         self.pools.lock().insert(connection, pool.clone());
         Ok(pool)

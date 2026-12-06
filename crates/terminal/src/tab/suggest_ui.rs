@@ -92,6 +92,41 @@ pub(crate) fn statement_start(before: &str, engine: Engine) -> usize {
     }
 }
 
+/// A history continuation cut at the end of its statement: `insert`
+/// continues `typed` (the statement so far), and nothing after the next
+/// top-level `;` is offered (one in a string, a comment or a dollar quote
+/// doesn't count). `None` when nothing of this statement is left.
+pub(crate) fn clip_continuation(typed: &str, insert: &str, engine: Engine) -> Option<String> {
+    let full = format!("{typed}{insert}");
+    let typed_end = typed.trim_end().len();
+    let end = jnana_db::sql::split_with_ranges(&full, engine).into_iter().find(|r| r.end >= typed_end).map_or(full.len(), |r| r.end);
+    let clipped = full.get(typed.len()..end.max(typed.len()))?.trim_end();
+    (!clipped.trim().is_empty()).then(|| clipped.to_string())
+}
+
+/// A recent query as one statement: a run that held several is offered
+/// only as the statement that matches what is typed (the first that starts
+/// with it, else the first that contains it); `None` when none does.
+pub(crate) fn matching_statement(sql: &str, typed: &str, engine: Engine) -> Option<String> {
+    let statements: Vec<&str> = jnana_db::sql::split_with_ranges(sql, engine).into_iter().map(|r| sql[r].trim()).filter(|s| !s.is_empty()).collect();
+    if statements.len() <= 1 {
+        return Some(statements.first().map_or_else(|| sql.trim().to_string(), |s| s.to_string()));
+    }
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let want = squash(typed);
+    statements
+        .iter()
+        .find(|s| squash(s).starts_with(&want))
+        .or_else(|| statements.iter().find(|s| squash(s).contains(&want)))
+        .map(|s| s.to_string())
+}
+
+/// The footer's source line, with the platform's keycap as the banner
+/// writes it: "⌃R" on macOS, "Ctrl+R" elsewhere.
+pub(crate) fn footer_source(mac: bool) -> String {
+    format!("{} searches all your history", if mac { "⌃R" } else { "Ctrl+R" })
+}
+
 /// The mode for the text before the caret.
 pub(crate) fn mode(engine: Engine, before: &str) -> Mode {
     let line = before.rsplit('\n').next().unwrap_or("").trim_start();
@@ -309,7 +344,10 @@ impl TerminalTab {
         let Some(on) = Self::switches(cx) else { return };
         let (text, caret) = self.text_and_caret(cx);
         let before = &text[..caret];
-        if mode(self.engine, before) == Mode::Classic || (!invoked && before.trim().is_empty()) {
+        // History matches the statement at the caret, from its start: after
+        // a `;` with nothing typed yet, nothing is suggested unless asked.
+        let start = statement_start(before, self.engine);
+        if mode(self.engine, before) == Mode::Classic || (!invoked && before[start..].trim().is_empty()) {
             self.suggest.model = Suggest::none();
             self.sync_strike(cx);
             cx.notify();
@@ -323,14 +361,12 @@ impl TerminalTab {
         };
         let history = on.history.then(|| jnana_connections::StatementLog::global(cx).read(cx).history()).flatten();
         let (connection, engine) = (self.connection, self.engine);
-        // History matches the statement at the caret, from its start.
-        let start = statement_start(before, engine);
         let typed = before[start..].to_string();
         let uses = self.hint_uses(cx);
         let fetch = cx.background_spawn(async move {
             let Some(h) = history else { return (Vec::new(), Vec::new(), Vec::new()) };
             let often: Vec<String> = h.often_used_tables(connection, OFTEN_DAYS, OFTEN_LIMIT).unwrap_or_default().into_iter().map(|t| t.table).collect();
-            (api::continuations(&h, connection, &typed, engine, ASK), api::recent_matching(&h, connection, &typed, ASK), often)
+            (api::continuations(&h, connection, &typed, engine, ASK), api::recent_matching(&h, connection, &typed, engine, ASK), often)
         });
         self.suggest.pending = Some(cx.spawn(async move |this, cx| {
             let (continuations, recent, often) = fetch.await;
@@ -401,7 +437,13 @@ mod api {
     /// `typed` is the statement from its start to the caret.
     pub fn continuations(h: &History, connection: Uuid, typed: &str, engine: Engine, limit: usize) -> Vec<Cont> {
         match h.continuations(connection, typed, engine, limit) {
-            Ok(found) => found.into_iter().map(|c| Cont { insert: c.insert, strong: c.strong, time: Some(when(c.last_run, chrono::Local::now())) }).collect(),
+            Ok(found) => found
+                .into_iter()
+                .filter_map(|c| {
+                    let insert = super::clip_continuation(typed, &c.insert, engine)?;
+                    Some(Cont { insert, strong: c.strong, time: Some(when(c.last_run, chrono::Local::now())) })
+                })
+                .collect(),
             Err(e) => {
                 log::warn!("terminal: history continuations: {e}");
                 Vec::new()
@@ -410,9 +452,21 @@ mod api {
     }
 
     /// Whole recent queries of this connection, fuzzily matched.
-    pub fn recent_matching(h: &History, connection: Uuid, typed: &str, limit: usize) -> Vec<Recent> {
+    /// A run of several statements is offered only as its matching one
+    /// (its fuzzy hits then no longer apply, so none are drawn).
+    pub fn recent_matching(h: &History, connection: Uuid, typed: &str, engine: Engine, limit: usize) -> Vec<Recent> {
         match h.recent_matching(connection, typed, limit) {
-            Ok(found) => found.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: Some(when(q.last_run, chrono::Local::now())) }).collect(),
+            Ok(found) => {
+                let mut seen = std::collections::HashSet::new();
+                found
+                    .into_iter()
+                    .filter_map(|q| {
+                        let sql = super::matching_statement(&q.sql, typed, engine)?;
+                        let hits = if sql == q.sql { q.hits } else { Vec::new() };
+                        seen.insert(sql.to_lowercase()).then(|| Recent { sql, name: q.name, hits, time: Some(when(q.last_run, chrono::Local::now())) })
+                    })
+                    .collect()
+            }
             Err(e) => {
                 log::warn!("terminal: recent queries: {e}");
                 Vec::new()
@@ -423,6 +477,43 @@ mod api {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_continuation_stops_at_the_end_of_its_statement() {
+        let pg = Engine::Postgres;
+        assert_eq!(super::clip_continuation("select * from ord", "ers;select id, total from orders", pg).as_deref(), Some("ers"));
+        assert_eq!(super::clip_continuation("select id, ", "total from orders where note = 'a;b' limit 3; select 1", pg).as_deref(), Some("total from orders where note = 'a;b' limit 3"), "a ; in a string doesn't end it");
+        assert_eq!(super::clip_continuation("select ", "1 -- one; two\n, 2; select 3", pg).as_deref(), Some("1 -- one; two\n, 2"), "nor one in a comment");
+        assert_eq!(super::clip_continuation("do ", "$$ begin; end $$; select 1", pg).as_deref(), Some("$$ begin; end $$"), "nor one in a dollar quote");
+        assert_eq!(super::clip_continuation("select 1", "; select 2", pg), None, "nothing of this statement is left");
+        assert_eq!(super::clip_continuation("select * from orders where ", "status = 'paid'", pg).as_deref(), Some("status = 'paid'"));
+    }
+
+    #[test]
+    fn a_run_of_several_statements_is_offered_as_its_matching_one() {
+        let pg = Engine::Postgres;
+        let sql = "select * from ord;select id, total from orders";
+        assert_eq!(super::matching_statement(sql, "select id", pg).as_deref(), Some("select id, total from orders"));
+        assert_eq!(super::matching_statement(sql, "SELECT *", pg).as_deref(), Some("select * from ord"));
+        assert_eq!(super::matching_statement(sql, "total", pg).as_deref(), Some("select id, total from orders"), "else the one that contains it");
+        assert_eq!(super::matching_statement(sql, "customers", pg), None, "none matches: not offered");
+        assert_eq!(super::matching_statement("select 'a;b'", "select", pg).as_deref(), Some("select 'a;b'"), "one statement stays whole");
+    }
+
+    #[test]
+    fn nothing_is_suggested_right_after_a_semicolon() {
+        let before = "select * from ord;";
+        let start = super::statement_start(before, Engine::Postgres);
+        assert!(before[start..].trim().is_empty());
+        let before = "select ';' from t; sel";
+        assert_eq!(&before[super::statement_start(before, Engine::Postgres)..], "sel");
+    }
+
+    #[test]
+    fn the_footer_names_ctrl_r_as_the_platform_writes_it() {
+        assert_eq!(super::footer_source(false), "Ctrl+R searches all your history");
+        assert_eq!(super::footer_source(true), "⌃R searches all your history");
+    }
+
     #[test]
     fn history_rows_say_when_they_last_ran() {
         use chrono::TimeZone as _;

@@ -1091,10 +1091,12 @@ impl History {
     fn suggest_rows(&self, connection: uuid::Uuid, limit: usize) -> Result<Vec<crate::suggest::Row>> {
         let db = self.read.lock();
         let sql = format!(
-            "SELECT {QUERY_COLUMNS}, ok.n, ok.at FROM queries q, \
-             (SELECT count(*) AS n, max(r.at) AS at FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok \
-             WHERE q.connection = ?1 AND (ok.n > 0 OR q.run_count = 0) \
-             ORDER BY coalesce(ok.at, q.last_run) DESC LIMIT ?2"
+            "SELECT * FROM (SELECT {QUERY_COLUMNS}, \
+             (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok_n, \
+             (SELECT max(r.at) FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok_at, \
+             q.run_count AS rc, q.last_run AS lr \
+             FROM queries q WHERE q.connection = ?1) \
+             WHERE ok_n > 0 OR rc = 0 ORDER BY coalesce(ok_at, lr) DESC LIMIT ?2"
         );
         let mut stmt = db.prepare_cached(&sql)?;
         let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), limit.min(i64::MAX as usize) as i64], |row| {

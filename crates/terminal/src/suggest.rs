@@ -274,7 +274,10 @@ impl Suggest {
         let caret = caret.min(text.len());
         let before = &text[..caret];
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-        let typed_line = &before[line_start..];
+        // The row's typed part: only the statement at the caret (after the
+        // last top-level `;`), on its current line.
+        let statement_start = found.statement_start.min(caret);
+        let typed_line = &before[line_start.max(statement_start)..];
         let at_line_end = text[caret..].split('\n').next().is_none_or(|rest| rest.trim().is_empty());
         let word_start = before.char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(caret, |(i, _)| i);
         let typed_word = &before[word_start..];
@@ -288,7 +291,6 @@ impl Suggest {
             .take(MAX_CONTINUATIONS)
             .map(|c| Row { kind: RowKind::Continuation { typed: typed_line.to_string(), time: c.time.clone() }, label: c.insert.clone(), replace: caret..caret, text: c.insert.clone() })
             .collect();
-        let statement_start = found.statement_start.min(caret);
         history.extend(found.recent.into_iter().take(MAX_RECENT).map(|r| Row {
             kind: RowKind::Query { name: r.name, hits: r.hits, time: r.time },
             label: r.sql.clone(),
@@ -747,6 +749,14 @@ mod tests {
         s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.footer_keys(true), FooterKeys::Replace, "a whole query: Tab Replace");
+    }
+
+    #[test]
+    fn rows_show_only_the_statement_being_typed() {
+        let text = "select * from ord; select id, ";
+        let found = Found { continuations: vec![cont("total from orders", false)], statement_start: 19, ..Found::default() };
+        let s = Suggest::build(text, text.len(), found);
+        assert_eq!(s.rows()[0].kind, RowKind::Continuation { typed: "select id, ".into(), time: None }, "never the statement before the ;");
     }
 
     #[test]

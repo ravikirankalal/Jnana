@@ -25,8 +25,6 @@ use crate::suggest::{FooterKeys, Grey, HintKey, RowKind, rest_of_word};
 const LIST_MAX_W: f32 = 54.6667;
 /// The list's gap above the prompt line (2 px on the board).
 const LIST_GAP: f32 = 0.1333;
-/// What the list's footer names (board Scene "terminal").
-const FOOTER: &str = "⌃R searches all your history";
 /// The footer's keys when the list opens below the prompt: ↓ goes into it.
 const TERMINAL_BELOW: &[(SuggestKey, &str)] = &[(SuggestKey::Tab, "One word"), (SuggestKey::Right, "All of it"), (SuggestKey::Down, "Choose")];
 
@@ -221,7 +219,7 @@ impl TerminalTab {
             };
             list = list.child(element);
         }
-        let footer = SuggestionFooter::new(FOOTER);
+        let footer = SuggestionFooter::new(super::suggest_ui::footer_source(cfg!(target_os = "macos")));
         let footer = match model.footer_keys(below) {
             FooterKeys::Replace => footer.key(SuggestKey::Tab.label(), "Replace").key(SuggestKey::Esc.label(), "Hide"),
             FooterKeys::Insert => footer.key(SuggestKey::Tab.label(), "Insert").key(SuggestKey::Esc.label(), "Hide"),

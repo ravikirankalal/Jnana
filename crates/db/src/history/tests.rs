@@ -920,3 +920,55 @@ fn often_used_columns_per_table() {
     h.flush();
     assert!(h.often_used_columns(c, "orders", days, 10).unwrap().contains(&("total".to_string(), 2)));
 }
+
+fn failed(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
+    NewRun {
+        ok: false,
+        rows: None,
+        summary: "ERROR 42P01: relation does not exist".into(),
+        error: Some("ERROR 42P01: relation does not exist".into()),
+        capture: Capture::NotRead,
+        ..read(conn, sql, at, CapturedResult::default())
+    }
+}
+
+#[test]
+fn failed_runs_are_never_suggested() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    // Only failed: never offered.
+    h.record_run(failed(c, "select * from ordres where status = 'paid'", 1));
+    h.record_run(failed(c, "select * from ordres where status = 'paid'", 2));
+    // Failed, then fixed: offered, with only its successful run counted.
+    h.record_run(failed(c, "select * from orders where total > 5", 3));
+    h.record_run(read(c, "select * from orders where total > 5", 4, answer(1, "a")));
+    // Succeeded, then failed later: still offered, dated by its successful run.
+    h.record_run(read(c, "select * from orders where id = 5", 5, answer(1, "b")));
+    h.record_run(failed(c, "select * from orders where id = 5", 6));
+    h.import_statements("DBeaver", vec![imported(c, "select * from orders where country = 'DE'", 1)]).unwrap();
+    h.flush();
+    let pg = Engine::Postgres;
+    let conts = h.continuations(c, "select * from ", pg, 10).unwrap();
+    assert!(conts.iter().all(|c| c.insert != "ordres"), "a failed-only query is not offered");
+    let o = conts.iter().find(|c| c.insert == "orders").expect("succeeded queries are");
+    // Two queries with a successful run and one imported, never run.
+    assert_eq!(o.run_count, 2);
+    assert!((o.share - 1.0).abs() < 1e-6, "failed runs are not in the share");
+    let wheres: Vec<String> = h.continuations(c, "select * from orders ", pg, 10).unwrap().into_iter().map(|c| c.insert).collect();
+    assert_eq!(wheres.len(), 3);
+    assert!(wheres.contains(&"where country = 'DE'".to_string()), "imported, never run, stays");
+    let id = h.continuations(c, "select * from orders where i", pg, 10).unwrap();
+    assert_eq!(id[0].insert, "d = 5");
+    assert_eq!((id[0].run_count, id[0].last_run), (1, (base() + chrono::Duration::seconds(5)).with_timezone(&chrono::Utc)));
+    // Whole recent queries the same.
+    let recent: Vec<String> = h.recent_matching(c, "", 10).unwrap().into_iter().map(|r| r.sql).collect();
+    assert_eq!(recent.len(), 3);
+    assert!(!recent.iter().any(|s| s.contains("ordres")));
+    assert!(h.recent_matching(c, "ordres", 10).unwrap().is_empty());
+    // Columns: the failed-only query's don't count, nor failed runs of others.
+    let days = 36_500;
+    let cols = h.often_used_columns(c, "orders", days, 10).unwrap();
+    assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)), "{cols:?}");
+    assert!(cols.contains(&("country".to_string(), 1)), "imported counts once");
+    assert!(h.often_used_columns(c, "ordres", days, 10).unwrap().is_empty());
+}
