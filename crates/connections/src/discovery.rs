@@ -263,6 +263,19 @@ impl Discovery {
         cx.notify();
     }
 
+    /// Tests: starts a run without the scanner, so [`Self::apply`] can play
+    /// its events.
+    #[doc(hidden)]
+    pub fn begin_simulated(&mut self, cx: &mut Context<Self>) {
+        let opts = self.options();
+        self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
+        self.progress.total = self.progress.places.len();
+        self.seen.clear();
+        self.scan = None;
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
     /// Tests: queue sign-in tries without running them (rows stay "Trying
     /// sign-in…" until [`Self::signed_in`] is called by hand).
     #[doc(hidden)]

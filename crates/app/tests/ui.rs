@@ -360,7 +360,7 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
         assert_eq!(w.find("start-run").label(), Some("Run a statement"));
         assert_eq!(w.find("start-palette").label(), Some("Open a table or command"));
         assert_eq!(w.find("start-history").label(), Some("Recent queries"));
-        assert!(!shown(w, "no-connection"));
+        assert!(!shown(w, "start-view"));
     });
     let tab = ui.front(cx);
     ui.replay_customers(cx, &tab);
@@ -368,23 +368,23 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn without_an_open_connection_the_saved_ones_are_listed(cx: &mut TestAppContext) {
+fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_none());
-    let open = ElementId::Name(format!("no-connection-open-{id}").into());
+    let row = ElementId::Name(format!("start-row-{id}").into());
     ui.look(cx, |w, _| {
-        assert!(shown(w, "no-connection"));
-        assert_eq!(w.find(open.clone()).label(), Some(format!("Open {PROFILE_NAME}").as_str()));
-        assert!(shown(w, "no-connection-new"));
+        assert!(shown(w, "start-view"));
+        assert!(shown(w, row.clone()));
+        assert!(shown(w, "start-open-connect"), "the first row is open, with Connect");
         assert!(!shown(w, "start-commands"));
     });
 
-    ui.click(cx, open);
+    ui.click(cx, "start-open-connect");
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_some());
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "no-connection"));
+        assert!(!shown(w, "start-view"));
         assert!(shown(w, "start-commands"));
     });
 }

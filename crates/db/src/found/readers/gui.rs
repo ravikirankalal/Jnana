@@ -1,0 +1,688 @@
+//! SQL clients with a window: DBeaver, DataGrip and the JetBrains IDEs,
+//! pgAdmin 4, MySQL Workbench, SQL Developer, Beekeeper Studio, DbVisualizer,
+//! SQuirreL, VS Code's SQLTools and Azure Data Studio.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::util::{El, config_dir, data_dir, expand, get, hit, read_text, strip_jsonc, subdirs, tilde, xml_elements};
+use super::{Hit, Read};
+use crate::import::dbeaver;
+use crate::{ConnectionProfile, Engine, OracleConnectBy, SshAuth, SshTunnel, TlsMode};
+
+/// A connection string (URL, JDBC, EZConnect) as a profile.
+pub(crate) fn from_string(s: &str) -> Option<ConnectionProfile> {
+    crate::parse::connection_string(s).ok().map(|p| p.to_profile())
+}
+
+/// The engine a driver or provider name means ("postgresql", "com.mysql.jdbc.Driver", "OracleDB").
+pub(crate) fn engine_named(s: &str) -> Option<Engine> {
+    let s = s.to_ascii_lowercase();
+    if s.contains("postgres") || s.contains("pgsql") || s == "pg" || s.contains("redshift") || s.contains("cockroach") {
+        Some(Engine::Postgres)
+    } else if s.contains("mysql") || s.contains("mariadb") {
+        Some(Engine::MySql)
+    } else if s.contains("oracle") {
+        Some(Engine::Oracle)
+    } else {
+        None
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+// ---------------------------------------------------------------------------
+// DBeaver
+// ---------------------------------------------------------------------------
+
+pub(crate) fn dbeaver_places(home: &Path) -> Vec<dbeaver::Place> {
+    dbeaver::locate::places(home, Some(&data_dir(home)))
+}
+
+/// DBeaver's connections through `import::dbeaver`, with their scripts
+/// counted and passwords filled where DBeaver could give them.
+pub(crate) fn dbeaver(home: &Path) -> Read {
+    let (ws, _) = dbeaver::locate::find(&dbeaver_places(home));
+    let Some(ws) = ws else { return Read::note("Not installed") };
+    let found = dbeaver::read(&ws);
+    let mut hits = Vec::new();
+    for c in &found.connections {
+        let detail = match &c.profile.ssh {
+            Some(ssh) => Some(format!("SSH through {}", ssh.host)),
+            None => c.folder.clone(),
+        };
+        let mut h = hit("dbeaver", "DBeaver", detail, c.profile.clone());
+        h.needs_you = c.needs_you.clone();
+        h.scripts = found.scripts.iter().filter(|s| s.connection.as_deref() == Some(c.dbeaver_id.as_str())).count();
+        hits.push(h);
+    }
+    let mut notes = Vec::new();
+    let with = found.with_password();
+    if with > 0 {
+        notes.push(format!("{with} with passwords"));
+    }
+    if !found.unsupported.is_empty() {
+        notes.push(format!("{} for other databases", found.unsupported.len()));
+    }
+    notes.extend(found.notes.iter().cloned());
+    Read { hits, found: None, note: (!notes.is_empty()).then(|| notes.join(" · ")) }
+}
+
+// ---------------------------------------------------------------------------
+// DataGrip and the JetBrains IDEs
+// ---------------------------------------------------------------------------
+
+/// The JetBrains settings folders (`~/.config/JetBrains/DataGrip2024.2`, …).
+fn jetbrains_configs(home: &Path) -> Vec<PathBuf> {
+    subdirs(&config_dir(home).join("JetBrains"))
+}
+
+pub(crate) fn jetbrains_paths(home: &Path) -> Vec<PathBuf> {
+    vec![config_dir(home).join("JetBrains"), home.join("DataGripProjects")]
+}
+
+/// Global data sources (`options/dataSources.xml`), DataGrip projects, and
+/// `.idea` folders in the project folders. Passwords are in the system
+/// keyring, which Jnana does not open.
+pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
+    let mut sources: Vec<(PathBuf, String)> = Vec::new();
+    for cfg in jetbrains_configs(home) {
+        let product = cfg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let product: String = product.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string();
+        let label = match product.as_str() {
+            "DataGrip" => "DataGrip".to_string(),
+            "IntelliJIdea" | "IdeaIC" => "IntelliJ IDEA".to_string(),
+            "PyCharm" | "PyCharmCE" => "PyCharm".to_string(),
+            "" => "JetBrains".to_string(),
+            other => other.to_string(),
+        };
+        sources.push((cfg.join("options"), label));
+    }
+    for project in subdirs(&home.join("DataGripProjects")) {
+        sources.push((project.join(".idea"), format!("DataGrip project {}", project.file_name().unwrap_or_default().to_string_lossy())));
+    }
+    for dir in super::util::project_dirs(project_dirs) {
+        let idea = dir.join(".idea");
+        if idea.join("dataSources.xml").is_file() {
+            sources.push((idea, format!(".idea in {}", tilde(home, &dir))));
+        }
+    }
+    if sources.is_empty() {
+        return Read::note("Not installed");
+    }
+    let mut hits = Vec::new();
+    let mut errors = Vec::new();
+    for (dir, label) in sources {
+        let main = match read_text(&dir.join("dataSources.xml")) {
+            Ok(Some(t)) => t,
+            Ok(None) => continue,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        let local = read_text(&dir.join("dataSources.local.xml")).ok().flatten().unwrap_or_default();
+        let ssh = read_text(&dir.join("sshConfigs.xml")).ok().flatten().unwrap_or_default();
+        hits.extend(jetbrains_sources(home, &main, &local, &ssh, &label));
+    }
+    let note = if hits.is_empty() && errors.is_empty() { Some("None saved".into()) } else if !errors.is_empty() { Some(errors.join("; ")) } else { Some("passwords in keyring".into()) };
+    Read { hits, found: None, note }
+}
+
+/// The data sources of one `dataSources.xml`, users from
+/// `dataSources.local.xml`, SSH from `sshConfigs.xml` (all by uuid).
+pub(crate) fn jetbrains_sources(home: &Path, main: &str, local: &str, ssh_configs: &str, label: &str) -> Vec<Hit> {
+    let locals = xml_elements(local, "data-source");
+    let sshes = xml_elements(ssh_configs, "sshConfig");
+    let mut out = Vec::new();
+    for ds in xml_elements(main, "data-source") {
+        let uuid = ds.attr("uuid").unwrap_or_default();
+        let name = ds.attr("name").unwrap_or_default();
+        let Some(url) = ds.child("jdbc-url") else { continue };
+        let Some(mut p) = from_string(&url) else { continue };
+        let driver = ds.child("driver-ref").unwrap_or_default();
+        if engine_named(&driver).is_some_and(|e| e != p.engine) {
+            continue;
+        }
+        let local = locals.iter().find(|l| l.attr("uuid").as_deref() == Some(uuid.as_str()));
+        if let Some(user) = local.and_then(|l| l.child("user-name")).or_else(|| ds.child("user-name")) {
+            p.user = user;
+        }
+        let ssh_ref = local.and_then(|l| xml_elements(l.inner, "ssh-properties").first().copied()).or_else(|| xml_elements(ds.inner, "ssh-properties").first().copied());
+        if let Some(props) = ssh_ref.filter(|s| s.child("enabled").as_deref() == Some("true")) {
+            let id = props.child("ssh-config-id").unwrap_or_default();
+            if let Some(cfg) = sshes.iter().find(|c| c.attr("id").as_deref() == Some(id.as_str())) {
+                p.ssh = Some(jetbrains_ssh(home, cfg));
+            }
+        }
+        p.name = name;
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        out.push(hit("jetbrains", label, detail, p));
+    }
+    out
+}
+
+fn jetbrains_ssh(home: &Path, cfg: &El) -> SshTunnel {
+    let mut t = SshTunnel::new(cfg.attr("host").unwrap_or_default(), cfg.attr("username").unwrap_or_default());
+    if let Some(port) = cfg.attr("port").and_then(|p| p.parse().ok()) {
+        t.port = port;
+    }
+    t.auth = match cfg.attr("authType").as_deref() {
+        Some("PASSWORD") => SshAuth::Password,
+        Some("KEY_PAIR") => cfg.attr("keyPath").map(|k| SshAuth::KeyFile(expand(home, &k.replace("$USER_HOME$", "~")))).unwrap_or(SshAuth::Agent),
+        _ => SshAuth::Agent,
+    };
+    t
+}
+
+// ---------------------------------------------------------------------------
+// pgAdmin 4
+// ---------------------------------------------------------------------------
+
+pub(crate) fn pgadmin_path(home: &Path) -> PathBuf {
+    if cfg!(windows) { home.join("AppData/Roaming/pgAdmin/pgadmin4.db") } else { home.join(".pgadmin/pgadmin4.db") }
+}
+
+/// The `server` table of pgAdmin's SQLite file, opened read only. Saved
+/// passwords are encrypted with pgAdmin's master password and stay there.
+pub(crate) fn pgadmin(home: &Path) -> Read {
+    let path = pgadmin_path(home);
+    if !path.is_file() {
+        return Read::note("Not installed");
+    }
+    match pgadmin_read(&path) {
+        Ok((hits, locked)) => {
+            let note = if hits.is_empty() {
+                "None saved"
+            } else if locked {
+                "passwords locked by pgAdmin"
+            } else {
+                "no passwords saved"
+            };
+            Read { hits, found: None, note: Some(note.into()) }
+        }
+        Err(e) => Read::note(e),
+    }
+}
+
+fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
+    use rusqlite::{OpenFlags, types::Value as V};
+    let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("couldn't open pgAdmin's settings ({e})"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    let mut stmt = conn.prepare("SELECT * FROM server").map_err(|e| format!("couldn't read pgAdmin's servers ({e})"))?;
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query([]).map_err(|e| format!("couldn't read pgAdmin's servers ({e})"))?;
+    let mut hits = Vec::new();
+    let mut locked = false;
+    while let Ok(Some(row)) = rows.next() {
+        let col = |name: &str| -> Option<String> {
+            let i = names.iter().position(|n| n == name)?;
+            match row.get::<_, V>(i).ok()? {
+                V::Text(s) if !s.is_empty() => Some(s),
+                V::Integer(n) => Some(n.to_string()),
+                _ => None,
+            }
+        };
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        let Some(host) = col("host").or_else(|| col("hostaddr")) else { continue };
+        p.host = host;
+        if let Some(port) = col("port").and_then(|v| v.parse().ok()) {
+            p.port = port;
+        }
+        if let Some(db) = col("maintenance_db") {
+            p.database = db;
+        }
+        if let Some(u) = col("username") {
+            p.user = u;
+        }
+        if col("password").is_some() {
+            locked = true;
+        }
+        let ssl = col("ssl_mode").or_else(|| {
+            col("connection_params").and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.get("sslmode").and_then(Value::as_str).map(str::to_string))
+        });
+        if let Some(mode) = ssl {
+            p.tls_mode = match mode.as_str() {
+                "disable" => TlsMode::Off,
+                "require" => TlsMode::Require,
+                "verify-ca" => TlsMode::VerifyCa,
+                "verify-full" => TlsMode::VerifyFull,
+                _ => TlsMode::Prefer,
+            };
+        }
+        if col("use_ssh_tunnel").as_deref() == Some("1")
+            && let Some(th) = col("tunnel_host")
+        {
+            let mut t = SshTunnel::new(th, col("tunnel_username").unwrap_or_default());
+            if let Some(port) = col("tunnel_port").and_then(|v| v.parse().ok()) {
+                t.port = port;
+            }
+            // pgAdmin: 0 = password, 1 = identity file.
+            t.auth = match (col("tunnel_authentication").as_deref(), col("tunnel_identity_file")) {
+                (Some("1"), Some(f)) => SshAuth::KeyFile(PathBuf::from(f)),
+                (Some("0"), _) => SshAuth::Password,
+                _ => SshAuth::Agent,
+            };
+            p.ssh = Some(t);
+        }
+        p.name = col("name").unwrap_or_default();
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        hits.push(hit("pgadmin", "pgAdmin 4", detail, p));
+    }
+    Ok((hits, locked))
+}
+
+// ---------------------------------------------------------------------------
+// MySQL Workbench
+// ---------------------------------------------------------------------------
+
+pub(crate) fn workbench_path(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/MySQL/Workbench/connections.xml")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming/MySQL/Workbench/connections.xml")
+    } else {
+        home.join(".mysql/workbench/connections.xml")
+    }
+}
+
+pub(crate) fn workbench(home: &Path) -> Read {
+    match read_text(&workbench_path(home)) {
+        Ok(None) => Read::note("Not installed"),
+        Err(e) => Read::note(e),
+        Ok(Some(text)) => {
+            let hits = workbench_parse(home, &text);
+            let note = if hits.is_empty() { "None saved" } else { "passwords in keyring" };
+            Read { hits, found: None, note: Some(note.into()) }
+        }
+    }
+}
+
+/// Workbench's GRT XML: one `db.mgmt.Connection` object per connection, its
+/// settings as `<value key="hostName">…</value>` inside.
+pub(crate) fn workbench_parse(home: &Path, text: &str) -> Vec<Hit> {
+    let marker = "struct-name=\"db.mgmt.Connection\"";
+    let mut out = Vec::new();
+    let parts: Vec<&str> = text.split(marker).skip(1).collect();
+    for part in parts {
+        let value = |key: &str| -> Option<String> {
+            let needle = format!("key=\"{key}\"");
+            let i = part.find(&needle)?;
+            let rest = &part[i + needle.len()..];
+            let gt = rest.find('>')?;
+            if rest[..gt].ends_with('/') {
+                return None;
+            }
+            let body = &rest[gt + 1..];
+            let end = body.find("</value>")?;
+            Some(super::util::xml_unescape(body[..end].trim())).filter(|s| !s.is_empty())
+        };
+        let mut p = ConnectionProfile::new(Engine::MySql);
+        p.host = value("hostName").unwrap_or_else(|| "localhost".into());
+        if let Some(port) = value("port").and_then(|v| v.parse().ok()) {
+            p.port = port;
+        }
+        if let Some(u) = value("userName") {
+            p.user = u;
+        }
+        p.database = value("schema").unwrap_or_default();
+        if value("useSSL").as_deref() == Some("0") {
+            p.tls_mode = TlsMode::Off;
+        } else if value("useSSL").as_deref() == Some("2") {
+            p.tls_mode = TlsMode::Require;
+        }
+        if let Some(ssh_host) = value("sshHost") {
+            let (h, port) = match ssh_host.rsplit_once(':') {
+                Some((h, port)) if port.parse::<u16>().is_ok() => (h.to_string(), port.parse().unwrap_or(22)),
+                _ => (ssh_host.clone(), 22),
+            };
+            let mut t = SshTunnel::new(h, value("sshUserName").unwrap_or_default());
+            t.port = port;
+            if let Some(key) = value("sshKeyFile") {
+                t.auth = SshAuth::KeyFile(expand(home, &key));
+            }
+            p.ssh = Some(t);
+        }
+        // The connection's own name comes after its parameters.
+        p.name = value("name").unwrap_or_default();
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        out.push(hit("workbench", "MySQL Workbench", detail, p));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Oracle SQL Developer
+// ---------------------------------------------------------------------------
+
+pub(crate) fn sqldeveloper_root(home: &Path) -> PathBuf {
+    if cfg!(windows) { home.join("AppData/Roaming/SQL Developer") } else { home.join(".sqldeveloper") }
+}
+
+/// Every `connections.json` (and the older `connections.xml`) under
+/// `~/.sqldeveloper/system*/o.jdeveloper.db.connection*`. Saved passwords
+/// are encrypted with a key of the install; Jnana does not read them.
+pub(crate) fn sqldeveloper(home: &Path) -> Read {
+    let root = sqldeveloper_root(home);
+    if !root.is_dir() {
+        return Read::note("Not installed");
+    }
+    let mut files = Vec::new();
+    for system in subdirs(&root).into_iter().filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("system"))) {
+        for conn in subdirs(&system).into_iter().filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("o.jdeveloper.db.connection"))) {
+            files.push(conn.join("connections.json"));
+        }
+    }
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut saved = 0;
+    let mut errors = Vec::new();
+    // The newest install's file last, so its entries win nothing but come too.
+    for f in files {
+        match read_text(&f) {
+            Ok(Some(text)) => {
+                let (h, s) = sqldeveloper_parse(&text);
+                saved += s;
+                hits.extend(h);
+            }
+            Ok(None) => {}
+            Err(e) => errors.push(e),
+        }
+    }
+    let note = if !errors.is_empty() {
+        Some(errors.join("; "))
+    } else if saved > 0 {
+        Some("passwords encrypted by SQL Developer".into())
+    } else if hits.is_empty() {
+        Some("None saved".into())
+    } else {
+        None
+    };
+    Read { hits, found: None, note }
+}
+
+/// The connections of one `connections.json`, and how many had a saved password.
+pub(crate) fn sqldeveloper_parse(text: &str) -> (Vec<Hit>, usize) {
+    let Ok(root) = serde_json::from_str::<Value>(text) else { return (Vec::new(), 0) };
+    let mut out = Vec::new();
+    let mut saved = 0;
+    for c in root.get("connections").and_then(Value::as_array).into_iter().flatten() {
+        let info = c.get("info").cloned().unwrap_or(Value::Null);
+        let s = |k: &str| info.get(k).and_then(Value::as_str).map(str::to_string).filter(|v| !v.is_empty());
+        if s("password").is_some() {
+            saved += 1;
+        }
+        let kind = s("OracleConnectionType").unwrap_or_else(|| "BASIC".into());
+        let driver = s("driver").unwrap_or_default();
+        let mut p = if let Some(url) = s("customUrl").filter(|_| kind == "CUSTOM_URL" || !driver.to_ascii_lowercase().contains("oracle")) {
+            match from_string(&url) {
+                Some(p) => p,
+                None => continue,
+            }
+        } else if engine_named(&driver).is_some_and(|e| e != Engine::Oracle) {
+            continue;
+        } else {
+            let mut p = ConnectionProfile::new(Engine::Oracle);
+            if kind == "TNS" {
+                let Some(alias) = s("TnsAlias").or_else(|| s("tnsAlias")).or_else(|| s("tns")) else { continue };
+                p.engine_settings.oracle.connect_by = OracleConnectBy::Tns(alias);
+                p.database.clear();
+            } else {
+                p.host = s("hostname").unwrap_or_else(|| "localhost".into());
+                if let Some(port) = s("port").and_then(|v| v.parse().ok()) {
+                    p.port = port;
+                }
+                match (s("serviceName"), s("sid")) {
+                    (Some(svc), _) => p.database = svc,
+                    (None, Some(sid)) => {
+                        p.database = sid;
+                        p.engine_settings.oracle.connect_by = OracleConnectBy::Sid;
+                    }
+                    _ => {}
+                }
+            }
+            p
+        };
+        if let Some(u) = s("user") {
+            p.user = u;
+        }
+        if s("role").is_some_and(|r| r.eq_ignore_ascii_case("sysdba")) {
+            p.engine_settings.oracle.connect_as = crate::OracleConnectAs::Sysdba;
+        }
+        p.name = c.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        out.push(hit("sqldeveloper", "Oracle SQL Developer", None, p));
+    }
+    (out, saved)
+}
+
+// ---------------------------------------------------------------------------
+// Beekeeper Studio, DbVisualizer, SQuirreL (best effort)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn others_paths(home: &Path) -> Vec<PathBuf> {
+    vec![config_dir(home).join("beekeeper-studio/app.db"), home.join(".dbvis/config70/dbvis.xml"), home.join(".squirrel-sql/SQLAliases23.xml")]
+}
+
+pub(crate) fn others(home: &Path) -> Read {
+    let [beekeeper, dbvis, squirrel] = <[PathBuf; 3]>::try_from(others_paths(home)).unwrap_or_else(|_| unreachable!());
+    if !beekeeper.is_file() && !dbvis.is_file() && !squirrel.is_file() {
+        return Read::note("Not installed");
+    }
+    let mut hits = Vec::new();
+    let mut errors = Vec::new();
+    if beekeeper.is_file() {
+        match beekeeper_read(&beekeeper) {
+            Ok(h) => hits.extend(h),
+            Err(e) => errors.push(e),
+        }
+    }
+    match read_text(&dbvis) {
+        Ok(Some(t)) => hits.extend(dbvis_parse(&t)),
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+    match read_text(&squirrel) {
+        Ok(Some(t)) => hits.extend(squirrel_parse(&t)),
+        Ok(None) => {}
+        Err(e) => errors.push(e),
+    }
+    let note = (!errors.is_empty()).then(|| errors.join("; ")).or_else(|| hits.is_empty().then(|| "None saved".into()));
+    Read { hits, found: None, note }
+}
+
+fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
+    use rusqlite::{OpenFlags, types::Value as V};
+    let conn = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("couldn't open Beekeeper Studio's settings ({e})"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    let mut stmt = conn.prepare("SELECT * FROM saved_connection").map_err(|e| format!("couldn't read Beekeeper Studio's connections ({e})"))?;
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt.query([]).map_err(|e| format!("couldn't read Beekeeper Studio's connections ({e})"))?;
+    let mut out = Vec::new();
+    while let Ok(Some(row)) = rows.next() {
+        let col = |name: &str| -> Option<String> {
+            let i = names.iter().position(|n| n == name)?;
+            match row.get::<_, V>(i).ok()? {
+                V::Text(s) if !s.is_empty() => Some(s),
+                V::Integer(n) => Some(n.to_string()),
+                _ => None,
+            }
+        };
+        let Some(engine) = col("connectionType").and_then(|t| engine_named(&t)) else { continue };
+        let mut p = ConnectionProfile::new(engine);
+        p.host = col("host").unwrap_or_else(|| "localhost".into());
+        if let Some(port) = col("port").and_then(|v| v.parse().ok()) {
+            p.port = port;
+        }
+        if let Some(u) = col("username") {
+            p.user = u;
+        }
+        if let Some(db) = col("defaultDatabase") {
+            p.database = db;
+        }
+        if col("sshEnabled").as_deref() == Some("1")
+            && let Some(h) = col("sshHost")
+        {
+            let mut t = SshTunnel::new(h, col("sshUsername").unwrap_or_default());
+            if let Some(port) = col("sshPort").and_then(|v| v.parse().ok()) {
+                t.port = port;
+            }
+            if let Some(k) = col("sshKeyfile") {
+                t.auth = SshAuth::KeyFile(PathBuf::from(k));
+            }
+            p.ssh = Some(t);
+        }
+        p.name = col("name").unwrap_or_default();
+        out.push(hit("gui_others", "Beekeeper Studio", None, p));
+    }
+    Ok(out)
+}
+
+/// DbVisualizer's `dbvis.xml`: `<Database>` with `<Alias>`, `<Url>` or
+/// `<UrlVariables>`, `<Userid>`. Passwords are encrypted; not read.
+pub(crate) fn dbvis_parse(text: &str) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for db in xml_elements(text, "Database") {
+        let driver = db.child("Driver").unwrap_or_default();
+        let mut p = match db.child("Url").and_then(|u| from_string(&u)) {
+            Some(p) => p,
+            None => {
+                let Some(engine) = engine_named(&driver) else { continue };
+                let mut p = ConnectionProfile::new(engine);
+                for v in xml_elements(db.inner, "UrlVariable") {
+                    let val = v.text();
+                    match v.attr("UrlVariableName").as_deref() {
+                        Some("Server") if !val.is_empty() => p.host = val,
+                        Some("Port") => p.port = val.parse().unwrap_or(p.port),
+                        Some("Database") | Some("Service") | Some("SID") if !val.is_empty() => p.database = val,
+                        _ => {}
+                    }
+                }
+                p
+            }
+        };
+        if let Some(u) = db.child("Userid") {
+            p.user = u;
+        }
+        p.name = db.child("Alias").unwrap_or_default();
+        out.push(hit("gui_others", "DbVisualizer", None, p));
+    }
+    out
+}
+
+/// SQuirreL's `SQLAliases23.xml`: one bean per alias with `<url>`,
+/// `<userName>` and, when the user saved it, `<password>` in plain text.
+pub(crate) fn squirrel_parse(text: &str) -> Vec<Hit> {
+    let mut out = Vec::new();
+    for bean in xml_elements(text, "Bean").into_iter().filter(|b| b.attr("Class").is_some_and(|c| c.ends_with("SQLAlias"))) {
+        let Some(mut p) = bean.child("url").and_then(|u| from_string(&u)) else { continue };
+        if let Some(u) = bean.child("userName") {
+            p.user = u;
+        }
+        if let Some(pw) = bean.child("password") {
+            p.password = pw;
+        }
+        p.name = bean.child("name").unwrap_or_default();
+        out.push(hit("gui_others", "SQuirreL", None, p));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// VS Code (SQLTools) and Azure Data Studio
+// ---------------------------------------------------------------------------
+
+/// User settings of VS Code and its forks, and of Azure Data Studio.
+pub(crate) fn vscode_files(home: &Path) -> Vec<(PathBuf, &'static str)> {
+    let c = config_dir(home);
+    vec![
+        (c.join("Code/User/settings.json"), "VS Code"),
+        (c.join("Code - OSS/User/settings.json"), "VS Code"),
+        (c.join("VSCodium/User/settings.json"), "VSCodium"),
+        (c.join("Cursor/User/settings.json"), "Cursor"),
+        (c.join("azuredatastudio/User/settings.json"), "Azure Data Studio"),
+    ]
+}
+
+pub(crate) fn vscode(home: &Path) -> Read {
+    let files: Vec<_> = vscode_files(home).into_iter().filter(|(p, _)| p.is_file()).collect();
+    if files.is_empty() {
+        return Read::note("Not installed");
+    }
+    let mut hits = Vec::new();
+    let mut errors = Vec::new();
+    for (path, app) in files {
+        match read_text(&path) {
+            Ok(Some(t)) => match vscode_parse(&t, app) {
+                Ok(h) => hits.extend(h),
+                Err(e) => errors.push(format!("{}: {e}", tilde(home, &path))),
+            },
+            Ok(None) => {}
+            Err(e) => errors.push(e),
+        }
+    }
+    let note = (!errors.is_empty()).then(|| errors.join("; ")).or_else(|| hits.is_empty().then(|| "None saved".into()));
+    Read { hits, found: None, note }
+}
+
+/// `sqltools.connections` (VS Code) and `datasource.connections` (Azure
+/// Data Studio) of one `settings.json`.
+pub(crate) fn vscode_parse(text: &str, app: &str) -> Result<Vec<Hit>, String> {
+    let root: Value = serde_json::from_str(&strip_jsonc(text)).map_err(|e| format!("settings.json isn't valid JSON ({e})"))?;
+    let mut out = Vec::new();
+    for c in root.get("sqltools.connections").and_then(Value::as_array).into_iter().flatten() {
+        let s = |k: &str| c.get(k).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).filter(|v| !v.is_empty());
+        let Some(engine) = s("driver").and_then(|d| engine_named(&d)) else { continue };
+        let mut p = match s("connectString").and_then(|u| from_string(&u)) {
+            Some(p) => p,
+            None => {
+                let mut p = ConnectionProfile::new(engine);
+                p.host = s("server").or_else(|| s("host")).unwrap_or_else(|| "localhost".into());
+                if let Some(port) = s("port").and_then(|v| v.parse().ok()) {
+                    p.port = port;
+                }
+                if let Some(db) = s("database") {
+                    p.database = db;
+                }
+                p
+            }
+        };
+        if let Some(u) = s("username").or_else(|| s("user")) {
+            p.user = u;
+        }
+        if let Some(pw) = s("password") {
+            p.password = pw;
+        }
+        p.name = s("name").unwrap_or_default();
+        out.push(hit("vscode", format!("{app} (SQLTools)"), None, p));
+    }
+    for c in root.get("datasource.connections").and_then(Value::as_array).into_iter().flatten() {
+        let provider = c.get("providerName").and_then(Value::as_str).unwrap_or_default();
+        let Some(engine) = engine_named(provider) else { continue };
+        let o = c.get("options").cloned().unwrap_or(Value::Null);
+        let s = |k: &str| o.get(k).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).filter(|v| !v.is_empty());
+        let mut p = ConnectionProfile::new(engine);
+        let Some(server) = s("server").or_else(|| s("host")) else { continue };
+        p.host = server;
+        if let Some(port) = s("port").and_then(|v| v.parse().ok()) {
+            p.port = port;
+        }
+        if let Some(db) = s("database").or_else(|| s("dbname")) {
+            p.database = db;
+        }
+        if let Some(u) = s("user") {
+            p.user = u;
+        }
+        p.name = s("connectionName").unwrap_or_default();
+        out.push(hit("vscode", app, None, p));
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
+fn count_label(n: usize) -> String {
+    plural(n, "connection", "connections")
+}

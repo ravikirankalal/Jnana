@@ -1399,10 +1399,7 @@ impl Workspace {
     /// Connections (phase 11b), where ⌘N again opens New connection….
     pub fn open_connections_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.palette_tabs();
-        // TODO(phase 11b): `Scope::Connections` once explorer-owner adds it;
-        // until then the New connection dialog, as before.
-        let _ = open;
-        crate::dialogs::new_connection(window, cx);
+        crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Connections, open, window, cx);
     }
 
     /// ⌘Y, "Recent queries": the palette in its `!` scope (phase 7,

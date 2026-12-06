@@ -91,8 +91,7 @@ pub fn default_project_dirs(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Where one connection was found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SourceRefFile")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceRef {
     /// The [`Place::id`].
     pub place: &'static str,
@@ -254,6 +253,14 @@ struct SourceRefFile {
     detail: Option<String>,
     #[serde(default)]
     has_password: bool,
+}
+
+// By hand: a derived impl would borrow `place` from the input, which only
+// `'static` input can lend.
+impl<'de> Deserialize<'de> for SourceRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        SourceRefFile::deserialize(d).map(Into::into)
+    }
 }
 
 impl From<SourceRefFile> for SourceRef {
