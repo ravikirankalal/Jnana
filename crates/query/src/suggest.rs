@@ -47,8 +47,16 @@ pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> 
     .filter(|r| r.start <= caret)
     .map_or(caret..caret, |r| r.start..r.end.max(caret));
     let typed = text[statement.start..caret].to_string();
-    let want_words = invoked || site.qualifier.is_some() || !site.prefix.is_empty();
+    let want_words = invoked || site.qualifier.is_some() || !site.prefix.is_empty() || after_on(&text[..caret]);
     Some(Plan { statement, typed, start: site.start, qualifier: site.qualifier, prefix: site.prefix, want_words })
+}
+
+/// Right after the word ON and a space: a join condition comes next.
+fn after_on(before: &str) -> bool {
+    let t = before.trim_end();
+    t.len() < before.len()
+        && t.get(t.len().saturating_sub(2)..).is_some_and(|w| w.len() == 2 && w.eq_ignore_ascii_case("on"))
+        && !t[..t.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
 /// The kind word of a completion: "keyword", "table", "table · often
@@ -278,19 +286,20 @@ pub fn first_word_end(text: &str) -> usize {
 
 /// The rest of `word` after the typed `prefix` (case-insensitive), in the
 /// case the user types keywords in: lower-case typing gets a lower-case
-/// keyword.
-pub fn rest_of_word(prefix: &str, word: &str, keyword: bool) -> Option<String> {
-    if prefix.is_empty() || word.len() <= prefix.len() || !word.is_char_boundary(prefix.len()) {
+/// keyword. With nothing typed of the word (after `o.`), the whole word, in
+/// the case of the typing before it (`lower_typing`).
+pub fn rest_of_word(prefix: &str, word: &str, keyword: bool, lower_typing: bool) -> Option<String> {
+    if word.len() <= prefix.len() || !word.is_char_boundary(prefix.len()) {
         return None;
     }
     if !word[..prefix.len()].eq_ignore_ascii_case(prefix) {
         return None;
     }
     let rest = &word[prefix.len()..];
-    let lower = prefix.chars().all(|c| !c.is_uppercase());
+    let lower = if prefix.is_empty() { lower_typing } else { prefix.chars().all(|c| !c.is_uppercase()) };
     // A keyword, or an unquoted upper-case name (folded by the engine, as
     // Oracle's are), follows lower-case typing.
-    let folded = keyword || word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#');
+    let folded = keyword || (!word.contains(['"', '`']) && !word.chars().any(char::is_lowercase));
     Some(if folded && lower { rest.to_lowercase() } else { rest.to_string() })
 }
 
@@ -304,13 +313,15 @@ impl Suggest {
     /// typed (empty after a space). Words are given best first, keywords
     /// marked by their kind "keyword".
     pub fn build(text: &str, caret: usize, prefix: &str, found: Found, on: Switches) -> Self {
-        let mid_word = !prefix.is_empty();
+        // In a word, or right after `alias.`.
+        let mid_word = !prefix.is_empty() || text[..caret].ends_with('.');
+        let lower_typing = text[..caret].chars().rev().find(|c| c.is_alphabetic()).is_none_or(char::is_lowercase);
         let words: Vec<Row> = if on.words {
             found
                 .words
                 .iter()
                 .filter_map(|w| {
-                    let inserted = rest_of_word(prefix, &w.insert, w.kind == "keyword")?;
+                    let inserted = rest_of_word(prefix, &w.insert, w.kind == "keyword", lower_typing)?;
                     // In the typed case when the rest follows it.
                     let insert = if inserted.as_str() == &w.insert[prefix.len()..] { w.insert.clone() } else { format!("{prefix}{inserted}") };
                     Some(Row::Word { typed: prefix.to_string(), inserted, kind: w.kind.clone(), insert, start: w.start })
@@ -362,6 +373,10 @@ impl Suggest {
         } else if let Some(c) = conts.first() {
             let end = c.first_word.end.min(c.insert.len());
             (Grey::new(c.insert[..end].to_string(), end), Lead::History)
+        } else if let Some(Row::Word { inserted, .. }) = words.first() {
+            // After a space, Words only come where the next word is known
+            // (a join condition after ON): the top one.
+            (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
         } else {
             (None, if mid_word { Lead::Words } else { Lead::History })
         };
@@ -738,6 +753,10 @@ mod tests {
         let text = format!("{}a", s.text());
         assert!(s.typed(&text, s.caret() + 1));
         assert_eq!(s.grey().unwrap().text, "tus");
+        assert_eq!(s.rows().iter().filter(|r| r.is_word()).count(), 2, "statement still fits");
+        let text = format!("{}tu", s.text());
+        assert!(s.typed(&text, s.caret() + 2));
+        assert_eq!(s.grey().unwrap().text, "s");
         assert_eq!(s.rows().iter().filter(|r| r.is_word()).count(), 1, "STATEMENT no longer fits");
         let text = format!("{}x", s.text());
         assert!(!s.typed(&text, s.caret() + 1));
@@ -787,9 +806,9 @@ mod tests {
         assert_eq!(first_word_end(" = 'paid'"), 2);
         assert_eq!(first_word_end(" 'paid' and"), 7);
         assert_eq!(first_word_end(">= now()"), 2);
-        assert_eq!(rest_of_word("wh", "WHERE", true).as_deref(), Some("ere"));
-        assert_eq!(rest_of_word("Wh", "WHERE", true).as_deref(), Some("ERE"));
-        assert_eq!(rest_of_word("ord", "orders", false).as_deref(), Some("ers"));
-        assert_eq!(rest_of_word("x", "orders", false), None);
+        assert_eq!(rest_of_word("wh", "WHERE", true, true).as_deref(), Some("ere"));
+        assert_eq!(rest_of_word("Wh", "WHERE", true, true).as_deref(), Some("ERE"));
+        assert_eq!(rest_of_word("ord", "orders", false, true).as_deref(), Some("ers"));
+        assert_eq!(rest_of_word("x", "orders", false, true), None);
     }
 }
