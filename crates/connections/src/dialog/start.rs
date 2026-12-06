@@ -222,7 +222,11 @@ impl StartPanel {
                             h_flex()
                                 .w_full()
                                 .gap(cv(10.))
-                                .child(glyph(f.engine, &theme))
+                                .child(if f.product.contains("MariaDB") {
+                                    marks_slot(&[jnana_db::EngineMark::MariaDb], &theme).into_any_element()
+                                } else {
+                                    glyph(f.engine, &theme).into_any_element()
+                                })
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -288,20 +292,29 @@ impl StartPanel {
     }
 }
 
-/// The two-letter engine mark on a muted square.
+/// The database's mark (phase 11f), muted; MySQL or MariaDB shows both
+/// until the server says which.
 pub(crate) fn glyph(engine: Engine, theme: &gpui_kit::component::Theme) -> impl IntoElement + use<> {
-    div()
-        .size(cv(28.))
+    let marks: &[jnana_db::EngineMark] = match engine {
+        Engine::Postgres => &[jnana_db::EngineMark::Postgres],
+        Engine::MySql => &[jnana_db::EngineMark::MySql, jnana_db::EngineMark::MariaDb],
+        Engine::Oracle => &[jnana_db::EngineMark::Oracle],
+    };
+    marks_slot(marks, theme)
+}
+
+/// One mark, or two side by side, in the 28-unit slot.
+pub(crate) fn marks_slot(marks: &[jnana_db::EngineMark], theme: &gpui_kit::component::Theme) -> impl IntoElement + use<> {
+    let size = if marks.len() > 1 { cv(14.) } else { cv(20.) };
+    let color = theme.muted_foreground;
+    gpui_kit::component::h_flex()
+        .min_w(cv(28.))
+        .h(cv(28.))
         .flex_none()
-        .flex()
+        .gap(cv(2.))
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
-        .bg(theme.muted)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .font_family(theme.mono_font_family.clone())
-        .child(logic::engine_glyph(engine))
+        .children(marks.iter().map(move |m| jnana_ui::engine_mark(*m).size(size).text_color(color)))
 }
 
 impl Focusable for StartPanel {

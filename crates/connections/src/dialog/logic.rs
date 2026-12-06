@@ -17,15 +17,6 @@ pub fn engine_title(engine: Engine) -> &'static str {
     }
 }
 
-/// The two-letter glyph on engine rows: PG, My, Or.
-pub fn engine_glyph(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "PG",
-        Engine::MySql => "My",
-        Engine::Oracle => "Or",
-    }
-}
-
 /// The example shown in an empty connection-string preview.
 pub fn preview_placeholder(engine: Engine) -> &'static str {
     match engine {

@@ -6,8 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::readers::{Hit, cli, gui, util};
-use super::*;
+use super::readers::{Hit, gui, util};
 use crate::{Engine, SshAuth, TlsMode};
 
 /// The folder of one client's fixtures.
@@ -47,13 +46,6 @@ impl Home {
         let to = self.0.join(rel);
         walk(from, &to);
         to
-    }
-
-    fn write(&self, rel: &str, text: &str) -> PathBuf {
-        let p = self.0.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-        p
     }
 }
 

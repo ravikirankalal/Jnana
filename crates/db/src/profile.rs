@@ -1053,6 +1053,30 @@ mod tests {
     }
 
     #[test]
+    fn flavor_and_mark() {
+        assert_eq!(Flavor::from_server_version("10.11.6-MariaDB-1:10.11.6+maria~ubu2204"), Some(Flavor::MariaDb));
+        assert_eq!(Flavor::from_server_version("5.5.5-10.6.12-MariaDB"), Some(Flavor::MariaDb));
+        assert_eq!(Flavor::from_server_version("8.4.0"), Some(Flavor::MySql));
+        assert_eq!(Flavor::from_server_version(" "), None);
+        let mut p = ConnectionProfile::new(Engine::MySql);
+        assert_eq!(p.mark(), EngineMark::MySql, "the dolphin until the server is known");
+        let before = p.clone();
+        p.server_flavor = Some(Flavor::MariaDb);
+        assert_eq!(p.mark(), EngineMark::MariaDb);
+        assert!(p.connect_settings_eq(&before), "the flavor is not a connect setting");
+        // Saved and loaded; left out when unknown.
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"server_flavor\":\"mariadb\""));
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.server_flavor, Some(Flavor::MariaDb));
+        assert!(!serde_json::to_string(&before).unwrap().contains("server_flavor"));
+        let old: ConnectionProfile = serde_json::from_str(OLD).unwrap();
+        assert_eq!(old.server_flavor, None);
+        assert_eq!(ConnectionProfile::new(Engine::Postgres).mark(), EngineMark::Postgres);
+        assert_eq!(ConnectionProfile::new(Engine::Oracle).mark(), EngineMark::Oracle);
+    }
+
+    #[test]
     fn suggested_name_and_masked_url() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
         p.database = "shop".into();
