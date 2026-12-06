@@ -103,7 +103,20 @@ fn status(mark: &'static str, text: impl Into<SharedString>, tone: Tone) -> Opti
 /// refused", "! Can't reach", "○ Trying sign-in…". `None` for a saved
 /// connection never tried.
 pub fn row_status(group: ConnGroup, state: &ConnState) -> Option<Status> {
+    row_status_of(group, state, None)
+}
+
+/// [`row_status`] for `info`: a saved connection connected before reads
+/// "Signed in last time" (phase 11d).
+pub fn status_of(info: &ConnInfo) -> Option<Status> {
+    row_status_of(info.group, &info.state, info.last_used)
+}
+
+fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) -> Option<Status> {
     match state {
+        ConnState::Sign(Sign::Untried) if group == ConnGroup::Saved && last_used.is_some() => {
+            status("✓", "Signed in last time", Tone::Success)
+        }
         ConnState::Connected => status("✓", "Connected", Tone::Success),
         ConnState::Connecting => status("○", "Connecting…", Tone::Muted),
         ConnState::Failed(_) => status("✕", "Can't connect", Tone::Danger),
@@ -154,6 +167,9 @@ pub struct ConnInfo {
     pub visit: u32,
     /// Found: where it was found and what came with it.
     pub origin: Option<Origin>,
+    /// When it was last connected (unix seconds): saved rows are listed
+    /// last used first, and one connected before "Signed in last time".
+    pub last_used: Option<i64>,
 }
 
 impl ConnInfo {
@@ -484,7 +500,8 @@ pub fn order_group(group: ConnGroup, rows: &mut [(usize, &ConnInfo, &str, bool, 
         let name = || a.2.to_lowercase().cmp(&b.2.to_lowercase());
         match group {
             ConnGroup::Open => a.3.cmp(&b.3).then(a.1.visit.cmp(&b.1.visit)).then(b.4.cmp(&a.4)).then_with(name),
-            ConnGroup::Saved => b.4.cmp(&a.4).then_with(name),
+            // Last connected first, then last picked in the palette.
+            ConnGroup::Saved => b.1.last_used.cmp(&a.1.last_used).then(b.4.cmp(&a.4)).then_with(name),
             ConnGroup::Found => b
                 .1
                 .fresh
@@ -511,7 +528,16 @@ mod tests {
     use super::*;
 
     fn info(group: ConnGroup, state: ConnState) -> ConnInfo {
-        ConnInfo { group, engine: Engine::Postgres, address: "localhost:5432/shop".into(), state, fresh: false, visit: u32::MAX, origin: None }
+        ConnInfo {
+            group,
+            engine: Engine::Postgres,
+            address: "localhost:5432/shop".into(),
+            state,
+            fresh: false,
+            visit: u32::MAX,
+            origin: None,
+            last_used: None,
+        }
     }
 
     fn ok() -> Sign {
@@ -532,6 +558,10 @@ mod tests {
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(keyring)).as_deref(), Some("! Keyring asks first"));
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::Trying)).as_deref(), Some("○ Trying sign-in…"));
         assert_eq!(text(ConnGroup::Saved, ConnState::Sign(Sign::Untried)), None);
+        let before = ConnInfo { last_used: Some(5), ..info(ConnGroup::Saved, ConnState::Sign(Sign::Untried)) };
+        assert_eq!(status_of(&before).map(|s| s.text.to_string()).as_deref(), Some("Signed in last time"), "connected before");
+        let found = ConnInfo { last_used: Some(5), ..info(ConnGroup::Found, ConnState::Sign(Sign::Untried)) };
+        assert_eq!(status_of(&found), None, "found ones say what their sign-in try said");
         assert!(Sign::NoPassword.needs_password() && !ok().needs_password());
     }
 
@@ -563,10 +593,16 @@ mod tests {
         order_group(ConnGroup::Open, &mut rows);
         let order: Vec<&str> = rows.iter().map(|r| r.2).collect();
         assert_eq!(order, vec!["shop-pg", "ora-free", "shop-maria"], "board ConnPlusSwitch");
-        let infos = [info(ConnGroup::Saved, ConnState::Sign(Sign::Untried)), info(ConnGroup::Saved, ConnState::Sign(Sign::Untried))];
+        let saved = |last_used| ConnInfo { last_used, ..info(ConnGroup::Saved, ConnState::Sign(Sign::Untried)) };
+        let infos = [saved(None), saved(None)];
         let mut rows = vec![(0, &infos[0], "b", false, Some(5)), (1, &infos[1], "a", false, Some(9))];
         order_group(ConnGroup::Saved, &mut rows);
-        assert_eq!(rows[0].2, "a", "saved: last used first");
+        assert_eq!(rows[0].2, "a", "saved: last picked first");
+        let infos = [saved(Some(100)), saved(Some(300)), saved(None)];
+        let mut rows = vec![(0, &infos[0], "a", false, Some(999)), (1, &infos[1], "b", false, None), (2, &infos[2], "c", false, None)];
+        order_group(ConnGroup::Saved, &mut rows);
+        let order: Vec<&str> = rows.iter().map(|r| r.2).collect();
+        assert_eq!(order, vec!["b", "a", "c"], "saved: last connected first (ProfileStore::touch)");
     }
 
     #[test]

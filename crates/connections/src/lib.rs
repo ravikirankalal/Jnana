@@ -12,6 +12,7 @@ mod core_api;
 pub mod catalog;
 mod dialog;
 pub mod discovery;
+pub mod doors;
 pub mod log;
 mod model;
 pub mod profiles;

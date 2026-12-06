@@ -1277,7 +1277,7 @@ impl PaletteView {
                             "open": i.open,
                             "current": i.current,
                             "favorite": i.favorite,
-                            "status": i.conn.as_ref().and_then(|c| super::conns::row_status(c.group, &c.state)).map(|s| s.text),
+                            "status": i.conn.as_ref().and_then(super::conns::status_of).map(|s| s.text),
                             "group": i.conn.as_ref().map(|c| c.group.label()),
                             "fresh": i.conn.as_ref().is_some_and(|c| c.fresh),
                         })

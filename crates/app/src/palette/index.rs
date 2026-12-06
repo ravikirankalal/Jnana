@@ -609,6 +609,25 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
     let total = count(Scope::Tabs);
     push_group(&mut out, items, "Recent tabs", plain(tabs), Some((total, Scope::Tabs)));
 
+    // Connections (phase 11d): open ones you can switch to, then saved, then
+    // found, each in its own order; never the one you are on.
+    let mut conns: Vec<usize> = Vec::new();
+    for group in [ConnGroup::Open, ConnGroup::Saved, ConnGroup::Found] {
+        let mut list: Vec<(usize, &ConnInfo, &str, bool, Option<i64>)> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| {
+                let info = item.conn.as_ref().filter(|c| item.kind == Kind::Conn && c.group == group && !item.current)?;
+                Some((ix, info, item.label.as_ref(), item.current, item.used))
+            })
+            .collect();
+        conns::order_group(group, &mut list);
+        conns.extend(list.into_iter().map(|r| r.0));
+    }
+    conns.truncate(RECENT_CAP);
+    let total = count(Scope::Connections);
+    push_group(&mut out, items, "Connections", plain(conns), Some((total, Scope::Connections)));
+
     // Tables picked before, then those open in a tab, then favorites.
     let mut tables: Vec<usize> = (0..items.len())
         .filter(|&ix| items[ix].kind == Kind::Table && (items[ix].used.is_some() || items[ix].open || items[ix].favorite))
@@ -1223,6 +1242,7 @@ pub(crate) mod tests {
             fresh: false,
             visit: u32::MAX,
             origin: None,
+            last_used: None,
         });
         i
     }
@@ -1308,6 +1328,17 @@ pub(crate) mod tests {
         let bill1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "BILL")).unwrap();
         assert_eq!(bill1, bill, "the selected row doesn't move");
         assert_eq!(place_in_group(&rows1, bill1), Some(at));
+    }
+
+    #[test]
+    fn the_empty_box_lists_connections_after_recent_tabs() {
+        let items = connections_items();
+        let rows = rows(&items, Scope::All, "", &Memory::default(), 0, None);
+        assert_eq!(
+            labels(&items, &rows),
+            vec!["# Connections [7 +]", "shop-pg", "ora-free", "reports"],
+            "the tab you are on is left out; open, saved, then found"
+        );
     }
 
     #[test]

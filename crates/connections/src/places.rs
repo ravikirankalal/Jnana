@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::discovery::{Discovery, PlaceState, PlaceStatus, Progress};
@@ -126,27 +126,201 @@ pub fn rows(progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
     }))
 }
 
-/// The Where Jnana looks dialog: every place, what each gave, Scan again.
+/// `~/…` for a path under the home folder.
+fn tilde(path: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// What a place's Found column says: "9 · 7 with passwords", "Not installed".
+fn found_text(place: &PlaceStatus) -> String {
+    match (place.state, place.found, &place.note) {
+        (PlaceState::Done, 0, Some(note)) => note.clone(),
+        (PlaceState::Done, 0, None) => "None".into(),
+        (PlaceState::Done, n, Some(note)) => format!("{n} · {note}"),
+        (PlaceState::Done, n, None) => n.to_string(),
+        (PlaceState::Looking, ..) => "Reading…".into(),
+        (PlaceState::Stopped, ..) => "Stopped".into(),
+        (PlaceState::Waiting, ..) => "Not read yet".into(),
+    }
+}
+
+/// The Where Jnana looks dialog (board ConnFindSources): the two switches,
+/// then every place with where it reads and what it found or why not.
 struct WhereJnanaLooks {
     _discovery: Subscription,
+}
+
+impl WhereJnanaLooks {
+    fn switch_card(
+        id: &'static str,
+        title: &'static str,
+        text: String,
+        on: bool,
+        set: fn(&mut Discovery, bool, &mut Context<Discovery>),
+        theme: &Theme,
+    ) -> impl IntoElement + use<> {
+        h_flex()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .gap_3()
+            .px_3()
+            .py_2p5()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(text)),
+            )
+            .child(
+                gpui_kit::component::switch::Switch::new(SharedString::from(format!("{id}-switch")))
+                    .checked(on)
+                    .accessibility_label(title)
+                    .on_click(move |checked: &bool, _, cx| {
+                        let checked = *checked;
+                        Discovery::global(cx).update(cx, |d, cx| set(d, checked, cx));
+                    }),
+            )
+    }
 }
 
 impl Render for WhereJnanaLooks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let discovery = Discovery::global(cx);
-        let progress = discovery.read(cx).progress().clone();
+        let d = discovery.read(cx);
+        let progress = d.progress().clone();
+        let unread = d.dbeaver_unread();
+        let count = |id: &str| progress.places.iter().find(|p| p.id == id).map(|p| p.found).unwrap_or(0);
+        let dirs: Vec<String> = d.project_dirs().iter().filter(|p| p.is_dir()).map(|p| tilde(p)).collect();
+        let dirs = if dirs.is_empty() { "~/code, ~/src, ~/projects, ~/dev".to_string() } else { dirs.join(", ") };
+        let shell = Self::switch_card(
+            "where-shell-history",
+            "Shell history",
+            format!("psql, mysql, sqlplus commands: hosts and users, never passwords · found {}", count("shell_history")),
+            d.is_shell_history(),
+            |d, on, cx| d.set_shell_history(on, cx),
+            &theme,
+        );
+        let projects = Self::switch_card(
+            "where-project-folders",
+            "Project folders",
+            format!(".env, docker-compose.yml, database.yml in {dirs} · found {}", count("projects")),
+            d.is_project_folders(),
+            |d, on, cx| d.set_project_folders(on, cx),
+            &theme,
+        );
+        let mut table: Vec<AnyElement> = Vec::new();
+        let mut group = None;
+        for place in &progress.places {
+            if group != Some(place.group) {
+                group = Some(place.group);
+                table.push(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.muted)
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(place.group.label())
+                        .into_any_element(),
+                );
+            }
+            let where_ = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ");
+            let found: AnyElement = if place.id == "dbeaver" && unread {
+                h_flex()
+                    .gap_2()
+                    .child(div().text_color(theme.muted_foreground).child(found_text(place)))
+                    .child(
+                        Button::new("where-import-dbeaver")
+                            .outline()
+                            .xsmall()
+                            .label("Import from DBeaver…")
+                            .on_click(|_, window, cx| {
+                                window.close_dialog(cx);
+                                crate::doors::open_import_dbeaver(window, cx);
+                            }),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .truncate()
+                    .when(place.found == 0, |d| d.text_color(theme.muted_foreground))
+                    .child(found_text(place))
+                    .into_any_element()
+            };
+            table.push(
+                h_flex()
+                    .id(SharedString::from(format!("where-{}", place.id)))
+                    .px_3()
+                    .py_1p5()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .child(div().w(rems(15.)).flex_none().truncate().child(place.label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(where_),
+                    )
+                    .child(div().w(rems(14.)).flex_none().min_w_0().child(found))
+                    .into_any_element(),
+            );
+        }
         v_flex()
             .id("where-jnana-looks")
             .gap_3()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Jnana only reads these, on this computer; nothing leaves it except the read-only sign-in try to each database."),
+                v_flex()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Every place Jnana reads for connections"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Only read, on this computer; nothing is changed there and nothing leaves it. Switch off what you’d rather Jnana didn’t read."),
+                    ),
             )
-            .child(header(&progress, &discovery, &theme))
-            .child(rows(&progress, &theme))
+            .child(h_flex().gap_3().child(shell).child(projects))
+            .when(progress.running, |col| col.child(header(&progress, &discovery, &theme)))
+            .child(
+                v_flex()
+                    .id("where-table")
+                    .max_h(rems(20.))
+                    .overflow_y_scroll()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_1p5()
+                            .gap_3()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(div().w(rems(15.)).flex_none().child("Source"))
+                            .child(div().flex_1().child("Where"))
+                            .child(div().w(rems(14.)).flex_none().child("Found")),
+                    )
+                    .children(table),
+            )
     }
 }
 
@@ -154,19 +328,39 @@ impl Render for WhereJnanaLooks {
 pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
     let discovery = Discovery::global(cx);
     let view = cx.new(|cx| WhereJnanaLooks { _discovery: cx.observe(&discovery, |_, _, cx| cx.notify()) });
-    let width = rems(30.).to_pixels(window.rem_size());
+    let width = rems(58.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, cx| {
-        let running = Discovery::global(cx).read(cx).progress().running;
+        let progress = Discovery::global(cx).read(cx).progress().clone();
+        let running = progress.running;
+        let total: usize = progress.places.iter().map(|p| p.found).sum();
+        let with = progress.places.iter().filter(|p| p.found > 0).count();
+        let theme = cx.theme().clone();
         let scan = Discovery::global(cx);
         dialog
             .w(width)
-            .title("Where Jnana looks")
+            .title(
+                h_flex()
+                    .gap_3()
+                    .child("Where Jnana looks")
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{total} databases in {with} places")),
+                    ),
+            )
             .child(view.clone())
             .footer(
                 h_flex()
                     .w_full()
-                    .justify_end()
                     .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Scans when Jnana starts for the first time and when you choose Scan again."),
+                    )
                     .when(!running, |row| {
                         row.child(
                             Button::new("where-scan-again")

@@ -123,13 +123,19 @@ fn front_terminal(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<command
     Some(commands::FrontTerminal { name: terminal.title().to_string(), connection: connection.unwrap_or_default() })
 }
 
+/// The last scan found DBeaver but couldn't read it: the palette offers
+/// Import from DBeaver… (the one place that asks).
+fn dbeaver_unread(cx: &App) -> bool {
+    jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).dbeaver_unread())
+}
+
 fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let front_name = open.active.and_then(|id| registry.profile(id).map(|p| p.display_name()));
     let dock = PaneLayout::global(cx).output_dock();
     let dark = cx.theme().is_dark();
     let terminal = front_terminal(&workspace, cx);
-    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref());
+    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx));
     let view = cx.new(|cx| PaletteView::new(workspace, open, commands, scope, window, cx));
     #[cfg(debug_assertions)]
     OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));

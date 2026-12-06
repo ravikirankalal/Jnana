@@ -96,6 +96,10 @@ pub struct ConnectionProfile {
     /// for one the user made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::found::Origin>,
+    /// When Jnana last connected with it (phase 11d): saved connections are
+    /// listed last used first. Set by [`ConnectionProfile::touch`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<std::time::SystemTime>,
 }
 
 /// What happens after the session of a connection is lost.
@@ -326,6 +330,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("max_sessions", &self.max_sessions)
             .field("keep_results", &self.keep_results)
             .field("origin", &self.origin)
+            .field("last_used", &self.last_used)
             .finish()
     }
 }
@@ -500,6 +505,7 @@ impl ConnectionProfile {
             p.environment = None;
             p.color = None;
             p.origin = None;
+            p.last_used = None;
             p
         };
         strip(self) == strip(other)
@@ -535,7 +541,13 @@ impl ConnectionProfile {
             max_sessions: DEFAULT_MAX_SESSIONS,
             keep_results: true,
             origin: None,
+            last_used: None,
         }
+    }
+
+    /// Marks it used now (on connect).
+    pub fn touch(&mut self) {
+        self.last_used = Some(std::time::SystemTime::now());
     }
 
     pub fn display_name(&self) -> String {
@@ -676,6 +688,9 @@ struct ProfileFile {
     /// Before phase 11b: none.
     #[serde(default)]
     origin: Option<crate::found::Origin>,
+    /// Before phase 11d: none.
+    #[serde(default)]
+    last_used: Option<std::time::SystemTime>,
 }
 
 fn default_max_sessions() -> u8 {
@@ -735,6 +750,7 @@ impl From<ProfileFile> for ConnectionProfile {
             max_sessions: clamp_sessions(f.max_sessions),
             keep_results: f.keep_results,
             origin: f.origin,
+            last_used: f.last_used,
         }
     }
 }

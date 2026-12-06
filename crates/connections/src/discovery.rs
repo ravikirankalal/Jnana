@@ -28,6 +28,9 @@ const SIGN_IN_AT_ONCE: usize = 4;
 pub enum DiscoveryEvent {
     /// Progress, a sign-in result, freshness or the found list changed.
     Changed,
+    /// A connection found on this computer was saved as a new profile (the
+    /// shell brings a DBeaver one's scripts and statements along).
+    Imported(Uuid),
 }
 
 /// Where one place stands in the current (or last) run.
@@ -54,6 +57,8 @@ pub struct PlaceStatus {
     pub found: usize,
     /// "not installed", "2 open", an error; `None` when there's nothing to say.
     pub note: Option<String>,
+    /// Where it reads (the first is the usual one), for Where Jnana looks.
+    pub paths: Vec<PathBuf>,
 }
 
 /// The scan's progress, for the start view, the palette and the status bar.
@@ -88,11 +93,20 @@ pub struct Discovery {
     sign_ins: HashMap<Uuid, SignIn>,
     /// Arrived in the running scan; cleared when its sign-in try ends.
     fresh: HashSet<Uuid>,
+    /// Sign-in tried since Jnana started (the others are "last time").
+    this_run: HashSet<Uuid>,
     /// Keys seen in this run (counts each connection once).
     seen: HashSet<String>,
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
+    /// Keys whose DBeaver scripts and statements came along already.
+    brought: HashSet<String>,
+    /// The two switches of Where Jnana looks.
+    shell_history: bool,
+    project_folders: bool,
+    /// The last scan could not read DBeaver (no workspace, or unreadable).
+    dbeaver_unread: bool,
     /// Where `discovery.txt` lives; none in tests (nothing is saved and no
     /// scan starts by itself).
     dir: Option<PathBuf>,
@@ -114,15 +128,20 @@ impl EventEmitter<DiscoveryEvent> for Discovery {}
 /// launch, starts scanning.
 pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
     let profiles = ProfileStore::global(cx);
-    let (scanned_once, forgotten) = dir.as_ref().map(|d| load_state(d)).unwrap_or((false, HashSet::new()));
+    let state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
     let entity = cx.new(|cx: &mut Context<Discovery>| {
         let mut this = Discovery {
             progress: Progress::default(),
             sign_ins: HashMap::new(),
             fresh: HashSet::new(),
+            this_run: HashSet::new(),
             seen: HashSet::new(),
-            forgotten,
-            scanned_once,
+            forgotten: state.forgotten,
+            scanned_once: state.scanned_once,
+            brought: state.brought,
+            shell_history: !state.no_shell_history,
+            project_folders: !state.no_project_folders,
+            dbeaver_unread: state.dbeaver_unread,
             dir,
             scan: None,
             queue: VecDeque::new(),
@@ -168,9 +187,66 @@ impl Discovery {
         self.sign_ins.get(&id).cloned().unwrap_or(SignIn::Untried)
     }
 
+    /// Its sign-in was tried since Jnana started; otherwise [`Self::sign_in`]
+    /// is the one kept from last time ("Signed in last time").
+    pub fn tried_this_run(&self, id: Uuid) -> bool {
+        self.this_run.contains(&id)
+    }
+
     /// Arrived in the running scan and its sign-in try hasn't ended.
     pub fn is_fresh(&self, id: Uuid) -> bool {
         self.fresh.contains(&id)
+    }
+
+    /// The last scan could not read DBeaver: no workspace in the usual
+    /// places, or one it could not read. Only then do the doors to Import
+    /// from DBeaver… show.
+    pub fn dbeaver_unread(&self) -> bool {
+        self.dbeaver_unread
+    }
+
+    /// Read psql, mysql, sqlplus and usql commands from shell history.
+    pub fn is_shell_history(&self) -> bool {
+        self.shell_history
+    }
+
+    /// Look in project folders for `.env`, compose files and `database.yml`.
+    pub fn is_project_folders(&self) -> bool {
+        self.project_folders
+    }
+
+    /// Switches shell history on or off for the next scans (kept).
+    pub fn set_shell_history(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.shell_history = on;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Switches project folders on or off for the next scans (kept).
+    pub fn set_project_folders(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.project_folders = on;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Whether `key`'s DBeaver scripts and statements were brought already.
+    pub fn is_brought(&self, key: &str) -> bool {
+        self.brought.contains(key)
+    }
+
+    /// Notes that `key`'s DBeaver scripts and statements came along (once
+    /// per key; kept across launches).
+    pub fn mark_brought(&mut self, key: String) {
+        if self.brought.insert(key) {
+            self.save_state();
+        }
+    }
+
+    /// The folders searched for project files (when switched on).
+    pub fn project_dirs(&self) -> Vec<PathBuf> {
+        self.options().project_dirs
     }
 
     /// A scan has run on this computer before (first launch: false).
@@ -295,6 +371,10 @@ impl Discovery {
             }
             ScanEvent::Found(candidate) => self.import(candidate, cx),
             ScanEvent::PlaceDone { place, found, note } => {
+                if place == "dbeaver" {
+                    self.dbeaver_unread = found == 0 && note.is_some();
+                    self.save_state();
+                }
                 if let Some(p) = self.place_mut(place) {
                     if p.state != PlaceState::Done {
                         p.state = PlaceState::Done;
@@ -390,6 +470,7 @@ impl Discovery {
                 });
                 let id = p.id;
                 store.update(cx, |s, cx| s.save(p, cx));
+                cx.emit(DiscoveryEvent::Imported(id));
                 id
             }
         };
@@ -423,6 +504,7 @@ impl Discovery {
     pub fn signed_in(&mut self, id: Uuid, result: SignIn, cx: &mut Context<Self>) {
         self.trying.remove(&id);
         self.fresh.remove(&id);
+        self.this_run.insert(id);
         let store = ProfileStore::global(cx);
         if let Some(mut p) = store.read(cx).profile(id).cloned()
             && let Some(origin) = p.origin.as_mut()
@@ -459,6 +541,10 @@ impl Discovery {
     fn options(&self) -> ScanOptions {
         let mut opts = ScanOptions::for_this_user();
         opts.forgotten = self.forgotten.clone();
+        opts.shell_history = self.shell_history;
+        if !self.project_folders {
+            opts.project_dirs.clear();
+        }
         opts
     }
 
@@ -468,33 +554,63 @@ impl Discovery {
         if self.scanned_once {
             text.push_str("scanned_once\n");
         }
-        let mut keys: Vec<&String> = self.forgotten.iter().collect();
-        keys.sort();
-        for key in keys {
-            text.push_str("forget ");
-            text.push_str(key);
-            text.push('\n');
+        if !self.shell_history {
+            text.push_str("no_shell_history\n");
+        }
+        if !self.project_folders {
+            text.push_str("no_project_folders\n");
+        }
+        if self.dbeaver_unread {
+            text.push_str("dbeaver_unread\n");
+        }
+        for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
+            let mut keys: Vec<&String> = set.iter().collect();
+            keys.sort();
+            for key in keys {
+                text.push_str(word);
+                text.push(' ');
+                text.push_str(key);
+                text.push('\n');
+            }
         }
         let _ = std::fs::write(dir.join(STATE_FILE), text);
     }
 }
 
-/// `scanned_once` and the forgotten keys, one per line, next to the
-/// connections file.
+/// What earlier runs left, one item per line next to the connections
+/// file: `scanned_once`, the switches, `dbeaver_unread`, `forget <key>`,
+/// `brought <key>`.
 const STATE_FILE: &str = "discovery.txt";
 
-fn load_state(dir: &std::path::Path) -> (bool, HashSet<String>) {
+#[derive(Default)]
+struct State {
+    scanned_once: bool,
+    no_shell_history: bool,
+    no_project_folders: bool,
+    dbeaver_unread: bool,
+    forgotten: HashSet<String>,
+    brought: HashSet<String>,
+}
+
+fn load_state(dir: &std::path::Path) -> State {
     let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap_or_default();
-    let mut scanned = false;
-    let mut forgotten = HashSet::new();
+    let mut state = State::default();
     for line in text.lines() {
-        if line == "scanned_once" {
-            scanned = true;
-        } else if let Some(key) = line.strip_prefix("forget ") {
-            forgotten.insert(key.to_string());
+        match line {
+            "scanned_once" => state.scanned_once = true,
+            "no_shell_history" => state.no_shell_history = true,
+            "no_project_folders" => state.no_project_folders = true,
+            "dbeaver_unread" => state.dbeaver_unread = true,
+            _ => {
+                if let Some(key) = line.strip_prefix("forget ") {
+                    state.forgotten.insert(key.to_string());
+                } else if let Some(key) = line.strip_prefix("brought ") {
+                    state.brought.insert(key.to_string());
+                }
+            }
         }
     }
-    (scanned, forgotten)
+    state
 }
 
 fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
@@ -502,7 +618,7 @@ fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
 }
 
 fn waiting(p: found::Place) -> PlaceStatus {
-    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None }
+    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths }
 }
 
 /// The profiles found on this computer (with an origin), in store order.

@@ -227,7 +227,7 @@ impl PaletteView {
     pub(super) fn render_conn(&self, ix: usize, item: &Item, hits: &[usize], selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(info) = item.conn.as_ref() else { return div().into_any_element() };
-        let status = conns::row_status(info.group, &info.state);
+        let status = conns::status_of(info);
         let env = item.env.filter(|e| e.is_marked());
         let server = match &info.state {
             ConnState::Sign(conns::Sign::Ok { server, .. }) => Some(server.as_str()),

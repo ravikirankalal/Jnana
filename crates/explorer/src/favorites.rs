@@ -23,7 +23,7 @@ use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
 use crate::model::{self, Query};
-use crate::{Explorer, Node, SchemaView, collapsed_child, object_item};
+use crate::{Explorer, Node, Place, SchemaView, collapsed_child, object_item};
 
 actions!(
     explorer,
@@ -208,7 +208,7 @@ pub(crate) fn folder_item(
         let settled = !view.loading;
         hits.iter()
             .map(|&i| match presence(found[i], settled) {
-                Presence::Found(ix) => object_item(view, &objects[ix], ix, true, nodes),
+                Presence::Found(ix) => object_item(view, &objects[ix], ix, Place::Favorites, nodes),
                 state => {
                     let f = favorites[i];
                     let oid = model::favorite_id(&model::object_id(&[f.schema()], f.name()));

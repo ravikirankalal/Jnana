@@ -646,6 +646,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
                 fresh: discovery.is_some_and(|d| d.is_fresh(id)),
                 visit,
                 origin: origin_of(p),
+                last_used: p.last_used.and_then(unix),
             }),
             target: Target::Connection(id),
             ..base(Kind::Conn, key, p.display_name())

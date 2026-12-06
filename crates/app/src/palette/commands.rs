@@ -38,6 +38,8 @@ pub enum Route {
     /// Scan again for databases on this computer; the palette stays open,
     /// in its Connections scope (`+`), to show them arrive.
     ScanForDatabases,
+    /// The Import from DBeaver dialog (`dialogs::import_dbeaver`).
+    ImportDbeaver,
 }
 
 /// The terminal in front when the palette opened: its title and its
@@ -96,11 +98,32 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// so the dock command names the other side; `dark` is the theme showing,
 /// so the theme command names the other one; `terminal` is the terminal in
 /// front, which the terminal settings commands act on.
-pub fn all(connection: Option<&str>, dock: OutputDock, dark: bool, terminal: Option<&FrontTerminal>) -> Vec<PaletteCommand> {
+/// `dbeaver_unread`: the last scan found DBeaver but could not read it, so
+/// Import from DBeaver… is offered (phase 11d: the dialog is only the
+/// fallback when the scan's own import could not happen).
+pub fn all(
+    connection: Option<&str>,
+    dock: OutputDock,
+    dark: bool,
+    terminal: Option<&FrontTerminal>,
+    dbeaver_unread: bool,
+) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
+    out.extend(import_commands(dbeaver_unread));
     out.extend(terminal_commands(terminal));
     out.extend(pane_commands(dock));
     out
+}
+
+/// Import from DBeaver…, only while the last scan could not read DBeaver.
+pub fn import_commands(dbeaver_unread: bool) -> Vec<PaletteCommand> {
+    if !dbeaver_unread {
+        return Vec::new();
+    }
+    vec![PaletteCommand {
+        keywords: "dbeaver connections scripts",
+        ..command("import-dbeaver", "Import from DBeaver…", AppIcon::Database, Route::ImportDbeaver, None)
+    }]
 }
 
 /// The terminal settings commands (phase 6 decision 14, canvas 6.8), which
@@ -255,6 +278,7 @@ mod tests {
         let terminal = FrontTerminal { name: "Terminal 1".into(), connection: "nfs-prod".into() };
         // Every command, with every terminal settings target in the tree.
         let mut all: Vec<PaletteCommand> = commands(Some("nfs-prod"), true);
+        all.extend(import_commands(true));
         all.extend(terminal_commands(Some(&terminal)));
         all.extend(pane_commands(OutputDock::Bottom));
         let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
@@ -278,6 +302,18 @@ mod tests {
         assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
         assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+    }
+
+    #[test]
+    fn import_from_dbeaver_only_when_the_scan_could_not_read_it() {
+        assert!(import_commands(false).is_empty());
+        let cmds = import_commands(true);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].label, "Import from DBeaver…");
+        assert!(matches!(cmds[0].route, Route::ImportDbeaver));
+        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
+        assert!(labels(true).contains(&"Import from DBeaver…".to_string()));
+        assert!(!labels(false).contains(&"Import from DBeaver…".to_string()));
     }
 
     #[test]

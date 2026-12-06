@@ -325,6 +325,7 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
         }
         (Route::TerminalPreferences, _) => crate::preferences::open_terminal_preferences(window, cx),
         // The palette switches its own scope and stays open (view::run).
+        (Route::ImportDbeaver, _) => crate::dialogs::import_dbeaver(window, cx),
         (Route::RecentQueries | Route::ScanForDatabases, _) => {}
         (_, None) => {}
     }
@@ -474,6 +475,7 @@ mod tests {
             fresh: false,
             visit: u32::MAX,
             origin: None,
+            last_used: None,
         });
         c
     }

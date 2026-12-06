@@ -28,6 +28,9 @@ pub enum Item {
     Change { older: HistoryRunId, newer: HistoryRunId, text: String },
     /// "Keep results turned off for shop-prod · 1 Dec, 10:14".
     Marker(String),
+    /// The query's import, its oldest entry: "From DBeaver script
+    /// refund_audit.sql, line 12 · 3 Oct".
+    Imported(String),
 }
 
 /// A change line: the result of `newer` against the run before it with a
@@ -69,6 +72,9 @@ pub struct Inputs<'a> {
     /// A filter hides runs: change lines, markers and "Show more" hide too,
     /// since they speak of runs that may not show.
     pub filtered: bool,
+    /// The import's row, last (the tab passes it once the oldest run is
+    /// read and the filters show it).
+    pub imported: Option<String>,
 }
 
 /// The newest run of each group of more than one run, and the group's
@@ -135,6 +141,7 @@ pub fn build(input: &Inputs, now: DateTime<Local>) -> Vec<Item> {
         }
     }
     items.extend(markers.map(|m| Item::Marker(m.text.clone())));
+    items.extend(input.imported.clone().map(Item::Imported));
     items
 }
 
@@ -166,7 +173,19 @@ mod tests {
         changes: &'a HashMap<HistoryRunId, ChangeLine>,
     ) -> Inputs<'a> {
         let cells: &'a HashMap<HistoryRunId, Option<String>> = Box::leak(Box::default());
-        Inputs { runs, streaks: HashMap::new(), toggled, show_all, reveal: &[], changes, markers: &[], cells, filtered: false }
+        Inputs { runs, streaks: HashMap::new(), toggled, show_all, reveal: &[], changes, markers: &[], cells, filtered: false, imported: None }
+    }
+
+    #[test]
+    fn the_import_is_the_oldest_row() {
+        let runs = vec![run(2, 10, true, Some(5))];
+        let (t, s, c) = (HashMap::new(), HashSet::new(), HashMap::new());
+        let row = "From DBeaver script refund_audit.sql, line 12 · 3 Oct".to_string();
+        let items = build(&Inputs { imported: Some(row.clone()), ..inputs(&runs, &t, &s, &c) }, now());
+        assert_eq!(items.last(), Some(&Item::Imported(row.clone())));
+        // With no runs, it is the only row.
+        let items = build(&Inputs { imported: Some(row.clone()), ..inputs(&[], &t, &s, &c) }, now());
+        assert_eq!(items, vec![Item::Imported(row)]);
     }
 
     #[test]

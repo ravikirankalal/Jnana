@@ -68,6 +68,8 @@ struct Row {
     found: bool,
     fresh: bool,
     sign_in: SignIn,
+    /// Its sign-in was tried in this run (else it is the last one kept).
+    this_run: bool,
 }
 
 impl Row {
@@ -189,12 +191,15 @@ impl StartView {
                 found: p.origin.is_some(),
                 fresh: discovery.is_some_and(|d| d.is_fresh(p.id)),
                 sign_in: discovery.map(|d| d.sign_in(p.id)).unwrap_or(SignIn::Untried),
+                this_run: discovery.is_some_and(|d| d.tried_this_run(p.id)),
             };
             if !row.matches(&needle) {
                 continue;
             }
             if row.found { found.push(row) } else { saved.push(row) }
         }
+        // Saved: last used first; found: by how their sign-in went.
+        saved.sort_by_key(|r: &Row| std::cmp::Reverse(r.profile.last_used));
         found.sort_by_key(|r| r.rank());
         saved.extend(found);
         saved
@@ -239,51 +244,6 @@ impl StartView {
         self.selected = Some(id);
         cx.notify();
     }
-
-    /// Find DBeaver…: the user shows Jnana a DBeaver folder; its
-    /// connections come in like the rest.
-    fn find_dbeaver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next()) else {
-                return;
-            };
-            let read = cx
-                .background_spawn(async move {
-                    jnana_db::import::dbeaver::locate::open(&path).map(|ws| (ws.root.clone(), jnana_db::import::dbeaver::read(&ws)))
-                })
-                .await;
-            _ = this.update_in(cx, |_, window, cx| match read {
-                Ok((root, found)) => {
-                    let Some(discovery) = Discovery::try_global(cx) else { return };
-                    let folder = root.display().to_string();
-                    for c in found.connections {
-                        let scripts = found.scripts.iter().filter(|s| s.connection.as_deref() == Some(c.dbeaver_id.as_str())).count();
-                        let has_password = !c.profile.password.is_empty();
-                        let candidate = Candidate {
-                            key: jnana_db::found::key(&c.profile),
-                            profile: c.profile,
-                            sources: vec![SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: Some(folder.clone()), has_password }],
-                            needs_you: c.needs_you,
-                            scripts,
-                            history: 0,
-                        };
-                        discovery.update(cx, |d, cx| d.add_found(candidate, cx));
-                    }
-                    cx.notify();
-                }
-                Err(e) => {
-                    window.push_notification(gpui_kit::component::notification::Notification::error(format!("Couldn’t read DBeaver there: {e}")), cx);
-                }
-            });
-        })
-        .detach();
-    }
 }
 
 impl Focusable for StartView {
@@ -326,12 +286,18 @@ fn sources_line(row: &Row) -> String {
     if parts.is_empty() {
         parts.push(row.profile.engine.label().to_string());
     }
+    if !row.found
+        && let Some(at) = row.profile.last_used
+    {
+        parts.push(format!("last used {}", places::ago(at)));
+    }
     parts.join(" · ")
 }
 
 /// The status at a row's right: mark, words and their color.
 fn status(row: &Row, theme: &Theme) -> (&'static str, String, Hsla) {
     match &row.sign_in {
+        SignIn::Ok { .. } if !row.this_run => ("✓", "Signed in last time".into(), theme.success),
         SignIn::Ok { user, .. } => ("✓", format!("Signs in as {user}"), theme.success),
         SignIn::Trying => ("○", "Trying sign-in…".into(), theme.muted_foreground),
         SignIn::Untried if row.found => ("", "Not tried".into(), theme.muted_foreground),
@@ -450,7 +416,7 @@ impl StartView {
         div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
     }
 
-    fn render_row(&self, row: &Row, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, row: &Row, open: bool, top: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = row.profile.id;
         let p = &row.profile;
@@ -541,6 +507,8 @@ impl StartView {
             .gap_3()
             .when(row.fresh && !open, |r| r.bg(theme.info.opacity(0.06)))
             .when(open, |r| r.bg(selected_bg))
+            // The first row's fill follows the list's rounded top.
+            .when(top, |r| r.rounded_t(theme.radius_lg))
             .when(!open, |r| r.hover(|s| s.bg(theme.list_hover)))
             .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, window, cx| {
                 if e.click_count() > 1 {
@@ -678,7 +646,7 @@ impl StartView {
                     heading("start-group-found", "Found on this computer, imported", format!("{found} · {ok} sign in")).into_any_element(),
                 );
             }
-            children.push(self.render_row(row, selected == Some(row.profile.id), cx));
+            children.push(self.render_row(row, selected == Some(row.profile.id), !grouped && ix == 0, cx));
         }
         let footer = if rows.is_empty() && progress.running {
             "Nothing yet · each is in Jnana as soon as it shows up"
@@ -787,7 +755,17 @@ impl StartView {
                     .child(Input::new(&self.paste).id("start-paste").aria_label("Paste a connection string"))
                     .children(self.paste_error.clone().map(|e| div().text_xs().text_color(theme.danger).child(e))),
             )
-            .child(
+            .children(self.render_dbeaver_card(cx))
+    }
+
+    /// "Using DBeaver from another folder?" with Find DBeaver…: only when
+    /// the scan could not read DBeaver (the import dialog is the fallback).
+    fn render_dbeaver_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        if !Discovery::try_global(cx).is_some_and(|d| d.read(cx).dbeaver_unread()) {
+            return None;
+        }
+        Some(
                 h_flex()
                     .id("start-dbeaver")
                     .gap_3()
@@ -813,9 +791,9 @@ impl StartView {
                         Button::new("start-find-dbeaver")
                             .outline()
                             .label("Find DBeaver…")
-                            .on_click(cx.listener(|this, _, window, cx| this.find_dbeaver(window, cx))),
-                    ),
-            )
+                            .on_click(|_, window, cx| crate::doors::open_import_dbeaver(window, cx)),
+                    ).into_any_element(),
+        )
     }
 
     fn render_places(&self, progress: &Progress, nothing: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -883,6 +861,7 @@ impl Render for StartView {
                         .child(self.render_counts(&rows, &progress, &theme)),
                 )
                 .child(self.render_list(&rows, &progress, cx))
+                .children(self.render_dbeaver_card(cx))
                 .into_any_element()
         };
         div()

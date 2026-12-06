@@ -81,6 +81,16 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Notes that profile `id` was just opened (`last_used`), so saved
+    /// connections list last used first. Saved; nothing when `id` is unknown.
+    pub fn touch(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        profile.last_used = Some(std::time::SystemTime::now());
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// Deletes a profile and saves the list (the registry disconnects it).
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(p) = self.profile(id) {
