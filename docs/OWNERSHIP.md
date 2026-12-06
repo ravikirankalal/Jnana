@@ -406,3 +406,76 @@ ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
   and their kept file time; Run opens them in a tab.
 - Editor completion: tables in `often_used_tables` rank first, labelled
   "table · often used".
+
+## Phase 11f: the Connections page, groups, Opens in, no source labels, QA fixes
+
+Boards (connections canvas, `docs/prototype/phase9/`): `ConnPage`, `ConnPageManage`,
+`ConnGroups`, `ConnEditGroupSchema`, `ConnOpensIn`, `ConnGroupsEntry`, `ConnNoSource`.
+Approved by the user. Rules:
+- Imported and found connections are plain Jnana connections. Where one came
+  from is shown ONLY while importing: the scan in progress (places column,
+  "just found", status bar), Where Jnana looks, and the Import from DBeaver
+  pages. Nowhere else: no Found/Saved split, no "Found in", no "from DBeaver",
+  no `DBeaver/` script folder, no "From DBeaver" in History. `origin` stays in
+  the profile for decisions (merge, skip deleted, try another saved password).
+- Relaunch always shows the start view; Jnana does not reopen connections.
+
+### db-owner
+```rust
+ConnectionProfile.group: Option<String>      // "Shop", "prod/finance" ('/' nests); serde default
+ConnectionProfile.opens_in: Option<String>   // schema; serde default
+```
+- On connect: PostgreSQL `search_path` = `opens_in` first, then the configured
+  `search_path` or the server's; Oracle `ALTER SESSION SET CURRENT_SCHEMA`;
+  MySQL/MariaDB ignore it (the database is the schema).
+- `import::dbeaver::plan`: `group` from the folder path, `opens_in` and
+  `database` from DBeaver's default catalog/schema.
+- `SourceKind::Imported` label becomes "Not run yet"; `ImportedFrom::label()` likewise.
+- A found or imported profile with no password gets `PasswordSource::Ask` (QA #3).
+
+### shell-owner (`crates/ui`, `crates/connections`, `crates/app` except palette, `crates/scripts`)
+- `ProfileStore`: `set_group(id, Option<String>)`, `groups() -> Vec<(String, usize)>`,
+  `rename_group(from, to)`, `ungroup(path)` (its connections move up a level),
+  `delete_group(path, delete_connections: bool)`, `delete(id)` (also tells
+  Discovery to forget the key), and folded groups kept per window state:
+  `is_folded(path)`, `set_folded(path, bool)`. Events on change.
+- Action `ShowConnectionsView` bound to secondary-shift-o (global, unused);
+  the side panel rail gets Connections first, above Database (the page itself
+  is explorer-owner's view; shell hosts it as the other pages).
+- Edit/New connection, Connection page: Group (combobox: groups, No group,
+  "New group “…”") and Opens in under Database (schemas from the server when it
+  signs in, else typed; hidden for MySQL/MariaDB). PostgreSQL session page
+  shows search_path as "sales, then the server's path" when Opens in is set.
+- Start view: Open, then connections by group (no Found/Saved), rows without
+  source lines (address, last used); Move to group… in row actions; sources
+  only in the places column while scanning.
+- Import copies scripts into the connection's folder keeping DBeaver's subfolders
+  (no `DBeaver/`); folders become groups; step 2 copy "Folders become groups".
+- Edit dialog: drop "found in …" from the sign-in strip; a refused password says
+  "Jnana has another saved password for it: Try it".
+- Relaunch shows the start view (no auto-reopen).
+- QA fixes: #1 Open with no password asks (Ask each time; header shows Open only
+  once connected); #2 saving a password on a found connection updates its status;
+  #4 Find DBeaver… opens at once; #7 long paths middle-ellipsized with the full
+  path on hover; #8 import copy explains "Connection only" (scripts not linked to
+  a connection go to the first selected connection's folder, or say so); #11 MariaDB
+  shows "MariaDB" once known; #13 "Where Jnana looks…" styled as a link.
+
+### explorer-owner (`crates/explorer`, `crates/app/src/palette*`)
+- The Connections page (`ConnPage`, `ConnPageManage`): toolbar (New connection,
+  New group, Look for databases), filter (names, groups, hosts, databases), Open
+  section in tab order with tab counts, then every connection by group with the
+  open dot; Enter/click switches to the open tab or connects in a new tab (never
+  a second tab); warnings only (refused, no password, can't reach); drag onto a
+  group or between rows; F2 rename (page context only); menus as on the board;
+  ← → fold; footer "Looked for databases on this computer … Where Jnana looks…".
+- Palette Connections scope: Open, then connections by group (`ConnGroups`), no
+  sources in rows or details, ⌘K "Move to group…", typing a group name lists it.
+- Database page: starts on `opens_in` schema expanded with "opens here"; schema
+  right-click "Open <connection> in <schema>" sets `opens_in`.
+- Often used header "uses, 90 days" (QA #12).
+
+### query-owner (`crates/query`, `crates/history`, `crates/activity`)
+- History: filter "Not run yet"; imported rows read "A statement from
+  refund_audit.sql, line 12, not run yet"; never "ran" for one never run (QA #9).
+- Location row schema menu: "Make this the default" sets the connection's `opens_in`.
