@@ -139,12 +139,6 @@ pub fn elapsed_label(run: &RunRecord) -> String {
     fmt::duration(run.elapsed)
 }
 
-/// Where an imported statement came from: "From DBeaver" (board
-/// ConnImported).
-pub fn imported_source(from: &ImportedFrom) -> String {
-    format!("From {}", from.from)
-}
-
 /// The script and line of an imported statement: "refund_audit.sql, line
 /// 12", the file's name only; "a script" when the import kept no path.
 pub fn imported_where(from: &ImportedFrom) -> String {
@@ -160,27 +154,33 @@ pub fn imported_where(from: &ImportedFrom) -> String {
     }
 }
 
-/// The import's row on the timeline, its oldest entry: "From DBeaver
-/// script refund_audit.sql, line 12 · 3 Oct" (the date is the script
-/// file's time, kept by the import).
+/// The Source filter's choice for a statement known from a script and not
+/// run yet. Where it came from (another tool) is never named outside the
+/// import (phase 11f, board ConnNoSource).
+pub const NOT_RUN_YET: &str = "Not run yet";
+
+/// The import's row on the timeline once the query has run, its oldest
+/// entry: "A statement from refund_audit.sql, line 12 · 3 Oct" (the date is
+/// the script file's time, kept by the import).
 pub fn imported_row(from: &ImportedFrom, now: DateTime<Local>) -> String {
-    format!("{} script {} · {}", imported_source(from), imported_where(from), day_label(from.at, now))
+    format!("A statement from {} · {}", imported_where(from), day_label(from.at, now))
 }
 
-/// The headline of a query imported and never run: "From DBeaver script,
-/// not run in Jnana yet" (board ConnImported).
+/// A statement known from a script and never run: "A statement from
+/// refund_audit.sql, line 12, not run yet" (phase 11f). Never "ran".
 pub fn imported_not_run(from: &ImportedFrom) -> String {
-    format!("{} script, not run in Jnana yet", imported_source(from))
+    format!("A statement from {}, not run yet", imported_where(from))
 }
 
 /// Under the query text: "48 runs since 27 Nov · last run today 14:32 · 3
 /// different results kept" (`kept`: distinct results the runs kept). A
-/// query imported and never run: "From DBeaver script, not run in Jnana
-/// yet · refund_audit.sql, line 12 · 3 Oct".
+/// statement known from a script and never run: "A statement from
+/// refund_audit.sql, line 12, not run yet · script of 3 Oct" (its times
+/// are the file's, so no "last run").
 pub fn meta_line(summary: Option<&QuerySummary>, kept: u64, connection: &str, now: DateTime<Local>) -> String {
     let Some(s) = summary.filter(|s| s.run_count > 0) else {
         if let Some(from) = summary.and_then(|s| s.imported.as_ref()) {
-            return format!("{} · {} · {}", imported_not_run(from), imported_where(from), day_label(from.at, now));
+            return format!("{} · script of {}", imported_not_run(from), date_label(from.at.date_naive(), now.date_naive()));
         }
         return format!("Not run on {connection} yet");
     };
@@ -342,14 +342,17 @@ mod tests {
             source_kind: jnana_db::history::SourceKind::Imported,
             imported: Some(from.clone()),
         };
-        assert_eq!(imported_not_run(&from), "From DBeaver script, not run in Jnana yet");
-        assert_eq!(
-            meta_line(Some(&summary), 0, "shop", now),
-            "From DBeaver script, not run in Jnana yet · refund_audit.sql, line 12 · 3 Oct"
-        );
-        assert_eq!(imported_row(&from, now), "From DBeaver script refund_audit.sql, line 12 · 3 Oct");
+        assert_eq!(imported_not_run(&from), "A statement from refund_audit.sql, line 12, not run yet");
+        let meta = meta_line(Some(&summary), 0, "shop", now);
+        assert_eq!(meta, "A statement from refund_audit.sql, line 12, not run yet · script of 3 Oct");
+        assert_eq!(imported_row(&from, now), "A statement from refund_audit.sql, line 12 · 3 Oct");
+        // Never "ran", never the tool it came from (phase 11f, QA #9).
+        for text in [meta.as_str(), &imported_not_run(&from), &imported_row(&from, now)] {
+            assert!(!text.to_lowercase().contains("ran") && !text.contains("DBeaver"), "{text}");
+        }
         let bare = ImportedFrom { path: None, line: None, ..from.clone() };
         assert_eq!(imported_where(&bare), "a script");
+        assert_eq!(imported_not_run(&bare), "A statement from a script, not run yet");
         // Once it ran, the line counts its runs as any query's.
         let ran = QuerySummary { run_count: 2, last_run: at(2026, 12, 4, 14, 0, 0), ..summary };
         assert!(meta_line(Some(&ran), 0, "shop", now).starts_with("2 runs since "));

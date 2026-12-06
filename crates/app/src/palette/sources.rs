@@ -160,16 +160,23 @@ pub fn query_sub(ok: bool, summary: &str, elapsed: Duration, runs: u64) -> Strin
     if runs > 1 { format!("{} runs · {last}", fmt::count(runs)) } else { last }
 }
 
-/// An imported query's second line: "From DBeaver, not run here yet".
-pub fn not_run_yet(from: &str) -> String {
-    if from.is_empty() { "Not run here yet".into() } else { format!("From {from}, not run here yet") }
+/// An imported query's second line (phase 11f: never where it came from):
+/// "A statement from refund_audit.sql, line 12, not run yet", or "Not run
+/// yet" when its script isn't known.
+pub fn not_run_yet(imported: Option<&jnana_db::history::ImportedFrom>) -> String {
+    let file = imported.and_then(|i| i.path.as_ref()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    match (file, imported.and_then(|i| i.line)) {
+        (Some(file), Some(line)) => format!("A statement from {file}, line {line}, not run yet"),
+        (Some(file), None) => format!("A statement from {file}, not run yet"),
+        _ => "Not run yet".into(),
+    }
 }
 
 /// The preview's Results line: "48 runs on shop", "1 run on shop"; with
 /// the results kept once counted: "48 runs on shop, 3 results kept".
 pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
     if runs == 0 {
-        return "Not run here yet".into();
+        return "Not run yet".into();
     }
     let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
     if !connection.is_empty() {
@@ -280,8 +287,7 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
             };
             // Imported only (phase 11d): where it came from, not "0 runs".
             let sub = match (&s.imported, s.run_count) {
-                (Some(from), 0) => not_run_yet(&from.from),
-                (None, 0) => not_run_yet(""),
+                (imported, 0) => not_run_yet(imported.as_ref()),
                 _ => query_sub(s.last_ok, &summary, elapsed, s.run_count),
             };
             Some(Item {
@@ -809,8 +815,15 @@ mod tests {
         assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
         assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
         assert_eq!(runs_line(2, "", None), "2 runs");
-        assert_eq!(runs_line(0, "shop", None), "Not run here yet", "imported only");
-        assert_eq!(not_run_yet("DBeaver"), "From DBeaver, not run here yet");
+        assert_eq!(runs_line(0, "shop", None), "Not run yet", "imported only");
+        assert_eq!(not_run_yet(None), "Not run yet");
+        let imported = jnana_db::history::ImportedFrom {
+            from: "DBeaver".into(),
+            path: Some("/home/u/.local/share/DBeaverData/Scripts/refund_audit.sql".into()),
+            line: Some(12),
+            at: chrono::Local::now(),
+        };
+        assert_eq!(not_run_yet(Some(&imported)), "A statement from refund_audit.sql, line 12, not run yet", "board ConnNoSource: no DBeaver");
     }
 
     fn run(id: i64, source: RunSource) -> RunRecord {

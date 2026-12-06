@@ -3,6 +3,7 @@
 //! registers (`jnana_ui::panes`).
 
 mod complete;
+pub mod default_schema;
 mod edit;
 mod export;
 mod file;

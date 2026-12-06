@@ -1,7 +1,7 @@
 //! "Often used" (phase 11d, board `ConnImported`): the tables the active
 //! connection's queries use most, from History (runs in the last 90 days,
 //! an imported statement once), as the first folder of the schema tree, with
-//! "runs, 90 days" on its header and each table's count on its row. Hidden
+//! "uses, 90 days" on its header and each table's count on its row. Hidden
 //! when History has none; read again when History grows.
 //!
 //! Under the folder a table is the same tree node as under its schema, with
@@ -29,7 +29,7 @@ pub(crate) const LIMIT: usize = 5;
 const SETTLE: Duration = Duration::from_millis(1500);
 
 /// The folder header's meta.
-pub(crate) const META: &str = "runs, 90 days";
+pub(crate) const META: &str = "uses, 90 days";
 
 /// Each often used table's object in `objects` and its count, most used
 /// first. A table named without a schema is the one in `current` (the

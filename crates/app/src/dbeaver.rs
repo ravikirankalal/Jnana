@@ -60,7 +60,7 @@ pub fn undo(ix: usize, cx: &mut App) {
     cx.default_global::<Undo>().records[ix] = ImportRecord::default();
     let store = ProfileStore::global(cx);
     for id in &record.profiles {
-        store.update(cx, |s, cx| s.delete(*id, cx));
+        store.update(cx, |s, cx| s.take_back(*id, cx));
     }
     let history = StatementLog::global(cx).read(cx).history();
     let files = record.files.clone();

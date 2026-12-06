@@ -95,9 +95,10 @@ fn load(
     let mut counts = Counts { total: history.count_runs(key, &RunFilter::default())?, ..Counts::default() };
     counts.matching = history.count_runs(key, &filter)?;
     for kind in SourceKind::ALL {
-        // An import is not a run: "From DBeaver" counts the query's one import.
+        // An import is not a run: "Not run yet" counts the query's one
+        // import while it has no run.
         let n = match kind {
-            SourceKind::Imported => u64::from(summary.as_ref().is_some_and(|s| s.imported.is_some())),
+            SourceKind::Imported => u64::from(summary.as_ref().is_some_and(|s| s.imported.is_some() && s.run_count == 0)),
             _ => history.count_runs(key, &with_sources(&filter, Some(vec![kind])))?,
         };
         counts.sources.insert(kind, n);
@@ -547,7 +548,10 @@ impl HistoryTab {
     fn import_row(&self) -> Option<String> {
         let from = self.imported()?;
         let now = Local::now();
-        (self.next_page.is_none() && self.filters.shows_import(from.at, now)).then(|| text::imported_row(from, now))
+        let offers = self.offered_sources().contains(&SourceKind::Imported);
+        let ran = self.summary.as_ref().is_some_and(|s| s.run_count > 0);
+        let row = if ran { text::imported_row(from, now) } else { text::imported_not_run(from) };
+        (self.next_page.is_none() && self.filters.shows_import(from.at, now, offers)).then_some(row)
     }
 
     /// The change lines: the newer run's recorded change ([`RunRecord::change`]).
@@ -621,10 +625,11 @@ impl HistoryTab {
     // -----------------------------------------------------------------------
 
     pub(crate) fn offered_sources(&self) -> Vec<SourceKind> {
-        offered_sources(self.counts.sources.get(&SourceKind::Unknown).copied().unwrap_or(0), self.imported().is_some())
+        let not_run_yet = self.imported().is_some() && self.summary.as_ref().is_some_and(|s| s.run_count == 0);
+        offered_sources(self.counts.sources.get(&SourceKind::Unknown).copied().unwrap_or(0), not_run_yet)
     }
 
-    /// Where the query came from when it was imported (a DBeaver script).
+    /// The script the statement was known from before it ran here, if any.
     pub fn imported(&self) -> Option<&jnana_db::history::ImportedFrom> {
         self.summary.as_ref().and_then(|s| s.imported.as_ref())
     }

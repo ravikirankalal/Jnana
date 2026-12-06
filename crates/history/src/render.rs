@@ -207,11 +207,11 @@ impl HistoryTab {
             .child(div().px_3().pb_2().text_xs().text_color(theme.muted_foreground).child(SharedString::from(meta)))
     }
 
-    /// A statement imported from another tool's script and never run here
-    /// (board ConnImported): where it came from, and the way to run it.
+    /// A statement known from a script and never run here: its script and
+    /// line, and the way to run it. Not the tool it came from (phase 11f).
     fn render_imported_empty(&self, from: &jnana_db::history::ImportedFrom, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let place = format!("{} · {}", text::imported_where(from), text::day_label(from.at, Local::now()));
+        let place = format!("Script of {}", text::date_label(from.at.date_naive(), Local::now().date_naive()));
         v_flex()
             .flex_1()
             .items_center()
@@ -221,17 +221,8 @@ impl HistoryTab {
             .child(source_icon(SourceKind::Imported).large().text_color(theme.muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(text::imported_not_run(from))))
             .child(
-                div()
-                    .id("imported-place")
-                    .max_w(rems(28.))
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    // The script's whole path on hover; the line names the file only.
-                    .when_some(from.path.as_ref().map(|p| SharedString::from(p.display().to_string())), |this, path| {
-                        this.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx))
-                    })
-                    .child(SharedString::from(place)),
+                // No path: the original one names the tool it came from.
+                div().max_w(rems(28.)).truncate().text_sm().text_color(theme.muted_foreground).child(SharedString::from(place)),
             )
             .child(
                 Button::new("empty-open")
@@ -445,14 +436,13 @@ impl HistoryTab {
         let entity = cx.entity().downgrade();
         let counts = self.counts.sources.clone();
         let filters = self.filters.clone();
-        // "From DBeaver": named after the tool the import read.
-        let imported_label = SharedString::from(self.imported().map(text::imported_source).unwrap_or_else(|| SourceKind::Imported.label().into()));
         Self::chip("filter-source", "Source:", value, self.filters.sources.is_some(), cx).dropdown_menu(move |mut menu: PopupMenu, _, _| {
             for kind in offered.iter().copied() {
                 let entity = entity.clone();
                 let count = counts.get(&kind).copied().unwrap_or(0);
                 let on = filters.shows_source(kind);
-                let label = if kind == SourceKind::Imported { imported_label.clone() } else { SharedString::from(kind.label()) };
+                // Never the tool a statement came from (phase 11f).
+                let label = SharedString::from(if kind == SourceKind::Imported { text::NOT_RUN_YET } else { kind.label() });
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
                         h_flex()

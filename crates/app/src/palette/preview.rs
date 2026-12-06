@@ -240,6 +240,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             out.place = match file {
                 Some(f) if f.exists => format!("from {}", item.file_note).into(),
                 Some(_) => "its file was moved or deleted".into(),
+                // Imported, never run here (QA #9): no "ran".
+                None if *runs == 0 => "Not run yet".into(),
                 None => format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into(),
             };
             out.sql = sql_lines(sql);
@@ -262,7 +264,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             let since = ago((cx.local_now - *at).num_seconds());
             if *runs == 0 {
                 // Imported only (phase 11d): its script's time, no result yet.
-                out.facts.push(fact("Imported", format!("{day} {}, {since}", at.format("%H:%M"))));
+                out.facts.push(fact("Added", format!("{day} {}, {since}", at.format("%H:%M"))));
             } else {
                 out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
             }

@@ -342,6 +342,14 @@ impl Discovery {
         cx.notify();
     }
 
+    /// Remembers the key of a connection the user deleted, so the next
+    /// scans skip it ([`ProfileStore::delete`] calls this).
+    pub fn remember_deleted(&mut self, key: String) {
+        if self.forgotten.insert(key) {
+            self.save_state();
+        }
+    }
+
     /// Tries signing in to profile `id` again (Try again on a refused or
     /// unreachable one). Nothing while a try for it runs.
     pub fn try_again(&mut self, id: Uuid, cx: &mut Context<Self>) {

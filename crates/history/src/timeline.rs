@@ -28,7 +28,7 @@ pub enum Item {
     Change { older: HistoryRunId, newer: HistoryRunId, text: String },
     /// "Keep results turned off for shop-prod · 1 Dec, 10:14".
     Marker(String),
-    /// The query's import, its oldest entry: "From DBeaver script
+    /// The query's import, its oldest entry: "A statement from
     /// refund_audit.sql, line 12 · 3 Oct".
     Imported(String),
 }
@@ -180,7 +180,7 @@ mod tests {
     fn the_import_is_the_oldest_row() {
         let runs = vec![run(2, 10, true, Some(5))];
         let (t, s, c) = (HashMap::new(), HashSet::new(), HashMap::new());
-        let row = "From DBeaver script refund_audit.sql, line 12 · 3 Oct".to_string();
+        let row = "A statement from refund_audit.sql, line 12 · 3 Oct".to_string();
         let items = build(&Inputs { imported: Some(row.clone()), ..inputs(&runs, &t, &s, &c) }, now());
         assert_eq!(items.last(), Some(&Item::Imported(row.clone())));
         // With no runs, it is the only row.
