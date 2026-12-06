@@ -110,6 +110,10 @@ pub fn row_status(group: ConnGroup, state: &ConnState) -> Option<Status> {
 /// The row status of `info`: a saved connection connected before reads
 /// "Signed in last time" (phase 11d).
 pub fn status_of(info: &ConnInfo) -> Option<Status> {
+    // A found one that signed in on an earlier scan, not tried in this one.
+    if info.earlier && info.group == ConnGroup::Found && matches!(info.state, ConnState::Sign(Sign::Ok { .. })) {
+        return status("✓", "Signed in last time", Tone::Success);
+    }
     row_status_of(info.group, &info.state, info.last_used)
 }
 
@@ -171,6 +175,9 @@ pub struct ConnInfo {
     /// When it was last connected (unix seconds): saved rows are listed
     /// last used first, and one connected before "Signed in last time".
     pub last_used: Option<i64>,
+    /// Its sign-in result is from an earlier scan (`Origin.last_sign_in`),
+    /// not tried in this one: "Signed in last time".
+    pub earlier: bool,
 }
 
 impl ConnInfo {
@@ -538,6 +545,7 @@ mod tests {
             visit: u32::MAX,
             origin: None,
             last_used: None,
+            earlier: false,
         }
     }
 
@@ -563,6 +571,9 @@ mod tests {
         assert_eq!(status_of(&before).map(|s| s.text.to_string()).as_deref(), Some("Signed in last time"), "connected before");
         let found = ConnInfo { last_used: Some(5), ..info(ConnGroup::Found, ConnState::Sign(Sign::Untried)) };
         assert_eq!(status_of(&found), None, "found ones say what their sign-in try said");
+        let earlier = ConnInfo { earlier: true, ..info(ConnGroup::Found, ConnState::Sign(ok())) };
+        assert_eq!(status_of(&earlier).map(|s| s.text.to_string()).as_deref(), Some("Signed in last time"), "not tried this run");
+        assert_eq!(status_of(&info(ConnGroup::Found, ConnState::Sign(ok()))).map(|s| s.text.to_string()).as_deref(), Some("Signs in"));
         assert!(Sign::NoPassword.needs_password() && !ok().needs_password());
     }
 

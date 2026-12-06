@@ -68,6 +68,7 @@ struct Imported {
     tnsalias: Option<String>,
     often: Vec<String>,
     host: String,
+    needs_you: Option<String>,
 }
 
 pub struct ImportDialog {
@@ -285,6 +286,7 @@ impl ImportDialog {
                 tnsalias: row.imported.brings.iter().any(|b| *b == "TNS alias").then(|| p.database.clone()),
                 often: Vec::new(),
                 host: p.host.clone(),
+                needs_you: row.imported.needs_you.first().cloned(),
             });
         }
         let history = StatementLog::global(cx).read(cx).history();
@@ -317,6 +319,10 @@ impl ImportDialog {
                 }
             }
             _ = this.update(cx, |this, cx| {
+                // DBeaver is in now: its doors go away.
+                if let Some(d) = Discovery::try_global(cx) {
+                    d.update(cx, |d, cx| d.set_dbeaver_unread(false, cx));
+                }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
                 this.imported = imported;
                 this.page = Page::Done;
@@ -328,6 +334,9 @@ impl ImportDialog {
     fn undo_import(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.undo.take() {
             crate::dbeaver::undo(ix, cx);
+            if let Some(d) = Discovery::try_global(cx) {
+                d.update(cx, |d, cx| d.set_dbeaver_unread(true, cx));
+            }
             self.undone = true;
             cx.notify();
         }
@@ -524,7 +533,7 @@ impl ImportDialog {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Bring your DBeaver work over"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
                         "Found in {}. Jnana only reads it; DBeaver keeps working as before.",
-                        self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default()
+                        self.root.as_ref().map(|r| jnana_scripts::display_path(r)).unwrap_or_default()
                     ))),
             )
             .child(
@@ -549,7 +558,7 @@ impl ImportDialog {
                         b.passwords,
                         false,
                         "Saved passwords",
-                        format!("{with} of {n} connections"),
+                        format!("{with} of {}", plural(n, "connection")),
                         "Your keychain. Jnana tries each one first, read only, so the next step shows which still sign in. Off: Jnana asks the first time you connect.",
                         |b, on| b.passwords = on,
                     ))
@@ -558,7 +567,7 @@ impl ImportDialog {
                         b.session,
                         false,
                         "Session setup",
-                        format!("{session} connections run SQL when they open"),
+                        format!("{} run SQL when they open", plural(session, "connection")),
                         "Session setup SQL, and where each connection’s first tab opens (its default database and schema).",
                         |b, on| b.session = on,
                     ))
@@ -576,7 +585,7 @@ impl ImportDialog {
                         b.statements,
                         false,
                         "Statements from its scripts",
-                        format!("{statements} statements"),
+                        plural(statements, "statement"),
                         "DBeaver keeps its run history in its own database, which Jnana can’t read. The statements in its scripts go to History instead, marked From DBeaver.",
                         |b, on| b.statements = on,
                     )),
@@ -591,7 +600,8 @@ impl ImportDialog {
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut folder: Option<Option<String>> = None;
         let mut plan: Vec<&PlanRow> = self.plan.iter().collect();
-        plan.sort_by(|a, b| a.imported.folder.cmp(&b.imported.folder));
+        // Folders first, as DBeaver lists them; connections outside one last.
+        plan.sort_by(|a, b| (a.imported.folder.is_none(), &a.imported.folder).cmp(&(b.imported.folder.is_none(), &b.imported.folder)));
         for row in plan {
             if folder.as_ref() != Some(&row.imported.folder) {
                 folder = Some(row.imported.folder.clone());
@@ -618,10 +628,15 @@ impl ImportDialog {
             let (mark, words, color) =
                 status(&sign_in, asks, row.imported.needs_you.first().map(String::as_str), &p.host, p.ssh.is_some(), &theme);
             let mut comes: Vec<String> = row.imported.brings.iter().map(|b| b.to_string()).collect();
-            comes.push(format!("{} scripts", row.scripts));
-            comes.push(format!("{} statements", row.statements));
+            if row.scripts > 0 {
+                comes.push(plural(row.scripts, "script"));
+                comes.push(plural(row.statements, "statement"));
+            }
+            if comes.is_empty() {
+                comes.push("Connection only".into());
+            }
             let comes = if existing {
-                format!("Already in Jnana: adds {} scripts", row.scripts)
+                format!("Already in Jnana: adds {}", plural(row.scripts, "script"))
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
                 "You’ll set a password".into()
             } else {
@@ -768,10 +783,22 @@ impl ImportDialog {
                     Some(format!("Not tried: {} didn’t answer. Its saved password is kept; open it when you’re on that network.", r.host)),
                 ),
                 SignIn::NeedsYou { what } => ("!", "Needs you", theme.warning, Some(format!("Needs you: {what}. Set a password in Edit connection."))),
+                _ if r.needs_you.is_some() => (
+                    "!",
+                    "Needs you",
+                    theme.warning,
+                    Some(format!("Needs you: {}. Set a password in Edit connection.", r.needs_you.clone().unwrap_or_default())),
+                ),
                 _ if r.asks => ("–", "Asks first time", theme.muted_foreground, None),
                 _ => ("–", "Not tried", theme.muted_foreground, None),
             };
-            let mut line = vec![format!("{} scripts", r.scripts), format!("{} statements in History", r.statements)];
+            let mut line = Vec::new();
+            if r.scripts > 0 || r.statements > 0 {
+                line.push(plural(r.scripts, "script"));
+                line.push(format!("{} in History", plural(r.statements, "statement")));
+            } else {
+                line.push("Connection only".to_string());
+            }
             if !r.session_sql.trim().is_empty() {
                 line.push(format!("session setup: {}", r.session_sql.lines().next().unwrap_or_default()));
             }
@@ -826,12 +853,11 @@ impl ImportDialog {
                     } else {
                         format!("Imported {} connections", self.imported.len())
                     }))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."),
-                    ),
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(if self.undone {
+                        "The connections, their copied scripts and their statements are gone again."
+                    } else {
+                        "Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."
+                    })),
             )
             .child(table("import-done", &theme).children(rows))
             .into_any_element()
@@ -977,4 +1003,9 @@ pub fn open(window: &mut Window, cx: &mut App) {
             .child(view.clone())
             .footer(footer)
     });
+}
+
+/// "1 script", "3 scripts".
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
 }

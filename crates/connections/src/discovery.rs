@@ -136,9 +136,9 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             fresh: HashSet::new(),
             this_run: HashSet::new(),
             seen: HashSet::new(),
-            forgotten: state.forgotten,
+            forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
-            brought: state.brought,
+            brought: state.brought.clone(),
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
@@ -156,6 +156,19 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
         this.sync_last_sign_ins(cx);
         this.progress.places = places_now(&this.options()).into_iter().map(waiting).collect();
         this.progress.total = this.progress.places.len();
+        // What the last run found, until the next one.
+        if state.finished_at.is_some() {
+            for (id, found, note) in &state.places {
+                if let Some(p) = this.progress.places.iter_mut().find(|p| p.id == id.as_str()) {
+                    p.state = PlaceState::Done;
+                    p.found = *found;
+                    p.note = note.clone().filter(|n| !n.is_empty());
+                }
+            }
+            this.progress.done = this.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+            this.progress.found = this.progress.places.iter().map(|p| p.found).sum();
+            this.progress.finished_at = state.finished_at;
+        }
         this
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
@@ -203,6 +216,15 @@ impl Discovery {
     /// from DBeaver… show.
     pub fn dbeaver_unread(&self) -> bool {
         self.dbeaver_unread
+    }
+
+    /// Import from DBeaver brought it in (or Undo took it back): the doors
+    /// to the import follow.
+    pub fn set_dbeaver_unread(&mut self, unread: bool, cx: &mut Context<Self>) {
+        self.dbeaver_unread = unread;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
     }
 
     /// Read psql, mysql, sqlplus and usql commands from shell history.
@@ -563,6 +585,14 @@ impl Discovery {
         if self.dbeaver_unread {
             text.push_str("dbeaver_unread\n");
         }
+        if let Some(at) = self.progress.finished_at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+            text.push_str(&format!("finished_at {}\n", at.as_secs()));
+            for p in self.progress.places.iter().filter(|p| p.state == PlaceState::Done) {
+                let note = p.note.as_deref().map(|n| n.replace('\n', " ")).unwrap_or_default();
+                text.push_str(&format!("place {} {} {note}\n", p.id, p.found).trim_end());
+                text.push('\n');
+            }
+        }
         for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
             let mut keys: Vec<&String> = set.iter().collect();
             keys.sort();
@@ -590,6 +620,9 @@ struct State {
     dbeaver_unread: bool,
     forgotten: HashSet<String>,
     brought: HashSet<String>,
+    /// The last run's result per place: (id, found, note).
+    places: Vec<(String, usize, Option<String>)>,
+    finished_at: Option<SystemTime>,
 }
 
 fn load_state(dir: &std::path::Path) -> State {
@@ -606,6 +639,14 @@ fn load_state(dir: &std::path::Path) -> State {
                     state.forgotten.insert(key.to_string());
                 } else if let Some(key) = line.strip_prefix("brought ") {
                     state.brought.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("place ") {
+                    // place <id> <found> [note]
+                    let mut parts = rest.splitn(3, ' ');
+                    if let (Some(id), Some(found)) = (parts.next(), parts.next().and_then(|n| n.parse().ok())) {
+                        state.places.push((id.to_string(), found, parts.next().map(str::to_string)));
+                    }
+                } else if let Some(secs) = line.strip_prefix("finished_at ").and_then(|s| s.parse::<u64>().ok()) {
+                    state.finished_at = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs));
                 }
             }
         }

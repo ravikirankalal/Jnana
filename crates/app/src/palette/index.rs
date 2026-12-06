@@ -1243,6 +1243,7 @@ pub(crate) mod tests {
             visit: u32::MAX,
             origin: None,
             last_used: None,
+            earlier: false,
         });
         i
     }

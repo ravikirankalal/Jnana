@@ -661,6 +661,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
                 visit,
                 origin: origin_of(p),
                 last_used: p.last_used.and_then(unix),
+                earlier: !is_open && discovery.is_some_and(|d| !d.tried_this_run(id)),
             }),
             target: Target::Connection(id),
             ..base(Kind::Conn, key, p.display_name())

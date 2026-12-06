@@ -267,7 +267,7 @@ pub fn profile_of(imported: &dbeaver::Imported, key: String, workspace: &Path) -
         sources: vec![jnana_db::found::SourceRef {
             place: "dbeaver",
             label: "DBeaver".into(),
-            detail: Some(workspace.display().to_string()),
+            detail: imported.folder.clone().or_else(|| Some(jnana_scripts::display_path(workspace))),
             has_password: !imported.profile.password.is_empty(),
         }],
         imported_at: std::time::SystemTime::now(),
@@ -276,4 +276,34 @@ pub fn profile_of(imported: &dbeaver::Imported, key: String, workspace: &Path) -
         history: 0,
     });
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_are_copied_under_dbeaver_once() {
+        let root = std::env::temp_dir().join(format!("jnana-bring-{}", Uuid::new_v4()));
+        let src = root.join("Scripts");
+        std::fs::create_dir_all(src.join("reports")).unwrap();
+        std::fs::write(src.join("reports/refunds.sql"), "select * from refunds;\nselect 1;\n").unwrap();
+        let script = Script {
+            path: src.join("reports/refunds.sql"),
+            relative: PathBuf::from("reports/refunds.sql"),
+            connection: Some("pg-1".into()),
+            modified: None,
+            bytes: 0,
+        };
+        let into = root.join("shop").join(jnana_scripts::import::DBEAVER_FOLDER);
+        let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None);
+        assert_eq!(first.files, vec![into.join("reports/refunds.sql")]);
+        assert_eq!(first.scripts, 1);
+        // Again: the same file is there, nothing new to undo.
+        let again = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None);
+        assert!(again.files.is_empty());
+        // Scripts off: nothing copied.
+        let none = bring_now(Uuid::new_v4(), Engine::Postgres, &[script], None, None);
+        assert!(none.files.is_empty());
+    }
 }
