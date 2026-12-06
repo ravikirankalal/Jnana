@@ -334,10 +334,11 @@ impl Discovery {
         cx.notify();
     }
 
-    /// Whether connection `id`'s server answered the last check
-    /// ([`Reach::Checking`] until one has run for it).
+    /// Whether connection `id`'s server answered the last check:
+    /// [`Reach::Checking`] while one runs for it, [`Reach::Answering`] (say
+    /// nothing) when none has (made since, or checks are off).
     pub fn reach(&self, id: Uuid) -> Reach {
-        self.reach.get(&id).cloned().unwrap_or_default()
+        self.reach.get(&id).cloned().unwrap_or(Reach::Answering)
     }
 
     /// When the last reachability check started, and whether it was the
@@ -376,7 +377,7 @@ impl Discovery {
             self.reach.insert(p.id, Reach::Checking);
         }
         self.checked_at = Some((SystemTime::now(), launch));
-        let task = jnana_ui::on_tokio(cx, async move { found::reach::check_all(&profiles).await });
+        let task = jnana_ui::on_tokio(&(), async move { found::reach::check_all(&profiles).await });
         self.checking = Some(cx.spawn(async move |this, cx| {
             let results = task.await;
             _ = this.update(cx, |this, cx| {
