@@ -45,6 +45,8 @@ const PAUSE: Duration = Duration::from_millis(120);
 const LIST_WIDTH_REMS: f32 = 42.6667;
 /// The widest the list grows for long lines.
 const LIST_MAX_REMS: f32 = 72.;
+/// A row's insets and its where and when columns with their gaps.
+const ROW_SIDE_REMS: f32 = 16.8;
 
 /// The tab's suggestion state.
 pub(crate) struct EditorSuggest {
@@ -527,7 +529,14 @@ impl QueryTab {
             max_width: rems(LIST_MAX_REMS).to_pixels(rem).into(),
             chars: typed.chars().count(),
         });
-        let shown_typed: SharedString = cut_typed(&typed, frame.skip).into();
+        let shown_typed = cut_typed(&typed, frame.skip);
+        // Characters a row's text has before its where and when columns.
+        let char_w = if caret_bounds.origin.x > line_bounds.origin.x && !typed.is_empty() {
+            f32::from(caret_bounds.origin.x - line_bounds.origin.x) / typed.chars().count() as f32
+        } else {
+            AppPrefs::global(cx).prefs().editor_font_size * 0.6
+        };
+        let row_chars = ((frame.width - f32::from(rems(ROW_SIDE_REMS).to_pixels(rem))) / char_w.max(1.)).max(0.) as usize;
         let chosen = model.chosen();
         let me = cx.entity().downgrade();
         let mut list = SuggestionList::new();
@@ -553,7 +562,7 @@ impl QueryTab {
                 }
                 Row::Cont { insert, time, .. } => {
                     has_history = true;
-                    SuggestionRow::continuation(("suggestion", ix), shown_typed.clone(), insert.clone())
+                    SuggestionRow::continuation(("suggestion", ix), fit_typed(&shown_typed, insert.chars().count(), row_chars), insert.clone())
                         .place(Some(connection_name.clone()))
                         .time(time.clone().map(SharedString::from))
                         .selected(selected)
@@ -688,6 +697,22 @@ pub(crate) fn typed_at_caret(old: &str, new: &str, caret: usize) -> bool {
     }
 }
 
+/// A continuation row's typed part, cut from the left when the row would
+/// not show what it inserts: the insert keeps its room in `room` characters
+/// and the typed part keeps at least its last 12.
+pub(crate) fn fit_typed(typed: &str, insert_chars: usize, room: usize) -> String {
+    let n = typed.chars().count();
+    if n + insert_chars <= room {
+        return typed.to_string();
+    }
+    let keep = room.saturating_sub(insert_chars).max(12).min(n);
+    if keep == n {
+        return typed.to_string();
+    }
+    let tail: String = typed.chars().skip(n - keep + 1).collect();
+    format!("…{tail}")
+}
+
 /// A word row's text: the typed letters (dimmed), then the rest.
 pub(crate) fn word_row_text(typed: &str, inserted: &str) -> (String, String) {
     (typed.to_string(), inserted.to_string())
@@ -816,6 +841,13 @@ mod tests {
         assert_eq!(f.skip, 20);
         assert_eq!(cut_typed("abcdefghij", 3), "…efghij");
         assert_eq!(cut_typed("abc", 0), "abc");
+        // A long line: the typed part gives way so the insert shows.
+        assert_eq!(fit_typed("select a", 3, 40), "select a");
+        let typed = "x".repeat(100);
+        let fitted = fit_typed(&typed, 20, 60);
+        assert_eq!(fitted.chars().count(), 40);
+        assert!(fitted.starts_with('…'));
+        assert_eq!(fit_typed(&typed, 80, 60).chars().count(), 12, "at least 12 kept");
         // A narrow editor: never wider than it.
         let f = list_frame(ListGeometry { editor_right: 500., ..geometry() });
         assert_eq!(f.x + f.width, 500.);
