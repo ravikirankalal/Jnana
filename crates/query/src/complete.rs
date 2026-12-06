@@ -16,7 +16,7 @@ use gpui_kit::{App, Task, WeakEntity, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{TokenKind, completion_keywords, statement_at};
 use jnana_db::history::{History, OftenUsed};
-use jnana_db::{ColumnInfo, Engine, MetaRequest, MetaSlot};
+use jnana_db::{ColumnInfo, DbObject, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use crate::tab::QueryTab;
@@ -272,6 +272,141 @@ fn sort_candidates(candidates: &mut [Candidate]) {
     candidates.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| b.uses.cmp(&a.uses)).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
 }
 
+/// What Words are chosen from: the connection's objects, the columns known
+/// for them, and History's often used tables. Pure, so the editor's
+/// suggestions and the suggestion eval share it.
+pub struct WordSource<'a> {
+    pub engine: Option<Engine>,
+    /// The connection's objects; `None` while no snapshot is loaded.
+    pub objects: Option<&'a [DbObject]>,
+    /// Columns known, by lower-cased `(schema, table)`.
+    pub columns: &'a HashMap<(String, String), Rc<Vec<ColumnInfo>>>,
+    pub often: &'a [OftenUsed],
+}
+
+/// One word to offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordItem {
+    pub label: String,
+    /// What goes in, replacing the typed prefix.
+    pub insert: String,
+    pub kind: CompletionItemKind,
+    pub detail: Option<String>,
+}
+
+/// The statement around `offset` in `source`.
+fn statement_text(source: &str, offset: usize, engine: Option<Engine>) -> String {
+    match engine {
+        Some(engine) => statement_at(source, offset, engine),
+        None => jnana_db::sql::statement_at_by(source, offset, &jnana_db::sql::LexRules::STANDARD),
+    }
+    .map(|r| source[r].to_string())
+    .unwrap_or_default()
+}
+
+/// The tables whose columns the word at `offset` may need, as `(schema,
+/// table)`: after `x.`, the table or alias `x`; otherwise every table the
+/// statement names. Resolved to a schema as written, else by the objects.
+pub fn column_tables(source: &str, offset: usize, engine: Option<Engine>, objects: Option<&[DbObject]>) -> Vec<(String, String)> {
+    let site = site(source, offset);
+    let refs = referenced_tables(&statement_text(source, offset, engine));
+    refs.iter()
+        .filter(|r| match &site.qualifier {
+            Some(q) => r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q)) || r.table.eq_ignore_ascii_case(q),
+            None => true,
+        })
+        .filter_map(|r| match &r.schema {
+            Some(s) => Some((s.clone(), r.table.clone())),
+            None => objects?.iter().find(|o| o.name.eq_ignore_ascii_case(&r.table)).map(|o| (o.schema.clone(), o.name.clone())),
+        })
+        .collect()
+}
+
+/// The words for the word at `offset` in `source`, best first.
+pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem> {
+    let engine = src.engine;
+    let site = site(source, offset);
+    let wanted = column_tables(source, offset, engine, src.objects);
+    let mut candidates = Vec::new();
+    for (s, t) in &wanted {
+        if let Some(cols) = src.columns.get(&(s.to_lowercase(), t.to_lowercase())) {
+            for c in cols.iter() {
+                candidates.push(Candidate {
+                    label: c.name.clone(),
+                    insert: insert_ident(&c.name, engine),
+                    kind: CompletionItemKind::FIELD,
+                    detail: Some(format!("{} · {t}", c.data_type)),
+                    rank: RANK_COLUMN,
+                    schema: None,
+                    uses: 0,
+                });
+            }
+        }
+    }
+    match &site.qualifier {
+        Some(q) => {
+            // `schema.` → its tables.
+            for o in src.objects.unwrap_or_default().iter().filter(|o| o.schema.eq_ignore_ascii_case(q)) {
+                candidates.push(Candidate {
+                    label: o.name.clone(),
+                    insert: insert_ident(&o.name, engine),
+                    kind: CompletionItemKind::STRUCT,
+                    detail: Some(o.kind.label().to_string()),
+                    rank: RANK_TABLE,
+                    schema: Some(o.schema.clone()),
+                    uses: 0,
+                });
+            }
+        }
+        None => {
+            if let Some(objects) = src.objects {
+                let mut schemas: Vec<&str> = objects.iter().map(|o| o.schema.as_str()).collect();
+                schemas.sort_unstable();
+                schemas.dedup();
+                for s in schemas {
+                    candidates.push(Candidate {
+                        label: s.to_string(),
+                        insert: insert_ident(s, engine),
+                        kind: CompletionItemKind::MODULE,
+                        detail: Some("schema".into()),
+                        rank: RANK_SCHEMA,
+                        schema: None,
+                        uses: 0,
+                    });
+                }
+                for o in objects {
+                    candidates.push(Candidate {
+                        label: o.name.clone(),
+                        insert: insert_ident(&o.name, engine),
+                        kind: CompletionItemKind::STRUCT,
+                        detail: Some(format!("{} in {}", o.kind.label(), o.schema)),
+                        rank: RANK_TABLE,
+                        schema: Some(o.schema.clone()),
+                        uses: 0,
+                    });
+                }
+            }
+            for kw in completion_keywords() {
+                candidates.push(Candidate {
+                    label: kw.to_string(),
+                    insert: kw.to_string(),
+                    kind: CompletionItemKind::KEYWORD,
+                    detail: None,
+                    rank: RANK_KEYWORD,
+                    schema: None,
+                    uses: 0,
+                });
+            }
+        }
+    }
+    mark_often_used(&mut candidates, src.often, site.qualifier.as_deref(), src.objects.is_some(), engine);
+    candidates.retain(|c| matches_prefix(&c.label, &site.prefix));
+    sort_candidates(&mut candidates);
+    candidates.dedup_by(|a, b| a.rank == b.rank && a.label == b.label);
+    candidates.truncate(MAX_ITEMS);
+    candidates.into_iter().map(|c| WordItem { label: c.label, insert: c.insert, kind: c.kind, detail: c.detail }).collect()
+}
+
 impl CompletionProvider for SqlCompletions {
     fn completions(
         &self,
@@ -296,89 +431,7 @@ impl CompletionProvider for SqlCompletions {
         let engine = connection_id.and_then(|id| state.profile(id)).map(|p| p.engine);
         let schema = connection_id.and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id));
         let connection = connection_id.and_then(|id| state.connection(id));
-
-        let stmt = match engine {
-            Some(engine) => statement_at(&source, offset, engine),
-            None => jnana_db::sql::statement_at_by(&source, offset, &jnana_db::sql::LexRules::STANDARD),
-        }
-        .map(|r| source[r].to_string())
-        .unwrap_or_default();
-        let refs = referenced_tables(&stmt);
-        // Which tables' columns to offer: after `x.`, the table or alias `x`;
-        // otherwise every table the statement names.
-        let column_tables: Vec<TableRef> = match &site.qualifier {
-            Some(q) => refs
-                .iter()
-                .filter(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q)) || r.table.eq_ignore_ascii_case(q))
-                .cloned()
-                .collect(),
-            None => refs.clone(),
-        };
-        // Resolve each to a schema: written, else the snapshot's match by name.
-        let resolve = |r: &TableRef| -> Option<(String, String)> {
-            match &r.schema {
-                Some(s) => Some((s.clone(), r.table.clone())),
-                None => schema.as_ref()?.objects.iter().find(|o| o.name.eq_ignore_ascii_case(&r.table)).map(|o| (o.schema.clone(), o.name.clone())),
-            }
-        };
-        let wanted: Vec<(String, String)> = column_tables.iter().filter_map(resolve).collect();
-
-        let mut fixed = Vec::new();
-        match &site.qualifier {
-            Some(q) => {
-                // `schema.` → its tables.
-                if let Some(snapshot) = &schema {
-                    for o in snapshot.objects.iter().filter(|o| o.schema.eq_ignore_ascii_case(q)) {
-                        fixed.push(Candidate {
-                            label: o.name.clone(),
-                            insert: insert_ident(&o.name, engine),
-                            kind: CompletionItemKind::STRUCT,
-                            detail: Some(o.kind.label().to_string()),
-                            rank: RANK_TABLE,
-                            schema: Some(o.schema.clone()),
-                            uses: 0,
-                        });
-                    }
-                }
-            }
-            None => {
-                if let Some(snapshot) = &schema {
-                    for s in snapshot.schemas() {
-                        fixed.push(Candidate {
-                            label: s.to_string(),
-                            insert: insert_ident(s, engine),
-                            kind: CompletionItemKind::MODULE,
-                            detail: Some("schema".into()),
-                            rank: RANK_SCHEMA,
-                            schema: None,
-                            uses: 0,
-                        });
-                    }
-                    for o in &snapshot.objects {
-                        fixed.push(Candidate {
-                            label: o.name.clone(),
-                            insert: insert_ident(&o.name, engine),
-                            kind: CompletionItemKind::STRUCT,
-                            detail: Some(format!("{} in {}", o.kind.label(), o.schema)),
-                            rank: RANK_TABLE,
-                            schema: Some(o.schema.clone()),
-                            uses: 0,
-                        });
-                    }
-                }
-                for kw in completion_keywords() {
-                    fixed.push(Candidate {
-                        label: kw.to_string(),
-                        insert: kw.to_string(),
-                        kind: CompletionItemKind::KEYWORD,
-                        detail: None,
-                        rank: RANK_KEYWORD,
-                        schema: None,
-                        uses: 0,
-                    });
-                }
-            }
-        }
+        let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]));
 
         let cache = self.columns.clone();
         let missing: Vec<(String, String)> = wanted
@@ -408,9 +461,6 @@ impl CompletionProvider for SqlCompletions {
         };
         let start_pos = text.offset_to_position(site.start);
         let end_pos = text.offset_to_position(offset);
-        let prefix = site.prefix.clone();
-        let with_snapshot = schema.is_some();
-        let qualifier = site.qualifier.clone();
         let often = self.often_used(connection_id, cx);
 
         cx.spawn(async move |_| {
@@ -423,40 +473,20 @@ impl CompletionProvider for SqlCompletions {
                     cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
                 }
             }
-            let mut candidates = Vec::new();
-            for (s, t) in &wanted {
-                if let Some(cols) = cache.borrow().get(&(s.to_lowercase(), t.to_lowercase())) {
-                    for c in cols.iter() {
-                        candidates.push(Candidate {
-                            label: c.name.clone(),
-                            insert: insert_ident(&c.name, engine),
-                            kind: CompletionItemKind::FIELD,
-                            detail: Some(format!("{} · {t}", c.data_type)),
-                            rank: RANK_COLUMN,
-                            schema: None,
-                            uses: 0,
-                        });
-                    }
-                }
-            }
-            candidates.extend(fixed);
-            mark_often_used(&mut candidates, &often, qualifier.as_deref(), with_snapshot, engine);
-            candidates.retain(|c| matches_prefix(&c.label, &prefix));
-            sort_candidates(&mut candidates);
-            candidates.dedup_by(|a, b| a.rank == b.rank && a.label == b.label);
-            candidates.truncate(MAX_ITEMS);
-            let items = candidates
+            let columns = cache.borrow();
+            let src = WordSource { engine, objects: schema.as_ref().map(|s| &s.objects[..]), columns: &columns, often: &often };
+            let items = word_items(&source, offset, &src)
                 .into_iter()
                 .enumerate()
-                .map(|(i, c)| CompletionItem {
-                    label: c.label,
-                    kind: Some(c.kind),
-                    detail: c.detail,
+                .map(|(i, w)| CompletionItem {
+                    label: w.label,
+                    kind: Some(w.kind),
+                    detail: w.detail,
                     sort_text: Some(format!("{i:04}")),
                     filter_text: None,
                     text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                         range: lsp_types::Range { start: start_pos, end: end_pos },
-                        new_text: c.insert,
+                        new_text: w.insert,
                     })),
                     ..Default::default()
                 })
