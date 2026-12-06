@@ -103,7 +103,7 @@ fn gui_others_paths(o: &ScanOptions) -> Vec<PathBuf> {
     gui::others_paths(&o.home)
 }
 fn vscode(o: &ScanOptions) -> Read {
-    gui::vscode(&o.home)
+    gui::vscode(&o.home, &o.project_dirs)
 }
 fn vscode_paths(o: &ScanOptions) -> Vec<PathBuf> {
     let files = gui::vscode_files(&o.home);

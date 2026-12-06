@@ -876,18 +876,29 @@ pub(crate) fn vscode_files(home: &Path) -> Vec<(PathBuf, &'static str)> {
     ]
 }
 
-pub(crate) fn vscode(home: &Path) -> Read {
-    let files: Vec<_> = vscode_files(home).into_iter().filter(|(p, _)| p.is_file()).collect();
+/// The user settings, then `.vscode/settings.json` in the project folders
+/// (SQLTools connections are often kept with the project).
+pub(crate) fn vscode(home: &Path, project_dirs: &[PathBuf]) -> Read {
+    let mut files: Vec<(PathBuf, String)> = vscode_files(home).into_iter().filter(|(p, _)| p.is_file()).map(|(p, app)| (p, app.to_string())).collect();
+    let user_settings = files.len();
+    for dir in super::util::project_dirs(project_dirs) {
+        let f = dir.join(".vscode/settings.json");
+        if f.is_file() {
+            files.push((f, format!(".vscode in {}", tilde(home, &dir))));
+        }
+    }
     if files.is_empty() {
         return Read::note("Not installed");
     }
     let mut hits = Vec::new();
     let mut errors = Vec::new();
-    for (path, app) in files {
+    for (i, (path, app)) in files.into_iter().enumerate() {
         match read_text(&path) {
-            Ok(Some(t)) => match vscode_parse(&t, app) {
+            Ok(Some(t)) => match vscode_parse(&t, &app) {
                 Ok(h) => hits.extend(h),
-                Err(e) => errors.push(format!("{}: {e}", tilde(home, &path))),
+                // A project's settings that don't parse are its business.
+                Err(e) if i < user_settings => errors.push(format!("{}: {e}", tilde(home, &path))),
+                Err(_) => {}
             },
             Ok(None) => {}
             Err(e) => errors.push(e),
@@ -897,13 +908,67 @@ pub(crate) fn vscode(home: &Path) -> Read {
     Read { hits, found: None, note }
 }
 
-/// `sqltools.connections` (VS Code) and `datasource.connections` (Azure
-/// Data Studio) of one `settings.json`.
+/// A JSON value as text: strings as they are, numbers written out.
+fn json_text(v: &Value, k: &str) -> Option<String> {
+    let v = v.get(k)?;
+    v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string())).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The names of a settings file's connection groups by id, nested ones as
+/// `parent/child`; the root group (Azure Data Studio's "ROOT", the
+/// PostgreSQL extension's default "Servers") is no group.
+fn vscode_groups(list: Option<&Value>) -> std::collections::HashMap<String, String> {
+    let groups: Vec<&Value> = list.and_then(Value::as_array).into_iter().flatten().collect();
+    let is_root = |g: &Value| json_text(g, "name").as_deref() == Some("ROOT") || g.get("isDefault").and_then(Value::as_bool) == Some(true);
+    let mut out = std::collections::HashMap::new();
+    for g in &groups {
+        let Some(id) = json_text(g, "id") else { continue };
+        let mut names = Vec::new();
+        let mut cur = Some(*g);
+        // Bounded: a loop of parents in a hand-edited file ends here.
+        for _ in 0..16 {
+            let Some(c) = cur.filter(|c| !is_root(c)) else { break };
+            names.push(json_text(c, "name").unwrap_or_default().replace('/', "-"));
+            let parent = json_text(c, "parentId");
+            cur = parent.and_then(|p| groups.iter().copied().find(|x| json_text(x, "id").as_deref() == Some(p.as_str())));
+        }
+        names.reverse();
+        let name = names.into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("/");
+        if !name.is_empty() {
+            out.insert(id, name);
+        }
+    }
+    out
+}
+
+/// libpq's `sslmode` as a TLS mode.
+fn sslmode(mode: &str) -> Option<TlsMode> {
+    Some(match mode.to_ascii_lowercase().as_str() {
+        "disable" => TlsMode::Off,
+        "allow" | "prefer" => TlsMode::Prefer,
+        "require" => TlsMode::Require,
+        "verify-ca" => TlsMode::VerifyCa,
+        "verify-full" => TlsMode::VerifyFull,
+        _ => return None,
+    })
+}
+
+/// The connections in one `settings.json`:
+///
+/// - `sqltools.connections` (SQLTools): `driver`, `server`, `port`,
+///   `database`, `username`, `password` or `askForPassword`, or a
+///   `connectString`; `group`; SSH as `"ssh": "Enabled"` plus `sshOptions`.
+/// - `pgsql.connections` (Microsoft's PostgreSQL extension): `server`,
+///   `port` (as text, often left out), `database`, `user`, `sslmode`,
+///   `profileName`, and a `groupId` into `pgsql.serverGroups`.
+/// - `datasource.connections` (Azure Data Studio): `providerName` and an
+///   `options` object (`host` or `server`, `dbname` or `database`, `user`,
+///   `sslmode`), a `groupId` into `datasource.connectionGroups`.
 pub(crate) fn vscode_parse(text: &str, app: &str) -> Result<Vec<Hit>, String> {
     let root: Value = serde_json::from_str(&strip_jsonc(text)).map_err(|e| format!("settings.json isn't valid JSON ({e})"))?;
     let mut out = Vec::new();
     for c in root.get("sqltools.connections").and_then(Value::as_array).into_iter().flatten() {
-        let s = |k: &str| c.get(k).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).filter(|v| !v.is_empty());
+        let s = |k: &str| json_text(c, k);
         let Some(engine) = s("driver").and_then(|d| engine_named(&d)) else { continue };
         let mut p = match s("connectString").and_then(|u| from_string(&u)) {
             Some(p) => p,
@@ -922,17 +987,59 @@ pub(crate) fn vscode_parse(text: &str, app: &str) -> Result<Vec<Hit>, String> {
         if let Some(u) = s("username").or_else(|| s("user")) {
             p.user = u;
         }
-        if let Some(pw) = s("password") {
+        if let Some(pw) = s("password").filter(|_| c.get("askForPassword").and_then(Value::as_bool) != Some(true)) {
             p.password = pw;
         }
+        if s("ssh").as_deref() == Some("Enabled")
+            && let Some(o) = c.get("sshOptions")
+            && let Some(host) = json_text(o, "host")
+        {
+            let mut t = SshTunnel::new(host, json_text(o, "username").unwrap_or_default());
+            if let Some(port) = json_text(o, "port").and_then(|v| v.parse().ok()) {
+                t.port = port;
+            }
+            t.auth = match json_text(o, "privateKeyPath") {
+                Some(k) => SshAuth::KeyFile(PathBuf::from(k)),
+                None if json_text(o, "password").is_some() => SshAuth::Password,
+                None => SshAuth::Agent,
+            };
+            p.ssh = Some(t);
+        }
+        p.group = s("group").map(|g| g.replace('/', "-"));
         p.name = s("name").unwrap_or_default();
-        out.push(hit("vscode", format!("{app} (SQLTools)"), None, p));
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
+        out.push(hit("vscode", format!("{app} (SQLTools)"), detail, p));
     }
+    let pg_groups = vscode_groups(root.get("pgsql.serverGroups"));
+    for c in root.get("pgsql.connections").and_then(Value::as_array).into_iter().flatten() {
+        let s = |k: &str| json_text(c, k);
+        // The extension's own template, `{{put-server-name-here}}`, is no server.
+        let Some(server) = s("server").filter(|v| !v.contains("{{")) else { continue };
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.host = server;
+        if let Some(port) = s("port").and_then(|v| v.parse().ok()) {
+            p.port = port;
+        }
+        if let Some(db) = s("database") {
+            p.database = db;
+        }
+        if let Some(u) = s("user") {
+            p.user = u;
+        }
+        if let Some(mode) = s("sslmode").and_then(|m| sslmode(&m)) {
+            p.tls_mode = mode;
+        }
+        p.group = s("groupId").and_then(|g| pg_groups.get(&g).cloned());
+        p.name = s("profileName").unwrap_or_default();
+        let detail = p.group.clone();
+        out.push(hit("vscode", format!("{app} (PostgreSQL)"), detail, p));
+    }
+    let ads_groups = vscode_groups(root.get("datasource.connectionGroups"));
     for c in root.get("datasource.connections").and_then(Value::as_array).into_iter().flatten() {
         let provider = c.get("providerName").and_then(Value::as_str).unwrap_or_default();
         let Some(engine) = engine_named(provider) else { continue };
         let o = c.get("options").cloned().unwrap_or(Value::Null);
-        let s = |k: &str| o.get(k).and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_u64().map(|n| n.to_string()))).filter(|v| !v.is_empty());
+        let s = |k: &str| json_text(&o, k);
         let mut p = ConnectionProfile::new(engine);
         let Some(server) = s("server").or_else(|| s("host")) else { continue };
         p.host = server;
@@ -945,8 +1052,13 @@ pub(crate) fn vscode_parse(text: &str, app: &str) -> Result<Vec<Hit>, String> {
         if let Some(u) = s("user") {
             p.user = u;
         }
+        if let Some(mode) = s("sslmode").and_then(|m| sslmode(&m)) {
+            p.tls_mode = mode;
+        }
+        p.group = json_text(c, "groupId").or_else(|| s("groupId")).and_then(|g| ads_groups.get(&g).cloned());
         p.name = s("connectionName").unwrap_or_default();
-        out.push(hit("vscode", app, None, p));
+        let detail = p.group.clone();
+        out.push(hit("vscode", app, detail, p));
     }
     Ok(out)
 }
