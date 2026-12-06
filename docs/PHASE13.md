@@ -226,7 +226,7 @@ Screenshots of these rounds in the app: `docs/screenshots/phase13/Smart-*.png`.
 
 ## Backlog
 
-- **From and join is weakest:** 63% top-1 and 14.6% wrong.
+- **From and join is weakest:** 68.3% top-1 and 10.3% wrong. Aliases nobody has used yet, a whole alias just typed (`orders o|`), and `from o|` where two tables fit. Continuations that tolerate a different alias would help.
 - **Column choice with no context.** Right after SELECT the model has little to go on.
 - **No column values on a cold start.** Without History there is nothing to offer after `status =`.
 - **No grey text after a whole name followed by an uncertain keyword.**
