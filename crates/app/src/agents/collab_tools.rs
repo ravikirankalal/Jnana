@@ -50,6 +50,18 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
     if steps.is_empty() || steps.len() > MAX_BATCH {
         return Err(format!("\"steps\" holds 1 to {MAX_BATCH} steps"));
     }
+    // Phase 12: every step that takes SQL names its queries; refused before
+    // any step runs, so a batch never stops halfway for a missing name.
+    for (i, step) in steps.iter().enumerate() {
+        let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
+        let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+        if super::names::step_needs_name(tool, &step_args) && super::names::sent(&step_args).iter().all(|n| n.is_empty()) {
+            let inline = step_args.get("sql").or_else(|| step_args.get("text")).and_then(Value::as_str).is_some_and(|s| s.contains(jnana_db::names::PREFIX));
+            if !inline {
+                return Err(format!("step {i} ({tool}): {}", super::names::NAME_REQUIRED));
+            }
+        }
+    }
     let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
     let mut results = Vec::with_capacity(steps.len());
     let mut failed = false;
@@ -125,12 +137,32 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, file: None, outcome: None };
+            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
         })
     })
+}
+
+/// Gives a step its query's name, SQL and word after the name (board
+/// AgentActivity).
+pub(super) fn name_step(tab: &Entity<TerminalTab>, ix: usize, name: Option<String>, sql: Option<String>, tag: Option<&str>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.update(
+                connection,
+                ix,
+                |e| {
+                    e.name = name;
+                    e.sql = sql;
+                    e.tag = tag.map(str::to_string);
+                },
+                cx,
+            )
+        });
+    });
 }
 
 /// Sets the agent's state on the tab's connection.
@@ -200,9 +232,13 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let engine = cx.update(|cx| tab.read(cx).engine());
+    let names = super::names::require(args, &sql, engine)?;
+    let name = names.first().cloned().unwrap_or_default();
     show_tab(&tab, t, cx)?;
     let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, AgentState::Waiting("Asked you to run a statement".into()), cx);
-    cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &reason, Some(step), window, cx)))
+    name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
+    cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), window, cx)))
         .map_err(|e| format!("Jnana's window is gone: {e}"))??;
     front(t, true, cx);
     let started = Instant::now();
@@ -221,14 +257,34 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         Some(AskOutcome::Declined) => {
             cx.update(|cx| {
                 AgentSteps::global(cx).update(cx, |s, cx| {
-                    s.update(connection, ix, |e| e.outcome = Some("declined".into()), cx);
+                    s.update(
+                        connection,
+                        ix,
+                        |e| {
+                            e.outcome = Some("declined".into());
+                            e.tag = None;
+                        },
+                        cx,
+                    );
                     s.set_state(connection, AgentState::Idle, cx);
                 })
             });
             Ok(json!({ "step": step, "status": "declined" }))
         }
         Some(AskOutcome::Ran { block, sql }) => {
-            cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.block = Some(block), cx)));
+            cx.update(|cx| {
+                AgentSteps::global(cx).update(cx, |s, cx| {
+                    s.update(
+                        connection,
+                        ix,
+                        |e| {
+                            e.block = Some(block);
+                            e.tag = None;
+                        },
+                        cx,
+                    )
+                })
+            });
             // The user's run ends as any run does.
             while cx.update(|cx| tab.read(cx).is_running()) && started.elapsed() <= wait {
                 sleep(cx, POLL).await;
@@ -344,7 +400,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "batch",
-            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Stops at the first error unless stop_on_error is false. Tip: preview_ms 0 on run steps skips the input preview.",
+            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Every step that takes SQL needs its name in its args, as when called alone; a step without one refuses the whole batch before anything runs. Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Stops at the first error unless stop_on_error is false. Tip: preview_ms 0 on run steps skips the input preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -369,16 +425,17 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). Returns status ran / declined / waiting, and the block when it ran.",
+            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sql": { "type": "string" },
+                    "name": super::names::schema(),
                     "reason": { "type": "string", "description": "What it does and why, in one or two sentences." },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "Default 300000." },
                 },
-                "required": ["sql", "reason"],
+                "required": ["sql", "name", "reason"],
             },
         }),
         json!({

@@ -1011,7 +1011,9 @@ impl TerminalTab {
         let initial = self.input(cx);
         let connection = self.connection;
         let kinds = self.shows_run_kinds().then(|| (self.kinds_by_input(), self.agent_name().unwrap_or("Agent").to_string()));
-        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), kinds, window, cx));
+        // This terminal's names first (they are the newest), History's under them.
+        let names: HashMap<String, BlockName> = self.blocks.iter().filter_map(|b| Some((sql_key(b.statements.last()?), b.name.clone()?))).collect();
+        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), kinds, names, window, cx));
         let sub = cx.subscribe_in(&search, window, |this, _, e: &SearchEvent, window, cx| {
             this.search = None;
             match e {

@@ -18,8 +18,8 @@ use jnana_ui::AppIcon;
 use jnana_ui::actions::key_binding;
 use uuid::Uuid;
 
-use crate::block::RunBy;
-use crate::history::{Scope, hits, search};
+use crate::block::{BlockName, NameBy, RunBy};
+use crate::history::{Scope, hits, search_named};
 use crate::tab::sql_key;
 
 actions!(jnana_terminal_search, [SearchPrev, SearchNext, SearchPut, SearchRun, SearchClose, SearchScope]);
@@ -59,6 +59,9 @@ pub struct HistorySearch {
     /// shows one kind. `None` in other terminals (no change there).
     kinds: Option<(HashMap<String, RunBy>, String)>,
     by: Option<RunBy>,
+    /// Query names by statement ([`sql_key`]): this terminal's blocks, then
+    /// History's (phase 12d). ⌃R finds runs by them and shows them.
+    names: HashMap<String, BlockName>,
     _sub: Subscription,
 }
 
@@ -71,14 +74,26 @@ impl Focusable for HistorySearch {
 }
 
 impl HistorySearch {
-    pub fn new(connection: Uuid, initial: &str, kinds: Option<(HashMap<String, RunBy>, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search History").default_value(initial.to_string()));
+    /// `names`: the terminal's own blocks' names by statement; History's
+    /// are added under them.
+    pub fn new(
+        connection: Uuid,
+        initial: &str,
+        kinds: Option<(HashMap<String, RunBy>, String)>,
+        mut names: HashMap<String, BlockName>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        for (key, name) in crate::names::api::history_names(None, cx) {
+            names.entry(key).or_insert(name);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search History by name or SQL").default_value(initial.to_string()));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 this.refresh(cx);
             }
         });
-        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, _sub: sub };
+        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, _sub: sub };
         this.refresh(cx);
         this
     }
@@ -113,7 +128,8 @@ impl HistorySearch {
         let query = self.input.read(cx).value().to_string();
         let entries = StatementLog::global(cx).read(cx).history().map(|h| h.recent(None, usize::MAX)).unwrap_or_default();
         let this = (self.scope == Scope::ThisConnection).then_some(self.connection);
-        let mut results = search(&entries, &query, this, usize::MAX);
+        let names = &self.names;
+        let mut results = search_named(&entries, &query, this, usize::MAX, |sql| names.get(&sql_key(sql)).map(|n| n.text.as_str()));
         if let Some(by) = self.by {
             results.retain(|e| self.kind_of(&e.sql) == Some(by));
         }
@@ -128,6 +144,11 @@ impl HistorySearch {
     fn kind_of(&self, sql: &str) -> Option<RunBy> {
         let (map, _) = self.kinds.as_ref()?;
         Some(map.get(&sql_key(sql)).copied().unwrap_or(RunBy::You))
+    }
+
+    /// A statement's query name, if it has one.
+    pub fn name_of(&self, sql: &str) -> Option<&BlockName> {
+        self.names.get(&sql_key(sql))
     }
 
     pub fn set_by(&mut self, by: Option<RunBy>, cx: &mut Context<Self>) {
@@ -220,6 +241,19 @@ impl Render for HistorySearch {
             let one_line: String = e.sql.split_whitespace().collect::<Vec<_>>().join(" ");
             let highlights: Vec<_> = hits(&one_line, &query).into_iter().map(|r| (r, hit)).collect();
             let selected = i == self.selected;
+            // The name on top as a heading, the SQL under it (board
+            // TerminalSearch); an agent's name says whose it is.
+            let name = self.name_of(&e.sql).map(|n| {
+                let name_hits: Vec<_> = hits(&n.text, &query).into_iter().map(|r| (r, hit)).collect();
+                h_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child(StyledText::new(SharedString::from(n.text.clone())).with_highlights(name_hits)))
+                    .when_some(if let NameBy::Agent(a) = &n.by { Some(a.clone()) } else { None }, |d, agent| {
+                        d.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(format!("by {agent}")))
+                    })
+            });
+            let named = name.is_some();
             let kind = self.kind_of(&e.sql).zip(self.kinds.as_ref().map(|(_, n)| n.clone())).map(|(by, name)| {
                 let tone = if matches!(by, RunBy::Agent | RunBy::Assisted) { theme.primary } else { theme.muted_foreground };
                 div().text_xs().text_color(tone).child(by.label(&name))
@@ -236,10 +270,12 @@ impl Render for HistorySearch {
                     this.selected = i;
                     cx.notify();
                 }))
+                .children(name)
                 .child(
                     div()
                         .font_family(theme.mono_font_family.clone())
-                        .text_sm()
+                        .when(named, |d| d.text_xs().text_color(theme.muted_foreground))
+                        .when(!named, |d| d.text_sm())
                         .truncate()
                         .child(StyledText::new(SharedString::from(one_line)).with_highlights(highlights)),
                 )
@@ -263,7 +299,10 @@ impl Render for HistorySearch {
                         .bg(theme.muted)
                         .font_family(theme.mono_font_family.clone())
                         .text_sm()
-                        .child(e.sql.clone()),
+                        .child(match self.name_of(&e.sql) {
+                            Some(n) => format!("{}\n{}", crate::names::comment_line(&n.text), e.sql),
+                            None => e.sql.clone(),
+                        }),
                 )
                 .child(fact("Ran on", name_of(e.connection)))
                 .child(fact("When", format!("{} · {}", e.at.format("%-d %b %H:%M"), ago(e.at))))
@@ -342,7 +381,7 @@ impl Render for HistorySearch {
                     .border_color(theme.border)
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("↵ Put in prompt")
+                    .child("↵ Put the SQL at the prompt")
                     .child(format!("{} Run now", if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+↵" }))
                     .child("Tab Connections")
                     .child("Esc Close"),

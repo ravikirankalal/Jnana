@@ -18,7 +18,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    RUN_SOURCE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_NAMES, RUN_SOURCE, RUN_STATEMENT, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -394,7 +394,10 @@ impl UserSession {
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
         let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
+        let names = Arc::new(req.names.clone());
+        self.start_owned(move |s| async move {
+            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx))).await
+        })
     }
 
     /// [`UserSession::start_streaming`] for statements Jnana wrote for the
@@ -416,7 +419,10 @@ impl UserSession {
     pub fn start_script(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
         let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
+        let names = Arc::new(req.names.clone());
+        self.start_owned(move |s| async move {
+            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req))).await
+        })
     }
 
     /// Runs one statement exactly as given, through the gate: a terminal's
@@ -440,7 +446,10 @@ impl UserSession {
         let stmt = stmt.to_string();
         let typed = typed.map(str::to_string);
         let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, typed.as_deref(), row_limit, req)).await })
+        let names = Arc::new(req.names.clone());
+        self.start_owned(move |s| async move {
+            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req))).await
+        })
     }
 
     async fn console_as(&self, stmt: &str, typed: Option<&str>, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
@@ -465,9 +474,10 @@ impl UserSession {
             }
             let mut first: Option<StatementResult> = None;
             let mut more = Vec::new();
-            for s in &statements {
+            for (i, s) in statements.iter().enumerate() {
                 // A dropped run: `exec` sends nothing and says so (an error).
-                let (r, extra) = self.run_stmt_all(Stmt::from(s.as_str()), row_limit, Origin::User, gate::Source::Typed).await;
+                let (r, extra) =
+                    RUN_STATEMENT.scope(i, self.run_stmt_all(Stmt::from(s.as_str()), row_limit, Origin::User, gate::Source::Typed)).await;
                 let failed = |r: &StatementResult| matches!(r.outcome, crate::Outcome::Error(_) | crate::Outcome::Unknown(_));
                 let stop = failed(&r) || extra.iter().any(failed);
                 match first {
@@ -575,7 +585,10 @@ impl UserSession {
     ) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>) {
         let src = src.to_string();
         let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
+        let names = Arc::new(req.names.clone());
+        self.start_owned(move |s| async move {
+            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req))).await
+        })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
@@ -1474,7 +1487,9 @@ impl UserSession {
                         break;
                     }
                     let mut sink = stream::Sink::stream(row_limit, &tx, i);
-                    let r = self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement).await;
+                    let r = RUN_STATEMENT
+                        .scope(i, self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement))
+                        .await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
                     // Read now, before the next statement can raise its own.
                     let notices = if r.sent { self.statement_notices(&mut sink).await } else { sink.take_notices() };
@@ -1507,11 +1522,11 @@ impl UserSession {
         let results = APPROVED
             .scope(approved, async move {
                 let mut results = Vec::with_capacity(statements.len());
-                for stmt in statements {
+                for (i, stmt) in statements.into_iter().enumerate() {
                     if !Self::run_may_send() {
                         break;
                     }
-                    let r = self.run_one(&stmt, row_limit, Origin::User, source).await;
+                    let r = RUN_STATEMENT.scope(i, self.run_one(&stmt, row_limit, Origin::User, source)).await;
                     let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
                     results.push(r);
                     if failed {

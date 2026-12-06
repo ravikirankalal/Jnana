@@ -266,7 +266,7 @@ pub(crate) mod api {
 
     /// Preferences › Name queries in the terminal (on by default).
     pub fn names_in_terminal(cx: &App) -> bool {
-        jnana_ui::AppPrefs::global(cx).prefs().names_in_terminal
+        jnana_ui::AppPrefs::global(cx).names_in_terminal()
     }
 
     pub fn named_by(by: &NameBy) -> jnana_db::history::NamedBy {
@@ -293,7 +293,7 @@ pub(crate) mod api {
     /// A rename on a block (or Let Jnana name it), into History.
     pub fn record_rename(connection: uuid::Uuid, engine: Engine, sql: &str, name: &BlockName, cx: &App) {
         if let Some(h) = jnana_connections::StatementLog::global(cx).read(cx).history() {
-            h.record_name(connection, engine, sql, &name.text, named_by(&name.by));
+            h.record_name(connection, Some(engine), sql, &name.text, named_by(&name.by));
         }
     }
 
@@ -317,8 +317,8 @@ pub(crate) mod api {
     pub fn kept_name(connection: uuid::Uuid, engine: Engine, sql: &str, cx: &App) -> Option<BlockName> {
         let h = jnana_connections::StatementLog::global(cx).read(cx).history()?;
         let q = h.query(jnana_db::history::QueryKey::of(connection, engine, sql)).ok()??;
-        let by = q.named_by.as_ref().map(name_by)?;
-        (by != NameBy::Jnana).then(|| BlockName::new(q.name?, by))
+        let (name, by) = (q.name?, q.named_by.as_ref().map(name_by)?);
+        (by != NameBy::Jnana).then(|| BlockName::new(name, by))
     }
 }
 

@@ -80,6 +80,27 @@ impl Workspace {
         self.add_tab(connection, tab, window, cx);
     }
 
+    /// Opens a script at the statement starting on 1-based `line` (Phase
+    /// 12: a query in the Scripts tree). A file still reading from disk is
+    /// waited for, briefly.
+    pub fn open_script_at(&mut self, connection: Uuid, path: &Path, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_script(connection, path, window, cx);
+        let Some(tab) = self.front_query().filter(|q| scripts::tab_file(q, cx).as_deref() == Some(path)) else { return };
+        cx.spawn_in(window, async move |_, cx| {
+            for _ in 0..40 {
+                let ready = tab.read_with(cx, |t, cx| t.sql(cx).lines().count() >= line);
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+            // TODO(query-owner): a plain "go to line" without the agent's tint;
+            // reveal_lines selects the line and tints it until the next edit.
+            _ = tab.update_in(cx, |t, window, cx| t.reveal_lines(line, line, window, cx));
+        })
+        .detach();
+    }
+
     /// ⌘O: picks `.sql` files and opens each on the connection in front.
     pub(super) fn open_script_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.conns.active_id() else { return };

@@ -1192,7 +1192,7 @@ impl QueryTab {
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-        let req = RunRequest { names, ..self.run_request(cx) };
+        let req = self.run_request(cx);
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 

@@ -38,7 +38,7 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
 
 /// A key as the details' action list names it: "Enter", "⌘Enter", "⌘C"
 /// ("Ctrl+Enter" off macOS).
-fn key_text(key: &str) -> String {
+pub(super) fn key_text(key: &str) -> String {
     let (secondary, rest) = match key.strip_prefix("secondary-") {
         Some(rest) => (true, rest),
         None => (false, key),

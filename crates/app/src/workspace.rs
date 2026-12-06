@@ -302,6 +302,11 @@ impl Workspace {
                     self.open_script(connection, path, window, cx);
                 }
             }
+            Intent::OpenFileAt { path, connection, line } => {
+                if let Some(connection) = connection.or(self.conns.active_id()) {
+                    self.open_script_at(connection, path, *line, window, cx);
+                }
+            }
             Intent::OpenConnection(id) => self.open_connection(*id, window, cx),
             Intent::ShowDetails { connection, schema, name } => {
                 let (connection, schema, name) = (*connection, schema.clone(), name.clone());

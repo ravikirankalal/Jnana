@@ -334,6 +334,13 @@ impl TerminalTab {
     }
 
     /// The card under the agent's line.
+    /// The name of the write an approval is about: its dry run's (the
+    /// user's, if they renamed it), else the one the agent sent.
+    fn approval_name(&self, sql: &str) -> Option<String> {
+        let key = crate::tab::sql_key(&crate::names::strip_names(sql));
+        self.collab.dry_named.get(&key).map(|n| n.text.clone()).or_else(|| self.collab.mark.names.first().map(|n| crate::names::clean(n))).filter(|n| !n.is_empty())
+    }
+
     pub(super) fn render_approval(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let a = self.collab.approval.as_ref()?;
         let name = self.agent_name()?.to_string();
@@ -369,6 +376,9 @@ impl TerminalTab {
             .pb(rems(0.5))
             .child(tag(if dry_ask { "Dry run" } else { "Real run" }))
             .child(div().text_size(theme.font_size * 1.08).font_weight(FontWeight::SEMIBOLD).child(title))
+            // The card says the query's name once, beside its question
+            // (board TerminalAsk), so you know which write you answer for.
+            .children(self.approval_name(&a.sql).map(|n| div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(n)))
             .child(div().text_color(theme.muted_foreground).text_size(theme.font_size * 0.92).child(format!("{name} asks before it writes on {connection}")));
         let mut rows: Vec<AnyElement> = vec![row("Why", div().child(a.reason.clone()).into_any_element())];
         rows.push(row("Statement", div().font_family(mono.clone()).text_color(theme.foreground).child(a.sql.clone()).into_any_element()));

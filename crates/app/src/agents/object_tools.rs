@@ -132,13 +132,19 @@ async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
 /// The plan, run as `EXPLAIN` in the agent's terminal (visible as a run).
 async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = statement(args)?;
+    let name = super::names::require_one(args)?;
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let input = match cx.update(|cx| tab.read(cx).engine()) {
         Engine::Oracle => format!("EXPLAIN PLAN FOR {sql};\nSELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY());"),
         _ => format!("EXPLAIN {sql};"),
     };
     let reason = str_arg(args, "reason").map(str::to_string).unwrap_or_else(|| "The plan, before running it".into());
-    super::tools::run_input(client, &with(args, &input, &reason), t, cx).await
+    let mut a = with(args, &input, &reason);
+    // The plan is the query's: its name, the statement under it.
+    a["_names"] = json!([name]);
+    a["_sql"] = json!(sql);
+    a["_tag"] = json!("explain");
+    super::tools::run_input(client, &a, t, cx).await
 }
 
 /// The statement inside a transaction that is rolled back: what it would
@@ -146,6 +152,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 /// the terminal has a transaction open.
 async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = statement(args)?;
+    let name = super::names::require_one(args)?;
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let (engine, open, read_only) = cx.update(|cx| {
         let t = tab.read(cx);
@@ -163,6 +170,8 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     // Activity names the statement, not the BEGIN around it.
     a["_title"] = json!(format!("Dry run: {sql}"));
     a["_dry_run"] = json!(true);
+    a["_names"] = json!([name]);
+    a["_sql"] = json!(sql);
     a["_added"] = json!(added);
     super::tools::run_input(client, &a, t, cx).await
 }
@@ -209,17 +218,17 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "explain",
-            "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. Returns the block like run.",
+            "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name (required) is the statement's name, as for run. Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
-                "sql": { "type": "string" }, "terminal": terminal, "reason": reason,
-            }, "required": ["sql"] },
+                "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
+            }, "required": ["sql", "name"] },
         }),
         json!({
             "name": "dry_run",
-            "description": "Runs one write inside a transaction and rolls it back, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. Needs read and write access; refused while the terminal has a transaction open. Returns the block like run.",
+            "description": "Runs one write inside a transaction and rolls it back, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. name (required) is the write's name, as for run; the real run takes the same name. Needs read and write access; refused while the terminal has a transaction open. Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
-                "sql": { "type": "string" }, "terminal": terminal, "reason": reason,
-            }, "required": ["sql"] },
+                "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
+            }, "required": ["sql", "name"] },
         }),
     ]
 }

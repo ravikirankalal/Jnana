@@ -52,11 +52,11 @@ pub struct Preview {
     pub columns: Option<Vec<ColumnLine>>,
     /// Tables: "Reading columns…" or why they could not be read.
     pub columns_note: Option<SharedString>,
-    /// Recent queries: the Show result history button under the facts.
-    pub show_history: bool,
-    /// Recent queries: what ↵ does, under the button ("↵ opens it in
-    /// orders_report.sql, with the statement selected").
-    pub hint: Option<SharedString>,
+    /// Queries: their actions as buttons under the facts (phase 12: Open,
+    /// Run it, Rename…, Show all runs, Copy SQL).
+    pub query_actions: bool,
+    /// Queries: the run strip beside the Runs fact, newest first.
+    pub ticks: Vec<(std::time::Duration, bool)>,
 }
 
 /// Longest file location the preview's fact line shows whole.
@@ -179,6 +179,55 @@ fn fact(k: &str, v: impl Into<SharedString>) -> (SharedString, SharedString) {
     (SharedString::from(k.to_string()), v.into())
 }
 
+/// Where a query's preview says it lives: "Named by Jnana · query tab on
+/// shop-pg, line 1", "Named by Claude Code · Terminal 1 on shop-pg".
+fn query_place(
+    item: &Item,
+    q: &super::index::QueryInfo,
+    tab: Option<&super::index::InTab>,
+    file: Option<&super::index::QueryFile>,
+    file_line: Option<Option<usize>>,
+) -> String {
+    let conn = if item.conn_name.is_empty() || item.conn_name.as_ref() == "—" { None } else { Some(item.conn_name.as_ref()) };
+    let file_name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (what, line) = match (tab, file) {
+        (Some(t), _) => (t.file.as_deref().map(file_name).unwrap_or_else(|| "query tab".into()), Some(t.line)),
+        (None, Some(f)) if f.exists => (file_name(&f.path), file_line.flatten()),
+        (None, Some(_)) => ("its file was moved or deleted".into(), None),
+        // Ran elsewhere: the terminal, or History.
+        (None, None) => (q.place.split(", ").next().filter(|p| p.starts_with("Terminal")).unwrap_or("History").to_string(), None),
+    };
+    let mut place = what;
+    if let Some(conn) = conn {
+        place.push_str(&format!(" on {conn}"));
+    }
+    if let Some(line) = line {
+        place.push_str(&format!(", line {line}"));
+    }
+    match &q.name {
+        Some(n) => format!("{} · {place}", n.named_by_line()),
+        None => place,
+    }
+}
+
+/// A query's Runs fact: "5", "2, both by Claude Code"; with the results
+/// History keeps once counted, "48, 3 results kept".
+/// TODO(phase12 schema 4): "5, under 2 names" needs the names of its runs.
+fn runs_fact(runs: u64, name: Option<&super::qnames::QName>, kept: Option<u64>) -> String {
+    let mut out = fmt::count(runs);
+    match name.map(|n| &n.by) {
+        Some(super::qnames::NamedBy::Agent(agent)) if runs == 2 => out.push_str(&format!(", both by {agent}")),
+        Some(super::qnames::NamedBy::Agent(agent)) if runs > 2 => out.push_str(&format!(", all by {agent}")),
+        _ => {}
+    }
+    match kept {
+        Some(1) => out.push_str(", 1 result kept"),
+        Some(n) if n > 1 => out.push_str(&format!(", {} results kept", fmt::count(n))),
+        _ => {}
+    }
+    out
+}
+
 /// The preview of `item`.
 pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
     let mut out = Preview {
@@ -190,8 +239,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
         facts: Vec::new(),
         columns: None,
         columns_note: None,
-        show_history: false,
-        hint: None,
+        query_actions: false,
+        ticks: Vec::new(),
     };
     match (&item.kind, &item.target) {
         (Kind::Table, Target::Table { schema, rows, size, object, .. }) => {
@@ -234,54 +283,48 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 });
             }
         }
-        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, runs, file, .. }) => {
-            out.show_history = true;
-            out.title = "Recent query".into();
-            out.place = match file {
-                Some(f) if f.exists => format!("from {}", item.file_note).into(),
-                Some(_) => "its file was moved or deleted".into(),
-                // Imported, never run here (QA #9): no "ran".
-                None if *runs == 0 => "Not run yet".into(),
-                None => format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into(),
+        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, runs, file, tab, .. }) => {
+            // Phase 12 (boards Search, HistoryPalette, HistoryPaletteSearch).
+            out.query_actions = true;
+            let q = item.q.as_deref().cloned().unwrap_or_default();
+            out.title = match &q.name {
+                Some(n) => n.name.clone(),
+                None => "No name yet".into(),
             };
-            out.sql = sql_lines(sql);
-            if let Some(f) = file {
-                out.facts.push(fact("File", item.file_note.clone()));
-                if f.exists {
-                    let statement = match cx.statement_line {
-                        Some(Some(line)) => format!("Still in the file, line {line}"),
-                        Some(None) => "Changed in the file since it ran".to_string(),
-                        None => "…".to_string(),
-                    };
-                    out.facts.push(fact("Statement", statement));
-                }
+            out.conn = None;
+            out.place = query_place(item, &q, tab.as_ref(), file.as_ref(), cx.statement_line).into();
+            let mut lines = sql_lines(sql);
+            match (&q.name, &q.comment) {
+                (Some(n), _) => lines.insert(0, format!("{} {}", super::qnames::PREFIX, n.name).into()),
+                (None, Some(c)) => lines.insert(0, format!("-- {c}").into()),
+                _ => {}
             }
-            if item.target.live_file().is_none() {
-                let target = super::actions::orphan_target(item);
-                out.facts.push(fact("Opens in", format!("{target}, added at the end")));
-            }
-            let day = super::sources::day_label(*at, cx.local_now);
-            let since = ago((cx.local_now - *at).num_seconds());
+            out.sql = lines;
+            let since = |at: chrono::DateTime<chrono::Local>| match super::sources::day_of(at, cx.local_now) {
+                0 if (cx.local_now - at).num_minutes() < 60 => ago((cx.local_now - at).num_seconds()),
+                0 => at.format("%H:%M").to_string(),
+                _ => format!("{} {}", super::sources::day_label(at, cx.local_now), at.format("%H:%M")),
+            };
             if *runs == 0 {
-                // Imported only (phase 11d): its script's time, no result yet.
-                out.facts.push(fact("Added", format!("{day} {}, {since}", at.format("%H:%M"))));
+                out.facts.push(fact("Last run", "Not run yet"));
+            } else if *ok {
+                out.facts.push(fact("Last run", format!("{}, {summary} in {}", since(*at), fmt::duration(*elapsed))));
             } else {
-                out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
+                out.facts.push(fact("Last run", format!("{}, failed: {}", since(*at), summary.lines().next().unwrap_or_default())));
             }
-            if *runs > 0 && *ok {
-                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
-            } else if *runs > 0 {
-                out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
+            if *runs > 0 {
+                out.facts.push(fact("Runs", runs_fact(*runs, q.name.as_ref(), cx.kept)));
+                out.ticks = q.ticks.clone();
             }
-            // The run count on its connection, and the results kept once
-            // counted (decision 8: Result history is what keeps them).
-            let conn = if item.conn_name.as_ref() == "—" { "" } else { item.conn_name.as_ref() };
-            out.facts.push(fact("Results", super::sources::runs_line(*runs, conn, cx.kept)));
-            let target = match item.target.live_file().and_then(std::path::Path::file_name) {
-                Some(name) => name.to_string_lossy().to_string(),
-                None => super::actions::orphan_target(item),
-            };
-            out.hint = Some(format!("↵ opens it in {target}, with the statement selected").into());
+            if let Some(was) = q.name.as_ref().and_then(|n| n.was.clone()) {
+                out.facts.push(fact("Was", was));
+            }
+            if !q.tables.is_empty() {
+                out.facts.push(fact("Tables", q.tables.clone()));
+            }
+            if let Some(why) = q.name.as_ref().and_then(|n| n.why.clone()) {
+                out.facts.push(fact("Why", why));
+            }
         }
         (Kind::Scratch, Target::File { .. }) => {
             out.place = "scratch file".into();
@@ -395,42 +438,51 @@ mod tests {
     }
 
     #[test]
-    fn a_recent_query_reads_its_runs_and_offers_its_history() {
+    fn a_named_query_reads_as_drawn() {
+        use crate::palette::index::{InTab, QueryInfo};
+        use crate::palette::qnames::{NamedBy, QName};
         use chrono::TimeZone as _;
         let now = chrono::Local.with_ymd_and_hms(2026, 12, 4, 14, 35, 0).unwrap();
-        let mut q = crate::palette::index::tests::item(Kind::Query, "select status, count(*) from orders");
-        q.conn_name = "shop".into();
+        let sql = "select r.id from refunds r join customers c on c.id = r.customer_id";
+        let mut q = crate::palette::index::tests::item(Kind::Query, "Approved refunds in the last 30 days");
+        q.conn_name = "shop-pg".into();
+        let mut name = QName::new("Approved refunds in the last 30 days", NamedBy::Jnana);
+        name.was = Some("Refunds in the last 7 days".into());
+        q.q = Some(Box::new(QueryInfo { name: Some(name), tables: "refunds, customers".into(), ..Default::default() }));
         q.target = Target::Query {
             connection: uuid::Uuid::nil(),
             key: jnana_db::QueryKey([1; 16]),
-            sql: "select status, count(*) from orders".into(),
-            at: chrono::Local.with_ymd_and_hms(2026, 12, 2, 9, 12, 0).unwrap(),
-            elapsed: std::time::Duration::from_millis(18),
-            summary: "5 rows".into(),
+            sql: sql.into(),
+            at: chrono::Local.with_ymd_and_hms(2026, 12, 4, 14, 33, 0).unwrap(),
+            elapsed: std::time::Duration::from_millis(58),
+            summary: "112 rows".into(),
             ok: true,
-            runs: 48,
+            runs: 5,
             file: None,
+            tab: Some(InTab { id: gpui_kit::EntityId::from(1u64), start: 0, line: 1, current: true, file: None }),
         };
-        let pcx = |kept| PreviewContext {
+        let pcx = PreviewContext {
             profile: None,
             table: None,
             text: None,
             tab_file: None,
             statement_line: None,
-            kept,
+            kept: None,
             now: 0,
             local_now: now,
         };
-        let p = preview(&q, &pcx(Some(3)));
-        let fact_of = |p: &Preview, k: &str| p.facts.iter().find(|(key, _)| key.as_ref() == k).map(|(_, v)| v.to_string());
-        assert!(p.show_history, "the Show result history button");
-        assert_eq!(p.place, "ran 2 Dec");
-        assert_eq!(fact_of(&p, "Ran").as_deref(), Some("2 Dec 09:12, 2 days ago"), "dates read “2 Dec”");
-        assert_eq!(fact_of(&p, "Result").as_deref(), Some("5 rows in 18.0 ms"));
-        assert_eq!(fact_of(&p, "Results").as_deref(), Some("48 runs on shop, 3 results kept"), "board 7.2");
-        assert_eq!(fact_of(&preview(&q, &pcx(None)), "Results").as_deref(), Some("48 runs on shop"), "before the count arrives");
-        assert_eq!(p.hint.as_deref(), Some("↵ opens it in shop scratch, with the statement selected"), "no file to go back to");
-        assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx(None)).show_history);
+        let p = preview(&q, &pcx);
+        let fact_of = |k: &str| p.facts.iter().find(|(key, _)| key.as_ref() == k).map(|(_, v)| v.to_string());
+        assert_eq!(p.title, "Approved refunds in the last 30 days");
+        assert_eq!(p.place, "Named by Jnana · query tab on shop-pg, line 1");
+        assert_eq!(p.sql[0], "-- jnana: Approved refunds in the last 30 days", "the SQL with its comment line");
+        assert_eq!(fact_of("Last run").as_deref(), Some("2 min ago, 112 rows in 58.0 ms"));
+        assert_eq!(fact_of("Runs").as_deref(), Some("5"));
+        assert_eq!(fact_of("Was").as_deref(), Some("Refunds in the last 7 days"));
+        assert_eq!(fact_of("Tables").as_deref(), Some("refunds, customers"));
+        assert!(p.query_actions);
+        assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx).query_actions);
+        assert_eq!(runs_fact(2, Some(&QName::new("x", NamedBy::Agent("Claude Code".into()))), None), "2, both by Claude Code");
     }
 
     #[test]

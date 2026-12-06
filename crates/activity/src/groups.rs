@@ -1,0 +1,294 @@
+//! Activity's rows (phase 12, board Activity): one row per query, however
+//! many times it ran, newest first, with its name over its SQL and a strip
+//! of its runs. Jnana's own reads fold into one row unless "Show Jnana's
+//! reads" is on. Pure: the view hands it what it read from the log.
+
+use std::collections::HashMap;
+
+use jnana_db::history::{normalize, tables_used};
+use jnana_db::{ActivityEntry, Origin, StatementKind};
+use jnana_ui::{QueryMark, RunTick};
+
+/// One query and its runs, newest first.
+#[derive(Debug, Clone)]
+pub struct QueryGroup {
+    /// Connection and normalised SQL: what makes runs one query.
+    pub key: String,
+    pub entries: Vec<ActivityEntry>,
+}
+
+/// A row of the list.
+#[derive(Debug, Clone)]
+pub enum Row {
+    Query(QueryGroup),
+    /// Jnana's own statements while they are hidden: "Jnana read the
+    /// catalog", how many, newest first.
+    JnanaReads(Vec<ActivityEntry>),
+}
+
+impl Row {
+    /// The row's newest statement.
+    pub fn latest(&self) -> &ActivityEntry {
+        match self {
+            Row::Query(g) => &g.entries[0],
+            Row::JnanaReads(e) => &e[0],
+        }
+    }
+
+    /// The statements the row stands for.
+    pub fn entries(&self) -> &[ActivityEntry] {
+        match self {
+            Row::Query(g) => &g.entries,
+            Row::JnanaReads(e) => e,
+        }
+    }
+
+    /// A key stable across reads, for the selection.
+    pub fn key(&self) -> String {
+        match self {
+            Row::Query(g) => g.key.clone(),
+            Row::JnanaReads(_) => "jnana-reads".into(),
+        }
+    }
+}
+
+/// What makes runs one query: the connection and the SQL as History
+/// normalises it (white space and keyword case do not count).
+pub fn query_key(e: &ActivityEntry) -> String {
+    let sql = match e.engine {
+        Some(engine) => normalize(&e.sql, engine),
+        None => e.sql.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase(),
+    };
+    let connection = e.connection_id.map(|c| c.to_string()).unwrap_or_else(|| e.connection.clone());
+    format!("{connection}\u{1f}{sql}")
+}
+
+/// The rows for `entries` (newest first): queries in the order of their
+/// newest run; Jnana's own statements folded into one row unless
+/// `show_internal`. `filter` keeps the queries whose name, tables or SQL
+/// hold every word of it (any case).
+pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Vec<Row> {
+    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut reads: Option<usize> = None;
+    for e in entries {
+        if !matches(e, &words) {
+            continue;
+        }
+        if e.origin == Origin::Internal && !show_internal {
+            match reads {
+                Some(ix) => {
+                    if let Row::JnanaReads(list) = &mut rows[ix] {
+                        list.push(e.clone());
+                    }
+                }
+                None => {
+                    reads = Some(rows.len());
+                    rows.push(Row::JnanaReads(vec![e.clone()]));
+                }
+            }
+            continue;
+        }
+        let key = query_key(e);
+        match by_key.get(&key) {
+            Some(&ix) => {
+                if let Row::Query(g) = &mut rows[ix] {
+                    g.entries.push(e.clone());
+                }
+            }
+            None => {
+                by_key.insert(key.clone(), rows.len());
+                rows.push(Row::Query(QueryGroup { key, entries: vec![e.clone()] }));
+            }
+        }
+    }
+    rows
+}
+
+fn matches(e: &ActivityEntry, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let sql = e.sql.to_lowercase();
+    let name = e.name.as_deref().unwrap_or_default().to_lowercase();
+    let tables = tables_label(&e.sql).unwrap_or_default().to_lowercase();
+    words.iter().all(|w| sql.contains(w) || name.contains(w) || tables.contains(w))
+}
+
+impl QueryGroup {
+    pub fn latest(&self) -> &ActivityEntry {
+        &self.entries[0]
+    }
+
+    /// The name of its newest named run.
+    pub fn name(&self) -> Option<&str> {
+        self.entries.iter().find_map(|e| e.name.as_deref())
+    }
+
+    /// The agent that ran it last, for "by Claude Code".
+    pub fn agent(&self) -> Option<String> {
+        self.latest().agent.as_ref().map(|a| a.name.to_string())
+    }
+
+    /// "4 runs" for a query run more than once.
+    pub fn runs_label(&self) -> Option<String> {
+        (self.entries.len() > 1).then(|| format!("{} runs", self.entries.len()))
+    }
+
+    /// One tick per run, oldest on the left: height is time, red failed,
+    /// blue the latest.
+    pub fn ticks(&self) -> Vec<RunTick> {
+        ticks(&self.entries)
+    }
+
+    pub fn mark(&self) -> QueryMark {
+        mark(&self.latest().sql)
+    }
+
+    /// Runs that failed.
+    pub fn failures(&self) -> usize {
+        self.entries.iter().filter(|e| e.status.is_err()).count()
+    }
+
+    /// "Last run 42.9 ms, slowest 61.0 ms" (only the last for one run).
+    pub fn timing(&self) -> String {
+        let last = jnana_db::fmt::duration(self.latest().elapsed);
+        let slowest = self.entries.iter().map(|e| e.elapsed).max().unwrap_or_default();
+        if self.entries.len() > 1 {
+            format!("Last run {last}, slowest {}", jnana_db::fmt::duration(slowest))
+        } else {
+            format!("Last run {last}")
+        }
+    }
+
+    /// "Failed once", "Failed 3 times", with the latest failure: "at 07:24:
+    /// column o.totl does not exist".
+    pub fn failure(&self) -> Option<(String, String)> {
+        let n = self.failures();
+        let last = self.entries.iter().find(|e| e.status.is_err())?;
+        let count = match n {
+            1 => "Failed once".to_string(),
+            2 => "Failed twice".to_string(),
+            n => format!("Failed {n} times"),
+        };
+        let error = last.status.as_ref().err().and_then(|e| e.lines().next()).unwrap_or_default();
+        Some((count, format!("at {}: {error}", last.at.format("%H:%M"))))
+    }
+}
+
+/// One tick per entry (newest first given), oldest on the left.
+pub fn ticks(entries: &[ActivityEntry]) -> Vec<RunTick> {
+    let slowest = entries.iter().map(|e| e.elapsed.as_secs_f32()).fold(0., f32::max);
+    entries
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(ix, e)| {
+            let h = if slowest > 0. { (e.elapsed.as_secs_f32() / slowest).max(0.15) } else { 0.5 };
+            RunTick::new(h).failed(e.status.is_err()).latest(ix == 0)
+        })
+        .collect()
+}
+
+/// A ring reads, an ochre dot writes.
+pub fn mark(sql: &str) -> QueryMark {
+    if StatementKind::of(sql).is_change() { QueryMark::Write } else { QueryMark::Read }
+}
+
+/// "customers, orders": the tables the SQL names, as the row's place.
+pub fn tables_label(sql: &str) -> Option<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, table) in tables_used(sql) {
+        if !names.contains(&table) {
+            names.push(table);
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// What the run returned: "24 rows", "812 updated", or the error's first line.
+pub fn result_label(e: &ActivityEntry) -> String {
+    match &e.status {
+        Ok(s) => s.clone(),
+        Err(err) => err.lines().next().unwrap_or_default().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use jnana_db::{AgentNote, Engine};
+
+    use super::*;
+
+    pub(crate) fn entry(seq: u64, origin: Origin, sql: &str, ms: u64, ok: bool) -> ActivityEntry {
+        ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop".into(),
+            connection_id: None,
+            seq,
+            origin,
+            sql: sql.into(),
+            elapsed: Duration::from_millis(ms),
+            status: if ok { Ok("24 rows".into()) } else { Err("column o.totl does not exist\nLINE 1".into()) },
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: Some(Engine::Postgres),
+            agent: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn runs_of_one_query_are_one_row_newest_first() {
+        let a = "select c.full_name, sum(o.total) from customers c join orders o on o.customer_id = c.id group by 1";
+        let entries = vec![
+            entry(5, Origin::User, a, 42, true),
+            entry(4, Origin::User, "update orders set status = 'closed' where status = 'paid'", 9, true),
+            entry(3, Origin::User, &a.to_uppercase(), 61, true),
+            entry(2, Origin::Internal, "select a.attname from pg_attribute a", 3, true),
+            entry(1, Origin::User, a, 30, false),
+        ];
+        let rows = build(&entries, false, "");
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let Row::Query(g) = &rows[0] else { panic!() };
+        assert_eq!(g.entries.len(), 3, "keyword case does not make another query");
+        assert_eq!(g.runs_label().as_deref(), Some("3 runs"));
+        assert_eq!(g.timing(), format!("Last run {}, slowest {}", jnana_db::fmt::duration(Duration::from_millis(42)), jnana_db::fmt::duration(Duration::from_millis(61))));
+        assert_eq!(g.failure().map(|f| f.0).as_deref(), Some("Failed once"));
+        let ticks = g.ticks();
+        assert_eq!(ticks.len(), 3);
+        assert!(ticks[0].failed && !ticks[0].latest, "oldest first, the failed run");
+        assert!(ticks[2].latest);
+        assert_eq!(g.mark(), QueryMark::Read);
+        assert_eq!(tables_label(&g.latest().sql).as_deref(), Some("customers, orders"));
+        let Row::Query(update) = &rows[1] else { panic!() };
+        assert_eq!(update.mark(), QueryMark::Write);
+        assert!(matches!(rows[2], Row::JnanaReads(ref e) if e.len() == 1), "Jnana's reads fold");
+        // Shown: Jnana's read is a query of its own.
+        let rows = build(&entries, true, "");
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| matches!(r, Row::Query(_))));
+    }
+
+    #[test]
+    fn the_filter_matches_names_tables_and_sql() {
+        let mut named = entry(2, Origin::User, "select * from refunds where created_at > now() - interval '7 days'", 5, true);
+        named.name = Some("Refunds in the last 7 days".into());
+        named.agent = Some(AgentNote { name: "Claude Code".into(), reason: None });
+        let other = entry(1, Origin::User, "select count(*) from customers", 5, true);
+        let entries = vec![named, other];
+        assert_eq!(build(&entries, false, "last 7").len(), 1);
+        assert_eq!(build(&entries, false, "CUSTOMERS").len(), 1);
+        assert_eq!(build(&entries, false, "refunds now").len(), 1);
+        assert_eq!(build(&entries, false, "nothing").len(), 0);
+        let Row::Query(g) = &build(&entries, false, "")[0] else { panic!() };
+        assert_eq!(g.name(), Some("Refunds in the last 7 days"));
+        assert_eq!(g.agent().as_deref(), Some("Claude Code"));
+        assert_eq!(g.runs_label(), None, "one run: no count");
+    }
+}

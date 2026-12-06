@@ -23,6 +23,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
     scroll::ScrollableElement as _,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
@@ -84,6 +85,9 @@ actions!(palette, [
 ]);
 
 mod conns;
+mod queries;
+
+use queries::run_strip;
 
 /// The kind as the Top hit names it.
 fn kind_word(item: &Item) -> &'static str {
@@ -94,7 +98,7 @@ fn kind_word(item: &Item) -> &'static str {
         (Kind::QueryTab, _) => "Query tab",
         (Kind::ConnTab, _) => "Connection tab",
         (Kind::Conn, _) => "Connection",
-        (Kind::Query, _) => "Recent query",
+        (Kind::Query, _) => "Query",
         (Kind::File, _) => "File",
         (Kind::Scratch, _) => "Scratch file",
         (Kind::Action, _) => "Action",
@@ -144,7 +148,10 @@ pub struct PaletteView {
     texts: HashMap<PathBuf, String>,
     /// Recent queries from a file: the line their statement starts on in
     /// it (`None`: edited away), read like `texts`.
-    statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
+    statement_lines: sources::Spots,
+    spots_task: Option<Task<()>>,
+    /// Queries: "Show Jnana's reads" is on.
+    jnana_reads: bool,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
     /// Highlights this frame may still make (`sql_hl` keeps them); the
@@ -183,7 +190,7 @@ impl PaletteView {
         // have the Recent view whole on the first frame.
         let history = sources::history(cx);
         let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
-        let items = sources::gather(&open, &commands, &queries, &memory, now, cx);
+        let items = sources::gather(&open, &commands, &queries, &sources::Spots::new(), &memory, now, cx);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
         let roots = sources::file_roots(&open, cx);
         let view = cx.entity().downgrade();
@@ -303,6 +310,8 @@ impl PaletteView {
             slot: MetaSlot::new(),
             texts: HashMap::new(),
             statement_lines: HashMap::new(),
+            spots_task: None,
+            jnana_reads: false,
             text_task: None,
             _files_task: Some(files_task),
             hl: sql_hl::Budget::default(),
@@ -315,7 +324,44 @@ impl PaletteView {
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
+        this.read_spots(cx);
         this
+    }
+
+    /// Reads the files queries ran from, in the background, for where each
+    /// statement is now and the name above it (phase 12: "month_end.sql:12").
+    fn read_spots(&mut self, cx: &mut Context<Self>) {
+        let mut wanted: HashMap<PathBuf, Vec<SharedString>> = HashMap::new();
+        for q in &self.queries {
+            let Some(path) = q.file.as_ref().filter(|p| p.is_file()) else { continue };
+            let sql = SharedString::from(q.summary.text.clone());
+            if !self.statement_lines.contains_key(&(path.clone(), sql.clone())) {
+                wanted.entry(path.clone()).or_default().push(sql);
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        self.spots_task = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let mut out: Vec<((PathBuf, SharedString), Option<sources::Spot>)> = Vec::new();
+                    // A few dozen files at most, each read once.
+                    for (path, sqls) in wanted.into_iter().take(64) {
+                        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                        for sql in sqls {
+                            let spot = sources::spot_in(&text, &sql);
+                            out.push(((path.clone(), sql), spot));
+                        }
+                    }
+                    out
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.statement_lines.extend(found);
+                this.rebuild_items(cx);
+            });
+        }));
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -341,7 +387,7 @@ impl PaletteView {
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let keep = self.selected_key();
-        let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.memory, self.now, cx);
+        let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.statement_lines, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
         self.items = items;
@@ -390,7 +436,7 @@ impl PaletteView {
             let store = store.read(cx);
             store.groups().into_iter().map(|(g, _)| { let folded = store.is_folded(&g); (g, folded) }).collect()
         };
-        let live = index::Live { scanning, folders, pin: self.pin.take() };
+        let live = index::Live { scanning, folders, pin: self.pin.take(), jnana_reads: self.jnana_reads };
         let before = self.selected_item().map(|i| i.key.clone());
         self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);
         self.selectable = index::selectable(&self.rows);
@@ -454,6 +500,7 @@ impl PaletteView {
                 this.searched.insert(text);
                 if sources::merge_queries(&mut this.queries, found) {
                     this.rebuild_items(cx);
+                    this.read_spots(cx);
                 }
             });
         }));
@@ -633,7 +680,7 @@ impl PaletteView {
                     let line = cx
                         .background_spawn(async move {
                             let text = std::fs::read_to_string(&read_path).ok()?;
-                            sources::find_statement(&text, &sql).map(|r| sources::line_of(&text, r.start))
+                            sources::spot_in(&text, &sql)
                         })
                         .await;
                     _ = this.update(cx, |this, cx| {
@@ -780,20 +827,14 @@ impl PaletteView {
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.foreground)
-                // Recent queries wears its clock (board 7.10); the other
-                // scopes their prefix.
-                .when(scope == Scope::Queries, |this| {
-                    this.child(Icon::new(AppIcon::History).xsmall().text_color(theme.primary))
-                })
-                .when(scope != Scope::Queries, |this| {
-                    this.child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_xs()
-                            .text_color(theme.primary)
-                            .child(scope.prefix().map(String::from).unwrap_or_default()),
-                    )
-                })
+                // Every scope wears its prefix ("! Queries", phase 12).
+                .child(
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .text_color(theme.primary)
+                        .child(scope.prefix().map(String::from).unwrap_or_default()),
+                )
                 .child(scope.label())
         });
         h_flex()
@@ -841,14 +882,40 @@ impl PaletteView {
                     .on_click(cx.listener(move |this, _, window, cx| this.set_scope(scope, window, cx)))
             }))
             .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap(rems(0.4))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("All prefixes")
-                    .child(div().font_family(theme.mono_font_family.clone()).child("?")),
-            )
+            .child(self.render_scopes_end(cx))
+    }
+
+    /// The right end of the scope tabs: the prefixes, or in Queries the
+    /// match count while typing and "Show Jnana's reads" otherwise (boards
+    /// HistoryPalette, HistoryPaletteSearch).
+    fn render_scopes_end(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        if self.scope == Scope::Queries {
+            let typed = !self.query(cx).trim().is_empty();
+            if typed {
+                let n = index::query_count(&self.items, &self.rows);
+                let text = if n == 1 { "1 match".to_string() } else { format!("{} matches", jnana_db::fmt::count(n as u64)) };
+                return div().text_xs().text_color(theme.muted_foreground).child(text).into_any_element();
+            }
+            return Switch::new("palette-jnana-reads")
+                .xsmall()
+                .tab_stop(false)
+                .checked(self.jnana_reads)
+                .label("Show Jnana’s reads")
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.jnana_reads = *checked;
+                    let keep = this.selected_key();
+                    this.rebuild_rows(keep, cx);
+                }))
+                .into_any_element();
+        }
+        h_flex()
+            .gap(rems(0.4))
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child("All prefixes")
+            .child(div().font_family(theme.mono_font_family.clone()).child("?"))
+            .into_any_element()
     }
 
     fn render_rows(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -864,6 +931,10 @@ impl PaletteView {
                     Row::Item { item, hits, .. } if self.items[*item].kind == Kind::Conn => {
                         self.render_conn(ix, &self.items[*item], hits, selected, cx)
                     }
+                    Row::Item { item, hits, .. } if self.items[*item].kind == Kind::Query => {
+                        self.render_query_row(ix, &self.items[*item], hits, selected, cx)
+                    }
+                    Row::Section { label, after } => self.render_section(label, after, cx),
                     Row::Item { item, hits, with_conn } => {
                         self.render_item(ix, &self.items[*item], hits, *with_conn, selected, window, cx)
                     }
@@ -1233,11 +1304,11 @@ impl PaletteView {
             Scope::Tabs => format!("No tabs match “{query}”."),
             Scope::Connections => format!("No connections match “{query}”."),
             Scope::Files => format!("No files match “{query}”."),
-            Scope::Queries => format!("No recent queries match “{query}”."),
+            Scope::Queries => format!("No queries match “{query}”."),
             Scope::All | Scope::Help => format!("Nothing matches “{query}”."),
         };
         // Point to another scope: recent queries, or tables from there.
-        let (other, other_words) = if self.scope == Scope::Queries { ('#', "tables") } else { ('!', "recent queries") };
+        let (other, other_words) = if self.scope == Scope::Queries { ('#', "tables") } else { ('!', "queries") };
         let help = if self.chip().is_some() {
             h_flex()
                 .gap(rems(0.4))
@@ -1292,7 +1363,8 @@ impl PaletteView {
             statement_line: match &item.target {
                 target @ Target::Query { sql, .. } => target
                     .live_file()
-                    .and_then(|path| self.statement_lines.get(&(path.to_path_buf(), sql.clone())).copied()),
+                    .and_then(|path| self.statement_lines.get(&(path.to_path_buf(), sql.clone())))
+                    .map(|spot| spot.as_ref().map(|s| s.line)),
                 _ => None,
             },
             kept: match &item.target {
@@ -1342,10 +1414,20 @@ impl PaletteView {
                             "open_conn": i.conn.as_ref().is_some_and(|c| c.group == super::conns::ConnGroup::Open),
                             "group": i.conn.as_ref().and_then(|c| c.folder.clone()),
                             "fresh": i.conn.as_ref().is_some_and(|c| c.fresh),
+                            "query": i.q.as_ref().map(|q| json!({
+                                "name": q.name.as_ref().map(|n| n.name.clone()),
+                                "note": q.name.as_ref().and_then(|n| n.note()),
+                                "comment": q.comment,
+                                "place": q.place,
+                                "write": q.write,
+                                "runs": q.ticks.len(),
+                                "open": q.open,
+                            })),
                         })
                     }
                     Row::Prefix(scope) => json!({ "row": "prefix", "index": index, "selected": selected, "scope": scope.label() }),
                     Row::Group { label, meta } => json!({ "row": "group", "label": label, "meta": meta }),
+                    Row::Section { label, after } => json!({ "row": "section", "label": label, "meta": after }),
                     Row::Folder { path, count, folded } => json!({ "row": "folder", "path": path, "count": count, "folded": folded }),
                     Row::NewConn { item } => {
                         json!({ "row": "new_connection", "index": index, "selected": selected, "label": self.items[*item].label })
@@ -1365,8 +1447,9 @@ impl PaletteView {
                 "facts": p.facts.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
                 "columns": p.columns.as_ref().map(|cs| cs.iter().map(|c| json!({ "key": c.key, "name": c.name, "type": c.data_type, "nullable": c.nullable })).collect::<Vec<_>>()),
                 "columns_note": p.columns_note,
-                "show_history": p.show_history,
-                "hint": p.hint,
+                "query_actions": p.query_actions.then(|| {
+                    self.selected_item().map(|i| actions_for(i).iter().map(|e| e.label.clone()).collect::<Vec<_>>())
+                }),
             })
         });
         let panel = self.panel.and_then(|selected| {
@@ -1466,6 +1549,14 @@ impl PaletteView {
             self.preview_scroll.set_offset(Default::default());
             *self.preview_for.borrow_mut() = key;
         }
+        // A query's `-- jnana:` (or other comment) line, which the
+        // highlighted SQL doesn't have.
+        let comment_line: Option<SharedString> = item
+            .q
+            .as_ref()
+            .filter(|q| q.name.is_some() || q.comment.is_some())
+            .and_then(|_| p.sql.first().cloned())
+            .filter(|l| l.starts_with("--"));
         let sql = (!p.sql.is_empty()).then(|| {
             let lines = v_flex()
                 .font_family(mono.clone())
@@ -1473,7 +1564,12 @@ impl PaletteView {
                 .map(|this| match (&hl, &text_hl) {
                     // A recent query: the whole statement in the editor's
                     // colours (board 7.11).
-                    (Some(hl), _) => this.children(hl.lines.iter().map(|l| line_el(l))),
+                    // Its name's comment line first, muted (phase 12).
+                    (Some(hl), _) => this
+                        .when_some(comment_line.clone(), |this, line| {
+                            this.child(div().w_full().min_w_0().text_color(theme.muted_foreground).child(line))
+                        })
+                        .children(hl.lines.iter().map(|l| line_el(l))),
                     (None, Some(lines)) => this.children(lines.iter().map(|l| line_el(l))),
                     // Not SQL, or the highlighter is still being made.
                     (None, None) => this.children(p.sql.iter().map(|line| {
@@ -1498,6 +1594,7 @@ impl PaletteView {
                     .items_start()
                     // 84px label column, as drawn.
                     .child(div().w(rems(5.6)).flex_none().text_color(theme.muted_foreground).child(k.clone()))
+                    .when(k.as_ref() == "Runs" && !p.ticks.is_empty(), |this| this.child(run_strip(&p.ticks, &theme)))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(v.clone()))
             }))
             .when_some(shortcut.filter(|_| item.kind == Kind::Action), |this, kbd| {
@@ -1508,24 +1605,8 @@ impl PaletteView {
                         .child(kbd),
                 )
             })
-            // A recent query's Result history, under its Results line, with
-            // no key (decision 8, board 7.10); then what ↵ does.
-            .when(p.show_history, |this| {
-                this.child(
-                    h_flex().pt(rems(0.2667)).child(
-                        Button::new("palette-show-history")
-                            .outline()
-                            .small()
-                            .tab_stop(false)
-                            .icon(AppIcon::ResultHistory)
-                            .label("Show result history")
-                            .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::ShowResultHistory, window, cx))),
-                    ),
-                )
-            })
-            .when_some(p.hint.clone(), |this, hint| {
-                this.child(div().pt(rems(0.2667)).text_color(theme.muted_foreground).child(hint))
-            });
+            // A query's actions as buttons, as drawn (phase 12).
+            .when(p.query_actions, |this| this.child(self.render_query_actions(item, cx)));
         let columns = (item.kind == Kind::Table).then(|| {
             let count = p.columns.as_ref().map(|c| c.len().to_string()).unwrap_or_default();
             v_flex()

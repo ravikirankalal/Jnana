@@ -6,8 +6,9 @@
 //!
 //! - nothing typed in All: the Recent view, each group capped at
 //!   [`RECENT_CAP`] with a Show all link (the previous tab first);
-//! - something typed in All: a Top hit, then groups in a fixed order
-//!   (Tables, Tabs, Saved connections, Recent queries, Files, Actions);
+//! - something typed in All: a Top hit, the best named queries (phase 12),
+//!   then groups in a fixed order (Tables, Tabs, Connections, Files,
+//!   Actions);
 //! - a scope (`>` `@` `#` `/` `!`): only its kind, grouped as that scope
 //!   draws it; `?` lists the prefixes.
 //!
@@ -892,7 +893,7 @@ fn query_rows(items: &[Item], query: &str, jnana_reads: bool) -> Vec<Row> {
         let front = |i: &Item| matches!(&i.target, Target::Query { tab: Some(t), .. } if t.current);
         open_query(b).cmp(&open_query(a)).then(front(b).cmp(&front(a))).then(a.rank.cmp(&b.rank))
     };
-    let mut total = 0;
+    let total;
     if query.is_empty() {
         let mut ixs: Vec<usize> = (0..items.len()).filter(|&ix| shown(&items[ix])).collect();
         ixs.sort_by(order);

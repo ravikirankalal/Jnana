@@ -228,9 +228,29 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
         },
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
-        // Recent queries (decision 8): the palette's own `!` scope, shown
-        // with ⌘Y, the key that opens it from anywhere.
-        command("recent-queries", "Recent queries", AppIcon::History, Route::RecentQueries, Some(Box::new(ShowHistory))),
+        // Queries (decision 8, renamed in phase 12): the palette's own `!`
+        // scope, shown with ⌘Y, the key that opens it from anywhere.
+        PaletteCommand {
+            keywords: "recent history names",
+            ..command("recent-queries", "Queries", AppIcon::History, Route::RecentQueries, Some(Box::new(ShowHistory)))
+        },
+        // Phase 12: on the query tab in front (no keys; the tab handles them).
+        PaletteCommand {
+            context: Some(jnana_ui::actions::QUERY_CONTEXT),
+            keywords: "name",
+            ..command("rename-query", "Rename query…", AppIcon::Write, Route::Tab, Some(Box::new(jnana_ui::actions::RenameQuery)))
+        },
+        PaletteCommand {
+            context: Some(jnana_ui::actions::QUERY_CONTEXT),
+            keywords: "names comment",
+            ..command(
+                "name-queries-in-file",
+                "Name queries in this file",
+                AppIcon::Write,
+                Route::Tab,
+                Some(Box::new(jnana_ui::actions::NameQueriesInFile)),
+            )
+        },
         // The Result history tab of the statement at the cursor of the tab
         // in front; a recent query's own is in its actions.
         PaletteCommand {

@@ -740,3 +740,108 @@ fn a_schema_2_file_gets_the_import_columns() {
     h.flush();
     assert!(h.query(key(c, "select * from orders")).unwrap().is_some(), "the new trigger keeps imported queries");
 }
+
+// ---------------------------------------------------------------------------
+// Query names (phase 12, schema 4)
+// ---------------------------------------------------------------------------
+
+fn named(mut run: NewRun, name: &str, by: NamedBy, was: Option<&str>) -> NewRun {
+    run.name = Some(name.into());
+    run.named_by = Some(by);
+    run.name_was = was.map(str::to_string);
+    run
+}
+
+#[test]
+fn runs_keep_their_names_and_record_who_wrote_them() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let sql = "select * from payments where status = 'failed'";
+    let id = h.record_run(named(read(c, sql, 1, answer(1, "a")), "Failed payments", NamedBy::Jnana, None));
+    let plain = h.record_run(read(c, "select 1", 2, count_of("1")));
+    h.flush();
+    let run = h.run(id).unwrap().unwrap();
+    assert_eq!((run.name.as_deref(), run.named_by.clone(), run.name_was.clone()), (Some("Failed payments"), Some(NamedBy::Jnana), None));
+    let p = h.run(plain).unwrap().unwrap();
+    assert_eq!((p.name, p.named_by), (None, None));
+    // The run's name is the query's, and who wrote it is on record.
+    let q = h.query(key(c, sql)).unwrap().unwrap();
+    assert_eq!((q.name.as_deref(), q.named_by), (Some("Failed payments"), Some(NamedBy::Jnana)));
+    let rec = h.name_record(c, "Failed payments").unwrap().expect("recorded with the run");
+    assert_eq!((rec.by, rec.sql.as_str()), (NamedBy::Jnana, normalize(sql, Engine::Postgres).as_str()));
+    assert_eq!(h.name_record(uuid::Uuid::new_v4(), "Failed payments").unwrap(), None, "per connection");
+}
+
+#[test]
+fn name_records_by_name_and_who() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    h.record_name(c, Some(Engine::Postgres), "SELECT *  FROM orders", "Orders", NamedBy::Jnana);
+    h.record_name(c, None, "select * from refunds", "Chargebacks", NamedBy::Agent("Claude Code".into()));
+    h.record_name(c, Some(Engine::Postgres), "select 1", "  ", NamedBy::User);
+    h.flush();
+    let r = h.name_record(c, "Orders").unwrap().unwrap();
+    assert_eq!((r.by, r.sql.as_str()), (NamedBy::Jnana, "select * from orders"));
+    assert_eq!(h.name_record(c, "Chargebacks").unwrap().unwrap().by, NamedBy::Agent("Claude Code".into()));
+    // The same name again: its record is replaced (the user took it over).
+    h.record_name(c, Some(Engine::Postgres), "select * from orders where id = 5", "Orders", NamedBy::User);
+    h.flush();
+    let r = h.name_record(c, "Orders").unwrap().unwrap();
+    assert_eq!((r.by, r.sql.as_str()), (NamedBy::User, "select * from orders where id = 5"));
+    // A record names a query that has runs: the newer one wins.
+    h.record_run(read(c, "select * from orders where id = 5", 1, answer(1, "a")));
+    h.flush();
+    let q = h.query(key(c, "select * from orders where id = 5")).unwrap().unwrap();
+    assert_eq!((q.name.as_deref(), q.named_by), (Some("Orders"), Some(NamedBy::User)));
+    assert_eq!(NamedBy::from_text(NamedBy::Agent("Cursor".into()).as_text()), NamedBy::Agent("Cursor".into()));
+}
+
+#[test]
+fn search_and_filters_find_names_old_and_new() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let sql = "select * from payments where status = 'refunded'";
+    h.record_run(named(read(c, sql, 1, answer(1, "a")), "Refunded payments", NamedBy::Jnana, Some("Failed payments")));
+    h.record_run(read(c, "select * from customers", 2, answer(1, "b")));
+    h.flush();
+    for text in ["refunded pay", "failed", "Failed payments", "payments"] {
+        let found = h.search_queries(text, None, 10).unwrap();
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].name.as_deref(), Some("Refunded payments"));
+    }
+    assert_eq!(h.search_queries("customers", None, 10).unwrap().len(), 1, "text still matches");
+    let k = key(c, sql);
+    let by = |t: &str| h.count_runs(k, &RunFilter { text: Some(t.into()), ..RunFilter::default() }).unwrap();
+    assert_eq!((by("failed"), by("REFUNDED"), by("status"), by("chargebacks")), (1, 1, 1, 0));
+    let page = h.runs(k, &RunFilter { text: Some("failed".into()), ..RunFilter::default() }, None, 10).unwrap();
+    assert_eq!(page.runs.len(), 1);
+}
+
+#[test]
+fn a_schema_3_file_gets_the_name_columns() {
+    let dir = Dir(temp_dir());
+    let c = uuid::Uuid::new_v4();
+    {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        h.record_run(read(c, "select * from orders", 1, answer(1, "a")));
+        h.flush();
+    }
+    // Back to schema 3: no name columns, no names table.
+    {
+        let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE runs DROP COLUMN name; ALTER TABLE runs DROP COLUMN named_by; ALTER TABLE runs DROP COLUMN name_was;
+             DROP TABLE names; UPDATE meta SET value = '3' WHERE key = 'schema';",
+        )
+        .unwrap();
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let q = h.query(key(c, "select * from orders")).unwrap().expect("old query loads");
+    assert_eq!((q.run_count, q.name), (1, None));
+    let id = h.record_run(named(read(c, "select * from orders", 2, answer(1, "a")), "Orders", NamedBy::User, None));
+    h.flush();
+    assert_eq!(h.run(id).unwrap().unwrap().name.as_deref(), Some("Orders"));
+    let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+    let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, "4");
+}

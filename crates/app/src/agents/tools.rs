@@ -281,6 +281,15 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .collect::<String>();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
+    // Phase 12: one name per statement (board AgentNames). explain and
+    // dry_run checked theirs on the statement itself and pass `_names`.
+    let names: Vec<String> = match args.get("_names").and_then(Value::as_array) {
+        Some(given) => given.iter().filter_map(|n| n.as_str().map(super::names::clean)).collect(),
+        None => {
+            let engine = cx.update(|cx| tab.read(cx).engine());
+            super::names::require(args, &sql, engine)?
+        }
+    };
     // The user's terminal may not be open yet (restored ones open when
     // shown): bring it forward and wait for its connection.
     if guest.is_some() && cx.update(|cx| tab.read(cx).session().is_none()) {
@@ -309,6 +318,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
         added: args.get("_added").and_then(Value::as_array).map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        names: names.clone(),
+        ..Default::default()
     };
     let mut sql = sql;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
@@ -347,6 +358,17 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         crate::agent_steps::AgentState::Working("Running a statement".into()),
         cx,
     );
+    // The step's header is the query's name (board AgentActivity); a dry
+    // run or an approved write says so after it.
+    let tag = if mark.dry_run {
+        Some("dry run")
+    } else if approved {
+        Some("approved")
+    } else {
+        str_arg(args, "_tag")
+    };
+    let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
+    super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), tag, cx);
     show_tab(&tab, t, cx)?;
     cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
     if !preview.is_zero() {
@@ -381,6 +403,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     };
     let mut out = cx.update(|cx| read(&tab, Some(last), cx));
     out["step"] = json!(step);
+    out["names"] = json!(names);
     out["timed_out"] = json!(timed_out);
     if approved {
         out["status"] = json!("approved");
@@ -394,6 +417,16 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     Ok(out)
 }
 
+/// A step's header from its queries' names: the name, or the first and
+/// how many more.
+pub(super) fn step_name(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first} and {} more", rest.len())),
+    }
+}
+
 pub(super) fn block_json(b: &Block) -> Value {
     let shown: Vec<&str> = b.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect();
     let truncated = shown.len() > MAX_LINES;
@@ -404,6 +437,9 @@ pub(super) fn block_json(b: &Block) -> Value {
     });
     json!({
         "block": b.id,
+        // Phase 12: the query's name and who gave it (jnana, user, or an agent).
+        "name": b.name(),
+        "named_by": b.name.as_ref().map(|n| n.by.word().to_string()),
         "by": b.by().word(),
         "input": b.input,
         "reason": b.agent.as_ref().map(|a| a.reason.clone()),
@@ -493,23 +529,24 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name is required: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "sql": { "type": "string", "description": "What to run, with its terminator (; or / on Oracle)." },
+                    "name": super::names::schema(),
                     "reason": { "type": "string", "description": "Why you run it, in one sentence the user will read." },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "How long to wait for it (default 120000)." },
                     "preview_ms": { "type": "integer", "description": "How long your input shows on your line before it runs (default 150, at most 3000)." },
                     "from_history": { "type": "integer", "description": "The index of a history_search hit you recalled: your line shows it came from history." },
                 },
-                "required": ["sql", "reason"],
+                "required": ["sql", "name", "reason"],
             },
         }),
         json!({
             "name": "read_terminal",
-            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, reason, status and output, and whether it is running.",
+            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, the query's name and who named it (named_by: jnana, user, or an agent), reason, status and output, and whether it is running.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "terminal": terminal, "since_block": { "type": "integer" } },
@@ -553,7 +590,16 @@ mod tests {
             TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
-        assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
+        assert_eq!(run["inputSchema"]["required"], json!(["sql", "name", "reason"]));
+        // Phase 12: every tool that takes SQL requires a name.
+        for tool in ["run", "ask_to_run", "explain", "dry_run", "run_file"] {
+            let t = list.iter().find(|t| t["name"] == tool).unwrap();
+            assert!(t["inputSchema"]["required"].as_array().unwrap().contains(&json!("name")), "{tool}");
+        }
+        for tool in ["batch", "open_file", "edit_file"] {
+            let t = list.iter().find(|t| t["name"] == tool).unwrap();
+            assert!(t["description"].as_str().unwrap().contains("name"), "{tool}");
+        }
         for forbidden in ["click", "type_text", "press", "preferences_set", "add_connection", "screenshot"] {
             assert!(!all.contains(&forbidden), "{forbidden}");
         }
