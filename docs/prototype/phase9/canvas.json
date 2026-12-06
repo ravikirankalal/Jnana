@@ -133,7 +133,7 @@
       "w": 1280,
       "x": 0,
       "y": 5360,
-      "title": "New connection: found, not in Jnana yet, first (light)"
+      "title": "New connection: found, not in Jnana yet, first; DBeaver couldn\u2019t be read, so Import from DBeaver shows (light)"
     },
     "ConnNew2.dc.html": {
       "h": 800,
@@ -182,21 +182,21 @@
       "w": 1280,
       "x": 1360,
       "y": 5360,
-      "title": "Import from DBeaver 1. What to bring: connections, passwords, session setup, scripts, query history (light)"
+      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 1. What to bring: connections, passwords, session setup, scripts, query history (light)"
     },
     "ConnImport2.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 2720,
       "y": 5360,
-      "title": "Import from DBeaver 2. Connections, with what each brings; duplicates add only their scripts and history (light)"
+      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 2. Connections, with what each brings; duplicates add only their scripts and history (light)"
     },
     "ConnImport3.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 4080,
       "y": 5360,
-      "title": "Import from DBeaver 3. What each connection got, and what still needs you (light)"
+      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 3. What each connection got, and what still needs you (light)"
     },
     "ConnImported.dc.html": {
       "h": 800,
@@ -224,7 +224,7 @@
       "w": 1280,
       "x": 2720,
       "y": 6400,
-      "title": "Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
+      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
     }
   },
   "createdOnFiles": {
@@ -305,7 +305,7 @@
     "foundfirst": {
       "fill": "blue",
       "size": 20,
-      "text": "Found first\n\nJnana scans on its own: Docker containers, local ports, DBeaver (connections, saved passwords, SSH tunnels), ~/.pgpass, pg_service.conf, ~/.my.cnf, tnsnames.ora and ~/.ssh/config forwards.\n\nWhen anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nNew connection later shows the same list, minus what is already in Jnana.",
+      "text": "Found first\n\nJnana scans on its own: Docker containers, local ports, DBeaver (connections, saved passwords, SSH tunnels), ~/.pgpass, pg_service.conf, ~/.my.cnf, tnsnames.ora and ~/.ssh/config forwards.\n\nWhen anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nDBeaver's connections are rows like any other: Connect imports that one connection with its scripts and query history. There is no Import all. Import from DBeaver appears only when DBeaver is there but couldn't be read (a master password, a damaged or moved workspace); it opens the import steps.\n\nNew connection later shows the same list, minus what is already in Jnana.",
       "w": 520,
       "x": -1960,
       "y": 5360
