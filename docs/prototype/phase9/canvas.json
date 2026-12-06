@@ -1,211 +1,253 @@
 {
-  "v": 3,
-  "attachments": {},
-  "boards": {
-    "AskToRun.dc.html": {
-      "h": 800,
-      "title": "It asks you to run a statement (dark)",
-      "w": 1280,
-      "x": -80,
-      "y": 1672
-    },
-    "BackForth.dc.html": {
-      "h": 800,
-      "title": "6. From a result to its step, and back (light)",
-      "w": 1280,
-      "x": 6800,
-      "y": 0
-    },
-    "Editing.dc.html": {
-      "h": 800,
-      "title": "4. It edits with you, then saves (light)",
-      "w": 1280,
-      "x": 4080,
-      "y": 0
-    },
-    "Formats.dc.html": {
-      "h": 800,
-      "title": "Results in the form that fits, and exports (light)",
-      "w": 1280,
-      "x": 2720,
-      "y": 1240
-    },
-    "Main.dc.html": {
-      "h": 800,
-      "title": "2. The Agent page in the side panel; the agent works in your tabs (light)",
-      "w": 1280,
-      "x": 1360,
-      "y": 0
-    },
-    "OpenFile.dc.html": {
-      "h": 800,
-      "title": "3. It opens a file in a normal query tab (dark)",
-      "w": 1280,
-      "x": 2720,
-      "y": 0
-    },
-    "Question.dc.html": {
-      "h": 800,
-      "title": "It asks you a question and brings Jnana to the front (dark)",
-      "w": 1280,
-      "x": 1360,
-      "y": 1240
-    },
-    "Run.dc.html": {
-      "h": 800,
-      "title": "5. It runs the file; results in the results panel (dark)",
-      "w": 1280,
-      "x": 5440,
-      "y": 0
-    },
-    "Shared.dc.html": {
-      "h": 800,
-      "title": "One history: run by you, by Claude Code, by you assisted by Claude Code, by Jnana (light)",
-      "w": 1280,
-      "x": 2966,
-      "y": 2424
-    },
-    "States.dc.html": {
-      "h": 800,
-      "title": "Agent page states, and turning agent mode off (light)",
-      "w": 1280,
-      "x": 4080,
-      "y": 1240
-    },
-    "TableTab.dc.html": {
-      "h": 800,
-      "title": "In a table tab: filter, highlight and edit rows (light)",
-      "w": 1280,
-      "x": 1360,
-      "y": 2860
-    },
-    "TerminalTab.dc.html": {
-      "h": 800,
-      "title": "In a terminal tab: the phase 8 agent terminal, in agent mode (dark)",
-      "w": 1280,
-      "x": 0,
-      "y": 2860
-    },
-    "TurnOn.dc.html": {
-      "h": 800,
-      "title": "1. Agent mode turns on for one connection (light)",
-      "w": 1280,
-      "x": 0,
-      "y": 0
-    },
-    "EmptyResult.dc.html": {
-      "h": 800,
-      "title": "Empty results say what happened (light)",
-      "w": 1280,
-      "x": 4400,
-      "y": 2860
-    },
-    "Approve.dc.html": {
-      "h": 800,
-      "title": "Its write waits for your OK, with a dry run (dark)",
-      "w": 1280,
-      "x": 0,
-      "y": 4120
-    },
-    "AskLevel.dc.html": {
-      "h": 800,
-      "title": "Ask before writes: the access level, answers and edge cases (light)",
-      "w": 1280,
-      "x": 1360,
-      "y": 4120
-    },
-    "DryRun.dc.html": {
-      "h": 800,
-      "title": "A dry run never looks like a run (dark)",
-      "w": 1280,
-      "x": 2720,
-      "y": 4120
-    },
-    "ProdApprove.dc.html": {
-      "h": 800,
-      "title": "On Production: one click to try it, the name to run it (dark)",
-      "w": 1280,
-      "x": 4080,
-      "y": 4120
-    }
+ "v": 3,
+ "attachments": {},
+ "boards": {
+  "AskToRun.dc.html": {
+   "h": 800,
+   "title": "It asks you to run a statement (dark)",
+   "w": 1280,
+   "x": -80,
+   "y": 1672
   },
-  "createdOnFiles": {
-    "at": "2026-12-05T13:40:00Z",
-    "v": 1
+  "BackForth.dc.html": {
+   "h": 800,
+   "title": "6. From a result to its step, and back (light)",
+   "w": 1280,
+   "x": 6800,
+   "y": 0
   },
-  "designSystems": [],
-  "launch": {
-    "view": "canvas"
+  "Editing.dc.html": {
+   "h": 800,
+   "title": "4. It edits with you, then saves (light)",
+   "w": 1280,
+   "x": 4080,
+   "y": 0
   },
-  "noteOrder": [
-    "flow",
-    "rest",
-    "model",
-    "tabs",
-    "ask"
-  ],
-  "notes": {
-    "flow": {
-      "kind": "title1",
-      "maxW": 8000,
-      "text": "Agent mode, start to finish",
-      "w": 240,
-      "x": 0,
-      "y": -300
-    },
-    "model": {
-      "fill": "blue",
-      "size": 24,
-      "text": "How agent mode works\n\nAgent mode is on or off per connection. While it is on, the connection's tab shows the bot, and the side panel gains an Agent page beside Database and Files.\n\nThe agent uses the app as you do: terminal tabs, query tabs, files, the results panel. Tabs it opened or touched carry a small bot mark.\n\nThe Agent page lists its steps: what happened, its reason, the outcome. Selecting a step brings up the tab and the spot it is about. Every result and change the agent made carries a Step chip that brings you back to the step. Follow live keeps the main area on the tab the agent works in.",
-      "w": 520,
-      "x": -600,
-      "y": 0
-    },
-    "rest": {
-      "kind": "title1",
-      "maxW": 5360,
-      "text": "When it needs you, and the other forms",
-      "w": 240,
-      "x": 0,
-      "y": 940
-    },
-    "tabs": {
-      "kind": "title1",
-      "maxW": 4000,
-      "text": "The agent in each kind of tab",
-      "w": 240,
-      "x": 0,
-      "y": 2560
-    },
-    "ask": {
-      "kind": "title1",
-      "maxW": 2640,
-      "text": "Agent writes wait for your OK (#85)",
-      "w": 240,
-      "x": 0,
-      "y": 3820
-    }
+  "Formats.dc.html": {
+   "h": 800,
+   "title": "Results in the form that fits, and exports (light)",
+   "w": 1280,
+   "x": 2720,
+   "y": 1240
   },
-  "order": [
-    "TurnOn.dc.html",
-    "Main.dc.html",
-    "OpenFile.dc.html",
-    "Editing.dc.html",
-    "Run.dc.html",
-    "BackForth.dc.html",
-    "AskToRun.dc.html",
-    "Question.dc.html",
-    "Formats.dc.html",
-    "States.dc.html",
-    "TerminalTab.dc.html",
-    "TableTab.dc.html",
-    "Shared.dc.html",
-    "EmptyResult.dc.html",
-    "Approve.dc.html",
-    "AskLevel.dc.html",
-    "DryRun.dc.html",
-    "ProdApprove.dc.html"
-  ],
-  "pages": [],
-  "title": "Jnana phase 9: agent mode"
+  "Main.dc.html": {
+   "h": 800,
+   "title": "2. The Agent page in the side panel; the agent works in your tabs (light)",
+   "w": 1280,
+   "x": 1360,
+   "y": 0
+  },
+  "OpenFile.dc.html": {
+   "h": 800,
+   "title": "3. It opens a file in a normal query tab (dark)",
+   "w": 1280,
+   "x": 2720,
+   "y": 0
+  },
+  "Question.dc.html": {
+   "h": 800,
+   "title": "It asks you a question and brings Jnana to the front (dark)",
+   "w": 1280,
+   "x": 1360,
+   "y": 1240
+  },
+  "Run.dc.html": {
+   "h": 800,
+   "title": "5. It runs the file; results in the results panel (dark)",
+   "w": 1280,
+   "x": 5440,
+   "y": 0
+  },
+  "Shared.dc.html": {
+   "h": 800,
+   "title": "One history: run by you, by Claude Code, by you assisted by Claude Code, by Jnana (light)",
+   "w": 1280,
+   "x": 2966,
+   "y": 2424
+  },
+  "States.dc.html": {
+   "h": 800,
+   "title": "Agent page states, and turning agent mode off (light)",
+   "w": 1280,
+   "x": 4080,
+   "y": 1240
+  },
+  "TableTab.dc.html": {
+   "h": 800,
+   "title": "In a table tab: filter, highlight and edit rows (light)",
+   "w": 1280,
+   "x": 1360,
+   "y": 2860
+  },
+  "TerminalTab.dc.html": {
+   "h": 800,
+   "title": "In a terminal tab: the phase 8 agent terminal, in agent mode (dark)",
+   "w": 1280,
+   "x": 0,
+   "y": 2860
+  },
+  "TurnOn.dc.html": {
+   "h": 800,
+   "title": "1. Agent mode turns on for one connection (light)",
+   "w": 1280,
+   "x": 0,
+   "y": 0
+  },
+  "EmptyResult.dc.html": {
+   "h": 800,
+   "title": "Empty results say what happened (light)",
+   "w": 1280,
+   "x": 4400,
+   "y": 2860
+  },
+  "Approve.dc.html": {
+   "h": 800,
+   "title": "Its write waits for your OK, with a dry run (dark)",
+   "w": 1280,
+   "x": 0,
+   "y": 4120
+  },
+  "AskLevel.dc.html": {
+   "h": 800,
+   "title": "Ask before writes: the access level, answers and edge cases (light)",
+   "w": 1280,
+   "x": 1360,
+   "y": 4120
+  },
+  "DryRun.dc.html": {
+   "h": 800,
+   "title": "A dry run never looks like a run (dark)",
+   "w": 1280,
+   "x": 2720,
+   "y": 4120
+  },
+  "ProdApprove.dc.html": {
+   "h": 800,
+   "title": "On Production: one click to try it, the name to run it (dark)",
+   "w": 1280,
+   "x": 4080,
+   "y": 4120
+  },
+  "EditConn.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 0,
+   "y": 5360,
+   "title": "Edit connection, redesigned: one screen, essentials first; the list shows every page's setting (light)"
+  },
+  "EditConnSafety.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 1360,
+   "y": 5360,
+   "title": "Safety and agents: commits, lost sessions, limits, and the agents' level on one page (dark)"
+  },
+  "EditConnSsh.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 2720,
+   "y": 5360,
+   "title": "A page with a problem: its line in the list turns red with the reason (light)"
+  }
+ },
+ "createdOnFiles": {
+  "at": "2026-12-05T13:40:00Z",
+  "v": 1
+ },
+ "designSystems": [],
+ "launch": {
+  "view": "canvas"
+ },
+ "noteOrder": [
+  "flow",
+  "rest",
+  "model",
+  "tabs",
+  "ask",
+  "editconn",
+  "editconn-why"
+ ],
+ "notes": {
+  "flow": {
+   "kind": "title1",
+   "maxW": 8000,
+   "text": "Agent mode, start to finish",
+   "w": 240,
+   "x": 0,
+   "y": -300
+  },
+  "model": {
+   "fill": "blue",
+   "size": 24,
+   "text": "How agent mode works\n\nAgent mode is on or off per connection. While it is on, the connection's tab shows the bot, and the side panel gains an Agent page beside Database and Files.\n\nThe agent uses the app as you do: terminal tabs, query tabs, files, the results panel. Tabs it opened or touched carry a small bot mark.\n\nThe Agent page lists its steps: what happened, its reason, the outcome. Selecting a step brings up the tab and the spot it is about. Every result and change the agent made carries a Step chip that brings you back to the step. Follow live keeps the main area on the tab the agent works in.",
+   "w": 520,
+   "x": -600,
+   "y": 0
+  },
+  "rest": {
+   "kind": "title1",
+   "maxW": 5360,
+   "text": "When it needs you, and the other forms",
+   "w": 240,
+   "x": 0,
+   "y": 940
+  },
+  "tabs": {
+   "kind": "title1",
+   "maxW": 4000,
+   "text": "The agent in each kind of tab",
+   "w": 240,
+   "x": 0,
+   "y": 2560
+  },
+  "ask": {
+   "kind": "title1",
+   "maxW": 2640,
+   "text": "Agent writes wait for your OK (#85)",
+   "w": 240,
+   "x": 0,
+   "y": 3820
+  },
+  "editconn": {
+   "kind": "title1",
+   "maxW": 4000,
+   "text": "Edit connection, redesigned",
+   "w": 240,
+   "x": 0,
+   "y": 5060
+  },
+  "editconn-why": {
+   "fill": "blue",
+   "size": 24,
+   "w": 520,
+   "x": -600,
+   "y": 5360,
+   "text": "Why it changes\n\nToday the dialog is one long column: Name, Environment, Agents, Host, Database, User and Password, Keep the password, 7 Advanced sections in an accordion, then the connection string. It scrolls on a laptop, and collapsed sections hide what is set.\n\nNow: a wider dialog (880 × 540) with a list on the left, like Preferences. Connection holds the essentials in two columns and fits without scrolling. Every other page is one click away, and its line in the list shows its current setting (Off, Preferred, Up to 4), so nothing is hidden.\n\nPages: Connection, Safety and agents, SSH tunnel, TLS, the engine's session settings (PostgreSQL settings, setup SQL, password source; MariaDB character set, time zone, sql_mode; Oracle wallet, tnsnames, NLS), Connections (the pool).\n\n\"Edit SSH…\" and the other deep links open their page. The open-connection notice moves to the footer. New connection uses the same frame after the engine is chosen."
+  }
+ },
+ "order": [
+  "TurnOn.dc.html",
+  "Main.dc.html",
+  "OpenFile.dc.html",
+  "Editing.dc.html",
+  "Run.dc.html",
+  "BackForth.dc.html",
+  "AskToRun.dc.html",
+  "Question.dc.html",
+  "Formats.dc.html",
+  "States.dc.html",
+  "TerminalTab.dc.html",
+  "TableTab.dc.html",
+  "Shared.dc.html",
+  "EmptyResult.dc.html",
+  "Approve.dc.html",
+  "AskLevel.dc.html",
+  "DryRun.dc.html",
+  "ProdApprove.dc.html",
+  "EditConn.dc.html",
+  "EditConnSafety.dc.html",
+  "EditConnSsh.dc.html"
+ ],
+ "pages": [],
+ "title": "Jnana phase 9: agent mode"
 }
