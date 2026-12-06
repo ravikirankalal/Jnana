@@ -330,7 +330,7 @@ its scripts go to History instead, marked From DBeaver." Counts are statements.
 // history
 pub enum RunSource { …, Imported { from: String /* "DBeaver" */, path: Option<PathBuf>, line: Option<u32> } }
 pub enum SourceKind { …, Imported }        // label "From DBeaver" for from == "DBeaver"; code 6
-pub struct ImportedStatement { pub connection: Uuid, pub sql: String, pub path: Option<PathBuf>,
+pub struct ImportedStatement { pub connection: Uuid, pub engine: Option<Engine> /* pass it */, pub sql: String, pub path: Option<PathBuf>,
                                pub line: Option<u32>, pub at: DateTime<Local> /* file mtime */ }
 impl History {
     /// Adds statements as known queries with no run ("not run in Jnana yet").
@@ -354,11 +354,12 @@ pub struct PlanRow { pub imported: Imported, pub key: String /* found::key */,
                      pub scripts: usize, pub statements: usize, pub environment: Environment /* dev/test/prod mapped */ }
 pub fn plan(found: &Found, existing: &[ConnectionProfile]) -> Vec<PlanRow>;
 /// Splits a script into statements (reuse the editor's splitter) for import_statements.
-pub fn statements(script: &Script) -> Vec<(String, u32 /* line */)>;
+pub fn statements(script: &Script) -> Vec<(String, u32 /* line */)>; // engine guessed
+pub fn statements_as(script: &Script, engine: Engine) -> Vec<(String, u32)>; // prefer this
 
 // profile
 ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
-`ProfileStore::touch(id)`; `Origin.last_sign_in` is "Signed in last time".
+`ConnectionProfile::touch()`; `ProfileStore::touch(id)` is shell-owner's (crates/connections); `Origin.last_sign_in` is "Signed in last time".
 ```
 
 ### shell-owner (`crates/connections/**`, `crates/app/**`, `crates/scripts/**`)
