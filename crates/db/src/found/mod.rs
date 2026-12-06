@@ -215,12 +215,15 @@ impl SignInKind {
 
 /// Engine + host + port + database + user, lowercased; "localhost",
 /// "127.0.0.1" and "::1" are the same host. A TNS alias counts as its host,
-/// port and service when the reader filled them, else as the alias.
+/// port and service when the reader filled them, else as the alias. Behind
+/// an SSH tunnel, "localhost" is the tunnel host's own loopback, so the
+/// tunnel host stands in for it (`localhost` on a bastion is not this computer).
 pub fn key(p: &ConnectionProfile) -> String {
+    let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    let host = match host.as_str() {
-        "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal" => "localhost".to_string(),
-        h if h.starts_with("127.") => "localhost".to_string(),
+    let host = match &p.ssh {
+        Some(ssh) if loopback(&host) => format!("{}~ssh", ssh.host.trim().to_ascii_lowercase()),
+        _ if loopback(&host) => "localhost".to_string(),
         _ => host,
     };
     let engine = match p.engine {

@@ -473,7 +473,7 @@ pub(crate) fn usql_config_parse(text: &str) -> Vec<Hit> {
     let mut in_conns = false;
     let mut base: Option<usize> = None;
     let mut current: Option<(String, Vec<(String, String)>)> = None;
-    let mut flush = |cur: Option<(String, Vec<(String, String)>)>, out: &mut Vec<Hit>| {
+    let flush = |cur: Option<(String, Vec<(String, String)>)>, out: &mut Vec<Hit>| {
         let Some((name, kv)) = cur else { return };
         let g = |k: &str| kv.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
         let Some(proto) = g("protocol").or_else(|| g("proto")) else { return };

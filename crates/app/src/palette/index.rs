@@ -495,6 +495,7 @@ fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Ve
 
 /// The rows for `scope` and `query` (trimmed by the caller). `front` is the
 /// connection in front: its tables and files are listed first.
+#[cfg(test)]
 pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
     rows_with(items, scope, query, memory, now, front, &Live::default())
 }

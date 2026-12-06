@@ -55,7 +55,7 @@ fn key_text(key: &str) -> String {
 }
 
 /// The engine glyph's box (20px, as drawn).
-fn glyph(text: &'static str, cx: &App) -> impl IntoElement {
+fn glyph(text: &'static str, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     div()
         .flex()
@@ -74,7 +74,7 @@ fn glyph(text: &'static str, cx: &App) -> impl IntoElement {
 }
 
 /// "✓ Signs in", in its tone.
-fn status_el(status: &Status, cx: &App) -> impl IntoElement {
+fn status_el(status: &Status, cx: &App) -> impl IntoElement + use<> {
     let color = tone_color(status.tone, cx);
     h_flex()
         .flex_none()
@@ -143,15 +143,6 @@ impl PaletteView {
             .rounded(theme.radius)
             .bg(theme.muted)
             .text_xs();
-        let scan_button = |label: &'static str| {
-            Button::new("palette-scan-again")
-                .outline()
-                .xsmall()
-                .tab_stop(false)
-                .icon(AppIcon::Refresh)
-                .label(label)
-                .on_click(cx.listener(|this, _, _, cx| this.scan_again(cx)))
-        };
         match strip {
             Strip::Scanning { fraction, .. } => base
                 .child(
@@ -198,7 +189,7 @@ impl PaletteView {
                                 .on_click(cx.listener(|_, _, window, cx| open_where_jnana_looks(window, cx))),
                         )
                         .child(div().flex_1())
-                        .child(scan_button("Scan again"))
+                        .child(scan_button("Scan again", cx))
                         .child(keycap_for("secondary-r", cx)),
                 )
                 .into_any_element(),
@@ -208,7 +199,7 @@ impl PaletteView {
                         .gap(rems(0.4))
                         .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(lead))
                         .child(div().flex_1())
-                        .child(scan_button("Scan"))
+                        .child(scan_button("Scan", cx))
                         .child(keycap_for("secondary-r", cx)),
                 )
                 .into_any_element(),
@@ -481,6 +472,17 @@ impl PaletteView {
         };
         conns::details(info, &facts, memory::now_secs())
     }
+}
+
+/// Scan again, the strip's button.
+fn scan_button(label: &'static str, cx: &mut Context<PaletteView>) -> Button {
+    Button::new("palette-scan-again")
+        .outline()
+        .xsmall()
+        .tab_stop(false)
+        .icon(AppIcon::Refresh)
+        .label(label)
+        .on_click(cx.listener(|this, _, _, cx| this.scan_again(cx)))
 }
 
 /// The New connection dialog, over the palette's place (⌘N in the

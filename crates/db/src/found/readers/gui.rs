@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::util::{El, config_dir, data_dir, expand, get, hit, read_text, strip_jsonc, subdirs, tilde, xml_elements};
+use super::util::{El, config_dir, data_dir, expand, hit, read_text, strip_jsonc, subdirs, tilde, xml_elements};
 use super::{Hit, Read};
 use crate::import::dbeaver;
 use crate::{ConnectionProfile, Engine, OracleConnectBy, SshAuth, SshTunnel, TlsMode};
@@ -223,6 +223,9 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
                 _ => None,
             }
         };
+        if col("password").is_some() {
+            locked = true;
+        }
         let mut p = ConnectionProfile::new(Engine::Postgres);
         let Some(host) = col("host").or_else(|| col("hostaddr")) else { continue };
         p.host = host;
@@ -234,9 +237,6 @@ fn pgadmin_read(path: &Path) -> Result<(Vec<Hit>, bool), String> {
         }
         if let Some(u) = col("username") {
             p.user = u;
-        }
-        if col("password").is_some() {
-            locked = true;
         }
         let ssl = col("ssl_mode").or_else(|| {
             col("connection_params").and_then(|j| serde_json::from_str::<Value>(&j).ok()).and_then(|v| v.get("sslmode").and_then(Value::as_str).map(str::to_string))
@@ -301,7 +301,8 @@ pub(crate) fn workbench(home: &Path) -> Read {
 /// Workbench's GRT XML: one `db.mgmt.Connection` object per connection, its
 /// settings as `<value key="hostName">…</value>` inside.
 pub(crate) fn workbench_parse(home: &Path, text: &str) -> Vec<Hit> {
-    let marker = "struct-name=\"db.mgmt.Connection\"";
+    // The leading space keeps the list's `content-struct-name` out.
+    let marker = " struct-name=\"db.mgmt.Connection\"";
     let mut out = Vec::new();
     let parts: Vec<&str> = text.split(marker).skip(1).collect();
     for part in parts {

@@ -88,9 +88,12 @@ pub(crate) fn history_command(line: &str) -> Option<ConnectionProfile> {
     }
     // Only the command itself: no `PGPASSWORD=` in front.
     let command = words[cmd_at..].join(" ");
+    let url = words[cmd_at + 1..].iter().map(|w| unquote(w)).find(|w| w.contains("://"));
     let mut p = if cmd == "usql" {
         let url = words[cmd_at + 1..].iter().find(|w| !w.starts_with('-'))?;
-        super::cli::usql_url(url)?
+        super::cli::usql_url(unquote(url))?
+    } else if let Some(url) = url {
+        from_string(url)?
     } else {
         let parsed = crate::parse::connection_string(&command).ok()?;
         let mut p = parsed.to_profile();
