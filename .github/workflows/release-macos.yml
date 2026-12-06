@@ -98,6 +98,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.publish
     runs-on: ubuntu-latest
     steps:
+      # Release notes for each version live in docs/releases/<tag>.md; when the
+      # file exists it replaces the fallback text in `body` below.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -118,6 +124,7 @@ jobs:
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           generate_release_notes: true
           append_body: true
+          body_path: docs/releases/${{ github.event.release.tag_name || inputs.tag || format('v{0}', needs.build.outputs.version) }}.md
           body: |
             **Alpha build — expect rough edges.** Jnana is a lightweight, GPU-accelerated SQL client for PostgreSQL, MySQL/MariaDB and Oracle.
 
