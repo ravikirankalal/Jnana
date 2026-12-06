@@ -135,54 +135,75 @@
    "y": 5360,
    "title": "New 1. Where's your database: paste, pick an engine, or take one found on this computer (light)"
   },
-  "ConnImport.dc.html": {
-   "h": 800,
-   "w": 1280,
-   "x": 1360,
-   "y": 5360,
-   "title": "New, from DBeaver: pick its connections; folders, SSH, environments and passwords come along (light)"
-  },
   "ConnNew2.dc.html": {
    "h": 800,
    "w": 1280,
-   "x": 2720,
-   "y": 5360,
+   "x": 0,
+   "y": 6400,
    "title": "New 2. Details on the same pages as Edit; name and environment guessed (light)"
   },
   "ConnNew3.dc.html": {
    "h": 800,
    "w": 1280,
-   "x": 4080,
-   "y": 5360,
+   "x": 1360,
+   "y": 6400,
    "title": "New 3. Connected and saved: choose where the first tab opens (light)"
   },
   "ConnEditClosed.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 0,
-   "y": 6400,
+   "y": 7440,
    "title": "Edit, not open: changes apply the next time you connect (light)"
   },
   "ConnEditOpen.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 1360,
-   "y": 6400,
+   "y": 7440,
    "title": "Edit, open: a change that needs a reconnect says so, and Save becomes Save and reconnect (dark)"
   },
   "ConnEditLive.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 2720,
-   "y": 6400,
+   "y": 7440,
    "title": "Edit, open: changes that apply at once keep it open (light)"
   },
   "ConnEditError.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 4080,
-   "y": 6400,
+   "y": 7440,
    "title": "Edit: a page with a problem shows it in the list and the footer (light)"
+  },
+  "ConnImport1.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 1360,
+   "y": 5360,
+   "title": "Import from DBeaver 1. What to bring: connections, passwords, session setup, scripts, query history (light)"
+  },
+  "ConnImport2.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 2720,
+   "y": 5360,
+   "title": "Import from DBeaver 2. Connections, with what each brings; duplicates add only their scripts and history (light)"
+  },
+  "ConnImport3.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 4080,
+   "y": 5360,
+   "title": "Import from DBeaver 3. What each connection got, and what still needs you (light)"
+  },
+  "ConnImported.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 5440,
+   "y": 5360,
+   "title": "The imported context at work: Often used tables, ranked suggestions, history From DBeaver (dark)"
   }
  },
  "createdOnFiles": {
@@ -245,7 +266,7 @@
   },
   "editconn": {
    "kind": "title1",
-   "maxW": 5360,
+   "maxW": 6720,
    "text": "New and Edit connection: one dialog",
    "w": 240,
    "x": 0,
@@ -257,7 +278,7 @@
    "w": 520,
    "x": -600,
    "y": 5360,
-   "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver reads its data-sources.json (folders, SSH tunnels, connection types become environments) and, if you choose, its saved passwords into the keychain. DBeaver is not changed."
+   "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver (a migration, not just connections). Jnana reads DBeaver's workspace and never changes it:\n• Connections from data-sources.json: folders, connection types (dev/test/prod → environments; confirm-execute → Confirm commits), read only, SSH tunnels and jump hosts, TLS.\n• Saved passwords into the keychain, if you choose.\n• Session setup: bootstrap queries become Session setup SQL; default catalog and schema decide where the first tab opens.\n• SQL scripts (Scripts and linked folders) into each connection's Jnana folder, in a DBeaver subfolder; their statements join history search and suggestions.\n• Query history when DBeaver kept it (an H2 file; Community clears it on restart): runs in History marked From DBeaver, with time, duration, rows and errors.\n\nFrom history and scripts Jnana counts which tables each connection uses most: Often used at the top of the Database view, ranked first in completion and the palette. Agents see the same history through history_search, so they start with the context too.\n\nNot supported sign-ins (AWS IAM, Kerberos, SSM, Kubernetes) import as the connection only and are listed under Needs you."
   }
  },
  "order": [
@@ -280,7 +301,10 @@
   "DryRun.dc.html",
   "ProdApprove.dc.html",
   "ConnNew1.dc.html",
-  "ConnImport.dc.html",
+  "ConnImport1.dc.html",
+  "ConnImport2.dc.html",
+  "ConnImport3.dc.html",
+  "ConnImported.dc.html",
   "ConnNew2.dc.html",
   "ConnNew3.dc.html",
   "ConnEditClosed.dc.html",
