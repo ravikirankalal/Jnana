@@ -82,9 +82,14 @@ pub(crate) fn jetbrains_paths(home: &Path) -> Vec<PathBuf> {
 
 /// Global data sources (`options/dataSources.xml`), DataGrip projects, and
 /// `.idea` folders in the project folders. Passwords are in the system
-/// keyring, which Jnana does not open.
+/// keyring, which Jnana does not open; only very old IDEs (before 2016)
+/// kept them in the file, lightly scrambled.
 pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
-    let mut sources: Vec<(PathBuf, String)> = Vec::new();
+    // (settings folder, the project folder its `$PROJECT_DIR$` means, label)
+    let mut sources: Vec<(PathBuf, Option<PathBuf>, String)> = Vec::new();
+    // SSH configurations are kept per IDE, not per project, so a project's
+    // data sources look theirs up in every IDE's list.
+    let mut global_ssh = String::new();
     for cfg in jetbrains_configs(home) {
         let product = cfg.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let product: String = product.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string();
@@ -95,15 +100,20 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
             "" => "JetBrains".to_string(),
             other => other.to_string(),
         };
-        sources.push((cfg.join("options"), label));
+        if let Ok(Some(t)) = read_text(&cfg.join("options/sshConfigs.xml")) {
+            global_ssh.push_str(&t);
+        }
+        sources.push((cfg.join("options"), None, label));
     }
     for project in subdirs(&home.join("DataGripProjects")) {
-        sources.push((project.join(".idea"), format!("DataGrip project {}", project.file_name().unwrap_or_default().to_string_lossy())));
+        let label = format!("DataGrip project {}", project.file_name().unwrap_or_default().to_string_lossy());
+        sources.push((project.join(".idea"), Some(project), label));
     }
     for dir in super::util::project_dirs(project_dirs) {
         let idea = dir.join(".idea");
         if idea.join("dataSources.xml").is_file() {
-            sources.push((idea, format!(".idea in {}", tilde(home, &dir))));
+            let label = format!(".idea in {}", tilde(home, &dir));
+            sources.push((idea, Some(dir), label));
         }
     }
     if sources.is_empty() {
@@ -111,7 +121,7 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
     }
     let mut hits = Vec::new();
     let mut errors = Vec::new();
-    for (dir, label) in sources {
+    for (dir, project, label) in sources {
         let main = match read_text(&dir.join("dataSources.xml")) {
             Ok(Some(t)) => t,
             Ok(None) => continue,
@@ -121,57 +131,188 @@ pub(crate) fn jetbrains(home: &Path, project_dirs: &[PathBuf]) -> Read {
             }
         };
         let local = read_text(&dir.join("dataSources.local.xml")).ok().flatten().unwrap_or_default();
-        let ssh = read_text(&dir.join("sshConfigs.xml")).ok().flatten().unwrap_or_default();
-        hits.extend(jetbrains_sources(home, &main, &local, &ssh, &label));
+        // A project may keep its own SSH configurations too.
+        let mut ssh = read_text(&dir.join("sshConfigs.xml")).ok().flatten().unwrap_or_default();
+        ssh.push_str(&global_ssh);
+        hits.extend(jetbrains_sources(home, project.as_deref(), &main, &local, &ssh, &label));
     }
-    let note = if hits.is_empty() && errors.is_empty() { Some("None saved".into()) } else if !errors.is_empty() { Some(errors.join("; ")) } else { Some("passwords in keyring".into()) };
+    let with = hits.iter().filter(|h| h.source.has_password).count();
+    let note = if hits.is_empty() && errors.is_empty() {
+        Some("None saved".into())
+    } else if !errors.is_empty() {
+        Some(errors.join("; "))
+    } else if with > 0 {
+        Some(format!("{with} with passwords · others in keyring"))
+    } else {
+        Some("passwords in keyring".into())
+    };
     Read { hits, found: None, note }
 }
 
-/// The data sources of one `dataSources.xml`, users from
-/// `dataSources.local.xml`, SSH from `sshConfigs.xml` (all by uuid).
-pub(crate) fn jetbrains_sources(home: &Path, main: &str, local: &str, ssh_configs: &str, label: &str) -> Vec<Hit> {
+/// The data sources of one `dataSources.xml`, merged with
+/// `dataSources.local.xml` (by uuid) and the SSH configurations in
+/// `sshConfigs.xml`. Covers both layouts seen in real files:
+///
+/// - IDEs from 2016 on: the URL and driver in `dataSources.xml`; the user,
+///   SSH and SSL settings in `dataSources.local.xml`; SSH as a reference
+///   (`ssh-config-id`) into `sshConfigs.xml` since 2020.
+/// - Older IDEs: everything in `dataSources.xml`, SSH inline
+///   (`proxy-host`, `user`, `private-key-path`) and the passwords scrambled
+///   in `user-password`.
+///
+/// `project` is the folder `$PROJECT_DIR$` stands for (none for the global
+/// list).
+pub(crate) fn jetbrains_sources(home: &Path, project: Option<&Path>, main: &str, local: &str, ssh_configs: &str, label: &str) -> Vec<Hit> {
     let locals = xml_elements(local, "data-source");
     let sshes = xml_elements(ssh_configs, "sshConfig");
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for ds in xml_elements(main, "data-source") {
         let uuid = ds.attr("uuid").unwrap_or_default();
+        // The same data source copied twice (a merge gone wrong) counts once.
+        if !uuid.is_empty() && !seen.insert(uuid.clone()) {
+            continue;
+        }
         let name = ds.attr("name").unwrap_or_default();
         let Some(url) = ds.child("jdbc-url") else { continue };
         let Some(mut p) = from_string(&url) else { continue };
-        let driver = ds.child("driver-ref").unwrap_or_default();
+        let driver = ds.child("driver-ref").or_else(|| ds.child("jdbc-driver")).unwrap_or_default();
         if engine_named(&driver).is_some_and(|e| e != p.engine) {
             continue;
         }
-        let local = locals.iter().find(|l| l.attr("uuid").as_deref() == Some(uuid.as_str()));
-        if let Some(user) = local.and_then(|l| l.child("user-name")).or_else(|| ds.child("user-name")) {
+        let local = locals.iter().find(|l| !uuid.is_empty() && l.attr("uuid").as_deref() == Some(uuid.as_str()));
+        // A setting in the local file wins over one in the shared file.
+        let pick = |tag: &str| local.and_then(|l| l.child(tag)).or_else(|| ds.child(tag));
+        if let Some(user) = pick("user-name") {
             p.user = user;
         }
-        let ssh_ref = local.and_then(|l| xml_elements(l.inner, "ssh-properties").first().copied()).or_else(|| xml_elements(ds.inner, "ssh-properties").first().copied());
-        if let Some(props) = ssh_ref.filter(|s| s.child("enabled").as_deref() == Some("true")) {
-            let id = props.child("ssh-config-id").unwrap_or_default();
-            if let Some(cfg) = sshes.iter().find(|c| c.attr("id").as_deref() == Some(id.as_str())) {
-                p.ssh = Some(jetbrains_ssh(home, cfg));
-            }
+        if let Some(pw) = pick("user-password").and_then(|s| jetbrains_unscramble(&s)) {
+            p.password = pw;
+        }
+        // MySQL URLs often name no database; the schema the data source is
+        // scoped to stands in for it.
+        if p.engine == Engine::MySql && p.database.is_empty() {
+            p.database = local.and_then(jetbrains_scope).or_else(|| jetbrains_scope(&ds)).unwrap_or_default();
+        }
+        let props = local.and_then(|l| first(l, "ssh-properties")).or_else(|| first(&ds, "ssh-properties"));
+        if let Some(props) = props.filter(|s| s.child("enabled").as_deref() == Some("true")) {
+            p.ssh = match props.child("ssh-config-id") {
+                Some(id) => sshes.iter().find(|c| c.attr("id").as_deref() == Some(id.as_str())).map(|c| jetbrains_ssh(home, project, c)),
+                None => jetbrains_inline_ssh(home, project, &props),
+            };
+        }
+        let ssl = local.and_then(|l| first(l, "ssl-config")).or_else(|| first(&ds, "ssl-config"));
+        if let Some(ssl) = ssl.filter(|s| s.child("enabled").as_deref() == Some("true")) {
+            p.tls_mode = match ssl.child("mode").as_deref() {
+                Some("VERIFY_CA") => TlsMode::VerifyCa,
+                Some("VERIFY_FULL") => TlsMode::VerifyFull,
+                // REQUIRE, and SSL turned on with no mode (IDEs before 2020).
+                _ => TlsMode::Require,
+            };
+            let path = |tag: &str| ssl.child(tag).map(|s| jetbrains_path(home, project, &s));
+            p.ca_cert = path("ca-cert");
+            p.client_cert = path("client-cert");
+            p.client_key = path("client-key");
+        }
+        if let Some(group) = ds.attr("group-name").filter(|g| !g.trim().is_empty()) {
+            p.group = Some(group);
         }
         p.name = name;
-        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host)).or_else(|| p.group.clone());
         out.push(hit("jetbrains", label, detail, p));
     }
     out
 }
 
-fn jetbrains_ssh(home: &Path, cfg: &El) -> SshTunnel {
+fn first<'a>(el: &El<'a>, tag: &str) -> Option<El<'a>> {
+    xml_elements(el.inner, tag).into_iter().next()
+}
+
+/// The one schema a MySQL data source is scoped to: `<node kind="schema"
+/// qname="shop"/>` in the introspection scope (2020 on), or the old
+/// `<default-schemas>shop.*</default-schemas>`. `@` means "the current
+/// one", and a list of several says nothing about a default.
+fn jetbrains_scope(ds: &El) -> Option<String> {
+    let scope = first(ds, "introspection-scope");
+    if let Some(scope) = scope {
+        let names: Vec<String> = xml_elements(scope.inner, "node")
+            .iter()
+            .filter(|n| n.attr("kind").as_deref() == Some("schema") && n.attr("negative").is_none())
+            .filter_map(|n| n.attr("qname"))
+            .filter(|q| q != "@" && q != "*" && !q.contains(','))
+            .collect();
+        return (names.len() == 1).then(|| names[0].clone());
+    }
+    let schemas = ds.child("default-schemas")?;
+    let names: Vec<&str> = schemas.split_whitespace().filter_map(|s| s.strip_suffix(".*")).filter(|s| !s.is_empty() && *s != "*").collect();
+    (names.len() == 1).then(|| names[0].to_string())
+}
+
+/// Old IDEs' `user-password`: each character as four hex digits, XORed
+/// with 0xDFAA. Not encryption, only scrambling, so it reads back as is.
+pub(crate) fn jetbrains_unscramble(s: &str) -> Option<String> {
+    let s = s.trim();
+    if s.is_empty() || s.len() % 4 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let units: Vec<u16> = (0..s.len()).step_by(4).filter_map(|i| u16::from_str_radix(&s[i..i + 4], 16).ok()).map(|u| u ^ 0xdfaa).collect();
+    String::from_utf16(&units).ok().filter(|p| !p.is_empty() && !p.chars().any(char::is_control))
+}
+
+/// A path with the IDE's macros filled in: `$USER_HOME$` is the home
+/// folder, `$PROJECT_DIR$` and `$ProjectFileDir$` the project folder.
+fn jetbrains_path(home: &Path, project: Option<&Path>, s: &str) -> PathBuf {
+    let mut s = s.trim().replace("$USER_HOME$", "~");
+    if let Some(dir) = project {
+        for m in ["$PROJECT_DIR$", "$ProjectFileDir$"] {
+            s = s.replace(m, &dir.to_string_lossy());
+        }
+    }
+    expand(home, &s)
+}
+
+/// An entry of `sshConfigs.xml` (2020 on). `authType` is left out for a key
+/// file in most versions, and `OPEN_SSH` means "as ~/.ssh/config and the
+/// agent say".
+fn jetbrains_ssh(home: &Path, project: Option<&Path>, cfg: &El) -> SshTunnel {
     let mut t = SshTunnel::new(cfg.attr("host").unwrap_or_default(), cfg.attr("username").unwrap_or_default());
     if let Some(port) = cfg.attr("port").and_then(|p| p.parse().ok()) {
         t.port = port;
     }
+    let key = cfg.attr("keyPath").filter(|k| !k.trim().is_empty()).map(|k| SshAuth::KeyFile(jetbrains_path(home, project, &k)));
     t.auth = match cfg.attr("authType").as_deref() {
         Some("PASSWORD") => SshAuth::Password,
-        Some("KEY_PAIR") => cfg.attr("keyPath").map(|k| SshAuth::KeyFile(expand(home, &k.replace("$USER_HOME$", "~")))).unwrap_or(SshAuth::Agent),
-        _ => SshAuth::Agent,
+        Some("OPEN_SSH") => SshAuth::Agent,
+        _ => key.unwrap_or(SshAuth::Agent),
     };
     t
+}
+
+/// SSH written inside the data source (IDEs before 2020): `proxy-host`,
+/// `proxy-port`, `user`, then `use-password` or `auth-type`, and
+/// `private-key-path`. The old files keep the SSH password scrambled like
+/// the database one.
+fn jetbrains_inline_ssh(home: &Path, project: Option<&Path>, props: &El) -> Option<SshTunnel> {
+    let host = props.child("proxy-host")?;
+    let mut t = SshTunnel::new(host, props.child("user").unwrap_or_default());
+    if let Some(port) = props.child("proxy-port").and_then(|p| p.parse().ok()) {
+        t.port = port;
+    }
+    let key = props.child("private-key-path").or_else(|| props.child("private-key-file")).map(|k| SshAuth::KeyFile(jetbrains_path(home, project, &k)));
+    let use_password = props.child("use-password").as_deref() == Some("true");
+    t.auth = match props.child("auth-type").as_deref() {
+        Some("PASSWORD") => SshAuth::Password,
+        Some("OPEN_SSH" | "AGENT") => SshAuth::Agent,
+        Some("KEY_PAIR") => key.unwrap_or(SshAuth::Agent),
+        _ if use_password => SshAuth::Password,
+        _ => key.unwrap_or(SshAuth::Agent),
+    };
+    if t.auth == SshAuth::Password
+        && let Some(pw) = props.child("password").and_then(|s| jetbrains_unscramble(&s))
+    {
+        t.secret = pw;
+    }
+    Some(t)
 }
 
 // ---------------------------------------------------------------------------
@@ -300,12 +441,22 @@ pub(crate) fn workbench(home: &Path) -> Read {
 
 /// Workbench's GRT XML: one `db.mgmt.Connection` object per connection, its
 /// settings as `<value key="hostName">…</value>` inside.
+///
+/// Real files show three quirks this handles: settings kept from an
+/// earlier connection method (an `sshHost` left on a plain TCP connection),
+/// a file committed mid-merge with both sides of a conflict (the same
+/// connection twice), and empty `key=""` entries.
 pub(crate) fn workbench_parse(home: &Path, text: &str) -> Vec<Hit> {
-    // The leading space keeps the list's `content-struct-name` out.
-    let marker = " struct-name=\"db.mgmt.Connection\"";
+    // The object itself, not a `<link>` to one or the list's
+    // `content-struct-name`.
+    let marker = "<value type=\"object\" struct-name=\"db.mgmt.Connection\"";
     let mut out = Vec::new();
-    let parts: Vec<&str> = text.split(marker).skip(1).collect();
-    for part in parts {
+    let mut seen = std::collections::HashSet::new();
+    for part in text.split(marker).skip(1) {
+        let id = part.split('>').next().and_then(|head| super::util::xml_attr(head, "id")).unwrap_or_default();
+        if !id.is_empty() && !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
         let value = |key: &str| -> Option<String> {
             let needle = format!("key=\"{key}\"");
             let i = part.find(&needle)?;
@@ -315,10 +466,12 @@ pub(crate) fn workbench_parse(home: &Path, text: &str) -> Vec<Hit> {
                 return None;
             }
             let body = &rest[gt + 1..];
-            let end = body.find("</value>")?;
+            let end = body.find('<')?;
             Some(super::util::xml_unescape(body[..end].trim())).filter(|s| !s.is_empty())
         };
+        let driver = value("driver").unwrap_or_default();
         let mut p = ConnectionProfile::new(Engine::MySql);
+        // A socket connection (`native_socket`) has no host: it is this machine.
         p.host = value("hostName").unwrap_or_else(|| "localhost".into());
         if let Some(port) = value("port").and_then(|v| v.parse().ok()) {
             p.port = port;
@@ -327,21 +480,35 @@ pub(crate) fn workbench_parse(home: &Path, text: &str) -> Vec<Hit> {
             p.user = u;
         }
         p.database = value("schema").unwrap_or_default();
-        if value("useSSL").as_deref() == Some("0") {
-            p.tls_mode = TlsMode::Off;
-        } else if value("useSSL").as_deref() == Some("2") {
-            p.tls_mode = TlsMode::Require;
-        }
-        if let Some(ssh_host) = value("sshHost") {
+        // Workbench's "Use SSL": 0 no, 1 if available, 2 require,
+        // 3 require and verify CA, 4 require and verify identity.
+        p.tls_mode = match value("useSSL").as_deref() {
+            Some("0") => TlsMode::Off,
+            Some("2") => TlsMode::Require,
+            Some("3") => TlsMode::VerifyCa,
+            Some("4") => TlsMode::VerifyFull,
+            _ => p.tls_mode,
+        };
+        let file = |key: &str| value(key).map(|f| expand(home, &f));
+        p.ca_cert = file("sslCA");
+        p.client_cert = file("sslCert");
+        p.client_key = file("sslKey");
+        // Only the "TCP/IP over SSH" method tunnels; the SSH settings stay
+        // in the file after switching back to plain TCP.
+        if driver.ends_with("_sshtun")
+            && let Some(ssh_host) = value("sshHost")
+        {
             let (h, port) = match ssh_host.rsplit_once(':') {
                 Some((h, port)) if port.parse::<u16>().is_ok() => (h.to_string(), port.parse().unwrap_or(22)),
                 _ => (ssh_host.clone(), 22),
             };
             let mut t = SshTunnel::new(h, value("sshUserName").unwrap_or_default());
             t.port = port;
-            if let Some(key) = value("sshKeyFile") {
-                t.auth = SshAuth::KeyFile(expand(home, &key));
-            }
+            t.auth = match value("sshKeyFile") {
+                Some(key) => SshAuth::KeyFile(expand(home, &key)),
+                // Workbench asks for the SSH password when there is no key.
+                None => SshAuth::Password,
+            };
             p.ssh = Some(t);
         }
         // The connection's own name comes after its parameters.

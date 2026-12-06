@@ -21,7 +21,7 @@ use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::commands::PaletteCommand;
-use super::conns::{self, ConnGroup, ConnInfo, ConnState, Sign};
+use super::conns::{ConnGroup, ConnInfo, ConnState, Sign};
 use super::index::{Item, Kind, QueryFile, Target};
 use super::memory::Memory;
 

@@ -67,7 +67,8 @@ fn without_an_open_tab_the_start_view_shows_and_found_connections_land_in_it(cx:
     });
     ui.look(cx, |w, _| {
         assert!(shown(w, row(id)), "the found connection is in the list");
-        assert!(shown(w, "start-group-found"));
+        // No Found/Saved split (phase 11f): just connections.
+        assert!(!shown(w, "start-group-found") && !shown(w, "start-group-saved"));
     });
 
     // The same key again merges, never duplicates.
@@ -154,5 +155,36 @@ fn where_jnana_looks_lists_every_place_with_its_two_switches(cx: &mut TestAppCon
         assert!(shown(w, "where-shell-history"));
         assert!(shown(w, "where-project-folders"));
         assert!(shown(w, "where-dbeaver"));
+    });
+}
+
+#[gpui_kit::test]
+fn the_start_view_lists_connections_by_group_and_folds_them(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    ui.click(cx, ElementId::Name(format!("close-connection-{saved}").into()));
+    let mut other = ConnectionProfile::new(Engine::Postgres);
+    other.name = "billing".into();
+    other.host = "127.0.0.1".into();
+    other.port = 5499;
+    let other_id = other.id;
+    cx.update(|cx| {
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
+            s.save(other, cx);
+            s.set_group(other_id, Some("Billing".into()), cx);
+        })
+    });
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "start-group-Billing"), "a group heads its connections");
+        assert!(shown(w, "start-group-none"), "the rest under No group");
+        assert!(shown(w, row(other_id)));
+    });
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_folded("Billing", true, cx)));
+    ui.look(cx, |w, _| assert!(!shown(w, row(other_id)), "a folded group hides its rows"));
+    cx.update(|cx| {
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
+            s.set_folded("Billing", false, cx);
+            s.delete_group("Billing", true, cx);
+        })
     });
 }

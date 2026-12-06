@@ -126,6 +126,21 @@ pub fn rows(progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
     }))
 }
 
+/// `text` cut to `max` characters by dropping its middle:
+/// "~/Library/…/DBeaverData/workspace6".
+pub fn middle_ellipsis(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max || max < 5 {
+        return text.to_string();
+    }
+    let tail = (max - 1) * 3 / 5;
+    let head = max - 1 - tail;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 /// `~/…` for a path under the home folder.
 fn tilde(path: &std::path::Path) -> String {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
@@ -237,7 +252,10 @@ impl Render for WhereJnanaLooks {
                         .into_any_element(),
                 );
             }
-            let where_ = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ");
+            let full: SharedString = place.paths.iter().take(2).map(|p| tilde(p)).collect::<Vec<_>>().join(", ").into();
+            // Long paths lose their middle, never the file name; the full
+            // path shows on hover (QA #7).
+            let where_ = place.paths.iter().take(2).map(|p| middle_ellipsis(&tilde(p), 44)).collect::<Vec<_>>().join(", ");
             let found: AnyElement = if place.id == "dbeaver" && unread {
                 h_flex()
                     .gap_2()
@@ -249,7 +267,8 @@ impl Render for WhereJnanaLooks {
                             .label("Import from DBeaver…")
                             .on_click(|_, window, cx| {
                                 window.close_dialog(cx);
-                                crate::doors::open_import_dbeaver(window, cx);
+                                // Once this dialog is gone, so the import opens at once (QA #4).
+                                window.defer(cx, |window, cx| crate::doors::open_import_dbeaver(window, cx));
                             }),
                     )
                     .into_any_element()
@@ -272,12 +291,17 @@ impl Render for WhereJnanaLooks {
                     .child(div().w(rems(15.)).flex_none().truncate().child(place.label))
                     .child(
                         div()
+                            .id(SharedString::from(format!("where-path-{}", place.id)))
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
+                            .when(!full.is_empty(), |d| {
+                                let tip = full.clone();
+                                d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            })
                             .child(where_),
                     )
                     .child(div().w(rems(14.)).flex_none().min_w_0().child(found))
@@ -377,4 +401,17 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                     ),
             )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_ellipsis;
+
+    #[test]
+    fn long_paths_keep_their_ends() {
+        assert_eq!(middle_ellipsis("~/short", 20), "~/short");
+        let cut = middle_ellipsis("~/Library/Application Support/DBeaverData/workspace6", 24);
+        assert_eq!(cut.chars().count(), 24);
+        assert!(cut.starts_with("~/Lib") && cut.ends_with("workspace6") && cut.contains('…'));
+    }
 }

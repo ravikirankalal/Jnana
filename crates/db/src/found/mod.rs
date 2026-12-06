@@ -13,6 +13,8 @@ mod readers;
 mod scan;
 mod signin;
 #[cfg(test)]
+mod fixtures;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashSet;

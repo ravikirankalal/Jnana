@@ -69,6 +69,11 @@ struct Imported {
     often: Vec<String>,
     host: String,
     needs_you: Option<String>,
+    /// Scripts DBeaver linked to no connection, brought into this one's
+    /// folder (the first imported).
+    unlinked: usize,
+    /// "shop › sales": where it opens.
+    opens_in: Option<String>,
 }
 
 pub struct ImportDialog {
@@ -236,6 +241,14 @@ impl ImportDialog {
         let mut record = ImportRecord::default();
         let mut tasks = Vec::new();
         let mut imported = Vec::new();
+        // Scripts DBeaver linked to no connection (or to one it doesn't
+        // list) go to the first connection imported, so none is lost.
+        let known: HashSet<&str> = found.connections.iter().map(|c| c.dbeaver_id.as_str()).collect();
+        let mut unlinked: Vec<jnana_db::import::dbeaver::Script> = if bring.scripts || bring.statements {
+            found.scripts.iter().filter(|s| s.connection.as_deref().is_none_or(|c| !known.contains(c))).cloned().collect()
+        } else {
+            Vec::new()
+        };
         for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key)) {
             let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
             let id = match row.existing {
@@ -272,7 +285,10 @@ impl ImportDialog {
                 });
             }
             let p = &row.imported.profile;
-            let scripts = if bring.scripts || bring.statements { crate::dbeaver::scripts_of(&found, &row.imported.dbeaver_id) } else { Vec::new() };
+            let mut scripts = if bring.scripts || bring.statements { crate::dbeaver::scripts_of(&found, &row.imported.dbeaver_id) } else { Vec::new() };
+            let extra = std::mem::take(&mut unlinked);
+            let extra_count = extra.len();
+            scripts.extend(extra);
             tasks.push((imported.len(), crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx)));
             imported.push(Imported {
                 id,
@@ -287,6 +303,8 @@ impl ImportDialog {
                 often: Vec::new(),
                 host: p.host.clone(),
                 needs_you: row.imported.needs_you.first().cloned(),
+                unlinked: extra_count,
+                opens_in: p.opens_in().map(|s| if p.database.is_empty() { s.to_string() } else { format!("{} › {s}", p.database) }),
             });
         }
         let history = StatementLog::global(cx).read(cx).history();
@@ -294,6 +312,7 @@ impl ImportDialog {
             for (ix, task) in tasks {
                 let brought = task.await;
                 record.files.extend(brought.files.iter().cloned());
+                record.roots.extend(brought.root.clone());
                 if let Some(row) = imported.get_mut(ix) {
                     row.scripts = brought.scripts;
                     row.statements = brought.statements;
@@ -531,10 +550,17 @@ impl ImportDialog {
                 v_flex()
                     .gap_0p5()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Bring your DBeaver work over"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                        "Found in {}. Jnana only reads it; DBeaver keeps working as before.",
-                        self.root.as_ref().map(|r| jnana_scripts::display_path(r)).unwrap_or_default()
-                    ))),
+                    .child({
+                        // A long path loses its middle; hover shows it whole (QA #7).
+                        let full: SharedString = self.root.as_ref().map(|r| jnana_scripts::display_path(r)).unwrap_or_default().into();
+                        let short = jnana_connections::places::middle_ellipsis(&full, 60);
+                        div()
+                            .id("import-root")
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx))
+                            .child(format!("Found in {short}. Jnana only reads it; DBeaver keeps working as before."))
+                    }),
             )
             .child(
                 table("import-what", &theme)
@@ -577,7 +603,7 @@ impl ImportDialog {
                         false,
                         "SQL scripts",
                         format!("{} .sql files in Scripts", found.scripts.len()),
-                        "Each connection’s Jnana folder, in a DBeaver subfolder. Their statements join history search and suggestions.",
+                        "Each connection’s Jnana folder, in DBeaver’s own subfolders; scripts linked to no connection go to the first one imported. Their statements join history search and suggestions.",
                         |b, on| b.scripts = on,
                     ))
                     .child(row(
@@ -633,7 +659,7 @@ impl ImportDialog {
                 comes.push(plural(row.statements, "statement"));
             }
             if comes.is_empty() {
-                comes.push("Connection only".into());
+                comes.push("Connection only: no scripts linked to it".into());
             }
             let comes = if existing {
                 format!("Already in Jnana: adds {}", plural(row.scripts, "script"))
@@ -739,7 +765,7 @@ impl ImportDialog {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("DBeaver’s folders head the list; its dev, test and prod become Development, Staging and Production."),
+                            .child("Folders become groups; a group you already have is reused. Its dev, test and prod become Development, Staging and Production."),
                     ),
             )
             .child(
@@ -796,8 +822,14 @@ impl ImportDialog {
             if r.scripts > 0 || r.statements > 0 {
                 line.push(plural(r.scripts, "script"));
                 line.push(format!("{} in History", plural(r.statements, "statement")));
+                if r.unlinked > 0 {
+                    line.push(format!("{} DBeaver linked to no connection", if r.unlinked == 1 { "1 script".to_string() } else { format!("{} scripts", r.unlinked) }));
+                }
             } else {
-                line.push("Connection only".to_string());
+                line.push("Connection only: DBeaver linked no scripts to it".to_string());
+            }
+            if let Some(opens) = &r.opens_in {
+                line.push(format!("opens in {opens}"));
             }
             if !r.session_sql.trim().is_empty() {
                 line.push(format!("session setup: {}", r.session_sql.lines().next().unwrap_or_default()));

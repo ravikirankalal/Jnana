@@ -1,0 +1,74 @@
+<?xml version="1.0"?>
+<data grt_format="2.0">
+  <value _ptr_="0x600003b8bd80" type="list" content-type="object" content-struct-name="db.mgmt.Connection">
+    <value type="object" struct-name="db.mgmt.Connection" id="248DE739-9D30-4B5C-8DDC-000000000007" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native</link>
+      <value type="string" key="hostIdentifier">Mysql@localhost:3306</value>
+      <value type="int" key="isDefault">0</value>
+      <value _ptr_="0x600003bbcf60" type="dict" key="modules"/>
+      <value _ptr_="0x600003bbcf00" type="dict" key="parameterValues">
+        <value type="string" key="SQL_MODE"></value>
+        <value type="string" key="hostName">localhost</value>
+        <value type="string" key="password"></value>
+        <value type="int" key="port">3306</value>
+        <value type="string" key="schema"></value>
+        <value type="string" key="sslCA"></value>
+        <value type="string" key="sslCert"></value>
+        <value type="string" key="sslCipher"></value>
+        <value type="string" key="sslKey"></value>
+        <value type="int" key="useSSL">1</value>
+        <value type="string" key="userName">root</value>
+      </value>
+      <value type="string" key="name">Local instance 3306</value>
+      <link type="object" struct-name="GrtObject" key="owner">577E12C6-EF5A-4FF8-AE04-000000000008</link>
+    </value>
+    <value type="object" struct-name="db.mgmt.Connection" id="D9D99239-E1BB-43A9-A9FE-000000000009" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native</link>
+      <value type="string" key="hostIdentifier">Mysql@scores-copy.cluster-example.us-east-1.rds.amazonaws.com:3306</value>
+      <value type="int" key="isDefault">0</value>
+      <value _ptr_="0x600003bbde60" type="dict" key="modules"/>
+      <value _ptr_="0x600003bbe5e0" type="dict" key="parameterValues">
+        <value type="string" key="DbSqlEditor:LastDefaultSchema">scores</value>
+        <value type="string" key="SQL_MODE"></value>
+        <value type="string" key="hostName">scores-copy.cluster-example.us-east-1.rds.amazonaws.com</value>
+        <value type="int" key="lastConnected">1684360076</value>
+        <value type="string" key="password"></value>
+        <value type="int" key="port">3306</value>
+        <value type="string" key="schema">scores</value>
+        <value type="string" key="serverVersion">5.7.12</value>
+        <value type="string" key="sslCA"></value>
+        <value type="string" key="sslCert"></value>
+        <value type="string" key="sslCipher"></value>
+        <value type="string" key="sslKey"></value>
+        <value type="int" key="useSSL">1</value>
+        <value type="string" key="userName">scoresuser</value>
+      </value>
+      <value type="string" key="name">scores prod copy</value>
+      <link type="object" struct-name="GrtObject" key="owner">577E12C6-EF5A-4FF8-AE04-000000000008</link>
+    </value>
+    <value type="object" struct-name="db.mgmt.Connection" id="7DD8FE4F-98C9-4E5F-BE52-00000000000A" struct-checksum="0x96ba47d8">
+      <link type="object" struct-name="db.mgmt.Driver" key="driver">com.mysql.rdbms.mysql.driver.native</link>
+      <value type="string" key="hostIdentifier">Mysql@reports.cluster-ro-example.us-east-1.rds.amazonaws.com:3306</value>
+      <value type="int" key="isDefault">0</value>
+      <value _ptr_="0x600003bbe640" type="dict" key="modules"/>
+      <value _ptr_="0x600003bbe6a0" type="dict" key="parameterValues">
+        <value type="string" key="DbSqlEditor:LastDefaultSchema">reports</value>
+        <value type="string" key="SQL_MODE"></value>
+        <value type="string" key="hostName">reports.cluster-ro-example.us-east-1.rds.amazonaws.com</value>
+        <value type="int" key="lastConnected">1697745976</value>
+        <value type="string" key="password"></value>
+        <value type="int" key="port">3306</value>
+        <value type="string" key="schema"></value>
+        <value type="string" key="serverVersion">8.0.28</value>
+        <value type="string" key="sslCA"></value>
+        <value type="string" key="sslCert"></value>
+        <value type="string" key="sslCipher"></value>
+        <value type="string" key="sslKey"></value>
+        <value type="int" key="useSSL">1</value>
+        <value type="string" key="userName">reader</value>
+      </value>
+      <value type="string" key="name">reports (read only)</value>
+      <link type="object" struct-name="GrtObject" key="owner">577E12C6-EF5A-4FF8-AE04-000000000008</link>
+    </value>
+  </value>
+</data>

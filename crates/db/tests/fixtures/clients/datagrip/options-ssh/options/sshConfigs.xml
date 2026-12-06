@@ -1,0 +1,14 @@
+<application>
+  <component name="SshConfigs">
+    <configs>
+      <sshConfig authType="PASSWORD" host="203.0.113.10" id="5e1f0c3d-0000-4000-8000-0000000000a0" port="22" customName="test-soa" nameFormat="CUSTOM" username="tester">
+        <option name="customName" value="test-soa" />
+      </sshConfig>
+      <sshConfig authType="OPEN_SSH" connectionConfig="{&quot;serverAliveInterval&quot;:300}" host="pi.example.net" id="5e1f0c3d-0000-4000-8000-0000000000a1" port="22" customName="pi" nameFormat="CUSTOM" username="pi">
+        <option name="customName" value="pi" />
+      </sshConfig>
+      <sshConfig host="192.168.10.10" id="5e1f0c3d-0000-4000-8000-0000000000a2" keyPath="C:\Users\someone\.ssh\id_rsa" port="22" customName="Web Apps" nameFormat="CUSTOM" username="vagrant" />
+      <sshConfig connectionConfig="{&quot;serverAliveInterval&quot;:300}" host="game.example.net" id="5e1f0c3d-0000-4000-8000-0000000000a3" keyPath="$USER_HOME$/.ssh/id_rsa" port="2022" nameFormat="DESCRIPTIVE" username="ec2-user" />
+    </configs>
+  </component>
+</application>

@@ -1,6 +1,7 @@
 //! What DBeaver brings besides its connections (phase 11d): its scripts,
-//! copied into each connection's Jnana folder under `DBeaver/`, and their
-//! statements, added to History marked From DBeaver. Used by the scan's
+//! copied into each connection's Jnana folder keeping DBeaver's own
+//! subfolders (phase 11f: no `DBeaver/` folder), and their statements,
+//! added to History (kept as imported, shown as "Not run yet"). Used by the scan's
 //! auto-import (once per connection key) and by Import from DBeaver….
 //!
 //! What an import added is kept until Jnana quits, so Undo import can take
@@ -21,8 +22,10 @@ pub const FROM: &str = "DBeaver";
 /// What one connection's scripts brought.
 #[derive(Debug, Clone, Default)]
 pub struct Brought {
-    /// Files written into the connection's `DBeaver/` folder.
+    /// Files written into the connection's folder.
     pub files: Vec<PathBuf>,
+    /// That folder: Undo removes the folders it emptied, up to here.
+    pub root: Option<PathBuf>,
     /// Scripts it had (copied or already there).
     pub scripts: usize,
     /// Statements History gained.
@@ -37,6 +40,8 @@ pub struct ImportRecord {
     /// Connections whose imported statements go (made or already there).
     pub connections: Vec<Uuid>,
     pub files: Vec<PathBuf>,
+    /// The connections' folders the files went into.
+    pub roots: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -64,15 +69,15 @@ pub fn undo(ix: usize, cx: &mut App) {
     }
     let history = StatementLog::global(cx).read(cx).history();
     let files = record.files.clone();
+    let roots = record.roots.clone();
     let connections = record.connections.clone();
     cx.background_spawn(async move {
         for file in &files {
             let _ = std::fs::remove_file(file);
-            // Folders the copy made, once empty.
+            // Folders the copy made, once empty, never the connection's own.
             let mut dir = file.parent();
             while let Some(d) = dir {
-                if d.file_name().is_some_and(|n| n == jnana_scripts::import::DBEAVER_FOLDER) || std::fs::remove_dir(d).is_err() {
-                    let _ = std::fs::remove_dir(d);
+                if roots.iter().any(|r| r == d) || !roots.iter().any(|r| d.starts_with(r)) || std::fs::remove_dir(d).is_err() {
                     break;
                 }
                 dir = d.parent();
@@ -112,7 +117,7 @@ pub fn scripts_of(found: &Found, dbeaver_id: &str) -> Vec<Script> {
     found.scripts.iter().filter(|s| s.connection.as_deref() == Some(dbeaver_id)).cloned().collect()
 }
 
-/// Copies `scripts` into connection `conn`'s `DBeaver/` folder and adds
+/// Copies `scripts` into connection `conn`'s folder and adds
 /// their statements to History (From DBeaver), off the main thread.
 pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> Task<Brought> {
     bring_with(conn, engine, scripts, true, true, cx)
@@ -122,12 +127,16 @@ pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> 
 /// only when `statements` (Import from DBeaver's step 1 switches).
 pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
-        Some(s) => s.read(cx).jnana_folder(conn, cx).join(jnana_scripts::import::DBEAVER_FOLDER),
+        Some(s) => s.read(cx).jnana_folder(conn, cx),
         None => return Task::ready(Brought::default()),
     };
     let history = StatementLog::global(cx).read(cx).history();
     let history = history.filter(|_| statements);
-    let task = cx.background_spawn(async move { bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history) });
+    let task = cx.background_spawn(async move {
+        let mut brought = bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history);
+        brought.root = copy.then_some(into);
+        brought
+    });
     cx.spawn(async move |cx| {
         let brought = task.await;
         if !brought.files.is_empty() {
@@ -259,7 +268,7 @@ fn bring_pending(found: &Found, cx: &mut App) {
 }
 
 /// The profile Jnana saves for a DBeaver connection; its origin says it
-/// came from DBeaver (profiles have no groups yet, so folders are only shown).
+/// came from DBeaver; its folder is its group (set by the plan).
 pub fn profile_of(imported: &dbeaver::Imported, key: String, workspace: &Path) -> ConnectionProfile {
     let mut p = imported.profile.clone();
     p.origin = Some(jnana_db::found::Origin {
@@ -295,7 +304,7 @@ mod tests {
             modified: None,
             bytes: 0,
         };
-        let into = root.join("shop").join(jnana_scripts::import::DBEAVER_FOLDER);
+        let into = root.join("shop");
         let first = bring_now(Uuid::new_v4(), Engine::Postgres, std::slice::from_ref(&script), Some(&into), None);
         assert_eq!(first.files, vec![into.join("reports/refunds.sql")]);
         assert_eq!(first.scripts, 1);

@@ -1,12 +1,9 @@
 //! Scripts brought over from another tool (phase 11d: DBeaver): copied into
-//! the connection's Jnana folder under a subfolder named after the tool,
-//! keeping their path relative to the tool's Scripts folder.
+//! the connection's Jnana folder, keeping their path relative to the tool's
+//! Scripts folder (phase 11f: no subfolder named after the tool).
 
 use std::io;
 use std::path::{Path, PathBuf};
-
-/// The subfolder of a connection's Jnana folder that DBeaver's scripts go to.
-pub const DBEAVER_FOLDER: &str = "DBeaver";
 
 /// Copies `from` to `<into>/<relative>`. The same file already there (same
 /// bytes) is left alone and `Ok(None)` comes back; a different file of that
@@ -48,7 +45,7 @@ mod tests {
         let src = root.join("src");
         std::fs::create_dir_all(src.join("reports")).unwrap();
         std::fs::write(src.join("reports/monthly.sql"), "select 1;").unwrap();
-        let into = root.join("shop").join(DBEAVER_FOLDER);
+        let into = root.join("shop");
         let first = copy_script(&src.join("reports/monthly.sql"), Path::new("reports/monthly.sql"), &into).unwrap();
         assert_eq!(first, Some(into.join("reports/monthly.sql")));
         // The same file again: nothing new.

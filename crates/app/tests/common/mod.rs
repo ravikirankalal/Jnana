@@ -84,6 +84,16 @@ pub struct Ui {
 /// design size). `reset` puts the shared layout and preferences back to their
 /// defaults first; the layout-memory test keeps what the last run saved.
 pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
+    let ui = boot_bare(cx, reset);
+    // Relaunch shows the start view (phase 11f); the suites start where a
+    // user who opened the fixture's connection would be.
+    let (ws, id) = (ui.workspace.clone(), profile().id);
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    ui
+}
+
+/// The window as Jnana opens it: no connection tab, the start view.
+pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
     fixture();
     cx.executor().allow_parking();
     cx.update(|cx| {

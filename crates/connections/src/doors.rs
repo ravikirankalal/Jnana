@@ -21,5 +21,7 @@ pub fn set_import_dbeaver(door: Door, cx: &mut App) {
 pub fn open_import_dbeaver(window: &mut Window, cx: &mut App) {
     if let Some(door) = cx.try_global::<Doors>().and_then(|d| d.import_dbeaver) {
         door(window, cx);
+        // Drawn on this frame, not on the next input (QA #4).
+        window.refresh();
     }
 }

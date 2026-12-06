@@ -1,0 +1,44 @@
+<application>
+  <component name="dataSourceStorage" format="xml" multifile-model="true">
+    <data-source source="LOCAL" name="localhost" uuid="0b6e1c2a-0000-4000-8000-00000000000d">
+      <driver-ref>mysql.8</driver-ref>
+      <synchronize>true</synchronize>
+      <jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver>
+      <jdbc-url>jdbc:mysql://localhost:3306</jdbc-url>
+      <code-style-scheme-name>Longish CodeStyle</code-style-scheme-name>
+    </data-source>
+    <data-source source="LOCAL" name="campus (production)" uuid="0b6e1c2a-0000-4000-8000-00000000000e">
+      <driver-ref>mysql.8</driver-ref>
+      <synchronize>true</synchronize>
+      <jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver>
+      <jdbc-url>jdbc:mysql://198.51.100.32:3306/</jdbc-url>
+      <driver-properties>
+        <property name="zeroDateTimeBehavior" value="convertToNull" />
+      </driver-properties>
+      <code-style-scheme-name>Longish CodeStyle</code-style-scheme-name>
+    </data-source>
+    <data-source source="LOCAL" name="campus (staging)" uuid="0b6e1c2a-0000-4000-8000-00000000000f">
+      <driver-ref>mysql.8</driver-ref>
+      <synchronize>true</synchronize>
+      <jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver>
+      <jdbc-url>jdbc:mysql://198.51.100.33:3306/</jdbc-url>
+      <driver-properties>
+        <property name="zeroDateTimeBehavior" value="convertToNull" />
+      </driver-properties>
+      <code-style-scheme-name>Longish CodeStyle</code-style-scheme-name>
+    </data-source>
+    <data-source source="LOCAL" name="dev.example.io" uuid="0b6e1c2a-0000-4000-8000-000000000010">
+      <driver-ref>mysql.8</driver-ref>
+      <synchronize>true</synchronize>
+      <jdbc-driver>com.mysql.cj.jdbc.Driver</jdbc-driver>
+      <jdbc-url>jdbc:mysql://dev.example.io:3306</jdbc-url>
+      <working-dir>$ProjectFileDir$</working-dir>
+    </data-source>
+    <data-source source="LOCAL" name="reports" uuid="0b6e1c2a-0000-4000-8000-000000000011">
+      <driver-ref>sqlserver.ms</driver-ref>
+      <synchronize>true</synchronize>
+      <jdbc-driver>com.microsoft.sqlserver.jdbc.SQLServerDriver</jdbc-driver>
+      <jdbc-url>jdbc:sqlserver://reports.example.io:1433</jdbc-url>
+    </data-source>
+  </component>
+</application>

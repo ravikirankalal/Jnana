@@ -1556,7 +1556,7 @@ impl ConnectionDialog {
 
     /// Edit: save, and reconnect when the connection is open.
     pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = match self.collect(cx) {
+        let mut profile = match self.collect(cx) {
             Ok(p) => p,
             Err(e) => {
                 self.pending_focus = Some(e.0);
@@ -1565,6 +1565,30 @@ impl ConnectionDialog {
                 return;
             }
         };
+        // A password typed for a connection that had none is kept in the
+        // keychain, and its sign-in is tried again so its status follows
+        // (phase 11f, QA #1 and #2).
+        let new_password = match &self.kind {
+            Kind::Edit { original, .. } => !profile.password.is_empty() && profile.password != original.password,
+            _ => false,
+        };
+        if new_password {
+            if let Kind::Edit { original, .. } = &self.kind
+                && original.password.is_empty()
+                && original.password_source == PasswordSource::AskEachTime
+                && profile.password_source == PasswordSource::AskEachTime
+            {
+                profile.password_source = PasswordSource::Keychain;
+            }
+            let id = profile.id;
+            cx.defer(move |cx| {
+                if let Some(d) = crate::Discovery::try_global(cx)
+                    && !matches!(d.read(cx).sign_in(id), jnana_db::found::SignIn::Untried)
+                {
+                    d.update(cx, |d, cx| d.try_again(id, cx));
+                }
+            });
+        }
         // A new query connection limit alone applies at once (the registry
         // follows the saved profile); anything else reconnects.
         let open = match &self.kind {

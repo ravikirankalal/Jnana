@@ -265,7 +265,7 @@ fn reads_jetbrains_data_sources() {
     let ssh = r#"<application><component name="SshConfigs"><configs>
       <sshConfig authType="KEY_PAIR" host="bastion" id="s1" keyPath="$USER_HOME$/.ssh/id_ed25519" port="2222" username="ops" />
     </configs></component></application>"#;
-    let hits = gui::jetbrains_sources(&home.0, main, local, ssh, "DataGrip");
+    let hits = gui::jetbrains_sources(&home.0, None, main, local, ssh, "DataGrip");
     assert_eq!(hits.len(), 1, "SQL Server is skipped");
     let p = &hits[0].profile;
     assert_eq!((p.port, p.database.as_str(), p.user.as_str(), p.name.as_str()), (5434, "shop_dev", "app", "shop@localhost"));

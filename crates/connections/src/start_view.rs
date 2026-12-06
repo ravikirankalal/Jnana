@@ -9,7 +9,7 @@
 //! [`jnana_ui::intent::Intent::OpenConnection`] and the shell goes there.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -740,7 +740,7 @@ impl StartView {
         let path = section.group.clone();
         let fold_path = path.clone();
         let folded = section.folded;
-        h_flex()
+        let header = h_flex()
             .id(ElementId::Name(format!("start-group-{id_text}").into()))
             .test_support()
             .gap_1p5()
@@ -757,8 +757,17 @@ impl StartView {
                         }
                     })
             })
-            .when_some(path.clone(), |h, g| {
-                h.context_menu(move |menu, _, _| {
+            .child(
+                div()
+                    .w(rems(0.75))
+                    .text_color(theme.muted_foreground)
+                    .child(if path.is_none() { "" } else if folded { "▸" } else { "▾" }),
+            )
+            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .child(div().text_color(theme.muted_foreground).child(section.total.to_string()));
+        match path {
+            Some(g) => header
+                .context_menu(move |menu, _, _| {
                     let (rename, ungroup, delete) = (g.clone(), g.clone(), g.clone());
                     menu.item(PopupMenuItem::new("Rename group…").on_click(move |_, window, cx| {
                         crate::groups_ui::open_rename_group(rename.clone(), window, cx)
@@ -771,16 +780,9 @@ impl StartView {
                         crate::groups_ui::confirm_delete_group(delete.clone(), window, cx)
                     }))
                 })
-            })
-            .child(
-                div()
-                    .w(rems(0.75))
-                    .text_color(theme.muted_foreground)
-                    .child(if path.is_none() { "" } else if folded { "▸" } else { "▾" }),
-            )
-            .child(div().font_weight(FontWeight::MEDIUM).child(label))
-            .child(div().text_color(theme.muted_foreground).child(section.total.to_string()))
-            .into_any_element()
+                .into_any_element(),
+            None => header.into_any_element(),
+        }
     }
 
     fn render_list(&self, sections: &[GroupSection], progress: &Progress, cx: &mut Context<Self>) -> impl IntoElement + use<> {
