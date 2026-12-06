@@ -14,6 +14,7 @@
 mod approval;
 mod write_rows;
 mod collab;
+mod naming;
 mod question;
 mod settings_ui;
 mod show_as;
@@ -892,6 +893,8 @@ impl TerminalTab {
     fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.cancel(cx);
+        } else if self.cancel_rename(cx) {
+            self.focus_prompt(window, cx);
         } else if self.sheet.as_ref().is_some_and(|s| s.confirm.is_some()) {
             // The reset dialog's Cancel (Esc).
             self.cancel_reset(cx);

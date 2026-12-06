@@ -1103,8 +1103,77 @@ mod tests {
                 imported: None,
             },
             last: None,
+            ticks: vec![(Duration::from_millis(5), true)],
             file: None,
         }
+    }
+
+    fn statement(key: u8, sql: &str, above: Above, current: bool) -> TabStatement {
+        TabStatement {
+            tab: EntityId::from(1u64),
+            connection: Uuid::nil(),
+            engine: jnana_db::Engine::Postgres,
+            key: QueryKey([key; 16]),
+            start: 20,
+            line: 2,
+            sql: sql.into(),
+            above,
+            current,
+            file: None,
+            title: "Query 2".into(),
+        }
+    }
+
+    #[test]
+    fn a_query_in_an_open_tab_goes_there_with_the_name_above_it() {
+        let queries = vec![recent(1, 1), recent(2, 30)];
+        let statements = vec![
+            statement(1, "SELECT 1", Above::Jnana("One row".into()), true),
+            statement(9, "SELECT 9", Above::Jnana("Nine, not run yet".into()), false),
+            statement(8, "SELECT 8", Above::Nothing, false),
+        ];
+        let items = query_items(&queries, &statements, &Spots::new(), &HashMap::new(), &Memory::default());
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
+        assert_eq!(labels, vec!["One row", "SELECT 2", "Nine, not run yet"], "one row per query; unnamed, unrun ones stay out");
+        let q = items[0].q.as_ref().unwrap();
+        assert!(q.open && q.place == "this tab");
+        assert_eq!(q.name.as_ref().unwrap().by, NamedBy::Jnana);
+        assert!(matches!(&items[0].target, Target::Query { tab: Some(t), .. } if t.start == 20 && t.current));
+        let new = items[2].q.as_ref().unwrap();
+        assert_eq!(new.place, "Query 2");
+        assert!(matches!(items[2].target, Target::Query { runs: 0, .. }));
+        assert!(items[1].q.as_ref().unwrap().name.is_none() && items[1].mono, "no name yet: the SQL leads");
+    }
+
+    #[test]
+    fn a_query_lives_in_its_file_its_terminal_or_its_time() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 6, 9, 0, 0).unwrap();
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 6, 7, 31, 0).unwrap();
+        let file = QueryFile { path: PathBuf::from("payments_checks.sql"), exists: true };
+        let spot = Spot { line: 12, above: Above::Nothing };
+        assert_eq!(history_place(Some(&file), Some(&spot), None, at, now), "payments_checks.sql:12");
+        assert_eq!(history_place(Some(&file), None, None, at, now), "payments_checks.sql");
+        let mut terminal = run(1, RunSource::Terminal { title: "Terminal 1".into() });
+        terminal.at = at;
+        assert_eq!(history_place(None, None, Some(&terminal), at, now), "Terminal 1, 07:31");
+        assert_eq!(history_place(None, None, None, at, now), "07:31");
+        let yesterday = chrono::Local.with_ymd_and_hms(2026, 12, 5, 7, 31, 0).unwrap();
+        assert_eq!(history_place(None, None, None, yesterday, now), "yesterday");
+    }
+
+    #[test]
+    fn a_name_above_wins_and_another_comment_is_the_user_s() {
+        let kept = QName::new("Old name", NamedBy::Jnana);
+        let (name, comment) = name_of(Some(&Above::Jnana("New name".into())), Some(kept.clone()));
+        assert_eq!(name.unwrap().by, NamedBy::User, "a name changed in the editor is yours");
+        assert!(comment.is_none());
+        let (name, comment) = name_of(Some(&Above::Other("daily check for support".into())), None);
+        assert!(name.is_none());
+        assert_eq!(comment.as_deref(), Some("daily check for support"));
+        assert_eq!(name_of(None, Some(kept.clone())).0, Some(kept));
+        let text = "-- jnana: Refunded payments\nselect 1;";
+        assert_eq!(spot_in(text, "select 1;"), Some(Spot { line: 2, above: Above::Jnana("Refunded payments".into()) }));
     }
 
     #[test]
@@ -1114,7 +1183,7 @@ mod tests {
         let keys: Vec<u8> = queries.iter().map(|q| q.summary.key.0[0]).collect();
         assert_eq!(keys, vec![1, 3, 2]);
         assert!(!merge_queries(&mut queries, vec![recent(2, 30)]), "nothing new");
-        let items = query_items(&queries, &HashMap::new(), &Memory::default());
+        let items = query_items(&queries, &[], &Spots::new(), &HashMap::new(), &Memory::default());
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].label, "SELECT 1");
         assert!(matches!(items[1].target, Target::Query { runs: 1, .. }));

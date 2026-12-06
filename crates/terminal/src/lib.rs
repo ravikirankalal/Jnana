@@ -9,6 +9,7 @@ mod complete;
 pub mod files;
 mod highlight;
 pub mod history;
+pub mod names;
 mod messages;
 pub mod prompt;
 pub mod record;
@@ -25,7 +26,7 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Affected, Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, ShowAs, Table};
+pub use block::{Affected, Block, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};

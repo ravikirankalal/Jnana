@@ -135,11 +135,10 @@ fn front_query(window: &Window, cx: &App) -> Option<gpui_kit::Entity<jnana_query
 
 /// "Name them": closes Preferences and has the front query tab name every
 /// unnamed statement in it, without running them (the palette's "Name
-/// queries in this file"; the query tab handles the action).
+/// queries in this file").
 fn name_front_file(window: &mut Window, cx: &mut App) {
     let Some(tab) = front_query(window, cx) else { return };
     window.close_dialog(cx);
-    let handle = tab.focus_handle(cx);
-    handle.focus(window, cx);
-    handle.dispatch_action(&jnana_ui::actions::NameQueriesInFile, window, cx);
+    tab.focus_handle(cx).focus(window, cx);
+    tab.update(cx, |tab, cx| tab.name_queries_in_file(window, cx));
 }
