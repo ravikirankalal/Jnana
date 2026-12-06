@@ -168,6 +168,17 @@ pub fn slice(styles: &[(Range<usize>, HighlightStyle)], line: Range<usize>) -> S
 /// underline in the token's colour, `plain` where it has none), over a text
 /// of `len` bytes. Sorted and not overlapping.
 pub fn emphasize(base: &[(Range<usize>, HighlightStyle)], matches: &[Range<usize>], len: usize, plain: Hsla) -> Styles {
+    emphasize_with(base, matches, len, |s| matched(s, plain))
+}
+
+/// [`emphasize`] with the matched pieces' style made by `mark` from the
+/// style under them.
+pub fn emphasize_with(
+    base: &[(Range<usize>, HighlightStyle)],
+    matches: &[Range<usize>],
+    len: usize,
+    mark: impl Fn(HighlightStyle) -> HighlightStyle,
+) -> Styles {
     if matches.is_empty() {
         return base.to_vec();
     }
@@ -202,7 +213,7 @@ pub fn emphasize(base: &[(Range<usize>, HighlightStyle)], matches: &[Range<usize
         for w in cuts.windows(2) {
             let piece = w[0]..w[1];
             let hit = matches.iter().any(|m| m.start <= piece.start && piece.end <= m.end);
-            out.push((piece, if hit { matched(s, plain) } else { s }));
+            out.push((piece, if hit { mark(s) } else { s }));
         }
     }
     out.retain(|(_, s)| *s != HighlightStyle::default());

@@ -65,6 +65,7 @@ pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
+mod ghost;
 mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
@@ -3455,6 +3456,7 @@ impl Render for QueryTab {
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
         let gutter = self.render_gutter(window, cx);
+        let ghost = self.render_ghost(window, cx);
         let editor = v_flex()
             .size_full()
             .children(self.render_session_notice(cx))
@@ -3477,6 +3479,8 @@ impl Render for QueryTab {
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
                 .children(gutter)
+                // Grey text at the caret (phase 13).
+                .children(ghost)
                 // The note after a run floats over the editor's top right.
                 .children(self.render_name_note(cx)),
             );

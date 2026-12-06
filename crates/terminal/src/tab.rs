@@ -15,6 +15,7 @@ mod approval;
 mod write_rows;
 mod collab;
 mod naming;
+mod suggest_ui;
 mod question;
 mod settings_ui;
 mod show_as;
@@ -24,6 +25,7 @@ pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DryRun, WriteC
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
+pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -226,6 +228,8 @@ pub struct TerminalTab {
     rest: VecDeque<PendingBlock>,
     /// A block's name being renamed in place: the block and its field.
     renaming: Option<(u64, Entity<gpui_kit::component::input::InputState>, Subscription)>,
+    /// The prompt's grey text and list (phase 13c).
+    suggest: suggest_ui::PromptSuggest,
     /// The block whose statement opened the transaction: the commit gate
     /// sits under it (board 6.2).
     txn_block: Option<u64>,
@@ -305,6 +309,7 @@ impl TerminalTab {
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
                     this.ask_input_changed(cx);
+                    this.suggest_typed(cx);
                     this.scroll.scroll_to_bottom();
                     cx.notify();
                 }
@@ -339,6 +344,7 @@ impl TerminalTab {
             settings_queue: VecDeque::new(),
             rest: VecDeque::new(),
             renaming: None,
+            suggest: suggest_ui::PromptSuggest::default(),
             txn_block: None,
             ticking: false,
             // A restored terminal keeps its own; a new one starts from
@@ -731,6 +737,8 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     fn set_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Text Jnana puts in the prompt gets no suggestions until you type.
+        self.clear_suggestions();
         let line = text.split('\n').count().saturating_sub(1);
         let character = text.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count());
         self.editor.update(cx, |e, cx| {
@@ -749,6 +757,9 @@ impl TerminalTab {
             cx.propagate();
             return;
         }
+        // Enter runs what is typed, never a suggestion (phase 13c).
+        self.suggest_key(crate::suggest::Key::Enter, window, cx);
+        self.clear_suggestions();
         let text = self.input(cx);
         if text.trim().is_empty() && self.pending_question().is_some() {
             self.answer_question(false, window, cx);
@@ -771,6 +782,11 @@ impl TerminalTab {
     fn on_complete(&mut self, _: &crate::Complete, window: &mut Window, cx: &mut Context<Self>) {
         if self.completion_open(cx) {
             window.dispatch_action(Box::new(gpui_kit::component::input::Enter { secondary: false, shift: false }), cx);
+            return;
+        }
+        // SQL: one word of the grey text, or the chosen row (phase 13c).
+        // File paths and client commands: today's Tab.
+        if self.suggest_key(crate::suggest::Key::Tab, window, cx) {
             return;
         }
         self.complete_at_cursor(window, cx);
@@ -867,6 +883,10 @@ impl TerminalTab {
     }
 
     fn on_history_up(&mut self, _: &crate::HistoryUp, window: &mut Window, cx: &mut Context<Self>) {
+        // The list opens upward: ↑ chooses from it while it shows.
+        if !self.completion_open(cx) && self.suggest_key(crate::suggest::Key::Up, window, cx) {
+            return;
+        }
         let at_first_line = self.editor.read(cx).cursor_position().line == 0;
         if self.completion_open(cx) || !(self.input(cx).trim().is_empty() || self.recall.is_stepping() && at_first_line) {
             cx.propagate();
@@ -878,6 +898,9 @@ impl TerminalTab {
     }
 
     fn on_history_down(&mut self, _: &crate::HistoryDown, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.completion_open(cx) && self.suggest_key(crate::suggest::Key::Down, window, cx) {
+            return;
+        }
         let text = self.input(cx);
         let last_line = self.editor.read(cx).cursor_position().line as usize >= text.split('\n').count().saturating_sub(1);
         if self.completion_open(cx) || !self.recall.is_stepping() || !last_line {
@@ -893,6 +916,8 @@ impl TerminalTab {
     fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.cancel(cx);
+        } else if !self.completion_open(cx) && self.suggest_key(crate::suggest::Key::Escape, window, cx) {
+            // Unchoose the row, hide the list, then clear the grey text.
         } else if self.cancel_rename(cx) {
             self.focus_prompt(window, cx);
         } else if self.sheet.as_ref().is_some_and(|s| s.confirm.is_some()) {

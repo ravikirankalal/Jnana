@@ -14,6 +14,7 @@ mod messages;
 pub mod prompt;
 pub mod record;
 mod search;
+pub mod suggest;
 pub mod settings;
 pub mod store;
 pub mod write_report;
@@ -49,6 +50,13 @@ actions!(
         /// ↑ / ↓ on an empty prompt: this tab's inputs.
         HistoryUp,
         HistoryDown,
+        /// → at the end of the prompt's line: takes all of the grey text
+        /// while it shows, else moves the caret as today (phase 13c).
+        SuggestRight,
+        /// ⌘→ / Ctrl+→: takes all of the grey text while it shows.
+        SuggestTakeAll,
+        /// Ctrl+Space (⌥Esc on a Mac): opens the suggestion list now.
+        SuggestOpen,
         /// ⌘L: clear the blocks.
         ClearBlocks,
         /// ⌘↑ / ⌘↓: the block before or after.
@@ -100,6 +108,14 @@ pub fn init(cx: &mut App) {
         key_binding("tab", Box::new(Complete), Some(PROMPT), cx),
         key_binding("up", Box::new(HistoryUp), Some(PROMPT), cx),
         key_binding("down", Box::new(HistoryDown), Some(PROMPT), cx),
+        // Phase 13c: over the editor's own keys, which they fall back to
+        // when nothing is suggested.
+        key_binding("right", Box::new(SuggestRight), Some(PROMPT), cx),
+        key_binding("secondary-right", Box::new(SuggestTakeAll), Some(PROMPT), cx),
+        key_binding("ctrl-space", Box::new(SuggestOpen), Some(PROMPT), cx),
     ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([key_binding("alt-escape", Box::new(SuggestOpen), Some(PROMPT), cx)]);
+    }
     cx.bind_keys(bindings);
 }

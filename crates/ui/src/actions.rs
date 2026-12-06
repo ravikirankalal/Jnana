@@ -90,8 +90,20 @@ actions!(
         /// Phase 12: Rename query… on the statement at the cursor (palette,
         /// the ⋯ of a statement in ⌘E). No key. The query tab handles it.
         RenameQuery,
+        /// Phase 13: open the suggestion list now, at the caret (Ctrl+Space,
+        /// ⌥Esc on macOS where Ctrl+Space may switch input sources). The
+        /// query tab and the terminal handle it.
+        ShowSuggestions,
     ]
 );
+
+/// [`ShowSuggestions`]: Ctrl+Space, or ⌥Esc on macOS (Ctrl+Space switches
+/// input sources there by default).
+pub const SHOW_SUGGESTIONS_KEYS: &str = if cfg!(target_os = "macos") { "alt-escape" } else { "ctrl-space" };
+
+/// Key context of a terminal tab (`jnana_terminal::CONTEXT`; spelled here so
+/// `jnana_ui` doesn't depend on the terminal).
+const TERMINAL_CONTEXT: &str = "Terminal";
 
 /// [`ShowHistory`]: "Queries", the palette in its `!` scope. ⌘Y on
 /// macOS, Ctrl+H elsewhere, in every context (phase 7, decision 8).
@@ -179,6 +191,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(EDITOR_IN_QUERY), cx),
         key_binding("f2", Box::new(RenameTab), None, cx),
+        // Suggestions (phase 13): in a query tab, its editor (after the kit's
+        // Input bindings, so it wins there) and a terminal.
+        key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(QUERY_CONTEXT), cx),
+        key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(EDITOR_IN_QUERY), cx),
+        key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(TERMINAL_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
     // ⌘1–⌘9 run statement 1–9 of the front tab.
@@ -243,6 +260,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Back to previous tab", Box::new(NavigateBack), None),
         ("Forward to next tab", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
+        ("Show suggestions", Box::new(ShowSuggestions), Some(QUERY_CONTEXT)),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
         ("Show Connections page", Box::new(ShowConnectionsView), None),
         ("Show Database view", Box::new(ShowDatabaseView), None),
@@ -303,6 +321,7 @@ mod tests {
                 ("secondary-shift-[", Box::new(PrevQueryTab)),
                 ("secondary-shift-]", Box::new(NextQueryTab)),
                 (SHOW_HISTORY_KEYS, Box::new(ShowHistory)),
+                (SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions)),
             ];
             for (keys, action) in expected {
                 assert!(binds(cx, keys, action.as_ref()), "{keys} runs {}", action.name());

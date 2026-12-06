@@ -48,7 +48,8 @@ pub use profile::{
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };
 pub use store::{
-    ColumnPins, FavoriteTable, FavoriteTables, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    ColumnPins, FavoriteTable, FavoriteTables, HintKey, HintUses, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};

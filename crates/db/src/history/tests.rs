@@ -861,3 +861,36 @@ fn an_agents_reason_stays_with_its_run() {
     // A blank reason is no reason; the user's own runs have none.
     assert_eq!(h.run(blank).unwrap().unwrap().reason, None);
 }
+
+// ---------------------------------------------------------------------------
+// Suggestions (phase 13)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn suggestions_come_from_this_connection_and_follow_new_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_run(read(c, "select * from orders where status = 'paid' order by placed_at", 1, answer(1, "a")));
+    h.record_run(read(other, "select * from orders where total > 100", 2, answer(1, "b")));
+    h.flush();
+    let inserts = |typed: &str| -> Vec<String> {
+        h.continuations(c, typed, Engine::Postgres, 10).unwrap().into_iter().map(|c| c.insert).collect()
+    };
+    // Only this connection's history.
+    assert_eq!(inserts("select * from orders "), vec!["where status = 'paid'"]);
+    // A new run shows on the next call (the cache follows History's changes).
+    h.record_run(read(c, "select * from orders where id = 5", 3, answer(1, "c")));
+    h.flush();
+    assert_eq!(inserts("select * from orders ").len(), 2);
+    assert!(h.continuations(uuid::Uuid::new_v4(), "select", Engine::Postgres, 10).unwrap().is_empty());
+    // Whole queries, this connection only, newest first when nothing is typed.
+    let recent = h.recent_matching(c, "", 10).unwrap();
+    assert_eq!(recent.iter().map(|r| r.sql.as_str()).collect::<Vec<_>>(), vec![
+        "select * from orders where id = 5",
+        "select * from orders where status = 'paid' order by placed_at",
+    ]);
+    assert_eq!(recent[0].run_count, 1);
+    let found = h.recent_matching(c, "status", 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(h.recent_matching(other, "status", 10).unwrap().is_empty());
+}

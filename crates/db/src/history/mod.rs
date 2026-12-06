@@ -63,6 +63,7 @@ pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
 }
 pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
+pub(crate) use identity::{NormWord, norm_words};
 pub use tables::tables_used;
 pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
 pub(crate) use shape::{key_rule, single_table};
@@ -720,6 +721,9 @@ pub struct History {
     /// Only when the file's counter can't be read: the next id after the
     /// highest this process has seen.
     next_id: std::sync::atomic::AtomicI64,
+    /// Each connection's queries for suggestions (phase 13), kept until
+    /// History changes.
+    suggest: crate::suggest::Cache,
 }
 
 impl std::fmt::Debug for History {
@@ -943,6 +947,7 @@ impl History {
             thread: Mutex::new(Some(thread)),
             ids: Mutex::new(ids),
             next_id: std::sync::atomic::AtomicI64::new(last_id + 1),
+            suggest: crate::suggest::Cache::default(),
         })
     }
 
@@ -1047,6 +1052,35 @@ impl History {
     }
 
     // -- Queries ------------------------------------------------------------
+
+    /// History rows of this connection whose normalised SQL starts with the
+    /// statement typed so far (same normalisation as "the same query"), each
+    /// cut to the end of the current clause, or the line when the clause
+    /// doesn't end there. Deduplicated, ranked by recency and runs.
+    ///
+    /// `typed` is the statement from its start to the caret. The first call
+    /// after History changes reads the connection's latest
+    /// [`crate::suggest::POOL_MAX`] queries; later calls work in memory.
+    /// Call it off the UI thread (after the input debounce).
+    pub fn continuations(&self, connection: uuid::Uuid, typed: &str, engine: Engine, limit: usize) -> Result<Vec<crate::suggest::Continuation>> {
+        let pool = self.suggest_pool(connection)?;
+        Ok(crate::suggest::continuations(&pool, typed, engine, limit, chrono::Utc::now()))
+    }
+
+    /// Whole queries of this connection fuzzily matching `typed`, ranked as
+    /// ⌘Y Queries ranks them (by name, else by SQL at half the score; then
+    /// the most recently run). Empty `typed` gives the most recent ones.
+    /// Same cache as [`History::continuations`]; call it off the UI thread.
+    pub fn recent_matching(&self, connection: uuid::Uuid, typed: &str, limit: usize) -> Result<Vec<crate::suggest::RecentQuery>> {
+        let pool = self.suggest_pool(connection)?;
+        Ok(crate::suggest::recent_matching(pool.rows(), typed, limit))
+    }
+
+    fn suggest_pool(&self, connection: uuid::Uuid) -> Result<Arc<crate::suggest::Pool>> {
+        // Taken before reading, so a write committed meanwhile reloads next time.
+        let generation = *self.inner.changes.borrow();
+        self.suggest.pool(connection, generation, || self.recent_queries(Some(connection), crate::suggest::POOL_MAX))
+    }
 
     pub fn query(&self, key: QueryKey) -> Result<Option<QuerySummary>> {
         let db = self.read.lock();

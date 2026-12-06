@@ -15,6 +15,7 @@ mod prefs;
 mod query_row;
 mod renamed;
 pub mod sql_hl;
+mod suggest;
 mod tab_line;
 mod theme;
 pub mod status;
@@ -34,6 +35,10 @@ pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;
+pub use suggest::{
+    GhostColors, Keycap, HintLabel, HintMark, ROW_INSET as SUGGESTION_ROW_INSET, SuggestKey, SuggestionFooter, SuggestionList,
+    SuggestionRow, SuggestionRule, ghost_colors,
+};
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,
     tab_suffix,
 };

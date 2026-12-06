@@ -102,6 +102,7 @@ pub struct QueryRow {
     name_matches: Vec<Range<usize>>,
     sql_matches: Vec<Range<usize>>,
     on_click: Option<ClickHandler>,
+    suggestion: bool,
 }
 
 impl QueryRow {
@@ -127,6 +128,7 @@ impl QueryRow {
             name_matches: Vec::new(),
             sql_matches: Vec::new(),
             on_click: None,
+            suggestion: false,
         }
     }
 
@@ -223,6 +225,16 @@ impl QueryRow {
         self.on_click = Some(Box::new(handler));
         self
     }
+
+    /// A whole query in the suggestion list (phase 13, board Scene): the
+    /// name (12.5 px, medium) over the SQL in the editor's mono 13 px, then
+    /// `place` and `time` in the list's where and when columns. Matches are
+    /// drawn in the primary colour, underlined. No mark, run strip or facts,
+    /// and the selected row never opens: choosing it replaces the statement.
+    pub fn suggestion(mut self) -> Self {
+        self.suggestion = true;
+        self
+    }
 }
 
 /// Column widths (rem) as drawn: place 150px, strip 110px, facts 90px, time 56px.
@@ -244,8 +256,28 @@ pub fn full_text(name: Option<&str>, sql: &str) -> String {
     }
 }
 
+impl QueryRow {
+    fn render_suggestion(self, cx: &App) -> AnyElement {
+        use crate::suggest;
+        let body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(rems(0.1333))
+            .children(self.name.map(|name| suggest::query_name(name, &self.name_matches, cx)))
+            .child(suggest::query_sql(&self.sql, &self.sql_matches, cx));
+        suggest::suggestion_grid(self.id, true, self.selected, self.on_click, cx)
+            .child(body)
+            .child(suggest::side(self.place, false, cx))
+            .child(suggest::side(self.time, true, cx))
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for QueryRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.suggestion {
+            return self.render_suggestion(cx);
+        }
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
@@ -422,6 +454,7 @@ impl RenderOnce for QueryRow {
             .when_some(on_click, |d, f| d.on_click(f))
             .child(row)
             .children(full)
+            .into_any_element()
     }
 }
 

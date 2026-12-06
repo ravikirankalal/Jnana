@@ -4,6 +4,7 @@
 mod agents;
 mod history;
 mod names;
+mod suggestions;
 mod terminal;
 
 use gpui_kit::component::{
@@ -232,6 +233,8 @@ impl PreferencesView {
                     .description("Size of SQL text in the editor, in points.")
                     .child(div().w(rems(10.)).child(NumberInput::new(&self.font_size))),
             ))
+            // Phase 13: Suggestions (board Prefs).
+            .child(suggestions::render(cx))
             // Phase 12: Query names (board Prefs).
             .child(names::render(window, cx))
             .into_any_element()

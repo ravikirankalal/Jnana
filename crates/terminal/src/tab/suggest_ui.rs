@@ -1,0 +1,292 @@
+//! The prompt's suggestions (phase 13c): feeding [`crate::suggest`] from
+//! the prompt and its sources, and applying what its keys do. Drawing the
+//! grey text and the upward list follows 13b's rendering approach.
+//!
+//! - SQL at the prompt: grey text and the two-group list.
+//! - File paths after `\i`, `@`, `source`… and the client's `\` commands
+//!   keep today's completion menu and Tab ([`crate::complete`]).
+
+use std::time::Duration;
+
+use gpui_kit::component::input::Position;
+use gpui_kit::{App, AppContext as _, Context, Task, Window};
+use jnana_db::Engine;
+
+use super::TerminalTab;
+use crate::suggest::{Effect, Found, Key, Row, RowKind, Suggest, Switches};
+
+/// The pause after typing before suggestions are fetched afresh.
+const PAUSE: Duration = Duration::from_millis(120);
+/// Rows asked of each source (the model shows fewer).
+const ASK: usize = 8;
+/// Often used tables: the window and how many (phase 11d).
+const OFTEN_DAYS: u32 = 90;
+const OFTEN_LIMIT: usize = 50;
+
+/// The prompt's suggestion state.
+#[derive(Default)]
+pub(crate) struct PromptSuggest {
+    pub model: Suggest,
+    /// The fetch waiting for a pause (dropping it cancels it).
+    pending: Option<Task<()>>,
+}
+
+/// What completes at the prompt now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// SQL: grey text and the list.
+    Sql,
+    /// A file path or a client command: today's completion menu and Tab.
+    Classic,
+}
+
+/// The mode for the text before the caret.
+pub(crate) fn mode(engine: Engine, before: &str) -> Mode {
+    let line = before.rsplit('\n').next().unwrap_or("").trim_start();
+    let lower = line.to_ascii_lowercase();
+    if crate::complete::is_file_command(engine, &lower) || line.starts_with('\\') {
+        Mode::Classic
+    } else {
+        Mode::Sql
+    }
+}
+
+impl TerminalTab {
+    /// The prompt's suggestions as they stand (drawn by the view; read by
+    /// tests).
+    pub fn suggestions(&self) -> &Suggest {
+        &self.suggest.model
+    }
+
+    /// Preferences' switches for the prompt; `None` when suggestions are
+    /// off in the terminal.
+    fn switches(cx: &App) -> Option<Switches> {
+        let p = api::prefs(cx);
+        p.terminal.then_some(Switches { grey: p.grey, words: p.words, history: p.history, key_hints: p.key_hints })
+    }
+
+    fn text_and_caret(&self, cx: &App) -> (String, usize) {
+        let e = self.editor.read(cx);
+        let text = e.text().to_string();
+        let caret = e.cursor().min(text.len());
+        (text, caret)
+    }
+
+    fn classic(&self, cx: &App) -> bool {
+        let (text, caret) = self.text_and_caret(cx);
+        mode(self.engine, &text[..caret]) == Mode::Classic
+    }
+
+    /// Hands `key` to the suggestions first; whether they used it (else the
+    /// key does what it does today).
+    pub(super) fn suggest_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if Self::switches(cx).is_none() || self.classic(cx) {
+            return false;
+        }
+        match self.suggest.model.key(key) {
+            Effect::Pass => {
+                cx.notify();
+                false
+            }
+            Effect::Handled => {
+                cx.notify();
+                true
+            }
+            Effect::Insert(text) => {
+                self.editor.update(cx, |e, cx| e.insert(text, window, cx));
+                // The prompt's own insert raises no change: it is typing
+                // through the grey text, so the rest stays.
+                let (text, caret) = self.text_and_caret(cx);
+                if !self.suggest.model.typed(&text, caret) {
+                    self.schedule_suggestions(cx);
+                }
+                cx.notify();
+                true
+            }
+            Effect::Replace { range, text } => {
+                let (now, _) = self.text_and_caret(cx);
+                let (start, end) = (range.start.min(now.len()), range.end.min(now.len()));
+                let new = format!("{}{text}{}", &now[..start], &now[end..]);
+                let at = &new[..start + text.len()];
+                let line = at.matches('\n').count() as u32;
+                let character = at.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count()) as u32;
+                self.editor.update(cx, |e, cx| {
+                    e.set_value(new, window, cx);
+                    e.set_cursor_position(Position { line, character }, window, cx);
+                });
+                self.suggest.model = Suggest::none();
+                self.schedule_suggestions(cx);
+                cx.notify();
+                true
+            }
+            Effect::Fetch => {
+                self.fetch_suggestions(true, cx);
+                true
+            }
+        }
+    }
+
+    /// The user typed at the prompt: typing through the grey text keeps it;
+    /// anything else hides both until the next pause, then they're fetched
+    /// afresh.
+    pub(super) fn suggest_typed(&mut self, cx: &mut Context<Self>) {
+        if Self::switches(cx).is_none() {
+            return;
+        }
+        let (text, caret) = self.text_and_caret(cx);
+        if !self.suggest.model.typed(&text, caret) {
+            self.suggest.model = Suggest::none();
+        }
+        self.schedule_suggestions(cx);
+    }
+
+    /// → : at the end of the caret's line, takes all of the grey text.
+    pub(super) fn on_suggest_right(&mut self, _: &crate::SuggestRight, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, caret) = self.text_and_caret(cx);
+        let at_end = text[caret..].split('\n').next().is_none_or(str::is_empty);
+        if !(at_end && self.suggest_key(Key::RightAtEnd, window, cx)) {
+            cx.propagate();
+        }
+    }
+
+    /// ⌘→ / Ctrl+→: takes all of the grey text.
+    pub(super) fn on_suggest_take_all(&mut self, _: &crate::SuggestTakeAll, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggest_key(Key::TakeAll, window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Ctrl+Space / ⌥Esc: the list now, even before a word.
+    pub(super) fn on_suggest_open(&mut self, _: &crate::SuggestOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggest_key(Key::Open, window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// Jnana set the prompt (recall, ⌃R, an ask, after a run): nothing is
+    /// suggested for text the user didn't type.
+    pub(super) fn clear_suggestions(&mut self) {
+        self.suggest.model = Suggest::none();
+        self.suggest.pending = None;
+    }
+
+    fn schedule_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.suggest.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            _ = this.update(cx, |t, cx| t.fetch_suggestions(false, cx));
+        }));
+    }
+
+    /// Fetches suggestions for the prompt now: Words here (the catalog is in
+    /// memory), History off the UI thread. `invoked`: Ctrl+Space or Tab
+    /// asked, so even an empty word gets the list.
+    pub(super) fn fetch_suggestions(&mut self, invoked: bool, cx: &mut Context<Self>) {
+        let Some(on) = Self::switches(cx) else { return };
+        let (text, caret) = self.text_and_caret(cx);
+        let before = &text[..caret];
+        if mode(self.engine, before) == Mode::Classic || (!invoked && before.trim().is_empty()) {
+            self.suggest.model = Suggest::none();
+            cx.notify();
+            return;
+        }
+        let words: Vec<(String, String, std::ops::Range<usize>)> = if on.words {
+            let (start, candidates) = crate::complete::candidates(self, before, invoked, cx);
+            candidates.into_iter().map(|c| (c.insert.clone(), c.kind_word(), start..caret)).collect()
+        } else {
+            Vec::new()
+        };
+        let history = on.history.then(|| jnana_connections::StatementLog::global(cx).read(cx).history()).flatten();
+        let (connection, engine) = (self.connection, self.engine);
+        let typed = before.to_string();
+        let fetch = cx.background_spawn(async move {
+            let Some(h) = history else { return (Vec::new(), Vec::new(), Vec::new()) };
+            let often: Vec<String> = h.often_used_tables(connection, OFTEN_DAYS, OFTEN_LIMIT).unwrap_or_default().into_iter().map(|t| t.table).collect();
+            (api::continuations(&h, connection, &typed, engine, ASK), api::recent_matching(&h, connection, &typed, ASK), often)
+        });
+        self.suggest.pending = Some(cx.spawn(async move |this, cx| {
+            let (continuations, recent, often) = fetch.await;
+            _ = this.update(cx, |t, cx| {
+                // Only for the text it was asked for.
+                if t.text_and_caret(cx) != (text.clone(), caret) {
+                    return;
+                }
+                let words = rank_words(words, &often);
+                let mut model = Suggest::build_with(&text, caret, Found { words, continuations, recent }, on);
+                if invoked && model.is_empty() {
+                    model = Suggest::none();
+                }
+                t.suggest.model = model;
+                cx.notify();
+            });
+        }));
+    }
+}
+
+/// Words as rows: tables History often uses first, with "table · often used".
+fn rank_words(words: Vec<(String, String, std::ops::Range<usize>)>, often: &[String]) -> Vec<Row> {
+    let is_often = |w: &str| often.iter().any(|t| t.eq_ignore_ascii_case(w));
+    let mut seen = std::collections::HashSet::new();
+    let (mut first, mut rest): (Vec<Row>, Vec<Row>) = (Vec::new(), Vec::new());
+    for (text, kind, replace) in words {
+        if !seen.insert(text.to_lowercase()) {
+            continue;
+        }
+        if kind.starts_with("table") && is_often(&text) {
+            first.push(Row { kind: RowKind::Word { kind: "table · often used".into() }, label: text.clone(), replace, text });
+        } else {
+            rest.push(Row { kind: RowKind::Word { kind }, label: text.clone(), replace, text });
+        }
+    }
+    first.extend(rest);
+    first
+}
+
+/// db-owner's Phase 13a in one place: `History::continuations` and
+/// `History::recent_matching` (jnana_db::suggest), and Preferences'
+/// `SuggestPrefs`.
+mod api {
+    use crate::suggest::{Cont, Recent};
+    use gpui_kit::App;
+    use jnana_db::{Engine, History};
+    use uuid::Uuid;
+
+    pub fn prefs(cx: &App) -> jnana_db::SuggestPrefs {
+        jnana_ui::AppPrefs::global(cx).suggestions()
+    }
+
+    /// The rest of the clause or line from this connection's History.
+    // TODO(13a): `History::continuations(connection, typed, engine, limit)`
+    // isn't on the branch yet; until it is, no continuations.
+    pub fn continuations(_h: &History, _connection: Uuid, _typed: &str, _engine: Engine, _limit: usize) -> Vec<Cont> {
+        Vec::new()
+    }
+
+    /// Whole recent queries of this connection, fuzzily matched.
+    // TODO(13a): `History::recent_matching(connection, typed, limit)`.
+    pub fn recent_matching(_h: &History, _connection: Uuid, _typed: &str, _limit: usize) -> Vec<Recent> {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_paths_and_client_commands_keep_todays_completion() {
+        assert_eq!(mode(Engine::Postgres, "\\i rep"), Mode::Classic);
+        assert_eq!(mode(Engine::Postgres, "\\d"), Mode::Classic);
+        assert_eq!(mode(Engine::Oracle, "@rep"), Mode::Classic);
+        assert_eq!(mode(Engine::MySql, "source ~/a"), Mode::Classic);
+        assert_eq!(mode(Engine::Postgres, "select * from ord"), Mode::Sql);
+        assert_eq!(mode(Engine::Postgres, "select 1;\n\\i x"), Mode::Classic, "the line the caret is on");
+    }
+
+    #[test]
+    fn often_used_tables_lead_the_words() {
+        let w = |t: &str, k: &str| (t.to_string(), k.to_string(), 0..2);
+        let rows = rank_words(vec![w("ORDER", "keyword"), w("orders", "table"), w("order_items", "table"), w("orders", "table")], &["orders".into()]);
+        let shown: Vec<_> = rows.iter().map(|r| (r.text.as_str(), match &r.kind { RowKind::Word { kind } => kind.as_str(), _ => "" })).collect();
+        assert_eq!(shown, vec![("orders", "table · often used"), ("ORDER", "keyword"), ("order_items", "table")]);
+    }
+}
