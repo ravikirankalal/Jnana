@@ -191,3 +191,122 @@ pub enum HistoryTabEvent { TitleChanged, OpenInQueryTab { connection: Uuid, sql:
 ```
 
 The app (shell-owner) hosts it in the connection's tab strip. It opens it from `QueryTabEvent::ShowHistory`, `TerminalEvent::ShowHistory`, the palette and Recent, brings an existing tab for the same `(connection, key)` to the front, and restores it.
+
+## Phase 11b: found connections, the Connections palette scope, one start view
+
+Boards (canvas "Jnana v2 phase 1", files in `docs/prototype/phase9/`):
+`ConnStartScanning`, `ConnStartLater`, `ConnStartNothing` (start view),
+`ConnPlusMenu`, `ConnPlusSwitch`, `ConnPlusScanning` (palette scope),
+`ConnFindSources` (where Jnana looks), `ConnEditRefused` (sign-in strip),
+`ConnEntryPoints` (every way in). Copy on the boards is the copy in the app.
+
+### `jnana_db::found` (db-owner)
+
+The scanner. No UI, no gpui. Reads only; never writes outside Jnana's own
+files; never sends anything off the computer except the read-only sign-in
+try to the database's own host.
+
+```rust
+pub mod found {
+    /// One place Jnana reads. `id` is stable ("dbeaver", "pgpass", "docker", …).
+    pub struct Place { pub id: &'static str, pub label: &'static str, pub group: PlaceGroup,
+                       pub paths: Vec<PathBuf>, pub switchable: bool }
+    pub enum PlaceGroup { SqlClients, CommandLine, YourFiles, RunningHere }
+    pub struct ScanOptions { pub home: PathBuf, pub shell_history: bool, pub project_dirs: Vec<PathBuf>,
+                             pub forgotten: HashSet<String> /* keys */ }
+    pub fn places(opts: &ScanOptions) -> Vec<Place>;      // in board order, 14 rows on Linux
+
+    /// Where one connection was found.
+    pub struct SourceRef { pub place: &'static str, pub label: String /* "DBeaver", ".env in ~/code/shop-api" */,
+                           pub detail: Option<String> /* "SSH through bastion", "line 4" */, pub has_password: bool }
+    /// A connection found, ready to import (password filled when a place had one).
+    pub struct Candidate { pub key: String, pub profile: ConnectionProfile, pub sources: Vec<SourceRef>,
+                           pub needs_you: Vec<String> /* "Needs AWS sign-in", "Keyring asks you first" */,
+                           pub scripts: usize, pub history: usize }
+    /// Engine + host + port + database + user, lowercased; "localhost"/"127.0.0.1" equal.
+    pub fn key(p: &ConnectionProfile) -> String;
+
+    pub enum ScanEvent {
+        PlaceStarted(&'static str),
+        Found(Candidate),                 // a key seen again arrives again: merge sources (dedupe)
+        PlaceDone { place: &'static str, found: usize, note: Option<String> /* "not installed", "2 open", error */ },
+        Finished,
+    }
+    /// Runs every place, a few at a time, on tokio; events as they happen. Dropping the receiver stops it.
+    pub fn scan(opts: ScanOptions) -> tokio::sync::mpsc::Receiver<ScanEvent>;
+
+    pub enum SignIn { Untried, Trying, Ok { user: String, server: String }, NoPassword,
+                      Refused { message: String, server: Option<String> }, Unreachable { message: String },
+                      NeedsYou { what: String } }
+    /// Connects read only with a short limit (5 s), runs nothing but the handshake and
+    /// a version query, disconnects. Never retries.
+    pub async fn try_sign_in(p: &ConnectionProfile) -> SignIn;
+}
+```
+
+`ConnectionProfile` gains `pub origin: Option<Origin>` (serde default, old
+stores load): `Origin { key, sources: Vec<SourceRef>, imported_at: SystemTime,
+last_sign_in: Option<(SignInKind, SystemTime)>, scripts, history }` so found
+connections keep where they came from. `discover::local()` stays for the
+dialog and becomes the Docker and Ports readers. DBeaver reuses
+`import::dbeaver`. Readers on Linux: Docker/Podman, ports, DBeaver,
+DataGrip/JetBrains (`dataSources.xml` + `.idea`), pgAdmin 4 (`pgadmin4.db`
+servers table), MySQL Workbench (`connections.xml`), SQL Developer
+(`connections.json`), SQLTools/Azure Data Studio (`settings.json`),
+Beekeeper/DbVisualizer/SQuirreL (best effort), `~/.pgpass`,
+`pg_service.conf`, pgcli config, `~/.my.cnf`, `~/.mylogin.cnf` (obfuscated
+format), mycli, `tnsnames.ora` (reuse `tns`), SQLcl, usql, shell history
+(psql/mysql/sqlplus/usql command lines, never passwords), project files
+(`.env`, `docker-compose.yml`, `database.yml`, `DATABASE_URL`), environment
+variables, `~/.ssh/config` LocalForward to a database port. macOS/Windows-only
+clients (TablePlus, Navicat, HeidiSQL, Postico, Sequel Ace) are listed as
+places only where they exist. Each reader has a unit test from a fixture.
+
+### `jnana_connections::Discovery` (shell-owner)
+
+A global entity that owns scanning, auto-import and sign-in state.
+
+```rust
+pub struct Discovery;  // Entity, global
+impl Discovery {
+    pub fn global(cx: &App) -> Entity<Self>;
+    pub fn progress(&self) -> &Progress;   // running, places: Vec<PlaceStatus{id,label,state,found,note}>,
+                                           // done, total, now: Option<String>, found, finished_at
+    pub fn sign_in(&self, id: Uuid) -> SignIn;          // from this run or the profile's last_sign_in
+    pub fn is_fresh(&self, id: Uuid) -> bool;           // arrived in the running scan, not yet settled
+    pub fn scan_again(&mut self, cx: &mut Context<Self>);
+    pub fn stop(&mut self, cx: &mut Context<Self>);
+    pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>);   // delete + remember key
+}
+pub enum DiscoveryEvent { Changed }
+```
+
+First launch (no `scanned_once` in settings) scans by itself; later only on
+Scan again. Each `Found` is saved to `ProfileStore` at once (merged by key
+into an existing found profile, never over one the user made or edited),
+then `try_sign_in` runs (4 at a time). The start view (no connection tab
+open) is the boards' `ConnStart*`; the first-run Welcome dialog is gone.
+⌘N and the + after the tabs open the palette at `Scope::Connections`
+(`palette::open_palette_in`); ⌘N while that scope is open opens the New
+connection dialog. Status bar shows the scan progress while it runs
+(click: the palette at Connections); the + has a dot while it runs.
+
+### Palette `Scope::Connections` (explorer-owner)
+
+Prefix `+`, label "Connections", between Tabs and Tables. Groups: Open (last
+used first; "This tab" marked, never selected first; the previous tab
+selected when opened), Saved (user-made, last used first), "Found on this
+computer, imported" (signs in, needs you, no password, refused, can't
+reach). Row: engine glyph, name, environment, `host:port/db`, sign-in status
+on the right; `just found` tint while `is_fresh`. Top strip: progress with
+Stop while scanning, else "Looked in 14 places … · N found · Where Jnana
+looks…" with Scan again (⌘R in this scope). Last row "+ New connection…"
+(⌘N again). The details panel: for found/saved — found in, sign-in, host,
+database, server, through (SSH), TLS, environment, password from, comes with;
+for open — last on it, sessions, transaction, tabs, database, server, agent,
+environment, plus the open-transaction warning; for refused — what the
+server said and the fix. Enter: switch/connect (no working password: Edit
+at Password); ⌘Enter: Edit connection; ⌘K actions: Connect, Edit…,
+Duplicate…, Copy connection string, Forget (open: Switch to, New terminal,
+Edit…, Disconnect). In All, connections are a group. Action "Scan for
+databases".
