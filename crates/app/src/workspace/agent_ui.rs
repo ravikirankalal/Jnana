@@ -3,7 +3,7 @@
 //! user's own runs in an agent's terminal listed in Activity. It draws and
 //! routes; the record is `AgentSteps`, the mode is `AgentMode`.
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -168,11 +168,12 @@ impl Workspace {
             AgentState::JustConnected => (format!("{agent} just connected"), "It hasn't done anything yet".to_string(), false),
             AgentState::Working(what) => (format!("{agent} is working"), what.clone(), true),
             AgentState::Waiting(what) => (format!("{agent} is waiting for you"), what.clone(), false),
+            AgentState::WaitingOk(what) => (format!("{agent} is waiting for your OK"), what.clone(), false),
             AgentState::Idle => (format!("{agent} is idle"), "Waiting for its next step".to_string(), false),
         };
         let mark: AnyElement = match state {
             AgentState::Working(_) => Spinner::new().xsmall().color(theme.primary).into_any_element(),
-            AgentState::Waiting(_) => div().size(rems(0.5)).rounded_full().bg(theme.warning).into_any_element(),
+            AgentState::Waiting(_) | AgentState::WaitingOk(_) => div().size(rems(0.5)).rounded_full().bg(theme.warning).into_any_element(),
             _ => div().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground).into_any_element(),
         };
         let stop = busy.then(|| {
@@ -210,7 +211,13 @@ impl Workspace {
                     .children(stop),
             );
         let empty = entries.is_empty();
-        let rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
+        let mut rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
+        // A write waiting for the user's OK (phase 10): answered here, or,
+        // when it needs the connection's name, in its terminal.
+        rows.extend(self.terminals_of(connection).into_iter().find_map(|tab| {
+            let summary = tab.read(cx).approval_summary()?;
+            Some(self.render_waiting_write(tab, summary, cx))
+        }));
         let legend = self.render_kind_legend(&agent, cx);
         v_flex()
             .id("agent-page")
@@ -241,6 +248,65 @@ impl Workspace {
                     }),
             )
             .child(legend)
+            .into_any_element()
+    }
+
+    /// The waiting write's Activity line: the step, "Wants to update",
+    /// the statement, its dry run, and Don't run / Run it (or Go to it,
+    /// where the name must be typed in the terminal).
+    fn render_waiting_write(&self, tab: Entity<TerminalTab>, w: jnana_terminal::ApprovalSummary, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dry_ask = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
+        let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
+        let title = if dry_ask { format!("Asks to dry-run {verb}") } else { format!("Wants to {verb}") };
+        let sub = w.step.map_or_else(|| title.clone(), |n| format!("Step {n} · {title}"));
+        let (decline, run, go) = (tab.clone(), tab.clone(), tab);
+        let buttons = h_flex()
+            .gap_1p5()
+            .pt_1()
+            .child(Button::new("agent-write-decline").outline().xsmall().label("Don't run").on_click(cx.listener(move |_, _, _, cx| {
+                decline.update(cx, |t, cx| t.answer_approval(false, cx));
+            })))
+            .map(|d| {
+                if w.needs_name && !dry_ask {
+                    d.child(Button::new("agent-write-go").primary().xsmall().label("Type its name in the terminal").on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_terminal(&go, window, cx);
+                    })))
+                } else {
+                    d.child(Button::new("agent-write-run").primary().xsmall().label(if dry_ask { "Dry run" } else { "Run it" }).on_click(cx.listener(move |_, _, _, cx| {
+                        run.update(cx, |t, cx| t.answer_approval(true, cx));
+                    })))
+                }
+            });
+        h_flex()
+            .id("agent-waiting-write")
+            .items_start()
+            .gap_2()
+            .mx_1()
+            .px_2()
+            .py_1p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.warning.opacity(0.45))
+            .bg(theme.warning.opacity(0.06))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(rems(1.75))
+                    .h(rems(1.125))
+                    .items_center()
+                    .child(div().size(rems(0.625)).rounded_full().border_2().border_color(theme.warning)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(w.sql.split_whitespace().collect::<Vec<_>>().join(" ")))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(sub))
+                    .child(div().text_xs().text_color(theme.foreground).child(w.line))
+                    .child(buttons),
+            )
+            .child(div().flex_none().text_xs().text_color(theme.warning).child("waiting"))
             .into_any_element()
     }
 

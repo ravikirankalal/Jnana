@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Import from DBeaver: what to bring</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit}
+</style>
+</helmet>
+<div style="position:relative;width:1280px;height:800px;overflow:hidden;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px">
+
+  <div style="position:absolute;inset:0;display:grid;grid-template-rows:34px 32px 1fr 26px;background:#F7F7F4">
+    <div style="display:flex;align-items:center;padding:0 10px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C"><span style="width:110px">◧ ‹ ›</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-pg</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box"></span>ora-free</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;background:#F7F7F4;color:#1E222B;box-shadow:inset 0 -2px 0 #2D56C8;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-maria <span style="color:#8F5A0D">Staging</span></span></div>
+    <div style="display:flex;align-items:center;gap:22px;padding:0 16px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px"><span>scratch</span><span style="color:#1E222B">Terminal</span><span>customers</span></div>
+    <div style="display:grid;grid-template-columns:44px 260px 1fr">
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2"></div>
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2;padding:14px;color:#5B616C;line-height:26px"><div style="color:#1E222B;font-weight:600">Database</div><div>▸ customers</div><div>▸ orders</div><div>▸ products</div></div>
+      <div style="padding:16px 22px"><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">MySQL MariaDB on localhost:3306 · database shop as jnana</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">Own connection, id 50. SQL only: it never starts programs.</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px"></div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">jnana@shop ❯ select count(*) from customers;</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#8F5A0D;white-space:pre;line-height:21px">50000</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#5B616C;white-space:pre;line-height:21px">1 row in set (0.004 sec)</div></div>
+    </div>
+    <div style="background:#EFEFEA;border-top:1px solid #DADAD2"></div>
+    <div style="position:absolute;inset:0;background:rgba(30,34,43,0.28)"></div>
+  </div>
+
+  <div role="dialog" aria-label="Import from DBeaver" style="position:absolute;left:200px;top:120px;width:880px;height:540px;box-sizing:border-box;display:grid;grid-template-rows:56px 1fr 60px;background:#FBFBF9;border:1px solid #DADAD2;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,0.22);overflow:hidden">
+    <div style="display:flex;align-items:center;gap:12px;padding:0 18px 0 20px;border-bottom:1px solid #DADAD2">
+      <span style="font-weight:600;font-size:15px">Import from DBeaver</span><span style="color:#5B616C">Step 1 of 3 · What to bring</span>
+      <span style="flex:1"></span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="More">⋯</span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="Close">✕</span>
+    </div>
+    <div style="padding:22px 28px 10px;overflow:hidden"><span style="display:block;font-weight:600;font-size:14px">Bring your DBeaver work over</span><span style="display:block;color:#5B616C;margin:2px 0 16px">Found in ~/.local/share/DBeaverData/workspace6. Jnana only reads it; DBeaver keeps working as before.</span>
+<div style="border:1px solid #DADAD2;border-radius:8px;overflow:hidden;background:#FFFFFF">
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;padding:7px 12px;background:#EFEFEA;color:#5B616C;font-size:12px"><span></span><span>In DBeaver</span><span>In Jnana</span></div>
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:start;padding:8px 12px;border-top:1px solid #DADAD2;"><span style="padding-top:2px"><span style="width:14px;height:14px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-size:10px;display:inline-flex;align-items:center;justify-content:center">✓</span></span><div><span style="display:block;font-weight:500">Connections</span><span style="display:block;color:#5B616C;font-size:12px">14, in 3 folders</span></div><span style="color:#5B616C;font-size:12px;line-height:17px">Connections with their environments (dev, test, prod), SSH tunnels, TLS, read only and confirm settings.</span></div>
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:start;padding:8px 12px;border-top:1px solid #DADAD2;"><span style="padding-top:2px"><span style="width:14px;height:14px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-size:10px;display:inline-flex;align-items:center;justify-content:center">✓</span></span><div><span style="display:block;font-weight:500">Saved passwords</span><span style="display:block;color:#5B616C;font-size:12px">11 of 14 connections</span></div><span style="color:#5B616C;font-size:12px;line-height:17px">Your keychain. Off: Jnana asks the first time you connect.</span></div>
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:start;padding:8px 12px;border-top:1px solid #DADAD2;"><span style="padding-top:2px"><span style="width:14px;height:14px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-size:10px;display:inline-flex;align-items:center;justify-content:center">✓</span></span><div><span style="display:block;font-weight:500">Session setup</span><span style="display:block;color:#5B616C;font-size:12px">3 connections run SQL when they open</span></div><span style="color:#5B616C;font-size:12px;line-height:17px">Session setup SQL, and where each connection’s first tab opens (its default database and schema).</span></div>
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:start;padding:8px 12px;border-top:1px solid #DADAD2;"><span style="padding-top:2px"><span style="width:14px;height:14px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-size:10px;display:inline-flex;align-items:center;justify-content:center">✓</span></span><div><span style="display:block;font-weight:500">SQL scripts</span><span style="display:block;color:#5B616C;font-size:12px">63 .sql files in Scripts and 2 linked folders</span></div><span style="color:#5B616C;font-size:12px;line-height:17px">Each connection’s Jnana folder, in a DBeaver subfolder. Their statements join history search and suggestions.</span></div>
+<div style="display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1.25fr);gap:10px;align-items:start;padding:8px 12px;border-top:1px solid #DADAD2;"><span style="padding-top:2px"><span style="width:14px;height:14px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-size:10px;display:inline-flex;align-items:center;justify-content:center">✓</span></span><div><span style="display:block;font-weight:500">Query history</span><span style="display:block;color:#5B616C;font-size:12px">4,212 statements, the last 90 days</span><span style="display:block;color:#8F5A0D;font-size:12px;margin-top:1px">DBeaver Community clears this on restart, so it may be empty.</span></div><span style="color:#5B616C;font-size:12px;line-height:17px">History, marked From DBeaver, with time, duration, rows and errors. Feeds Often used tables and suggestions.</span></div>
+</div>
+</div>
+    <div style="display:flex;align-items:center;gap:10px;padding:0 18px 0 20px;border-top:1px solid #DADAD2">
+      <span style="flex:1;min-width:0;color:#5B616C;font-size:12px;line-height:16px">Everything stays on this computer.</span>
+      <span style="padding:6px 14px;border:1px solid #DADAD2;border-radius:6px;white-space:nowrap">Cancel</span><span style="padding:6px 16px;border-radius:6px;background:#2D56C8;color:#FFFFFF;font-weight:500;white-space:nowrap">Next: choose connections</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

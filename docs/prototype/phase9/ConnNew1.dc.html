@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>New connection: start</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+button{font:inherit}
+</style>
+</helmet>
+<div style="position:relative;width:1280px;height:800px;overflow:hidden;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px">
+
+  <div style="position:absolute;inset:0;display:grid;grid-template-rows:34px 32px 1fr 26px;background:#F7F7F4">
+    <div style="display:flex;align-items:center;padding:0 10px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C"><span style="width:110px">◧ ‹ ›</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-pg</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;color:#5B616C;"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box"></span>ora-free</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;background:#F7F7F4;color:#1E222B;box-shadow:inset 0 -2px 0 #2D56C8;"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-maria <span style="color:#8F5A0D">Staging</span></span></div>
+    <div style="display:flex;align-items:center;gap:22px;padding:0 16px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px"><span>scratch</span><span style="color:#1E222B">Terminal</span><span>customers</span></div>
+    <div style="display:grid;grid-template-columns:44px 260px 1fr">
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2"></div>
+      <div style="background:#EFEFEA;border-right:1px solid #DADAD2;padding:14px;color:#5B616C;line-height:26px"><div style="color:#1E222B;font-weight:600">Database</div><div>▸ customers</div><div>▸ orders</div><div>▸ products</div></div>
+      <div style="padding:16px 22px"><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">MySQL MariaDB on localhost:3306 · database shop as jnana</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">Own connection, id 50. SQL only: it never starts programs.</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px"></div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#1E222B;white-space:pre;line-height:21px">jnana@shop ❯ select count(*) from customers;</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#8F5A0D;white-space:pre;line-height:21px">50000</div><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#5B616C;white-space:pre;line-height:21px">1 row in set (0.004 sec)</div></div>
+    </div>
+    <div style="background:#EFEFEA;border-top:1px solid #DADAD2"></div>
+    <div style="position:absolute;inset:0;background:rgba(30,34,43,0.28)"></div>
+  </div>
+
+  <div role="dialog" aria-label="New connection" style="position:absolute;left:200px;top:120px;width:880px;height:540px;box-sizing:border-box;display:grid;grid-template-rows:56px 1fr 60px;background:#FBFBF9;border:1px solid #DADAD2;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,0.22);overflow:hidden">
+    <div style="display:flex;align-items:center;gap:12px;padding:0 18px 0 20px;border-bottom:1px solid #DADAD2">
+      <span style="font-weight:600;font-size:15px">New connection</span><span style="color:#5B616C">Step 1 of 3 · Where</span>
+      <span style="flex:1"></span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="More">⋯</span>
+      <span style="color:#5B616C;padding:4px 8px" aria-label="Close">✕</span>
+    </div>
+    <div style="padding:22px 28px 10px;overflow:hidden"><span style="display:block;font-weight:600;font-size:14px">Where’s your database?</span><span style="display:block;color:#5B616C;margin:2px 0 16px">Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install.</span>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;padding:12px 14px;border:1px solid #2D56C8;border-radius:10px;background:rgba(45,86,200,0.12)"><div><span style="display:block;font-weight:600">DBeaver is on this computer</span><span style="display:block;color:#5B616C;margin-top:2px;line-height:18px">14 connections, 63 scripts and its query history, ready to bring over.</span></div><span style="padding:6px 16px;border-radius:6px;background:#2D56C8;color:#FFFFFF;font-weight:500;white-space:nowrap">Import from DBeaver…</span></div>
+<div style="margin-top:18px"><span style="display:block;color:#1E222B;font-weight:500;margin-bottom:6px">Paste a connection string</span></div>
+<div style="box-sizing:border-box;height:32px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#FFFFFF;color:#5B616C;font-family:'JetBrains Mono',monospace;font-size:12.5px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">postgres://user@host:5432/database</span></div>
+<div style="margin-top:18px"><span style="display:block;color:#1E222B;font-weight:500;margin-bottom:6px">Or start with an engine</span></div>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px"><div style="padding:12px 14px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF"><span style="display:block;font-weight:500">PostgreSQL</span><span style="display:block;color:#5B616C;font-size:12px;margin-top:2px">Port 5432 unless you say otherwise</span></div><div style="padding:12px 14px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF"><span style="display:block;font-weight:500">MySQL or MariaDB</span><span style="display:block;color:#5B616C;font-size:12px;margin-top:2px">Port 3306</span></div><div style="padding:12px 14px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF"><span style="display:block;font-weight:500">Oracle</span><span style="display:block;color:#5B616C;font-size:12px;margin-top:2px">Port 1521, service name or SID</span></div></div>
+<div style="margin-top:18px;display:flex;justify-content:space-between;align-items:baseline"><span style="display:block;color:#1E222B;font-weight:500;margin-bottom:6px">Found on this computer</span><span style="color:#2D56C8;font-size:12px">Scan again</span></div><div style="border:1px solid #DADAD2;border-radius:8px;overflow:hidden;margin-top:-1px"><div style="display:grid;grid-template-columns:1fr auto;align-items:center;padding:8px 12px;"><span><span style="font-weight:500">PostgreSQL 16.4</span> <span style="color:#5B616C">on localhost:5432</span></span><span style="color:#5B616C;font-size:12px">Docker · postgres</span></div><div style="display:grid;grid-template-columns:1fr auto;align-items:center;padding:8px 12px;border-top:1px solid #DADAD2;"><span><span style="font-weight:500">Oracle Free 23ai</span> <span style="color:#5B616C">on localhost:1521</span></span><span style="color:#5B616C;font-size:12px">Docker · oracle</span></div></div>
+</div>
+    <div style="display:flex;align-items:center;gap:10px;padding:0 18px 0 20px;border-top:1px solid #DADAD2">
+      <span style="flex:1;min-width:0;color:#5B616C;font-size:12px;line-height:16px"></span>
+      <span style="padding:6px 14px;border:1px solid #DADAD2;border-radius:6px;white-space:nowrap">Cancel</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

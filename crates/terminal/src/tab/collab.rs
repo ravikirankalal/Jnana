@@ -37,6 +37,8 @@ pub(crate) struct Collab {
     pub answers: Vec<(Option<u64>, super::approval::AnswerLine)>,
     /// The last dry run's outcome, for the real run's card.
     pub last_dry: Option<super::approval::DryRun>,
+    /// The real run's card shows the rows its dry run read.
+    pub show_rows: bool,
 }
 
 /// The agent's input line.
@@ -75,6 +77,7 @@ pub(crate) struct NextRun {
     /// A dry run, or a write the user approved (see [`BlockAgent`]).
     pub dry_run: bool,
     pub approved: Option<String>,
+    pub added: Vec<String>,
 }
 
 /// What the agent's next run is, beyond its reason (issue #85).
@@ -82,6 +85,8 @@ pub(crate) struct NextRun {
 pub struct RunMark {
     pub dry_run: bool,
     pub approved: Option<String>,
+    /// Input lines Jnana added (see [`BlockAgent::added`]).
+    pub added: Vec<String>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -163,7 +168,7 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added });
         self.confirm = None;
         self.launch(text.trim_end().to_string(), window, cx);
         true
@@ -183,7 +188,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new() });
         self.confirm = None;
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
@@ -262,7 +267,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ask.take() {
             self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new() });
         }
     }
 
@@ -285,6 +290,7 @@ impl TerminalTab {
                 from_history: n.from_history,
                 dry_run: n.dry_run,
                 approved: n.approved.clone(),
+                added: n.added.clone(),
             });
         }
         if let Some(session) = self.session() {

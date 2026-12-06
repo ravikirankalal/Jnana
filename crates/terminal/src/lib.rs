@@ -15,6 +15,7 @@ pub mod record;
 mod search;
 pub mod settings;
 pub mod store;
+pub mod write_report;
 mod tab;
 
 /// The engine console (db-owner): parsing, completeness, prompts, native
@@ -24,10 +25,11 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, ShowAs, Table};
+pub use block::{Affected, Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
 pub use store::set_dir;
-pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, RunMark, Ask, AskOutcome, DryRun, HistoryHit, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
+pub use write_report::{Change, WriteReport};
+pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,

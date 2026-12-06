@@ -31,8 +31,8 @@ pub struct WriteCheck {
 /// How the dry run went, for the card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DryRun {
-    /// It ran and was rolled back: what the client printed for the write.
-    RolledBack(Vec<String>),
+    /// It ran and was rolled back: what it would change.
+    RolledBack(crate::WriteReport),
     Failed(String),
     /// Not possible: why.
     NotPossible(String),
@@ -64,6 +64,30 @@ pub struct AnswerLine {
     pub declined: bool,
 }
 
+impl DryRun {
+    /// "after a dry run that changed 3 rows", for the answer line.
+    fn after(&self) -> Option<String> {
+        match self {
+            DryRun::RolledBack(r) => r.rows.map(|n| format!("after a dry run that changed {}", crate::write_report::rows_word(n))),
+            DryRun::Failed(_) => Some("after a dry run that failed".into()),
+            DryRun::NotPossible(_) => Some("with no dry run".into()),
+        }
+    }
+}
+
+/// A waiting write, for the Agent page (phase 10): its step, the
+/// statement, which run it asks about, whether Run it needs the name typed
+/// (then it is answered in the terminal), and what its dry run showed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalSummary {
+    pub step: Option<u32>,
+    pub sql: String,
+    pub kind: ApprovalKind,
+    pub needs_name: bool,
+    /// "Dry run: would update 3 rows. Waits for your OK."
+    pub line: String,
+}
+
 /// A write waiting for the user's OK.
 pub(crate) struct Approval {
     pub reason: String,
@@ -73,6 +97,11 @@ pub(crate) struct Approval {
     /// Production: Run it waits for this name to be typed.
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
+}
+
+/// "17:21", for answer lines.
+fn now() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
 }
 
 fn engine_name(engine: Engine) -> &'static str {
@@ -162,9 +191,38 @@ impl TerminalTab {
         Ok(())
     }
 
+    /// How the dry run in block `id` of the agent's `sql` went.
+    pub fn dry_run_outcome(&self, id: u64, sql: &str) -> DryRun {
+        let Some(b) = self.blocks.iter().find(|b| b.id == id) else { return DryRun::Failed("The dry run didn't finish.".into()) };
+        match b.mark {
+            crate::Mark::Ok => DryRun::RolledBack(crate::WriteReport::of_block(b, sql, self.engine())),
+            _ => DryRun::Failed(
+                b.lines
+                    .iter()
+                    .find(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused))
+                    .map_or_else(|| "It failed.".into(), |l| l.text.clone()),
+            ),
+        }
+    }
+
     /// The answer to the last approval, once given.
     pub fn approval_answer(&self) -> Option<ApprovalAnswer> {
         self.collab.approval_answer
+    }
+
+    /// The waiting write, for the Agent page.
+    pub fn approval_summary(&self) -> Option<ApprovalSummary> {
+        let a = self.collab.approval.as_ref()?;
+        let line = match (&a.kind, self.collab.last_dry.as_ref()) {
+            (ApprovalKind::DryRun, _) => "Runs in a transaction, then rolls back.".to_string(),
+            (_, Some(DryRun::RolledBack(r))) => match r.rows {
+                Some(n) => format!("Dry run: {}. Waits for your OK.", crate::write_report::rows_word(n)),
+                None => "Dry run done. Waits for your OK.".to_string(),
+            },
+            (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
+            _ => "No dry run. Waits for your OK.".to_string(),
+        };
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line })
     }
 
     /// Whether an approval waits.
@@ -177,7 +235,7 @@ impl TerminalTab {
     pub fn withdraw_approval(&mut self, cx: &mut Context<Self>) {
         if self.collab.approval.take().is_some() {
             self.collab.line = None;
-            self.add_answer(AnswerLine { text: "Not run. No answer in 10 minutes.".into(), declined: true });
+            self.add_answer(AnswerLine { text: format!("Not run. No answer in 10 minutes · {}", now()), declined: true });
             cx.notify();
         }
     }
@@ -223,19 +281,21 @@ impl TerminalTab {
         if always {
             let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer(AnswerLine { text: format!("Always allow · from now on {agent} writes on {name} without asking, after a dry run"), declined: false });
+            self.add_answer(AnswerLine { text: format!("Always allow · from now on {agent} writes on {name} without asking, after a dry run · {}", now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
         }
-        let line = match (run, &a.kind, &a.confirm_name) {
-            (false, _, _) => AnswerLine { text: "Not run. You chose Don't run.".into(), declined: true },
-            (true, ApprovalKind::DryRun, _) => AnswerLine { text: "Dry run · you clicked Dry run".into(), declined: false },
-            (true, ApprovalKind::Real { commits: true }, Some(name)) => AnswerLine { text: format!("Run and commit · you typed {name}"), declined: false },
-            (true, ApprovalKind::Real { .. }, Some(name)) => AnswerLine { text: format!("Run it · you typed {name}"), declined: false },
-            (true, ApprovalKind::Real { .. }, None) => AnswerLine { text: "Run it · you chose Run it".into(), declined: false },
+        let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
+        let text = match (run, &a.kind, &a.confirm_name) {
+            (false, _, _) => "Not run. You chose Don't run".to_string(),
+            (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
+            (true, ApprovalKind::Real { commits: true }, Some(name)) => format!("Run and commit · you typed {name}"),
+            (true, ApprovalKind::Real { .. }, Some(name)) => format!("Run it · you typed {name}"),
+            (true, ApprovalKind::Real { .. }, None) => "You chose Run it".to_string(),
         };
-        self.add_answer(line);
+        let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        self.add_answer(AnswerLine { text, declined: !run });
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
@@ -321,17 +381,21 @@ impl TerminalTab {
             ),
             ApprovalKind::Real { commits } => {
                 if let Some(dry) = self.collab.last_dry.as_ref() {
-                    let v = match dry {
-                        DryRun::RolledBack(lines) => {
-                            let said = if lines.is_empty() { "It ran".to_string() } else { lines.iter().take(2).cloned().collect::<Vec<_>>().join(" · ") };
-                            format!("{said} · rolled back, nothing changed")
+                    rows.push(row("Dry run", self.render_dry_outcome(dry, cx)));
+                    if let DryRun::RolledBack(report) = dry {
+                        // The rows sit under the Dry run line that shows them.
+                        if self.collab.show_rows
+                            && let Some(t) = report.preview.as_ref().filter(|t| !t.rows.is_empty())
+                        {
+                            rows.push(row("", super::write_rows::render_rows(t, cx)));
                         }
-                        DryRun::Failed(m) => format!("It failed: {m}. Running it would likely fail too."),
-                        DryRun::NotPossible(why) => format!("None: {why}. Read it before you run it."),
-                    };
-                    let failed = matches!(dry, DryRun::Failed(_));
-                    rows.push(row("Dry run", div().when(failed, |d| d.text_color(theme.danger)).child(v).into_any_element()));
+                        if !report.changes.is_empty() {
+                            let changes = v_flex().children(report.changes.iter().map(|c| div().font_family(mono.clone()).text_color(theme.foreground).child(c.text())));
+                            rows.push(row("Changes", changes.into_any_element()));
+                        }
+                    }
                 }
+                rows.push(row("Runs as", div().child(self.runs_as(*commits && production, cx)).into_any_element()));
                 if *commits && production {
                     rows.push(row("Commits", div().text_color(theme.foreground).child("Yes: it runs and commits in one step. No Commit bar after.").into_any_element()));
                 }
@@ -411,9 +475,56 @@ impl TerminalTab {
         )
     }
 
+    /// The Dry run row: "Would update 3 rows in orders: 88102, 88140,
+    /// 88177. Rolled back; nothing changed." and Show the rows.
+    fn render_dry_outcome(&self, dry: &DryRun, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        match dry {
+            DryRun::RolledBack(report) => {
+                let would = report.would().map_or_else(|| "It ran".to_string(), |w| format!("{w}."));
+                let can_show = report.preview.as_ref().is_some_and(|t| !t.rows.is_empty());
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().text_color(theme.foreground).child(would))
+                    .child(div().text_color(theme.muted_foreground).child("Rolled back; nothing changed."))
+                    .when(can_show, |d| {
+                        let shown = self.collab.show_rows;
+                        d.child(
+                            Button::new("approval-show-rows")
+                                .ghost()
+                                .xsmall()
+                                .label(if shown { "Hide the rows" } else { "Show the rows" })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.collab.show_rows = !this.collab.show_rows;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
+            DryRun::Failed(m) => div().text_color(theme.danger).child(format!("It failed: {m}. Running it would likely fail too.")).into_any_element(),
+            DryRun::NotPossible(why) => div().child(format!("None: {why}. Read it before you run it.")).into_any_element(),
+        }
+    }
+
+    /// "jnana on shop-staging, in its own transaction".
+    fn runs_as(&self, commits: bool, cx: &App) -> String {
+        let user = self.block_at(cx).user;
+        let at = format!("{user} on {}", self.connection_name(cx));
+        if self.txn(cx).is_some() {
+            format!("{at}, inside the open transaction; you commit or roll it back")
+        } else if commits {
+            format!("{at}, in its own transaction, committed in the same step")
+        } else {
+            format!("{at}, in its own transaction")
+        }
+    }
+
     /// The dry run's outcome, for the real run's card.
     pub fn set_last_dry_run(&mut self, dry: Option<DryRun>) {
         self.collab.last_dry = dry;
+        self.collab.show_rows = false;
     }
 }
 

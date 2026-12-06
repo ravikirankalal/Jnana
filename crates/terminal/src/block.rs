@@ -343,6 +343,25 @@ pub struct Block {
     /// fits"): the client's table, or the rows as CSV, JSON, a summary…
     #[serde(default, skip_serializing_if = "ShowAs::is_table")]
     pub show_as: ShowAs,
+    /// Rows each write statement changed, in order (phase 10): the card's
+    /// "Would update 3 rows" and the run's "Changed 3 rows".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected: Vec<Affected>,
+}
+
+/// One write statement of a block and the rows it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Affected {
+    pub statement: String,
+    pub rows: u64,
+}
+
+impl Block {
+    /// Rows its writes changed in all; `None` when no write reported a
+    /// count.
+    pub fn rows_changed(&self) -> Option<u64> {
+        (!self.affected.is_empty()).then(|| self.affected.iter().map(|a| a.rows).sum())
+    }
 }
 
 /// How a block's result shows. Every form but `Table` is drawn from the
@@ -461,6 +480,10 @@ pub struct BlockAgent {
     /// shop-pg"). Drawn with the Ran tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<String>,
+    /// Input lines Jnana added around the agent's statement (the dry run's
+    /// BEGIN, preview SELECT and ROLLBACK): drawn faint, "added by Jnana".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -561,6 +584,7 @@ impl Block {
             note: None,
             note_by: None,
             show_as: ShowAs::Table,
+            affected: Vec::new(),
         }
     }
 
@@ -729,7 +753,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new() });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);

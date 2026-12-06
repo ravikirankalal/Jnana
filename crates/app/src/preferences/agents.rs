@@ -76,7 +76,18 @@ pub fn render(cx: &App) -> AnyElement {
                 .pr_2()
                 .py_1p5()
                 .when(i > 0, |r| r.border_t_1().border_color(theme.border))
-                .child(div().flex_1().text_sm().child(crate::agents::environment_label(env, label, cx)))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .gap_2()
+                        .text_sm()
+                        .child(crate::agents::environment_label(env, label, cx))
+                        // Staging's and unset's default was Read only before
+                        // Ask before writes (board "Ask before writes").
+                        .when(access == AgentAccess::AskWrites && matches!(env, Some(jnana_db::Environment::Staging) | None), |d| {
+                            d.child(div().text_xs().text_color(muted).child("Was: Read only"))
+                        }),
+                )
                 .child(
                     Button::new(SharedString::from(format!("agents-access-{i}")))
                         .outline()

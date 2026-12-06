@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
-use jnana_db::{AgentAccess, Engine, Environment};
+use jnana_db::{AgentAccess, Environment};
 use jnana_terminal::{ApprovalAnswer, ApprovalKind, DryRun, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
-use super::collab_tools::{front, set_state};
+use super::attention::call_user;
+use super::collab_tools::set_state;
 use super::tools::sleep;
 use super::{ClientId, Target};
 use crate::agent_steps::AgentState;
@@ -34,30 +35,6 @@ pub(super) enum Approval {
     Allowed(String),
     /// Declined or not answered: the agent's reply, nothing ran.
     Stopped(Value),
-}
-
-/// The dry run's block, read as what the client printed for the write
-/// (without the transaction's own BEGIN and ROLLBACK lines).
-fn dry_outcome(engine: Engine, block: &Value) -> DryRun {
-    if block["status"] == "error" || block["status"] == "refused" {
-        let message = block["error"]["message"].as_str().unwrap_or("It failed.").to_string();
-        return DryRun::Failed(message);
-    }
-    let output = block["output"].as_str().unwrap_or("");
-    let mut lines: Vec<String> = output.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    match engine {
-        Engine::Postgres => lines.retain(|l| l != "BEGIN" && l != "ROLLBACK"),
-        Engine::Oracle => lines.retain(|l| l != "Rollback complete."),
-        Engine::MySql => {
-            // START TRANSACTION's and ROLLBACK's own "Query OK, 0 rows affected".
-            let ok: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.starts_with("Query OK")).map(|(i, _)| i).collect();
-            if ok.len() >= 2 {
-                let (first, last) = (ok[0], ok[ok.len() - 1]);
-                lines = lines.into_iter().enumerate().filter(|(i, _)| *i != first && *i != last).map(|(_, l)| l).collect();
-            }
-        }
-    }
-    DryRun::RolledBack(lines)
 }
 
 /// Waits for the answer to the card on `tab`; `None`: no answer in time.
@@ -94,7 +71,7 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
 /// waits for Run it. On Production: Dry run (a click) first, then the
 /// real run waits for the name, and commits in the same step.
 pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, t: &Target, cx: &mut AsyncApp) -> Result<Approval, String> {
-    let (access, production, confirms_commits, name, engine) = cx.update(|cx| {
+    let (access, production, confirms_commits, name) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
         match profile {
@@ -103,9 +80,8 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
                 p.environment == Some(Environment::Production),
                 p.confirms_commits(),
                 p.display_name(),
-                p.engine,
             ),
-            None => (None, false, false, String::new(), tab.read(cx).engine()),
+            None => (None, false, false, String::new()),
         }
     });
     if !matches!(access, Some(AgentAccess::AskWrites | AgentAccess::ReadWrite)) {
@@ -121,7 +97,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         if check.no_dry_run.is_some() {
             return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
-        let dry = dry_run(client, args, sql, reason, engine, t, cx).await?;
+        let dry = dry_run(client, args, tab, sql, reason, None, t, cx).await?;
         if let DryRun::Failed(message) = dry {
             set_state(tab, AgentState::Idle, cx);
             return Ok(Approval::Stopped(json!({ "status": "dry_run_failed", "message": format!("The dry run failed, so it wasn't run: {message}") })));
@@ -129,12 +105,15 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         return Ok(Approval::Allowed("without asking · Read and write here".into()));
     }
     let confirm = production.then(|| name.clone());
-    set_state(tab, AgentState::Waiting("Waits for your OK to write".into()), cx);
+    let agent = cx.update(|cx| tab.read(cx).agent_name().unwrap_or("The agent").to_string());
+    let title = cx.update(|cx| tab.read(cx).title().to_string());
     // Production, step 1: may Jnana dry-run it? A click is enough.
     if production && check.no_dry_run.is_none() {
         cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::DryRun, None, window, cx)))
             .map_err(|e| format!("Jnana's window is gone: {e}"))??;
-        front(t, true, cx);
+        // After the card exists: the Agent page and status bar read it.
+        set_state(tab, AgentState::WaitingOk(format!("It asks to dry-run a write in {title}")), cx);
+        call_user(t, &format!("{agent} wants to dry-run a write on {name}"), cx);
         match answer(tab, args, cx).await {
             Some(ApprovalAnswer::Run) => {}
             other => return Ok(stopped(tab, other, "dry run", cx)),
@@ -143,18 +122,20 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     // The dry run, as a block drawn as one: dashed, grey, "Rolled back".
     let dry = match check.no_dry_run {
         Some(why) => DryRun::NotPossible(why),
-        None => dry_run(client, args, sql, reason, engine, t, cx).await?,
+        // On Production the dry run's block says the user allowed it.
+        None => dry_run(client, args, tab, sql, reason, production.then_some("you said Dry run"), t, cx).await?,
     };
-    cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(Some(dry))));
+    cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(Some(dry.clone()))));
     // The real run. On Production it commits in the same step, unless a
     // transaction was already open (that one stays the user's to end).
     let commits = production && !txn_open;
-    set_state(tab, AgentState::Waiting("Waits for your OK to write".into()), cx);
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx))
     })
     .map_err(|e| format!("Jnana's window is gone: {e}"))??;
-    front(t, true, cx);
+    let wanted = wants(&dry, &title);
+    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    call_user(t, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     match answer(tab, args, cx).await {
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
@@ -173,40 +154,50 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     }
 }
 
-/// The dry run of `sql` in the agent's terminal, as a block drawn as one.
-async fn dry_run(client: ClientId, args: &Value, sql: &str, reason: &str, engine: Engine, t: &Target, cx: &mut AsyncApp) -> Result<DryRun, String> {
+/// "It wants to update 3 rows in Terminal 2", for the Agent page and the
+/// status bar.
+fn wants(dry: &DryRun, title: &str) -> String {
+    match dry {
+        DryRun::RolledBack(r) => match (r.verb, r.rows) {
+            (Some(verb), Some(n)) => format!("It wants to {verb} {} in {title}", jnana_terminal::write_report::rows_word(n)),
+            (None, Some(n)) => format!("It wants to change {} in {title}", jnana_terminal::write_report::rows_word(n)),
+            _ => format!("It wants to write in {title}"),
+        },
+        _ => format!("It wants to write in {title}"),
+    }
+}
+
+/// The dry run of `sql` in the agent's terminal, as a block drawn as one
+/// (dashed, hatched, "added by Jnana"), and what it showed. `said`: how the
+/// user allowed it, for its header.
+#[allow(clippy::too_many_arguments)]
+async fn dry_run(
+    client: ClientId,
+    args: &Value,
+    tab: &Entity<TerminalTab>,
+    sql: &str,
+    reason: &str,
+    said: Option<&str>,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<DryRun, String> {
+    let engine = cx.update(|cx| tab.read(cx).engine());
     let body = sql.trim().trim_end_matches(';').trim();
     let mut a = args.clone();
-    a["sql"] = json!(super::object_tools::dry_run_input(engine, body));
+    let (input, added) = super::object_tools::dry_run_input(engine, body);
+    a["sql"] = json!(input);
+    a["_added"] = json!(added);
     a["reason"] = json!(reason);
     a["_title"] = json!(format!("Dry run: {body}"));
     a["_approved"] = json!(true);
     a["_dry_run"] = json!(true);
     a["preview_ms"] = json!(0);
+    if let Some(said) = said {
+        a["_said"] = json!(said);
+    }
     let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
-    Ok(match out["blocks"].as_array().and_then(|b| b.last()) {
-        Some(block) => dry_outcome(engine, block),
+    Ok(match out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64()) {
+        Some(id) => cx.update(|cx| tab.read(cx).dry_run_outcome(id, body)),
         None => DryRun::Failed("The dry run didn't finish.".into()),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::dry_outcome;
-    use jnana_db::Engine;
-    use jnana_terminal::DryRun;
-    use serde_json::json;
-
-    #[test]
-    fn the_dry_run_names_what_the_write_did() {
-        let pg = json!({ "status": "ok", "output": "BEGIN\nUPDATE 3\nROLLBACK" });
-        assert_eq!(dry_outcome(Engine::Postgres, &pg), DryRun::RolledBack(vec!["UPDATE 3".into()]));
-        let my = json!({ "status": "ok", "output": "Query OK, 0 rows affected (0.00 sec)\nQuery OK, 3 rows affected (0.01 sec)\nRows matched: 3  Changed: 3  Warnings: 0\nQuery OK, 0 rows affected (0.00 sec)" });
-        assert_eq!(
-            dry_outcome(Engine::MySql, &my),
-            DryRun::RolledBack(vec!["Query OK, 3 rows affected (0.01 sec)".into(), "Rows matched: 3  Changed: 3  Warnings: 0".into()])
-        );
-        let failed = json!({ "status": "error", "error": { "message": "ERROR:  relation \"nope\" does not exist" } });
-        assert!(matches!(dry_outcome(Engine::Postgres, &failed), DryRun::Failed(_)));
-    }
 }
