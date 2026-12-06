@@ -479,3 +479,11 @@ ConnectionProfile.opens_in: Option<String>   // schema; serde default
 - History: filter "Not run yet"; imported rows read "A statement from
   refund_audit.sql, line 12, not run yet"; never "ran" for one never run (QA #9).
 - Location row schema menu: "Make this the default" sets the connection's `opens_in`.
+
+### Phase 11f amendment: Not answering (boards ConnStartDown, ConnRefusedClean, ConnReachEntry; approved)
+
+Rules: a reachability check is a plain TCP connect to the saved host:port (the SSH host for tunnelled profiles), 2 s timeout, all profiles in parallel, never a sign-in. It runs only at launch, on Scan again (incl. palette ⌘R) and on Check again; never on a timer or in the background. Ochre = Not answering; red stays for a refused password. No new shortcuts.
+
+- **db**: `found::reach` module: `enum Reach { Checking, Answering, NotAnswering { at: SystemTime, detail: String } }`; `ConnectionProfile::reach_target() -> Option<(String, u16)>` (SSH host when tunnelled); `async fn check(host, port, timeout) -> Reach`; `async fn check_all(&[ConnectionProfile]) -> Vec<(Uuid, Reach)>`. Connect errors: drop the raw `(os error N)` suffix; refused reads "Connection refused".
+- **shell**: `Discovery::reach(id) -> Reach`, `Discovery::check_again(cx)` (emits `DiscoveryEvent::Reach`), run at launch and from `scan_again`. Start view: row status (Checking… / Not answering / quiet when answering), the summary line naming the ports with a Check again link, the selected row's note + Check again + Connect anyway; Ports place reflects this launch. Connection tab: ochre dot instead of the red ×, no reconnect icon on the tab; status bar one line "<conn> isn't answering. Tried at HH:MM." + dropdown statuses include Not answering.
+- **explorer**: Database sidebar failure panel: header names the connection only (no Edit connection…/Reconnect there); panel = ochre "Not answering" title (or red for a refused password), plain cause, "Connection refused, tried 10:07 and 10:08", buttons Try again + Edit connection…. Connections page rows and the palette Connections scope show Not answering from `Discovery::reach`; page row menu gets Check again.
