@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::tree::TreeItem;
-use gpui_kit::{Context, SharedString};
+use gpui_kit::{AppContext as _, Context, SharedString};
 use jnana_db::DbObject;
 use jnana_db::history::OftenUsed;
 use uuid::Uuid;

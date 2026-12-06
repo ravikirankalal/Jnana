@@ -103,7 +103,7 @@ impl SqlCompletions {
 }
 
 fn read_often_used(history: Arc<History>, connection: uuid::Uuid, cx: &mut App) -> Task<Vec<OftenUsed>> {
-    cx.background_spawn(async move {
+    cx.background_executor().spawn(async move {
         history.often_used_tables(connection, OFTEN_USED_DAYS, OFTEN_USED_LIMIT).unwrap_or_default()
     })
 }
