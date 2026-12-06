@@ -216,13 +216,19 @@ Screenshots of these rounds in the app: `docs/screenshots/phase13/Smart-*.png`.
 
 | Suite | Result | Date |
 |---|---|---|
-| db (suggest, columns, fuzzy) | | |
-| query (spot, suggest, complete, ghost) | | |
-| query eval (floors) | | |
-| terminal (suggest, tab) | | |
-| ui (suggest) | | |
-| app (preferences, palette) | | |
-| terminal app test (list opens, below the prompt) | | |
+| db (suggest, columns, fuzzy, history) | 490 passed, 1 ignored | 6 Dec 2026 |
+| query (spot, suggest, complete, ghost, eval floors) | 211 passed | 6 Dec 2026 |
+| terminal (suggest, tab) | 92 passed | 6 Dec 2026 |
+| ui | 41 passed | 6 Dec 2026 |
+| app (preferences, palette, terminal app tests) | 307 passed | 6 Dec 2026 |
+| explorer | 39 passed | 6 Dec 2026 |
+| connections | 70 passed, 1 ignored | 6 Dec 2026 |
+| history | 45 passed | 6 Dec 2026 |
+| scripts | 38 passed | 6 Dec 2026 |
+| activity | 13 passed | 6 Dec 2026 |
+| live (PostgreSQL, MariaDB, Oracle) | 30 passed | 6 Dec 2026 |
+
+Visual QA: two passes against the boards (light and dark; PostgreSQL, MariaDB, Oracle). Pass 1 found 8 defects, pass 2 found 4 more and a palette crash (release blocker R2). All are fixed. Not verified by hand: the hairline mark after ten uses in dark, → taking all the grey text, ↑ from the first row, terminal file-path completion.
 
 ## Backlog
 
@@ -233,3 +239,5 @@ Screenshots of these rounds in the app: `docs/screenshots/phase13/Smart-*.png`.
 - **The eval does not cover** CTEs, subqueries or multi-statement scripts.
 - **Continuations that match across different aliases.** `o.status` and `ord.status` count as different.
 - **The app test can't see whether the list opens on its own after the pause.** It sees it only when asked.
+- **The terminal mirrors the editor's ordering rules** instead of sharing them (the terminal crate doesn't depend on query). Moving the ordering into `jnana_db::suggest` would let both share one copy.
+- **Often used tables still count failed runs;** suggestions don't.
