@@ -803,4 +803,26 @@ mod suggestions {
         cx.run_until_parked();
         assert!(!text(&tab, cx).contains("status"));
     }
+
+    #[gpui_kit::test]
+    fn a_run_closes_the_list_and_the_grey_text(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        cx.dispatch_action(jnana_ui::actions::RunStatement);
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on run");
+        tab.update(cx, |t, cx| t.show_suggestions_for_test("", segment(WHERE.len()), cx));
+        cx.dispatch_action(jnana_ui::actions::RunScript);
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on run script");
+    }
+
+    #[gpui_kit::test]
+    fn losing_focus_closes_the_suggestions(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        cx.update(|window, cx| tab.read(cx).focus_handle.clone().focus(window, cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on blur");
+    }
 }

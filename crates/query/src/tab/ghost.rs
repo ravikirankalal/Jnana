@@ -454,25 +454,17 @@ impl QueryTab {
         if parts.is_empty() {
             return None;
         }
-        // The line with its end keycap, and without it for a long line.
-        let full = ghost_line(&parts, cx);
-        let short = {
-            let mut p = parts.clone();
-            if matches!(p.last(), Some(GhostPart::Key(SuggestKey::TakeAll, _))) {
-                p.pop();
-            }
-            ghost_line(&p, cx)
-        };
+        // The line with its end keycap; without it for a long line; and
+        // the text alone, cut at the editor's edge, when even that runs out.
+        let lines: Vec<AnyElement> = ghost_variants(&parts).iter().map(|p| ghost_line(p, cx)).collect();
         let editor = self.editor.clone();
         Some(
             canvas(
-                move |bounds, window, cx| place_at_caret(&editor, full, short, bounds, window, cx),
-                |bounds, ghost, window, cx| {
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        if let Some(mut ghost) = ghost {
-                            ghost.paint(window, cx);
-                        }
-                    });
+                move |bounds, window, cx| place_at_caret(&editor, lines, bounds, window, cx),
+                |_, ghost, window, cx| {
+                    if let Some((mask, mut ghost)) = ghost {
+                        window.with_content_mask(Some(ContentMask { bounds: mask }), |window| ghost.paint(window, cx));
+                    }
                 },
             )
             .absolute()
@@ -498,7 +490,32 @@ impl QueryTab {
         let start = line_start(&text, caret);
         let line_bounds = self.editor.read(cx).range_to_bounds(&(start..start))?;
         let caret_bounds = self.editor.read(cx).range_to_bounds(&(caret..caret))?;
-        let typed: SharedString = text[start..caret].trim_end_matches(['\r']).to_string().into();
+        let typed = text[start..caret].trim_end_matches(['\r']).to_string();
+        let connection_name: SharedString = self
+            .connection(cx)
+            .and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
+            .unwrap_or_default()
+            .into();
+        // Inside the editor: with the line scrolled sideways, the list starts
+        // at the editor's text edge and the hidden part of the line is cut.
+        let (input, scroll_x) = {
+            let e = self.editor.read(cx);
+            (e.input_bounds(), e.scroll_offset().x)
+        };
+        let rem = window.rem_size();
+        let inset = jnana_ui::SUGGESTION_ROW_INSET.to_pixels(rem);
+        let frame = list_frame(ListGeometry {
+            line_x: line_bounds.origin.x.into(),
+            caret_x: caret_bounds.origin.x.into(),
+            scroll_x: scroll_x.into(),
+            editor_left: input.left().into(),
+            editor_right: input.right().into(),
+            inset: inset.into(),
+            min_width: rems(LIST_WIDTH_REMS).to_pixels(rem).into(),
+            max_width: rems(LIST_MAX_REMS).to_pixels(rem).into(),
+            chars: typed.chars().count(),
+        });
+        let shown_typed: SharedString = cut_typed(&typed, frame.skip).into();
         let chosen = model.chosen();
         let me = cx.entity().downgrade();
         let mut list = SuggestionList::new();
@@ -515,16 +532,17 @@ impl QueryTab {
             let selected = chosen == Some(ix);
             let element = match row {
                 Row::Word { typed: prefix, inserted, kind, .. } => {
-                    // The line up to the word, then the word.
-                    let before = text[start..caret].strip_suffix(prefix.as_str()).unwrap_or(&text[start..caret]);
-                    SuggestionRow::word(("suggestion", ix), format!("{before}{prefix}"), inserted.clone(), kind.clone())
+                    // Just the word: its typed letters dimmed (board W).
+                    let (dim, ink) = word_row_text(prefix, inserted);
+                    SuggestionRow::word(("suggestion", ix), dim, ink, kind.clone())
                         .selected(selected)
                         .on_click(click)
                         .into_any_element()
                 }
                 Row::Cont { insert, time, .. } => {
                     has_history = true;
-                    SuggestionRow::continuation(("suggestion", ix), typed.clone(), insert.clone())
+                    SuggestionRow::continuation(("suggestion", ix), shown_typed.clone(), insert.clone())
+                        .place(Some(connection_name.clone()))
                         .time(time.clone().map(SharedString::from))
                         .selected(selected)
                         .on_click(click)
@@ -534,6 +552,7 @@ impl QueryTab {
                     has_history = true;
                     let row = QueryRow::new(("suggestion", ix), sql.clone())
                         .name(name.clone().map(SharedString::from))
+                        .place(Some(connection_name.clone()))
                         .time(time.clone().map(SharedString::from))
                         .suggestion()
                         .selected(selected)
@@ -547,11 +566,7 @@ impl QueryTab {
             };
             list = list.child(element);
         }
-        let connection_name = self
-            .connection(cx)
-            .and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
-            .unwrap_or_default();
-        let source = if has_history { format!("History from {connection_name}") } else { connection_name };
+        let source = if has_history { format!("History from {connection_name}") } else { connection_name.to_string() };
         let keys = match model.chosen_row() {
             Some(Row::Query { .. }) => SuggestionFooter::REPLACE,
             Some(_) => SuggestionFooter::CHOSEN,
@@ -562,12 +577,8 @@ impl QueryTab {
         let list = list.footer(SuggestionFooter::new(source).keys(keys));
         let font = AppPrefs::global(cx).prefs().editor_font_size;
         let mono = cx.theme().mono_font_family.clone();
-        let inset = jnana_ui::SUGGESTION_ROW_INSET.to_pixels(window.rem_size());
-        let at = point(line_bounds.origin.x - inset, caret_bounds.bottom() + px(2.));
-        // 640 px, wider up to the window's edge for long lines.
-        let rem = window.rem_size();
-        let room = window.viewport_size().width - at.x - px(16.);
-        let width = room.min(rems(LIST_MAX_REMS).to_pixels(rem)).max(rems(LIST_WIDTH_REMS).to_pixels(rem));
+        let at = point(px(frame.x), caret_bounds.bottom() + px(2.));
+        let width = px(frame.width);
         Some(
             deferred(
                 anchored()
@@ -599,36 +610,117 @@ fn ghost_line(parts: &[GhostPart], cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Lays the grey line out right after the caret, centred on its line; the
-/// short one when the full one would run past the editor's edge.
+/// The grey line's variants, widest first: as is; without the end keycap;
+/// the text alone (no keycaps).
+pub(crate) fn ghost_variants(parts: &[GhostPart]) -> Vec<Vec<GhostPart>> {
+    let mut short = parts.to_vec();
+    if matches!(short.last(), Some(GhostPart::Key(SuggestKey::TakeAll, _))) {
+        short.pop();
+    }
+    let text: Vec<GhostPart> = parts.iter().filter(|p| matches!(p, GhostPart::First(_) | GhostPart::Rest(_))).cloned().collect();
+    vec![parts.to_vec(), short, text]
+}
+
+/// Which variant to draw at `x` (see [`ghost_variants`]): the first whose
+/// width fits before `right`; else the last, the text alone, cut there.
+pub(crate) fn ghost_fit(x: f32, widths: &[f32], right: f32) -> usize {
+    widths.iter().position(|w| x + w <= right).unwrap_or(widths.len().saturating_sub(1))
+}
+
+/// Lays the grey line out right after the caret, centred on its line: the
+/// widest variant that fits before the editor's right edge. Returns it with
+/// the mask it is painted in: the editor's visible text area.
 fn place_at_caret(
     editor: &Entity<EditorState>,
-    mut full: AnyElement,
-    mut short: AnyElement,
+    mut lines: Vec<AnyElement>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> Option<AnyElement> {
-    let caret = {
+) -> Option<(Bounds<Pixels>, AnyElement)> {
+    let (caret, input) = {
         let state = editor.read(cx);
         let at = state.cursor();
-        state.range_to_bounds(&(at..at))?
+        (state.range_to_bounds(&(at..at))?, state.input_bounds())
     };
-    if caret.bottom() < bounds.top() || caret.top() > bounds.bottom() {
+    let mask = bounds.intersect(&input);
+    if caret.bottom() < mask.top() || caret.top() > mask.bottom() || lines.is_empty() {
         return None;
     }
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let x = caret.origin.x + caret.size.width;
-        let size = full.layout_as_root(AvailableSpace::min_size(), window, cx);
-        let (mut line, size) = if x + size.width > bounds.right() {
-            let size = short.layout_as_root(AvailableSpace::min_size(), window, cx);
-            (short, size)
-        } else {
-            (full, size)
-        };
+    let x = caret.origin.x + caret.size.width;
+    // The caret's own left edge is visible text: the grey text never starts
+    // left of it, so masking from there keeps it off the gutter.
+    let mask = Bounds::from_corners(point(x.max(mask.left()), mask.top()), mask.bottom_right());
+    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+        let sizes: Vec<_> = lines.iter_mut().map(|l| l.layout_as_root(AvailableSpace::min_size(), window, cx)).collect();
+        let widths: Vec<f32> = sizes.iter().map(|s| s.width.into()).collect();
+        let ix = ghost_fit(x.into(), &widths, mask.right().into());
+        let mut line = lines.swap_remove(ix);
+        let size = sizes[ix];
         line.prepaint_at(point(x, caret.origin.y + (caret.size.height - size.height) / 2.), window, cx);
-        Some(line)
+        Some((mask, line))
     })
+}
+
+/// A word row's text: the typed letters (dimmed), then the rest.
+pub(crate) fn word_row_text(typed: &str, inserted: &str) -> (String, String) {
+    (typed.to_string(), inserted.to_string())
+}
+
+/// What [`list_frame`] reads, in window pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListGeometry {
+    /// The caret line's start (moves left as the editor scrolls).
+    pub line_x: f32,
+    pub caret_x: f32,
+    /// The editor's horizontal scroll offset (0 or less).
+    pub scroll_x: f32,
+    pub editor_left: f32,
+    pub editor_right: f32,
+    /// The rows' inner left padding.
+    pub inset: f32,
+    pub min_width: f32,
+    pub max_width: f32,
+    /// Characters from the line's start to the caret.
+    pub chars: usize,
+}
+
+/// Where the list goes: its left `x`, its `width`, and how many characters
+/// of the typed line its continuation rows leave out (hidden left of the
+/// editor's text edge).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ListFrame {
+    pub x: f32,
+    pub width: f32,
+    pub skip: usize,
+}
+
+/// The list inside the editor: under the line's start, or with the line
+/// scrolled sideways, at the text area's left edge; never wider than the
+/// room left to the editor's right edge.
+pub(crate) fn list_frame(g: ListGeometry) -> ListFrame {
+    // Unscrolled, the line starts at the text area's left edge.
+    let text_left = g.line_x - g.scroll_x;
+    let left = g.line_x.max(text_left);
+    let x = (left - g.inset).max(g.editor_left);
+    let room = (g.editor_right - x).max(0.);
+    let width = room.min(g.max_width).max(g.min_width.min(room));
+    let skip = if left > g.line_x && g.chars > 0 && g.caret_x > g.line_x {
+        let char_w = (g.caret_x - g.line_x) / g.chars as f32;
+        (((left - g.line_x) / char_w).ceil() as usize).min(g.chars)
+    } else {
+        0
+    };
+    ListFrame { x, width, skip }
+}
+
+/// The typed line with its first `skip` characters hidden: an ellipsis
+/// stands for the first one kept, so the rest stays in register.
+pub(crate) fn cut_typed(typed: &str, skip: usize) -> String {
+    if skip == 0 {
+        return typed.to_string();
+    }
+    let rest: String = typed.chars().skip(skip + 1).collect();
+    format!("…{rest}")
 }
 
 #[cfg(test)]
@@ -647,6 +739,61 @@ mod tests {
             ..Found::default()
         };
         Suggest::build(text, text.len(), "", found, Switches::default())
+    }
+
+    fn geometry() -> ListGeometry {
+        // A 10 px font: the line at 100, the caret 30 characters in, the
+        // editor from 60 to 1000.
+        ListGeometry {
+            line_x: 100.,
+            caret_x: 400.,
+            scroll_x: 0.,
+            editor_left: 60.,
+            editor_right: 1000.,
+            inset: 12.,
+            min_width: 640.,
+            max_width: 1080.,
+            chars: 30,
+        }
+    }
+
+    #[test]
+    fn a_word_row_is_the_word_with_its_typed_letters_dimmed() {
+        // Board W(have, ins): not the line before it.
+        assert_eq!(word_row_text("ord", "ers"), ("ord".to_string(), "ers".to_string()));
+        assert_eq!(word_row_text("", "status"), (String::new(), "status".to_string()));
+    }
+
+    #[test]
+    fn the_list_stays_inside_the_editor() {
+        // Unscrolled: under the line's start, as wide as there is room.
+        let f = list_frame(geometry());
+        assert_eq!(f, ListFrame { x: 88., width: 912., skip: 0 });
+        // Scrolled 200 px sideways: the line starts at -100, off the editor;
+        // the list stays at the text edge and the hidden 20 characters go.
+        let f = list_frame(ListGeometry { line_x: -100., caret_x: 200., scroll_x: -200., ..geometry() });
+        assert_eq!(f.x, 88.);
+        assert!(f.x >= 60. && f.x + f.width <= 1000.);
+        assert_eq!(f.skip, 20);
+        assert_eq!(cut_typed("abcdefghij", 3), "…efghij");
+        assert_eq!(cut_typed("abc", 0), "abc");
+        // A narrow editor: never wider than it.
+        let f = list_frame(ListGeometry { editor_right: 500., ..geometry() });
+        assert_eq!(f.x + f.width, 500.);
+    }
+
+    #[test]
+    fn grey_text_drops_keycaps_before_running_past_the_edge() {
+        let parts = ghost_parts(&segment(), true, HintUses::default(), false);
+        let v = ghost_variants(&parts);
+        assert_eq!(v.len(), 3);
+        assert!(!matches!(v[1].last(), Some(GhostPart::Key(SuggestKey::TakeAll, _))), "no end keycap");
+        assert!(v[2].iter().all(|p| !matches!(p, GhostPart::Key(..))), "the text alone");
+        let widths = [300., 260., 220.];
+        assert_eq!(ghost_fit(100., &widths, 1000.), 0);
+        assert_eq!(ghost_fit(700., &widths, 1000.), 1);
+        assert_eq!(ghost_fit(760., &widths, 1000.), 2);
+        assert_eq!(ghost_fit(900., &widths, 1000.), 2, "the text alone, cut at the edge");
     }
 
     #[test]

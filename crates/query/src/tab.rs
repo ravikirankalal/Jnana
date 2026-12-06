@@ -566,7 +566,12 @@ impl QueryTab {
             // The editor keeps its completion list open across a blur (it
             // emits no Blur while a menu is open), so close it here: a dialog
             // or the palette taking focus must not have the list float above it.
-            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.dismiss_completions(cx)),
+            // The suggestions too (phase 13): hidden while unfocused, and gone
+            // rather than back on refocus.
+            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| {
+                this.dismiss_completions(cx);
+                this.clear_suggestions(cx);
+            }),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
         ];
@@ -1537,6 +1542,8 @@ impl QueryTab {
     }
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        // Every run (keys, buttons, the gutter) closes the suggestions.
+        self.clear_suggestions(cx);
         // Your own SQL ends edit mode; with pending changes the grid asks
         // first, and runs this again once they are discarded.
         if kind != RunKind::Table {
@@ -2325,10 +2332,13 @@ impl QueryTab {
     }
 
     fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        // A run closes the suggestions: the list must not sit over results.
+        self.clear_suggestions(cx);
         self.run_statement(window, cx);
     }
 
     fn on_run_script(&mut self, _: &RunScript, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_suggestions(cx);
         self.run_script(window, cx);
     }
 

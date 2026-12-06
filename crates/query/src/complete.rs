@@ -789,6 +789,11 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         TokenKind::Function => Some(0),
                         _ => list.iter().position(|k| *k == kw).map(|i| i as u64 + 1),
                     },
+                    // A table being typed: keywords that start with the typed
+                    // letters still show, after the tables (`from ord` → ORDER).
+                    Some(list) if spot == Spot::Table && !site.prefix.is_empty() => {
+                        Some(list.iter().position(|k| *k == kw).map_or(500, |i| i as u64))
+                    }
                     Some(list) => list.iter().position(|k| *k == kw).map(|i| i as u64),
                     None => Some(0),
                 };
@@ -1127,6 +1132,17 @@ mod tests {
         assert_eq!(top("select o.id from orders ", &[])[0], "o");
         assert_eq!(top("select * from orders o join customers c on c.", &[])[0], "id", "the primary key");
         assert_eq!(top("select * from orders o join customers c on c.id = o.", &[])[0], "customer_id", "the key naming the other table");
+    }
+
+    #[test]
+    fn keywords_matching_a_table_being_typed_still_show_after_the_tables() {
+        let (objects, columns) = shop();
+        let uses = HashMap::new();
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often: &[], column_uses: &uses };
+        let words: Vec<String> = word_items("select * from ord", 17, &src).into_iter().map(|w| w.insert).collect();
+        let order = words.iter().position(|w| w == "ORDER").expect("ORDER listed");
+        assert!(words.iter().position(|w| w == "orders").is_some_and(|t| t < order), "tables first: {words:?}");
+        assert!(!word_items("select * from ", 14, &src).iter().any(|w| w.insert == "ORDER"), "not with nothing typed");
     }
 
     #[test]
