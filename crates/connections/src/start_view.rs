@@ -65,56 +65,55 @@ enum Fix {
 
 struct Row {
     profile: ConnectionProfile,
-    found: bool,
     fresh: bool,
     sign_in: SignIn,
     /// Its sign-in was tried in this run (else it is the last one kept).
     this_run: bool,
+    /// Whether its server answered the launch's knock (phase 11f).
+    reach: Reach,
 }
 
 impl Row {
     fn fix(&self) -> Fix {
+        if self.reach.is_not_answering() {
+            return Fix::Wait;
+        }
         match &self.sign_in {
             SignIn::Trying => Fix::Wait,
             SignIn::NoPassword | SignIn::Refused { .. } => Fix::Password,
-            SignIn::NeedsYou { .. } | SignIn::Unreachable { .. } => Fix::Edit,
-            SignIn::Ok { .. } | SignIn::Untried => Fix::Connect,
+            SignIn::NeedsYou { .. } => Fix::Edit,
+            SignIn::Ok { .. } | SignIn::Untried | SignIn::Unreachable { .. } => Fix::Connect,
         }
     }
 
-    /// Where it sorts in the found group: signs in, then being tried,
-    /// needs you, no password, refused, can't reach.
-    fn rank(&self) -> u8 {
-        match &self.sign_in {
-            SignIn::Ok { .. } => 0,
-            SignIn::Trying | SignIn::Untried => 1,
-            SignIn::NeedsYou { .. } => 2,
-            SignIn::NoPassword => 3,
-            SignIn::Refused { .. } => 4,
-            SignIn::Unreachable { .. } => 5,
-        }
-    }
-
-    fn sources(&self) -> &[SourceRef] {
-        self.profile.origin.as_ref().map(|o| o.sources.as_slice()).unwrap_or(&[])
-    }
-
+    /// Names, groups, hosts and databases.
     fn matches(&self, needle: &str) -> bool {
         if needle.is_empty() {
             return true;
         }
         let p = &self.profile;
-        let hay = format!(
-            "{} {} {} {} {}",
-            p.display_name(),
-            p.host,
-            p.database,
-            p.user,
-            self.sources().iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(" ")
-        )
-        .to_lowercase();
+        let hay = format!("{} {} {} {} {}", p.display_name(), p.group.as_deref().map(group_label).unwrap_or_default(), p.host, p.database, p.user)
+            .to_lowercase();
         needle.split_whitespace().all(|w| hay.contains(w))
     }
+
+    /// "MariaDB 11.4" once a sign-in said so.
+    fn server(&self) -> Option<&str> {
+        match &self.sign_in {
+            SignIn::Ok { server, .. } if !server.is_empty() => Some(server),
+            SignIn::Refused { server: Some(server), .. } => Some(server),
+            _ => None,
+        }
+    }
+}
+
+/// One group of the list: `None` holds the connections without a group.
+struct Section {
+    group: Option<String>,
+    rows: Vec<Row>,
+    /// All its connections (the filter may show fewer).
+    total: usize,
+    folded: bool,
 }
 
 /// The start view. One per window, kept by the shell.
@@ -178,31 +177,42 @@ impl StartView {
         }
     }
 
-    /// Every row, in list order: Saved first, then the found ones.
-    fn rows(&self, cx: &App) -> Vec<Row> {
+    /// The list by group (phase 11f): the groups in the order they were
+    /// made, then the connections without one; last used first in each.
+    /// Folded groups show no rows unless the filter is on.
+    fn sections(&self, cx: &App) -> Vec<Section> {
         let discovery = Discovery::try_global(cx);
         let discovery = discovery.as_ref().map(|d| d.read(cx));
         let needle = self.find.read(cx).value().trim().to_lowercase();
-        let mut saved = Vec::new();
-        let mut found = Vec::new();
-        for p in ProfileStore::global(cx).read(cx).profiles() {
-            let row = Row {
-                profile: p.clone(),
-                found: p.origin.is_some(),
-                fresh: discovery.is_some_and(|d| d.is_fresh(p.id)),
-                sign_in: discovery.map(|d| d.sign_in(p.id)).unwrap_or(SignIn::Untried),
-                this_run: discovery.is_some_and(|d| d.tried_this_run(p.id)),
-            };
-            if !row.matches(&needle) {
+        let store = ProfileStore::global(cx);
+        let store = store.read(cx);
+        let row = |p: &ConnectionProfile| Row {
+            profile: p.clone(),
+            fresh: discovery.is_some_and(|d| d.is_fresh(p.id)),
+            sign_in: discovery.map(|d| d.sign_in(p.id)).unwrap_or(SignIn::Untried),
+            this_run: discovery.is_some_and(|d| d.tried_this_run(p.id)),
+            reach: discovery.map(|d| d.reach(p.id)).unwrap_or(Reach::Answering),
+        };
+        let mut groups: Vec<Option<String>> = store.groups().into_iter().map(|(g, _)| Some(g)).collect();
+        groups.push(None);
+        let mut out = Vec::new();
+        for group in groups {
+            let all: Vec<&ConnectionProfile> = store.in_group(group.as_deref()).collect();
+            let mut rows: Vec<Row> = all.iter().map(|p| row(p)).filter(|r| r.matches(&needle)).collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r.profile.last_used));
+            // An empty group shows only while nothing is typed.
+            if rows.is_empty() && (!needle.is_empty() || group.is_none()) {
                 continue;
             }
-            if row.found { found.push(row) } else { saved.push(row) }
+            let folded = needle.is_empty() && group.as_deref().is_some_and(|g| store.is_folded(g));
+            out.push(Section { total: all.len(), folded, group, rows });
         }
-        // Saved: last used first; found: by how their sign-in went.
-        saved.sort_by_key(|r: &Row| std::cmp::Reverse(r.profile.last_used));
-        found.sort_by_key(|r| r.rank());
-        saved.extend(found);
-        saved
+        out
+    }
+
+    /// The rows the keyboard moves through, in list order.
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        self.sections(cx).into_iter().filter(|s| !s.folded).flat_map(|s| s.rows).collect()
     }
 
     fn selected_in(&self, rows: &[Row], _: &App) -> Option<Uuid> {
@@ -228,12 +238,12 @@ impl StartView {
         self.move_selection(1, cx);
     }
 
-    /// Connect: opens the connection's tab, or — without a working
-    /// password — Edit connection at Password.
+    /// Connect: opens the connection's tab, or, after a refused password,
+    /// Edit connection at Password. With no password kept the shell asks
+    /// for one first.
     pub fn connect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        let needs_password = Discovery::try_global(cx)
-            .is_some_and(|d| matches!(d.read(cx).sign_in(id), SignIn::NoPassword | SignIn::Refused { .. }));
-        if needs_password {
+        let refused = Discovery::try_global(cx).is_some_and(|d| matches!(d.read(cx).sign_in(id), SignIn::Refused { .. }));
+        if refused {
             open_connection_dialog(Mode::Edit(id, Some(Section::Password)), window, cx);
         } else {
             cx.emit(Intent::OpenConnection(id));
