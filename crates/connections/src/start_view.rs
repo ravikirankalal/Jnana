@@ -258,7 +258,7 @@ impl StartView {
                     jnana_db::import::dbeaver::locate::open(&path).map(|ws| (ws.root.clone(), jnana_db::import::dbeaver::read(&ws)))
                 })
                 .await;
-            _ = this.update_in(cx, |this, window, cx| match read {
+            _ = this.update_in(cx, |_, window, cx| match read {
                 Ok((root, found)) => {
                     let Some(discovery) = Discovery::try_global(cx) else { return };
                     let folder = root.display().to_string();
@@ -373,7 +373,7 @@ fn glyph(engine: Engine, theme: &Theme) -> impl IntoElement + use<> {
 }
 
 /// One label/value pair of the open row's details.
-fn detail(label: &'static str, value: impl Into<SharedString>, theme: &Theme) -> impl IntoElement + use<> {
+fn detail(label: &'static str, value: impl Into<SharedString>, theme: &Theme) -> gpui_kit::Div {
     v_flex()
         .flex_1()
         .min_w_0()

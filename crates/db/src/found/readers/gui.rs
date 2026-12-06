@@ -30,10 +30,6 @@ pub(crate) fn engine_named(s: &str) -> Option<Engine> {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 // ---------------------------------------------------------------------------
 // DBeaver
 // ---------------------------------------------------------------------------
@@ -680,9 +676,4 @@ pub(crate) fn vscode_parse(text: &str, app: &str) -> Result<Vec<Hit>, String> {
         out.push(hit("vscode", app, None, p));
     }
     Ok(out)
-}
-
-#[allow(dead_code)]
-fn count_label(n: usize) -> String {
-    plural(n, "connection", "connections")
 }

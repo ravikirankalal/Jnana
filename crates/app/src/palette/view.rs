@@ -318,8 +318,20 @@ impl PaletteView {
         {
             self.pin = Some((self.items[item].key.clone(), at));
         }
+        let fresh = sources::connection_items(&self.open, &self.memory, cx);
+        // The registry notifies on every session event: only a change to
+        // what the rows show rebuilds them.
+        let same = {
+            let old: Vec<&Item> = self.items.iter().filter(|i| i.kind == Kind::Conn).collect();
+            old.len() == fresh.len() && old.iter().zip(&fresh).all(|(a, b)| *a == b)
+        };
+        if same {
+            self.pin = None;
+            cx.notify();
+            return;
+        }
         self.items.retain(|i| i.kind != Kind::Conn);
-        self.items.extend(sources::connection_items(&self.open, &self.memory, cx));
+        self.items.extend(fresh);
         self.rebuild_rows(keep, cx);
     }
 
@@ -1018,7 +1030,7 @@ impl PaletteView {
             Kind::ConnTab if !in_tabs => SharedString::from("Connection tab"),
             _ => item.detail_text(with_conn),
         };
-        let env = item.env.filter(|_| in_tabs && matches!(item.kind, Kind::ConnTab | Kind::SavedConn));
+        let env = item.env.filter(|_| in_tabs && item.kind == Kind::ConnTab);
         let shortcut = match &item.target {
             Target::Command(c) => self.commands.get(*c).and_then(|c| shortcut(c, window)),
             _ => None,

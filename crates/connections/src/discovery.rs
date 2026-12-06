@@ -509,3 +509,62 @@ fn waiting(p: found::Place) -> PlaceStatus {
 pub fn found_profiles(cx: &App) -> Vec<ConnectionProfile> {
     ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).cloned().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use jnana_db::Engine;
+    use jnana_db::found::SourceRef;
+
+    use super::*;
+
+    fn candidate(host: &str) -> Candidate {
+        let mut profile = ConnectionProfile::new(Engine::Postgres);
+        profile.host = host.into();
+        profile.database = "shop".into();
+        profile.user = "jnana".into();
+        Candidate {
+            key: found::key(&profile),
+            profile,
+            sources: vec![SourceRef { place: "pgpass", label: "~/.pgpass".into(), detail: None, has_password: false }],
+            needs_you: Vec::new(),
+            scripts: 0,
+            history: 0,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn found_connections_are_saved_merged_and_never_over_the_users_own(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        // The user's own connection to the same database.
+        let mut own = candidate("db.internal").profile;
+        own.name = "mine".into();
+        let own_id = own.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(own, cx)));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::Found(candidate("db.internal")), cx);
+                d.apply(ScanEvent::Found(candidate("localhost")), cx);
+                let mut again = candidate("127.0.0.1");
+                again.sources[0] = SourceRef { place: "docker", label: "Docker".into(), detail: None, has_password: false };
+                d.apply(ScanEvent::Found(again), cx);
+            })
+        });
+        cx.update(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.profiles().len(), 2, "the user's own plus one found; the same key merges");
+            assert_eq!(s.profile(own_id).map(|p| p.name.as_str()), Some("mine"));
+            assert!(s.profile(own_id).is_some_and(|p| p.origin.is_none()), "never turned into a found one");
+            let found = s.profiles().iter().find(|p| p.origin.is_some()).expect("the found one");
+            assert_eq!(found.origin.as_ref().map(|o| o.sources.len()), Some(2), "both places kept");
+            let d = discovery.read(cx);
+            assert!(d.is_fresh(found.id));
+            assert_eq!(d.progress().found, 2);
+        });
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+        cx.update(|cx| assert!(!discovery.read(cx).progress().running));
+    }
+}
