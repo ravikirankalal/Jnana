@@ -370,9 +370,13 @@ ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
   Step 3 shows each connection (Signs in, Refused, Asks first time, Not tried,
   Needs you) with its Often used tables and Open; "Undo import" removes the
   profiles, copied files and imported statements until Jnana quits.
-- Doors: `dialogs::import_dbeaver(window, cx)`; the start view's "Find DBeaver…"
-  and the Where Jnana looks DBeaver row ("Import from DBeaver…" when it could not
-  be read) open it.
+- The import dialog is a fallback only: it opens only when the auto-import could
+  not bring DBeaver in (workspace not found, or found but unreadable). When the
+  scan read DBeaver, the auto-import already brought its connections, scripts
+  and statements, and no door to the dialog is shown.
+  Doors (`dialogs::import_dbeaver(window, cx)`), all shown only in that case:
+  the start view's "Find DBeaver…", the Where Jnana looks DBeaver row
+  ("Import from DBeaver…"), and the palette action.
 - The scan's auto-import of a DBeaver-found connection also brings its scripts
   and statements (once per key; never twice).
 - Where Jnana looks becomes `ConnFindSources`: every place with what it found or
@@ -387,7 +391,8 @@ ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
 - Sidebar: an "Often used" section above the schema tree (`ConnImported`):
   top 3 to 5 tables from `often_used_tables(conn, 90, 5)` with their use counts,
   "runs, 90 days" on the header; hidden when empty; refreshed on History changes.
-- Palette: action "Import from DBeaver…"; Connections in the All scope's empty
+- Palette: action "Import from DBeaver…", listed only when the last scan could
+  not read DBeaver (Discovery says so); Connections in the All scope's empty
   view; "Signed in last time" and saved rows last used first (from `last_used`).
 
 ### query-owner (`crates/query/**`, `crates/history/**`, `crates/activity/**`)
