@@ -617,7 +617,7 @@ fn group_by(ts: &[Tok], at: Option<usize>) -> Option<String> {
     let mut cols = Vec::new();
     let mut depth = 0i32;
     let mut item: Vec<Tok> = Vec::new();
-    let mut flush = |item: &mut Vec<Tok>, cols: &mut Vec<String>| {
+    let flush = |item: &mut Vec<Tok>, cols: &mut Vec<String>| {
         // A plain column (maybe qualified): its last part. An expression:
         // the column inside it (`date_trunc('month', created_at)` → month).
         let words: Vec<&Tok> = item.iter().filter(|t| t.kind == TokenKind::Ident || t.kind == TokenKind::QuotedIdent).collect();

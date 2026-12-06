@@ -1007,8 +1007,16 @@ fn copy_menu(
     let grid_tab = tab.clone();
     let history_tab = tab.clone();
     let show_tab = tab.clone();
+    let rename_tab = tab.clone();
+    // A query's block can be renamed (phase 12d); commands can't.
+    let rename_id = tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).filter(|b| b.statements.iter().any(|s| !crate::names::is_command(s))).map(|b| b.id));
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
+        .when_some(rename_id, |menu, id| {
+            menu.item(PopupMenuItem::new("Rename query…").on_click(move |_, window, cx| {
+                _ = rename_tab.update(cx, |t, cx| t.start_rename(id, window, cx));
+            }))
+        })
         .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
         }))
@@ -1304,8 +1312,13 @@ impl TerminalTab {
             .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
             .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
             .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
-            .child(div().flex_none().child("·"))
-            .child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone()))
+            // Board TerminalAsk: the agent, the query's name, then its
+            // reason in italics below (unless it says the same).
+            .when(!ask.name.is_empty(), |d| {
+                d.child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(ask.name.clone()))
+            })
+            .when(ask.name.is_empty(), |d| d.child(div().flex_none().child("·")).child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone())))
             .when_some(ask.step, |d, step| {
                 d.child(
                     Button::new("ask-step")
@@ -1321,7 +1334,7 @@ impl TerminalTab {
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().child(format!(
-                "{name} put it in your prompt below. Edit it if you like; ↑ brings back what you had typed."
+                "{name} put it in your prompt below, name and all. Edit either; ↑ brings back what you had typed."
             )))
             .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
             .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
@@ -1342,6 +1355,9 @@ impl TerminalTab {
                         .font_family(theme.font_family.clone())
                         .whitespace_normal()
                         .child(header)
+                        .when(!ask.name.is_empty() && !ask.reason.is_empty() && !crate::names::reason_repeats_name(&ask.name, &ask.reason), |d| {
+                            d.child(div().text_size(theme.font_size * 0.9).text_color(theme.muted_foreground).italic().child(ask.reason.clone()))
+                        })
                         .child(guidance),
                 )
                 .into_any_element(),

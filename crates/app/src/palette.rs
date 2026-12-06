@@ -23,6 +23,7 @@ mod index;
 mod matcher;
 mod memory;
 mod preview;
+mod qnames;
 mod sources;
 mod sql_hl;
 mod view;
