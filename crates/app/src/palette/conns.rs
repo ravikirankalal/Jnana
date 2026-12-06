@@ -102,11 +102,12 @@ fn status(mark: &'static str, text: impl Into<SharedString>, tone: Tone) -> Opti
 /// last time" (saved), "! Keyring asks first", "– No password", "✕ Password
 /// refused", "! Can't reach", "○ Trying sign-in…". `None` for a saved
 /// connection never tried.
+#[cfg(test)]
 pub fn row_status(group: ConnGroup, state: &ConnState) -> Option<Status> {
     row_status_of(group, state, None)
 }
 
-/// [`row_status`] for `info`: a saved connection connected before reads
+/// The row status of `info`: a saved connection connected before reads
 /// "Signed in last time" (phase 11d).
 pub fn status_of(info: &ConnInfo) -> Option<Status> {
     row_status_of(info.group, &info.state, info.last_used)
