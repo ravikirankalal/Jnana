@@ -323,6 +323,27 @@ pub fn next_is_known(source: &str, offset: usize, engine: Option<Engine>) -> boo
     crate::spot::next_is_known(spot, clause)
 }
 
+/// Whether the word before `offset` is a whole keyword where it stands
+/// (`from`, `where`, `by`; not `or` where `order` fits too), so the next
+/// word is what to suggest.
+pub fn completes_keyword(source: &str, offset: usize, engine: Option<Engine>) -> bool {
+    let site = site(source, offset);
+    if site.prefix.is_empty() || site.qualifier.is_some() || offset < source.len() && source[offset..].starts_with(is_word) {
+        return false;
+    }
+    let (spot, clause) = spot_at(source, offset, engine);
+    let Some(list) = crate::spot::keywords(spot, clause, engine) else { return false };
+    let p = site.prefix.to_ascii_uppercase();
+    list.contains(&p.as_str()) && !list.iter().any(|k| k.len() > p.len() && k.starts_with(p.as_str()))
+}
+
+/// Whether Words are worth asking for after a space at `offset`: where
+/// the statement says what kind of word comes (not an alias, a value or an
+/// unknown place).
+pub fn words_after_space(source: &str, offset: usize, engine: Option<Engine>) -> bool {
+    !matches!(spot_at(source, offset, engine).0, Spot::Start | Spot::Alias | Spot::Other)
+}
+
 /// Often used tables taken for columns when the statement names none yet
 /// (a select list typed before its FROM).
 const GUESSED_TABLES: usize = 3;
@@ -438,6 +459,10 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     let site = site(source, offset);
     let stmt = statement_range(source, offset, engine);
     let refs = referenced_tables(&source[stmt.clone()]);
+    // Inside a string literal: no words.
+    if source[stmt.start..site.start].matches('\'').count() % 2 == 1 {
+        return Vec::new();
+    }
     let (mut spot, clause) = spot_at(source, offset, engine);
     // A table's initials right after it: its alias being typed.
     if spot == Spot::AfterTable
@@ -473,7 +498,8 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         detail: Some(format!("{} · {t}", c.data_type)),
                         rank: RANK_COLUMN,
                         schema: None,
-                        uses: 1_000_000u64.saturating_sub(ti as u64 * 1000 + ci as u64),
+                        // A key is rarely what SET changes.
+                        uses: 1_000_000u64.saturating_sub(ti as u64 * 1000 + ci as u64 + if clause == Clause::Set && c.primary_key { 500 } else { 0 }),
                     });
                 }
             }

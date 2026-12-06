@@ -262,9 +262,13 @@ fn suggest_at(ctx: &Ctx, text: &str) -> Suggest {
     let Some(p) = plan(text, caret, Some(engine), false) else { return Suggest::none() };
     let words = if p.want_words {
         let src = WordSource { engine: Some(engine), objects: Some(&ctx.cat.objects), columns: &ctx.cat.columns, often: &ctx.often };
-        word_items(text, caret, &src)
+        word_items(&p.words_text, p.words_offset, &src)
             .into_iter()
-            .map(|w| Word { insert: w.insert, kind: kind_word(Some(w.kind), w.detail.as_deref()), start: p.start })
+            .map(|w| Word {
+                insert: if p.space { format!(" {}", w.insert) } else { w.insert },
+                kind: kind_word(Some(w.kind), w.detail.as_deref()),
+                start: p.start,
+            })
             .collect()
     } else {
         Vec::new()
@@ -279,7 +283,7 @@ fn suggest_at(ctx: &Ctx, text: &str) -> Suggest {
             recent.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: None }).collect(),
         )
     };
-    let found = Found { words, continuations, recent, statement: p.statement };
+    let found = Found { words, continuations, recent, statement: p.statement, sure: p.sure };
     Suggest::build(text, caret, &p.prefix, found, Switches::default())
 }
 

@@ -266,7 +266,11 @@ impl QueryTab {
         let want_words = on.words && plan.want_words;
         // Asked from the task: the provider reads this tab, which is being
         // updated here.
-        let words = want_words.then(|| (self.suggest.words.clone(), self.editor.read(cx).text().clone()));
+        let words = want_words.then(|| {
+            let rope = if plan.space { gpui_kit::component::input::Rope::from(plan.words_text.as_str()) } else { self.editor.read(cx).text().clone() };
+            (self.suggest.words.clone(), rope)
+        });
+        let (words_offset, space, sure) = (plan.words_offset, plan.space, plan.sure);
         let history = (on.history && !typed.trim().is_empty())
             .then(|| jnana_connections::StatementLog::global(cx).read(cx).history())
             .flatten();
@@ -288,7 +292,7 @@ impl QueryTab {
         self.suggest.pending = Some(cx.spawn_in(window, async move |this, cx| {
             let words = words.and_then(|(provider, rope)| {
                 let context = CompletionContext { trigger_kind: CompletionTriggerKind::INVOKED, trigger_character: None };
-                cx.update(|window, cx| provider.completions(&rope, caret, context, window, cx)).ok()
+                cx.update(|window, cx| provider.completions(&rope, words_offset, context, window, cx)).ok()
             });
             let items = match words {
                 Some(task) => match task.await {
@@ -319,6 +323,7 @@ impl QueryTab {
                                 Some(lsp_types::CompletionTextEdit::Edit(e)) => e.new_text.clone(),
                                 _ => i.label.clone(),
                             };
+                            let insert = if space { format!(" {insert}") } else { insert };
                             Word { insert, kind: kind_word(i.kind, i.detail.as_deref()), start }
                         })
                         .collect(),
@@ -331,6 +336,7 @@ impl QueryTab {
                         .map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: Some(when(q.last_run, now)) })
                         .collect(),
                     statement: statement.clone(),
+                    sure,
                 };
                 let mut model = Suggest::build(&text, caret, &prefix, found, on);
                 if invoked && !model.is_empty() {

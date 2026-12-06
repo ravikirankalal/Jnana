@@ -24,13 +24,22 @@ pub struct Plan {
     pub statement: Range<usize>,
     /// The statement from its start to the caret: what History is asked with.
     pub typed: String,
-    /// Where the word being typed starts.
+    /// Where an inserted word starts (what it replaces up to the caret).
     pub start: usize,
     pub qualifier: Option<String>,
-    /// The word being typed, up to the caret.
+    /// The word being typed, up to the caret, as the model takes it (empty
+    /// when a whole keyword is typed and the next word is asked for).
     pub prefix: String,
-    /// Whether to ask for Words at all.
+    /// Whether to ask for Words at all, and with what text and offset:
+    /// `text` itself, or with a space after a whole keyword (`space`).
     pub want_words: bool,
+    pub words_text: String,
+    pub words_offset: usize,
+    /// Words were asked after a space added here: each insert starts with one.
+    pub space: bool,
+    /// The top Word is all but certain, so it may be the grey text even
+    /// after a space (SET after `update t`, a join condition after ON).
+    pub sure: bool,
 }
 
 /// What to ask for at `caret` in `text`; `None`: nothing (only white space
@@ -47,12 +56,40 @@ pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> 
     .filter(|r| r.start <= caret)
     .map_or(caret..caret, |r| r.start..r.end.max(caret));
     let typed = text[statement.start..caret].to_string();
-    let want_words = invoked
-        || site.qualifier.is_some()
-        || !site.prefix.is_empty()
-        || after_on(&text[..caret])
-        || crate::complete::next_is_known(text, caret, engine);
-    Some(Plan { statement, typed, start: site.start, qualifier: site.qualifier, prefix: site.prefix, want_words })
+    // A whole keyword typed (`from`, `where`): the next word, after a space.
+    if crate::complete::completes_keyword(text, caret, engine) {
+        let words_text = format!("{} {}", &text[..caret], &text[caret..]);
+        let after = caret + 1;
+        let sure = after_on(&words_text[..after]) || crate::complete::next_is_known(&words_text, after, engine);
+        let want_words = crate::complete::words_after_space(&words_text, after, engine) || sure;
+        return Some(Plan {
+            statement,
+            typed,
+            start: caret,
+            qualifier: None,
+            prefix: String::new(),
+            want_words,
+            words_text,
+            words_offset: after,
+            space: true,
+            sure,
+        });
+    }
+    let bare = site.prefix.is_empty() && site.qualifier.is_none();
+    let sure = bare && (after_on(&text[..caret]) || crate::complete::next_is_known(text, caret, engine));
+    let want_words = invoked || !bare || sure || (bare && crate::complete::words_after_space(text, caret, engine));
+    Some(Plan {
+        statement,
+        typed,
+        start: site.start,
+        qualifier: site.qualifier,
+        prefix: site.prefix,
+        want_words,
+        words_text: text.to_string(),
+        words_offset: caret,
+        space: false,
+        sure,
+    })
 }
 
 /// Right after the word ON and a space: a join condition comes next.
@@ -129,6 +166,8 @@ pub struct Found {
     pub recent: Vec<Recent>,
     /// The statement at the caret: what a whole query replaces.
     pub statement: Range<usize>,
+    /// The top Word is all but certain (see [`Plan::sure`]).
+    pub sure: bool,
 }
 
 /// Preferences › Editor switches the editor honours.
@@ -369,7 +408,9 @@ impl Suggest {
         // The grey text, and so which group leads.
         // Mid-word, Words lead and the grey text is the word's rest; else a
         // strong continuation is the rest of the clause; else the next word.
-        let (grey, lead) = if mid_word && let Some(Row::Word { inserted, .. }) = words.first() {
+        // Right after `alias.` the first column is a guess: no grey text.
+        let word_grey = !prefix.is_empty() || found.sure;
+        let (grey, lead) = if mid_word && word_grey && let Some(Row::Word { inserted, .. }) = words.first() {
             (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
         } else if strong.is_some() {
             let c = &conts[0];
@@ -377,12 +418,14 @@ impl Suggest {
         } else if let Some(c) = conts.first() {
             let end = c.first_word.end.min(c.insert.len());
             (Grey::new(c.insert[..end].to_string(), end), Lead::History)
-        } else if let Some(Row::Word { inserted, .. }) = words.first() {
-            // After a space, Words only come where the next word is known
-            // (a join condition after ON): the top one.
+        } else if found.sure && let Some(Row::Word { inserted, .. }) = words.first() {
+            // After a space, where the next word is all but certain (SET
+            // after `update t`, a join condition after ON): the top Word.
             (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
         } else {
-            (None, if mid_word { Lead::Words } else { Lead::History })
+            // No grey text: Words lead mid-word, and where History has no
+            // continuation (whole queries only).
+            (None, if mid_word || (conts.is_empty() && !words.is_empty()) { Lead::Words } else { Lead::History })
         };
         let history: Vec<Row> = conts
             .into_iter()
@@ -626,6 +669,7 @@ mod tests {
             continuations: vec![cont("atus = 'paid'", false)],
             recent: vec![recent("select * from orders where status = 'paid'")],
             statement: 0..text.len(),
+            sure: false,
         };
         Suggest::build(text, text.len(), "st", found, Switches::default())
     }
@@ -639,6 +683,7 @@ mod tests {
             continuations: vec![cont("customer_id = 1042", false), cont("status = 'paid' and placed_at >= date_trunc('month', now())", true)],
             recent: vec![recent("select id, total from orders where status = 'paid'")],
             statement: 0..text.len(),
+            sure: false,
         };
         Suggest::build(text, text.len(), "", found, Switches::default())
     }
@@ -802,6 +847,44 @@ mod tests {
         assert_eq!(s.grey().map(|g| g.text.as_str()), Some("omers"));
         assert!(s.rows()[0].is_word());
         assert!(matches!(&s.rows()[0], Row::Word { inserted, insert, .. } if inserted == "omers" && insert == "customers"));
+    }
+
+    #[test]
+    fn a_whole_keyword_asks_for_the_next_word_after_a_space() {
+        let p = plan("select * from", 13, Some(Engine::Postgres), false).unwrap();
+        assert!(p.space && p.want_words && p.prefix.is_empty());
+        assert_eq!((p.words_text.as_str(), p.words_offset), ("select * from ", 14));
+        // `or` might be `order`: still a word being typed.
+        let p = plan("select * from t where a = 1 or", 30, Some(Engine::Postgres), false).unwrap();
+        assert!(!p.space && p.prefix == "or");
+        // SET after `update t`: sure enough for grey text after a space.
+        let p = plan("update customers ", 17, Some(Engine::Postgres), false).unwrap();
+        assert!(p.sure && p.want_words);
+        // A value after `=`: no Words asked after the space.
+        let p = plan("select * from t where a = ", 26, Some(Engine::Postgres), false).unwrap();
+        assert!(!p.sure);
+    }
+
+    #[test]
+    fn after_a_space_a_sure_word_is_grey_and_words_lead_without_continuations() {
+        let text = "update customers ";
+        let found = Found { words: vec![word("SET", "keyword", text.len())], statement: 0..text.len(), sure: true, ..Found::default() };
+        let s = Suggest::build(text, text.len(), "", found, Switches::default());
+        assert_eq!(s.grey().map(|g| g.text.as_str()), Some("set"));
+        let found = Found {
+            words: vec![word("status", "column", text.len())],
+            recent: vec![recent("select 1")],
+            statement: 0..text.len(),
+            ..Found::default()
+        };
+        let s = Suggest::build(text, text.len(), "", found, Switches::default());
+        assert!(s.grey().is_none(), "a guess is not grey text");
+        assert!(s.rows()[0].is_word(), "Words lead when History has only whole queries");
+        // Right after `o.`, the first column is a guess too.
+        let text = "select o.";
+        let found = Found { words: vec![word("id", "column", text.len())], statement: 0..text.len(), ..Found::default() };
+        let s = Suggest::build(text, text.len(), "", found, Switches::default());
+        assert!(s.grey().is_none() && s.rows()[0].is_word());
     }
 
     #[test]
