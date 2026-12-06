@@ -430,8 +430,14 @@ fn collected(cx: &mut TestAppContext, view: &Entity<ConnectionDialog>) -> Connec
 }
 
 /// Whether a segmented choice is drawn (it registers its tabs, not itself).
+/// Whether segmented choice `id` is drawn with options. `within` asserts
+/// the scope exists, so this reads the snapshots: absent is `false`.
 fn has_choice(window: &mut Window, id: &'static str) -> bool {
-    !window.within(id).find_all(gpui_kit::ElementId::Integer(0)).is_empty()
+    let scope = gpui_kit::ElementId::Name(id.into());
+    gpui_kit::base::test_support::snapshots(window).iter().any(|s| {
+        let path = s.path();
+        path.iter().position(|e| *e == scope).is_some_and(|i| path[i + 1..].contains(&gpui_kit::ElementId::Integer(0)))
+    })
 }
 
 /// Module sweep: MySQL's form has an optional database and none of
