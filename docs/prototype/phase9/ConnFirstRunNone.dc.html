@@ -30,16 +30,21 @@ button{font:inherit}
       <span style="color:#9AA0AB;padding:4px 8px" aria-label="More">⋯</span>
       <span style="color:#9AA0AB;padding:4px 8px" aria-label="Close">✕</span>
     </div>
-    <div style="padding:22px 28px 10px;overflow:hidden"><span style="display:block;font-weight:600;font-size:14px">Where’s your database?</span><span style="display:block;color:#9AA0AB;margin:2px 0 16px">Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install.</span>
-<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;padding:12px 14px;border:1px solid #2C3039;border-radius:10px"><div><span style="display:block;font-weight:600">Coming from DBeaver?</span><span style="display:block;color:#9AA0AB;margin-top:2px">It wasn’t found in its usual places. Show Jnana where it is.</span></div><span style="padding:6px 14px;border:1px solid #2C3039;border-radius:6px;white-space:nowrap">Import from DBeaver…</span></div>
-<div style="margin-top:16px"><span style="display:block;color:#E4E2DC;font-weight:500;margin-bottom:6px">Paste a connection string</span></div>
+    <div style="padding:22px 28px 10px;overflow:hidden"><span style="display:block;font-weight:600;font-size:14px">Where’s your database?</span><span style="display:block;color:#9AA0AB;margin:2px 0 16px">Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly.</span>
+<div><span style="display:block;color:#E4E2DC;font-weight:500;margin-bottom:6px">Paste a connection string</span></div>
 <div style="box-sizing:border-box;height:32px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;border:1px solid #2C3039;border-radius:6px;background:#17191E;color:#9AA0AB;font-family:'JetBrains Mono',monospace;font-size:12.5px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">postgres://user@host:5432/database</span></div>
 <div style="margin-top:16px"><span style="display:block;color:#E4E2DC;font-weight:500;margin-bottom:6px">Or start with an engine</span></div>
 <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px"><div style="padding:12px 14px;border:1px solid #2C3039;border-radius:8px;background:#17191E"><span style="display:block;font-weight:500">PostgreSQL</span><span style="display:block;color:#9AA0AB;font-size:12px;margin-top:2px">Port 5432 unless you say otherwise</span></div><div style="padding:12px 14px;border:1px solid #2C3039;border-radius:8px;background:#17191E"><span style="display:block;font-weight:500">MySQL or MariaDB</span><span style="display:block;color:#9AA0AB;font-size:12px;margin-top:2px">Port 3306</span></div><div style="padding:12px 14px;border:1px solid #2C3039;border-radius:8px;background:#17191E"><span style="display:block;font-weight:500">Oracle</span><span style="display:block;color:#9AA0AB;font-size:12px;margin-top:2px">Port 1521, service name or SID</span></div></div>
-
+<div style="margin-top:18px;padding:12px 14px;border:1px solid #2C3039;border-radius:10px">
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center">
+    <div><span style="display:block;font-weight:600">Nothing found on this computer</span><span style="display:block;color:#9AA0AB;margin-top:2px">Using DBeaver from another folder? Show Jnana where it is.</span></div>
+    <span style="padding:6px 14px;border:1px solid #2C3039;border-radius:6px;white-space:nowrap">Find DBeaver…</span>
+  </div>
+  <div style="margin-top:10px;font-size:12px;line-height:18px"><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> Docker: no database containers</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> Ports 5432, 3306, 1521: closed</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> DBeaver: not in its usual places</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> ~/.pgpass, pg_service.conf: none</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> ~/.my.cnf: none</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> tnsnames.ora: none</span><span style="display:inline-block;margin:0 14px 4px 0"><span style="color:#9AA0AB">–</span> ~/.ssh/config: no forwarded ports</span></div>
+</div>
 </div>
     <div style="display:flex;align-items:center;gap:10px;padding:0 18px 0 20px;border-top:1px solid #2C3039">
-      <span style="flex:1;min-width:0;color:#9AA0AB;font-size:12px;line-height:16px">Nothing found on this computer: localhost ports 5432, 3306, 1521 and Docker were checked.</span>
+      <span style="flex:1;min-width:0;color:#9AA0AB;font-size:12px;line-height:16px">Pasting a connection string anywhere in this window fills it in. <span style="color:#7D9BF0">Scan again</span></span>
       <span style="padding:6px 14px;border:1px solid #2C3039;border-radius:6px;white-space:nowrap">Not now</span>
     </div>
   </div>
