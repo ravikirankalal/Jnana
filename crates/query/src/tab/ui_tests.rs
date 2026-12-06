@@ -822,9 +822,12 @@ mod suggestions {
         let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
         assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
         // A frame with the editor focused, so the next one sees it lose focus.
-        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| {
-            tab.read(cx).focus_handle.clone().focus(window, cx);
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            window.blur(cx);
             // Focus listeners run when the window draws.
             window.draw(cx).clear(cx);
         });
