@@ -3157,6 +3157,11 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.run_command(ShellCommand::NewTab, window, cx)))
+            // Phase 12: Activity's Open / Run it and Show runs.
+            .on_action(cx.listener(|this, a: &jnana_activity::OpenActivityQuery, window, cx| {
+                this.open_query_where_it_lives(a.connection, &a.sql, a.name.as_deref(), a.run, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &jnana_activity::ShowActivityRuns, window, cx| this.show_query_runs(a.connection, &a.sql, window, cx)))
             .on_action(cx.listener(|this, _: &jnana_terminal::OpenTerminal, window, cx| {
                 this.run_command(ShellCommand::NewTerminal, window, cx)
             }))

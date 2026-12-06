@@ -109,6 +109,8 @@ pub struct RunMark {
 pub struct HistoryHit {
     pub by: RunBy,
     pub sql: String,
+    /// Its query name, when it has one (phase 12d): found by it too.
+    pub name: Option<String>,
     pub at: Option<chrono::DateTime<chrono::Local>>,
     pub ok: bool,
 }
@@ -363,15 +365,17 @@ impl TerminalTab {
             if b.input.trim().is_empty() || !seen.insert(key) {
                 continue;
             }
-            out.push(HistoryHit { by: b.by(), sql: b.input.clone(), at: b.finished, ok: b.mark == crate::Mark::Ok });
+            out.push(HistoryHit { by: b.by(), sql: crate::names::strip_names(&b.input), name: b.name().map(str::to_string), at: b.finished, ok: b.mark == crate::Mark::Ok });
         }
         let entries: Vec<HistoryEntry> = jnana_connections::StatementLog::global(cx).read(cx).history().map(|h| h.recent(Some(self.connection), 500)).unwrap_or_default();
+        let names: HashMap<String, BlockName> = crate::names::api::history_names(Some(self.connection), cx).into_iter().collect();
         for e in entries {
-            if seen.insert(sql_key(&e.sql)) {
-                out.push(HistoryHit { by: RunBy::You, sql: e.sql, at: Some(e.at), ok: e.ok });
+            let key = sql_key(&e.sql);
+            if seen.insert(key.clone()) {
+                out.push(HistoryHit { by: RunBy::You, sql: e.sql, name: names.get(&key).map(|n| n.text.clone()), at: Some(e.at), ok: e.ok });
             }
         }
-        out.into_iter().filter(|h| by.is_none_or(|b| h.by == b) && matches(&h.sql)).take(limit).collect()
+        out.into_iter().filter(|h| by.is_none_or(|b| h.by == b) && (matches(&h.sql) || h.name.as_deref().is_some_and(|n| matches(&format!("{n} {}", h.sql))))).take(limit).collect()
     }
 
     /// The user's prompt changed by hand: an ask the user cleared ends as

@@ -331,12 +331,12 @@ impl PaletteView {
     /// Reads the files queries ran from, in the background, for where each
     /// statement is now and the name above it (phase 12: "month_end.sql:12").
     fn read_spots(&mut self, cx: &mut Context<Self>) {
-        let mut wanted: HashMap<PathBuf, Vec<SharedString>> = HashMap::new();
+        let mut wanted: HashMap<PathBuf, Vec<(SharedString, jnana_db::Engine)>> = HashMap::new();
         for q in &self.queries {
             let Some(path) = q.file.as_ref().filter(|p| p.is_file()) else { continue };
             let sql = SharedString::from(q.summary.text.clone());
             if !self.statement_lines.contains_key(&(path.clone(), sql.clone())) {
-                wanted.entry(path.clone()).or_default().push(sql);
+                wanted.entry(path.clone()).or_default().push((sql, sources::engine_of(q.summary.connection, cx)));
             }
         }
         if wanted.is_empty() {
@@ -349,8 +349,8 @@ impl PaletteView {
                     // A few dozen files at most, each read once.
                     for (path, sqls) in wanted.into_iter().take(64) {
                         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-                        for sql in sqls {
-                            let spot = sources::spot_in(&text, &sql);
+                        for (sql, engine) in sqls {
+                            let spot = sources::spot_in(&text, &sql, engine);
                             out.push(((path.clone(), sql), spot));
                         }
                     }
@@ -675,12 +675,13 @@ impl PaletteView {
                 if self.statement_lines.contains_key(&key) {
                     return;
                 }
+                let engine = sources::engine_of(item.connection.unwrap_or_default(), cx);
                 self.text_task = Some(cx.spawn(async move |this, cx| {
                     let (read_path, sql) = (key.0.clone(), key.1.clone());
                     let line = cx
                         .background_spawn(async move {
                             let text = std::fs::read_to_string(&read_path).ok()?;
-                            sources::spot_in(&text, &sql)
+                            sources::spot_in(&text, &sql, engine)
                         })
                         .await;
                     _ = this.update(cx, |this, cx| {

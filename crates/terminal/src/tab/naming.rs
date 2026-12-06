@@ -87,6 +87,23 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// ⌘K › Rename query… with a block selected (else the last named
+    /// block): the same in-place rename. False when there is none.
+    pub fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let target = self
+            .selected
+            .and_then(|ix| self.blocks.get(ix))
+            .or_else(|| self.blocks.iter().rev().find(|b| b.name.is_some()))
+            .map(|b| b.id);
+        match target {
+            Some(id) => {
+                self.start_rename(id, window, cx);
+                self.renaming.is_some()
+            }
+            None => false,
+        }
+    }
+
     /// Leaves a rename (Esc); whether one was open.
     pub(super) fn cancel_rename(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.renaming.take().is_some();

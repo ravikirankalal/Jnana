@@ -3,15 +3,14 @@
 //! query.
 //!
 //! The adapters to other owners' parts live here, each in one place:
-//! [`above`] (TODO(phase12 12a): `jnana_db::names::above`) and
-//! [`summary_name`] (TODO(phase12 schema 4): `QuerySummary::{name,
-//! named_by}`, `RunRecord::name_was`).
+//! [`above`] reads `jnana_db::names::above` (keeping another comment's
+//! text, which the row shows as "Your comment: …"), and [`summary_name`]
+//! History's name (schema 4).
 
 use gpui_kit::SharedString;
-use jnana_db::QuerySummary;
+use jnana_db::{Engine, QuerySummary, RunRecord};
 
-/// The comment prefix (`jnana_db::names::PREFIX`).
-pub const PREFIX: &str = "-- jnana:";
+pub use jnana_db::names::PREFIX;
 
 /// Who wrote a name (`jnana_db::history::NamedBy`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,24 +72,23 @@ pub enum Above {
     Other(String),
 }
 
-/// The comment on the line directly above the statement that starts at
-/// byte `stmt_start` of `text`.
-///
-/// TODO(phase12 12a): replace with `jnana_db::names::above(text,
-/// stmt_start, engine).0` once db-owner's part lands.
-pub fn above(text: &str, stmt_start: usize) -> Above {
-    let start = stmt_start.min(text.len());
-    if !text.is_char_boundary(start) {
-        return Above::Nothing;
+/// The comment directly above the statement that starts at byte
+/// `stmt_start` of `text` (`jnana_db::names::above`), another comment with
+/// its text.
+pub fn above(text: &str, stmt_start: usize, engine: Engine) -> Above {
+    use jnana_db::names::Above as A;
+    match jnana_db::names::above(text, stmt_start.min(text.len()), engine) {
+        (A::Nothing, _) => Above::Nothing,
+        (A::Jnana(name), _) => Above::Jnana(name),
+        (A::OtherComment, range) => {
+            let comment = range.and_then(|r| text.get(r)).unwrap_or_default();
+            let first = comment.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+            match comment_line(first) {
+                Above::Other(text) => Above::Other(text),
+                _ => Above::Other(String::new()),
+            }
+        }
     }
-    // The statement's own line must hold nothing before it.
-    let line_start = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    if !text[line_start..start].trim().is_empty() || line_start == 0 {
-        return Above::Nothing;
-    }
-    let before = &text[..line_start - 1];
-    let prev_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    comment_line(before[prev_start..].trim_end_matches('\r'))
 }
 
 /// One line read as a comment, if it is one.
@@ -137,16 +135,28 @@ pub fn leading(sql: &str) -> (Above, &str) {
     }
 }
 
-/// The name History keeps for a query.
-///
-/// TODO(phase12 schema 4): read `summary.name` / `summary.named_by` (and
-/// the latest run's `name_was`) once db-owner's History lands; until then
-/// only a name recorded inside the run's own text is found.
-pub fn summary_name(summary: &QuerySummary) -> Option<QName> {
-    match leading(&summary.text).0 {
-        Above::Jnana(name) => Some(QName::new(name, NamedBy::Jnana)),
-        _ => None,
+/// The palette's copy of who wrote a name.
+pub fn named_by(by: &jnana_db::history::NamedBy) -> NamedBy {
+    use jnana_db::history::NamedBy as B;
+    match by {
+        B::Jnana => NamedBy::Jnana,
+        B::User => NamedBy::User,
+        B::Agent(agent) => NamedBy::Agent(agent.clone()),
     }
+}
+
+/// The name History keeps for a query (schema 4), with the name its latest
+/// run replaced; else a name recorded inside the run's own text.
+pub fn summary_name(summary: &QuerySummary, last: Option<&RunRecord>) -> Option<QName> {
+    let mut q = match (&summary.name, leading(&summary.text).0) {
+        (Some(name), _) if !name.trim().is_empty() => {
+            QName::new(name.clone(), summary.named_by.as_ref().map(named_by).unwrap_or(NamedBy::Jnana))
+        }
+        (_, Above::Jnana(name)) => QName::new(name, NamedBy::Jnana),
+        _ => return None,
+    };
+    q.was = last.and_then(|r| r.name_was.clone()).filter(|w| !w.trim().is_empty() && *w != q.name.as_ref()).map(Into::into);
+    Some(q)
 }
 
 #[cfg(test)]
@@ -157,12 +167,13 @@ mod tests {
     fn the_line_directly_above_names_the_statement() {
         let text = "select 1;\n\n-- jnana: Orders still open, by status\nselect status from orders;";
         let at = text.find("select status").unwrap();
-        assert_eq!(above(text, at), Above::Jnana("Orders still open, by status".into()));
-        assert_eq!(above(text, 0), Above::Nothing, "the first line has nothing above");
-        let gap = "-- jnana: X\n\nselect 1";
-        assert_eq!(above(gap, gap.find("select").unwrap()), Above::Nothing, "a blank line between is not above");
-        let indented = "  -- jnana: X\n  select 1";
-        assert_eq!(above(indented, indented.find("select").unwrap()), Above::Jnana("X".into()));
+        let pg = Engine::Postgres;
+        assert_eq!(above(text, 0, pg), Above::Nothing, "the first line has nothing above");
+        assert_eq!(above(text, at, pg), Above::Jnana("Orders still open, by status".into()), "jnana_db::names reads it the same");
+        let note = "-- daily check for support\nselect 1";
+        assert_eq!(above(note, note.find("select").unwrap(), pg), Above::Other("daily check for support".into()));
+        let marker = "-- jnana: table-tab connection=x\nselect 1";
+        assert!(matches!(above(marker, marker.find("select").unwrap(), pg), Above::Other(_)), "the table tab marker");
     }
 
     #[test]

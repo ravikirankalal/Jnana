@@ -285,9 +285,15 @@ pub struct Spot {
 pub type Spots = HashMap<(PathBuf, SharedString), Option<Spot>>;
 
 /// Where `sql` is in `text`, with the comment above it.
-pub fn spot_in(text: &str, sql: &str) -> Option<Spot> {
+pub fn spot_in(text: &str, sql: &str, engine: jnana_db::Engine) -> Option<Spot> {
     let range = find_statement(text, sql)?;
-    Some(Spot { line: line_of(text, range.start), above: qnames::above(text, range.start) })
+    Some(Spot { line: line_of(text, range.start), above: qnames::above(text, range.start, engine) })
+}
+
+/// The engine a connection runs (Postgres when it is gone), for reading
+/// its statements.
+pub fn engine_of(connection: Uuid, cx: &App) -> jnana_db::Engine {
+    ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::Postgres)
 }
 
 /// A statement in an open query tab (phase 12: Queries lists these first).
@@ -339,7 +345,7 @@ pub fn tab_statements(open: &OpenTabs, cx: &App) -> Vec<TabStatement> {
                     key: QueryKey::of(id, engine, &sql),
                     start: range.start,
                     line: line_of(&text, range.start),
-                    above: qnames::above(&text, range.start),
+                    above: qnames::above(&text, range.start, engine),
                     sql,
                     current: Some(tab.entity_id()) == current,
                     file: file.clone(),
@@ -457,7 +463,7 @@ pub fn query_items(
                 .and_then(|f| spots.get(&(f.path.clone(), SharedString::from(s.text.clone()))))
                 .and_then(Option::as_ref);
             let above = tab.map(|t| &t.above).or(spot.map(|s| &s.above));
-            let (name, comment) = name_of(above, qnames::summary_name(s));
+            let (name, comment) = name_of(above, qnames::summary_name(s, q.last.as_ref()));
             let place = match tab {
                 Some(t) => tab_place(t),
                 None => history_place(file.as_ref(), spot, q.last.as_ref(), s.last_run, local_now),
@@ -1101,6 +1107,8 @@ mod tests {
                 last_ok: true,
                 source_kind: jnana_db::SourceKind::QueryTab,
                 imported: None,
+                name: None,
+                named_by: None,
             },
             last: None,
             ticks: vec![(Duration::from_millis(5), true)],
@@ -1173,7 +1181,7 @@ mod tests {
         assert_eq!(comment.as_deref(), Some("daily check for support"));
         assert_eq!(name_of(None, Some(kept.clone())).0, Some(kept));
         let text = "-- jnana: Refunded payments\nselect 1;";
-        assert_eq!(spot_in(text, "select 1;"), Some(Spot { line: 2, above: Above::Jnana("Refunded payments".into()) }));
+        assert_eq!(spot_in(text, "select 1;", jnana_db::Engine::Postgres), Some(Spot { line: 2, above: Above::Jnana("Refunded payments".into()) }));
     }
 
     #[test]

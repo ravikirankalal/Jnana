@@ -2467,7 +2467,16 @@ impl QueryTab {
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, o)| (i, format!("{}  {}", self.output_label(i).0, output_summary(o, cx))))
+            .map(|(i, o)| {
+                // A named statement reads by its name (phase 12, board FileScript).
+                let name = o.statement.and_then(|ix| self.statements.get(ix)).and_then(|s| s.name());
+                let summary = output_summary(o, cx);
+                let text = match name {
+                    Some(name) => format!("{}  {name} · {summary}", self.output_label(i).0),
+                    None => format!("{}  {summary}", self.output_label(i).0),
+                };
+                (i, text)
+            })
             .collect();
         let entity = cx.entity().downgrade();
         Button::new("output-picker")
