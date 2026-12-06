@@ -146,7 +146,7 @@ fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: &Path, histor
             Err(e) => log::warn!("import: couldn’t copy {}: {e}", script.path.display()),
         }
         let at = script.modified.map(chrono::DateTime::<chrono::Local>::from).unwrap_or_else(chrono::Local::now);
-        for (sql, line) in dbeaver::statements(script) {
+        for (sql, line) in dbeaver::statements_as(script, engine) {
             statements.push(jnana_db::history::ImportedStatement {
                 connection: conn,
                 engine: Some(engine),

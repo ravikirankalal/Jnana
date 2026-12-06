@@ -85,7 +85,7 @@ impl ProfileStore {
     /// connections list last used first. Saved; nothing when `id` is unknown.
     pub fn touch(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
-        profile.last_used = Some(std::time::SystemTime::now());
+        profile.touch();
         self.persist();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
