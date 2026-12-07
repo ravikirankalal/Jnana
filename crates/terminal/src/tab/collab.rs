@@ -26,6 +26,10 @@ pub(crate) struct Collab {
     pub question: Option<super::question::Pending>,
     /// The answer to the last question, for the agent to read.
     pub answered: Option<super::question::QuestionAnswer>,
+    /// The text and step of the question `answered` answers.
+    pub answered_for: Option<(String, Option<u32>)>,
+    /// The SQL (as the agent sent it) and step of the ask `last_ask` ends.
+    pub last_ask_for: Option<(String, Option<u32>)>,
     /// The agent's write, waiting for the user's OK (`approval.rs`).
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
@@ -57,6 +61,8 @@ pub struct AgentLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     pub sql: String,
+    /// The statement as the agent sent it, without the name line.
+    pub asked: String,
     /// The name the agent gave it, written above it in the prompt as
     /// `-- jnana: <name>` (phase 12d).
     pub name: String,
@@ -67,8 +73,9 @@ pub struct Ask {
 /// What the user did with an ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskOutcome {
-    /// Ran it as block `block`, with the text as it was run (maybe edited).
-    Ran { block: u64, sql: String },
+    /// Ran it as block `block`, with the text as it was run; `edited` when
+    /// the user changed it (spacing aside).
+    Ran { block: u64, sql: String, edited: bool },
     Declined,
 }
 
@@ -226,16 +233,17 @@ impl TerminalTab {
             return Err("not an agent's terminal".into());
         }
         if self.collab.ask.is_some() {
-            return Err("the user hasn't answered your last ask yet".into());
+            return Err("the user hasn't answered your last ask yet: call ask_to_run again with the same sql to keep waiting for it".into());
         }
         let typed = self.input(cx);
         if !typed.trim().is_empty() {
             self.recall.push(&typed);
         }
         self.collab.last_ask = None;
+        self.collab.last_ask_for = None;
         let name = crate::names::clean(name);
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
-        self.collab.ask = Some(Ask { sql: text.clone(), name, reason: reason.trim().to_string(), step });
+        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step });
         self.set_input(&text, window, cx);
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -252,6 +260,19 @@ impl TerminalTab {
         self.collab.last_ask.as_ref()
     }
 
+    /// The step of the ask of `sql` when it is still the agent's to collect:
+    /// waiting for the user, or answered after the agent stopped waiting.
+    /// Asking it again then waits on (or returns) that one.
+    pub fn ask_open_for(&self, sql: &str) -> Option<Option<u32>> {
+        self.collab.ask_open_for(sql)
+    }
+
+    /// Takes the ask's outcome for the agent: once taken, asking the same
+    /// statement again asks anew.
+    pub fn take_ask_outcome(&mut self) -> Option<AskOutcome> {
+        self.collab.take_ask_outcome()
+    }
+
     /// Run (⌘↵ or the card's button) or Don't run.
     pub fn answer_ask(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.collab.ask.is_none() {
@@ -261,8 +282,7 @@ impl TerminalTab {
             let text = self.input(cx);
             self.submit(&text, window, cx);
         } else {
-            self.collab.ask = None;
-            self.collab.last_ask = Some(AskOutcome::Declined);
+            self.end_ask(AskOutcome::Declined);
             self.set_input("", window, cx);
             cx.notify();
         }
@@ -271,11 +291,10 @@ impl TerminalTab {
     /// Agent mode went off: an open ask counts as declined and an open
     /// question as skipped, so the agent's waiting call returns.
     pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
-        if self.collab.ask.take().is_some() {
-            self.collab.last_ask = Some(AskOutcome::Declined);
-        }
-        if self.collab.question.take().is_some() {
+        self.end_ask(AskOutcome::Declined);
+        if let Some(q) = self.collab.question.take() {
             self.collab.answered = Some(super::question::QuestionAnswer::Skipped);
+            self.collab.answered_for = Some((q.text, q.step));
         }
         if self.collab.approval.take().is_some() {
             self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
@@ -287,8 +306,7 @@ impl TerminalTab {
     /// The kind of the user's submit: assisted while an ask waits (the
     /// user ran what the agent put there, maybe edited).
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
-        if let Some(ask) = self.collab.ask.take() {
-            self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
+        if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
             self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name });
         }
@@ -382,9 +400,48 @@ impl TerminalTab {
     /// declined.
     pub(super) fn ask_input_changed(&mut self, cx: &App) {
         if self.collab.ask.is_some() && self.input(cx).trim().is_empty() {
-            self.collab.ask = None;
-            self.collab.last_ask = Some(AskOutcome::Declined);
+            self.end_ask(AskOutcome::Declined);
         }
+    }
+
+    fn end_ask(&mut self, outcome: AskOutcome) {
+        self.collab.end_ask(outcome);
+    }
+}
+
+impl Collab {
+    /// See [`TerminalTab::ask_open_for`].
+    pub(crate) fn ask_open_for(&self, sql: &str) -> Option<Option<u32>> {
+        if let Some(a) = self.ask.as_ref() {
+            return (one_line(&a.asked) == one_line(sql)).then_some(a.step);
+        }
+        match (&self.last_ask, &self.last_ask_for) {
+            (Some(_), Some((asked, step))) if one_line(asked) == one_line(sql) => Some(*step),
+            _ => None,
+        }
+    }
+
+    /// See [`TerminalTab::take_ask_outcome`].
+    pub(crate) fn take_ask_outcome(&mut self) -> Option<AskOutcome> {
+        self.last_ask_for = None;
+        self.last_ask.take()
+    }
+
+    /// Ends the waiting ask, if any, with `outcome` for the agent.
+    pub(crate) fn end_ask(&mut self, outcome: AskOutcome) {
+        if let Some(ask) = self.ask.take() {
+            self.last_ask = Some(outcome);
+            self.last_ask_for = Some((ask.asked, ask.step));
+        }
+    }
+
+    /// The user ran the waiting ask, as `text` (maybe edited), as block
+    /// `block`.
+    pub(crate) fn ran_ask(&mut self, text: &str, block: u64) -> Option<Ask> {
+        let ask = self.ask.take()?;
+        self.last_ask = Some(AskOutcome::Ran { block, sql: text.trim_end().to_string(), edited: one_line(text) != one_line(&ask.sql) });
+        self.last_ask_for = Some((ask.asked.clone(), ask.step));
+        Some(ask)
     }
 }
 
@@ -401,11 +458,43 @@ pub(crate) fn sql_key(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::{Ask, AskOutcome, Collab, one_line};
 
     #[test]
     fn inputs_match_whatever_their_spacing() {
         assert_eq!(one_line("SELECT 1\n  FROM t;"), "SELECT 1 FROM t;");
         assert_eq!(super::sql_key("SELECT 1\n  FROM t ; "), "SELECT 1 FROM t");
+    }
+
+    fn asking(sql: &str, step: u32) -> Collab {
+        let mut c = Collab::default();
+        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step) });
+        c
+    }
+
+    #[test]
+    fn asking_the_same_statement_again_waits_on_the_open_ask() {
+        let c = asking("SELECT count(*) FROM t", 4);
+        assert_eq!(c.ask_open_for("SELECT count(*)\n  FROM t"), Some(Some(4)));
+        assert_eq!(c.ask_open_for("SELECT 1"), None);
+    }
+
+    #[test]
+    fn an_ask_answered_after_the_agent_stopped_waiting_is_collected_once() {
+        let mut c = asking("SELECT 1", 2);
+        c.end_ask(AskOutcome::Declined);
+        assert_eq!(c.ask_open_for("SELECT 1"), Some(Some(2)));
+        assert_eq!(c.take_ask_outcome(), Some(AskOutcome::Declined));
+        assert_eq!(c.ask_open_for("SELECT 1"), None, "taken: the same statement asks anew");
+    }
+
+    #[test]
+    fn the_name_line_alone_is_not_an_edit() {
+        let mut c = asking("SELECT 1", 1);
+        c.ran_ask("-- jnana: Count\nSELECT 1\n", 7);
+        assert!(matches!(c.take_ask_outcome(), Some(AskOutcome::Ran { block: 7, edited: false, .. })));
+        let mut c = asking("SELECT 1", 1);
+        c.ran_ask("-- jnana: Count\nSELECT 2", 8);
+        assert!(matches!(c.take_ask_outcome(), Some(AskOutcome::Ran { edited: true, .. })));
     }
 }

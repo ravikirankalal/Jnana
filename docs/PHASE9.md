@@ -79,15 +79,15 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `list_tabs` | – | the agent's terminals, and the user's own terminals on connections in agent mode (`opened_by`, `can_run`) | 9a |
 | `run` | `sql`, `reason`, `terminal?`, `from_history?`, `wait_ms?`, `preview_ms?` (default 150, max 3000) | new blocks with typed results (see below), `step` | 9a |
 | `batch` | `steps[]` of `{tool, args}` (≤50, no nesting), `stop_on_error?` (default true; a statement that fails or is refused fails its step) | each step's result in order | 9a |
-| `ask_to_run` | `sql`, `reason`, `terminal?`, `wait_ms?` | `ran` / `declined` / `waiting`, with the user's edited SQL and the blocks | 9a |
+| `ask_to_run` | `sql`, `reason`, `terminal?`, `wait_ms?` | `ran` / `declined` / `waiting`, with the SQL as run, `edited` (changed beyond spacing; the `-- jnana:` name line alone isn't an edit) and the blocks. After `waiting`, the same `sql` again keeps waiting on that ask (or returns what the user did meanwhile) | 9a |
 | `annotate` | `terminal?`, `block` (id or `"last"`), `rows?` (0-based), `note?` | ok. Any block, the user's runs included, in the agent's terminals or the user's own terminals on connections in agent mode; in 9b also query tabs' results | 9a |
-| `ask_user` | `question`, `options[]` (`label`, `detail?`), `allow_other?`, `wait_ms?` | `answered` with the answer, `skipped`, or `waiting` | 9a |
+| `ask_user` | `question`, `options[]` (`label`, `detail?`), `allow_other?`, `wait_ms?` | `answered` with the answer, `skipped`, or `waiting`. The question stays after `waiting`: the same question again keeps waiting on it (or returns the answer given meanwhile); a different one replaces it (Activity marks the old step "replaced by a new question") | 9a |
 | `history_search` | `query?`, `by?` (`you`, `agent`, `assisted`, `jnana`), `limit?` | the terminal's shared history, newest first, with kind and age | 9a |
 | `read_terminal` | `terminal?`, `since_block?` | blocks, including the user's, each with `by`; also the user's own terminals on connections in agent mode | 9a |
-| `bring_to_front` | `reason` | ok (follows the preference) | 9a |
+| `bring_to_front` | `reason` | `in_front` (follows the preference); when false, `why_not` (the preference, or an open dialog) | 9a |
 | `stop` | `terminal?` | ok | 9a |
 | `recent_runs` | (phase 8) | unchanged | – |
-| `describe`, `search_objects` | object / text | columns, keys, indexes; matches | 9b |
+| `describe`, `search_objects` | object / text (`search_objects` without text lists every table and view, at most 50) | columns, keys, indexes; matches | 9b |
 | `explain`, `dry_run` | `sql`, `reason` | the plan; the rows a write would touch, then rolled back | 9b |
 | `open_file` | `path` (in the connection's Jnana folder), `text?` (creates), or `file` (a query, scratch or table tab the user has open), `reason` | a query tab in front with the agent's strip ("Claude Code is working in this file with you"); its id and numbered text | 9b |
 | `read_file` | `file?` | numbered text, unsaved changes included; the agent's files or any on a connection in agent mode | 9b |

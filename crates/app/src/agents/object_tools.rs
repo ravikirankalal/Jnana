@@ -103,9 +103,10 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     }))
 }
 
-/// Tables and views whose name has every word of `query`.
+/// Tables and views whose name has every word of `query`; without words,
+/// all of them.
 async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
-    let query = str_arg(args, "query").ok_or("\"query\" is required: words of a table or view name")?.to_string();
+    let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let all = objects(&tab, cx).await?;
@@ -117,7 +118,8 @@ async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
         })
         .collect();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Searched for “{query}”"), &reason, AgentState::Idle, cx);
+    let title = if query.is_empty() { "Listed tables and views".to_string() } else { format!("Searched for “{query}”") };
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
     outcome(&tab, ix, format!("{} found", hits.len()), cx);
     Ok(json!({
         "step": step,
@@ -211,10 +213,10 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "search_objects",
-            "description": "Tables and views whose schema.name has every word of query (case-insensitive), with kind and row estimate. At most 50.",
+            "description": "Tables and views whose schema.name has every word of query (case-insensitive), with kind and row estimate; without query (or an empty one), all of them. At most 50, with truncated when there are more.",
             "inputSchema": { "type": "object", "properties": {
-                "query": { "type": "string" }, "terminal": terminal, "reason": reason,
-            }, "required": ["query"] },
+                "query": { "type": "string", "description": "Words of a table or view name. Leave it out to list everything." }, "terminal": terminal, "reason": reason,
+            } },
         }),
         json!({
             "name": "explain",
