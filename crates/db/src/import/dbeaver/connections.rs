@@ -130,11 +130,20 @@ fn convert(id: &str, c: &Value, cfg: &Value, engine: Engine, name: String, folde
             _ => needs_you.push(format!("Check the host: Jnana couldn't read DBeaver's URL {url}.")),
         }
     } else {
-        if let Some(h) = host {
-            p.host = h;
-        }
         if let Some(port) = cfg.get("port").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))) {
             p.port = u16::try_from(port).unwrap_or(p.port);
+        }
+        if let Some(h) = host {
+            // DBeaver keeps a port typed into its Host box ("10.0.0.5:1521");
+            // its Oracle driver reads the first host:port of the URL it builds,
+            // so that port wins over the Port box.
+            match crate::connect::split_port_from_host(&h) {
+                Some((name, port)) => {
+                    p.host = name;
+                    p.port = port;
+                }
+                None => p.host = h,
+            }
         }
         if let Some(db) = str_at(cfg, "database").filter(|d| !d.is_empty()) {
             p.database = db;

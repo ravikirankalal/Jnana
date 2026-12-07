@@ -1446,12 +1446,27 @@ impl Connection {
             }
         });
         let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)).with_engine(profile.engine) };
-        let transport = connect::establish_transport(&profile, &progress).await?;
+        // A failed connect is logged too (until 0.1.0-alpha.11 only a success
+        // was, so a debug log said nothing about why a connection failed).
+        let failed = |e: &ConnectError| {
+            log::warn!(
+                target: "jnana::db",
+                "connecting {} ({} {}) failed at {:?}: {} {} {}",
+                profile.display_name(),
+                profile.engine.label(),
+                connect::host_port(&profile.host, profile.port),
+                e.stage,
+                e.title,
+                e.hint,
+                e.message,
+            );
+        };
+        let transport = connect::establish_transport(&profile, &progress).await.inspect_err(&failed)?;
         let dial = transport.dial();
         let limit = profile.session_limit();
         let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
         let label = format!("-- connect {} {} (query connection 1 of {limit})", profile.engine.label(), profile.target());
-        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await?;
+        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await.inspect_err(&failed)?;
         let ui_pid: PidCell = Arc::default();
         let ui_tracer = tracer.on_lane(Lane::Ui, ui_pid.clone());
         let ui_label = format!("-- connect {} {} (UI connection)", profile.engine.label(), profile.target());
