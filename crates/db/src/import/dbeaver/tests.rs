@@ -297,3 +297,21 @@ fn plan_marks_what_jnana_has_and_maps_environments() {
     assert_eq!(rows[2].environment, Environment::Local);
     assert_eq!(rows[0].key, crate::found::key(&found.connections[0].profile));
 }
+
+#[test]
+fn a_port_typed_into_the_host_box_is_split_off() {
+    // As DBeaver saves it when the port was typed into Host too: its URL then
+    // reads @//10.13.225.3:1521:1521/podimpl and the driver uses the first port.
+    let text = r#"{"connections": {
+        "oracle_thin-1": {"provider": "oracle", "driver": "oracle_thin", "name": "PODIMPL",
+            "configuration": {"host": "10.13.225.3:1522", "port": "1521", "database": "podimpl",
+                "url": "jdbc:oracle:thin:@//10.13.225.3:1522:1521/podimpl", "configurationType": "MANUAL"}},
+        "postgres-jdbc-1": {"provider": "postgresql", "driver": "postgres-jdbc", "name": "v6",
+            "configuration": {"host": "fe80::1", "port": "5432", "database": "shop", "configurationType": "MANUAL"}}
+    }}"#;
+    let (ok, _) = connections::parse(text, &super::credentials::Credentials::default()).unwrap();
+    let ora = ok.iter().find(|i| i.profile.name == "PODIMPL").unwrap();
+    assert_eq!((ora.profile.host.as_str(), ora.profile.port, ora.profile.database.as_str()), ("10.13.225.3", 1522, "podimpl"));
+    let v6 = ok.iter().find(|i| i.profile.name == "v6").unwrap();
+    assert_eq!((v6.profile.host.as_str(), v6.profile.port), ("fe80::1", 5432), "an IPv6 address keeps its colons");
+}

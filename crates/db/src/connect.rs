@@ -40,6 +40,26 @@ pub(crate) fn host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
+/// A host field that also carries a port ("10.0.0.5:1521", "db.internal:5433",
+/// "[::1]:5432"), split into the host and that port. `None` when the field is
+/// a plain host or an unbracketed IPv6 address ("::1", "fe80::1"), whose
+/// colons are not a port. DBeaver keeps whatever was typed in its Host box, and
+/// a port typed there made the profile dial "[10.0.0.5:1521]:1521".
+pub fn split_port_from_host(host: &str) -> Option<(String, u16)> {
+    let host = host.trim();
+    if let Some(rest) = host.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        let port = tail.strip_prefix(':')?.parse().ok()?;
+        return Some((addr.to_string(), port));
+    }
+    let (name, port) = host.split_once(':')?;
+    // A second colon means IPv6, never host:port.
+    if name.is_empty() || port.contains(':') {
+        return None;
+    }
+    Some((name.to_string(), port.parse().ok()?))
+}
+
 /// One step of the connect checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage {
@@ -748,6 +768,17 @@ mod tests {
         p.database = "shop".into();
         p.password = "hunter22".into();
         p
+    }
+
+    #[test]
+    fn a_port_in_the_host_field_is_split_off() {
+        let split = |h: &str| split_port_from_host(h);
+        assert_eq!(split("10.13.225.3:1521"), Some(("10.13.225.3".into(), 1521)));
+        assert_eq!(split(" db.internal:5433 "), Some(("db.internal".into(), 5433)));
+        assert_eq!(split("[::1]:5432"), Some(("::1".into(), 5432)));
+        for plain in ["10.13.225.3", "db.internal", "::1", "fe80::1", "[::1]", "host:", "host:port", ":5432", "h:99999"] {
+            assert_eq!(split(plain), None, "{plain}");
+        }
     }
 
     #[test]

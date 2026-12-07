@@ -471,6 +471,15 @@ impl Store {
     /// moved into the item and removed from the file.
     pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>> {
         let mut profiles: Vec<ConnectionProfile> = read_json(&self.connections_path())?.unwrap_or_default();
+        // Profiles imported before the DBeaver import split a port typed into
+        // the Host box ("10.0.0.5:1521") dial "[10.0.0.5:1521]:1521"; repair
+        // them here. The file is rewritten on the next save.
+        for p in &mut profiles {
+            if let Some((host, port)) = crate::connect::split_port_from_host(&p.host) {
+                p.host = host;
+                p.port = port;
+            }
+        }
         if self.password_storage() == PasswordStorage::Keychain {
             if self.vault.needs_migration() {
                 let ids: Vec<uuid::Uuid> = profiles.iter().map(|p| p.id).collect();
