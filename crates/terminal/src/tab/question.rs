@@ -41,8 +41,42 @@ impl Pending {
     }
 }
 
+/// Two question texts are the same question when they match word for word,
+/// spacing aside.
+pub(crate) fn same_question(a: &str, b: &str) -> bool {
+    super::collab::one_line(a) == super::collab::one_line(b)
+}
+
+impl super::collab::Collab {
+    /// See [`TerminalTab::question_open_for`].
+    pub(crate) fn question_open_for(&self, text: &str) -> Option<Option<u32>> {
+        if let Some(q) = self.question.as_ref() {
+            return same_question(&q.text, text).then_some(q.step);
+        }
+        match (&self.answered, &self.answered_for) {
+            (Some(_), Some((asked, step))) if same_question(asked, text) => Some(*step),
+            _ => None,
+        }
+    }
+
+    /// See [`TerminalTab::take_question_answer`].
+    pub(crate) fn take_answer(&mut self) -> Option<QuestionAnswer> {
+        self.answered_for = None;
+        self.answered.take()
+    }
+}
+
 impl TerminalTab {
-    /// Shows the agent's question above the prompt. One at a time.
+    /// The step of question `text` when it is still the agent's to collect:
+    /// waiting for the user, or answered after the agent stopped waiting.
+    /// Asking it again then waits on (or returns) that one.
+    pub fn question_open_for(&self, text: &str) -> Option<Option<u32>> {
+        self.collab.question_open_for(text)
+    }
+
+    /// Shows the agent's question above the prompt. One at a time: a new
+    /// question replaces one the user hasn't answered (the agent stopped
+    /// waiting for it); returns that one's step.
     pub fn ask_question(
         &mut self,
         text: &str,
@@ -51,16 +85,14 @@ impl TerminalTab {
         step: Option<u32>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<u32>, String> {
         if self.agent.is_none() {
             return Err("not an agent's terminal".into());
-        }
-        if self.collab.question.is_some() {
-            return Err("the user hasn't answered your last question yet".into());
         }
         if options.is_empty() && !allow_other {
             return Err("give \"options\", or allow_other, so the user can answer".into());
         }
+        let replaced = self.collab.question.take().and_then(|q| q.step);
         let other = (allow_other || options.is_empty()).then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Something else")));
         let events = other.as_ref().map(|input| {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -70,6 +102,7 @@ impl TerminalTab {
             })
         });
         self.collab.answered = None;
+        self.collab.answered_for = None;
         self.collab.question = Some(Pending {
             text: text.trim().to_string(),
             chosen: 0,
@@ -80,7 +113,13 @@ impl TerminalTab {
         });
         self.scroll.scroll_to_bottom();
         cx.notify();
-        Ok(())
+        Ok(replaced)
+    }
+
+    /// Takes the user's answer for the agent: once taken, asking the same
+    /// question again asks anew.
+    pub fn take_question_answer(&mut self) -> Option<QuestionAnswer> {
+        self.collab.take_answer()
     }
 
     pub(crate) fn pending_question(&self) -> Option<&Pending> {
@@ -128,9 +167,40 @@ impl TerminalTab {
             }
             QuestionAnswer::Answered(text)
         };
+        self.collab.answered_for = Some((q.text.clone(), q.step));
         self.collab.question = None;
         self.collab.answered = Some(answer);
         self.focus_prompt(window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pending, QuestionAnswer};
+    use crate::tab::collab::Collab;
+
+    fn asked(text: &str, step: u32) -> Collab {
+        let mut c = Collab::default();
+        c.question = Some(Pending { text: text.into(), options: Vec::new(), step: Some(step), chosen: 0, other: None, _other_events: None });
+        c
+    }
+
+    #[test]
+    fn asking_the_same_question_again_waits_on_the_open_one() {
+        let c = asked("Commit it?", 3);
+        assert_eq!(c.question_open_for("Commit  it?"), Some(Some(3)));
+        assert_eq!(c.question_open_for("Roll it back?"), None);
+    }
+
+    #[test]
+    fn an_answer_given_after_the_agent_stopped_waiting_is_collected_once() {
+        let mut c = Collab::default();
+        c.answered = Some(QuestionAnswer::Answered("Committed".into()));
+        c.answered_for = Some(("Commit it?".into(), Some(5)));
+        assert_eq!(c.question_open_for("Commit it?"), Some(Some(5)));
+        assert_eq!(c.question_open_for("Something else?"), None);
+        assert_eq!(c.take_answer(), Some(QuestionAnswer::Answered("Committed".into())));
+        assert_eq!(c.question_open_for("Commit it?"), None, "taken: the same question asks anew");
     }
 }

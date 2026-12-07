@@ -88,6 +88,8 @@ The tools are in `agents/tools.rs`:
 
 Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`).
 
+When `ask_user` or `ask_to_run` stops waiting (`status: waiting`), the question or statement stays with the user. Calling the tool again with the same question or SQL waits on that one, or returns what the user did meanwhile, instead of being refused. A different question replaces the unanswered one.
+
 The agent can only use terminals it opened.
 
 ### Database layer
