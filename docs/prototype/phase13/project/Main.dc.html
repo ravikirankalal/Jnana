@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One grey suggestion, and every alternative in one list</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">One grey suggestion, and every alternative in one list</h1>
+  <div style="color: #5B616C; margin-top: 4px">Typing <span style="font-family: 'JetBrains Mono', monospace">select * from ord</span> in a .sql tab on shop-pg. The grey text is Jnana's top pick; the list holds words first, then your history, split by a rule.</div>
+  <div style="margin-top: 18px"><dc-import name="Scene" theme="light" state="main" h="{{h}}" hint-size="1192px,450px"></dc-import></div>
+  <div style="margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">The top row is the grey text</div><div style="color: #5B616C; margin-top: 4px"><span style="font-family: 'JetBrains Mono', monospace">orders</span> is both the grey text and the first row, so the list never disagrees with the line. The Tab keycap after it says what takes it.</div></div>
+    <div><div style="font-weight: 600">Words, then your history</div><div style="color: #5B616C; margin-top: 4px">Up to four words, each with a quiet kind such as table · often used. Below the rule: the rest of lines you wrote before, then whole queries that match.</div></div>
+    <div><div style="font-weight: 600">Nothing is chosen yet</div><div style="color: #5B616C; margin-top: 4px">Enter still starts a new line. ↓ chooses a row; Tab or Enter then inserts it, and a whole query replaces the statement.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h: 450 }; }
+}
+</script>
+</body>
+</html>

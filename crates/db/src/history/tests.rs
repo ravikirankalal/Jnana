@@ -861,3 +861,158 @@ fn an_agents_reason_stays_with_its_run() {
     // A blank reason is no reason; the user's own runs have none.
     assert_eq!(h.run(blank).unwrap().unwrap().reason, None);
 }
+
+// ---------------------------------------------------------------------------
+// Suggestions (phase 13)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn suggestions_come_from_this_connection_and_follow_new_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_run(read(c, "select * from orders where status = 'paid' order by placed_at", 1, answer(1, "a")));
+    h.record_run(read(other, "select * from orders where total > 100", 2, answer(1, "b")));
+    h.flush();
+    let inserts = |typed: &str| -> Vec<String> {
+        h.continuations(c, typed, Engine::Postgres, 10).unwrap().into_iter().map(|c| c.insert).collect()
+    };
+    // Only this connection's history.
+    assert_eq!(inserts("select * from orders "), vec!["where status = 'paid'"]);
+    // A new run shows on the next call (the cache follows History's changes).
+    h.record_run(read(c, "select * from orders where id = 5", 3, answer(1, "c")));
+    h.flush();
+    assert_eq!(inserts("select * from orders ").len(), 2);
+    assert!(h.continuations(uuid::Uuid::new_v4(), "select", Engine::Postgres, 10).unwrap().is_empty());
+    // Whole queries, this connection only, newest first when nothing is typed.
+    let recent = h.recent_matching(c, "", 10).unwrap();
+    assert_eq!(recent.iter().map(|r| r.sql.as_str()).collect::<Vec<_>>(), vec![
+        "select * from orders where id = 5",
+        "select * from orders where status = 'paid' order by placed_at",
+    ]);
+    assert_eq!(recent[0].run_count, 1);
+    let found = h.recent_matching(c, "status", 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(h.recent_matching(other, "status", 10).unwrap().is_empty());
+}
+
+#[test]
+fn often_used_columns_per_table() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_run(read(c, "select o.Status, o.total from orders o join customers c on c.id = o.customer_id where c.country = 'DE'", 1, answer(1, "a")));
+    h.record_run(read(c, "select status from orders where placed_at > now() order by placed_at", 2, answer(1, "b")));
+    h.record_run(read(c, "select status from orders where placed_at > now() order by placed_at", 3, answer(1, "b")));
+    h.record_run(write(c, "update orders set status = 'closed' where id = 5", 4));
+    h.record_run(read(other, "select secret from orders", 5, answer(1, "c")));
+    h.flush();
+    let days = 36_500;
+    let cols = h.often_used_columns(c, "orders", days, 10).unwrap();
+    assert_eq!(cols[0], ("status".to_string(), 4));
+    assert_eq!(cols[1], ("placed_at".to_string(), 2));
+    assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)));
+    assert!(!cols.iter().any(|(n, _)| n == "secret" || n == "customer_id"), "this connection only; ON doesn't count");
+    // Qualified and in any case; the limit holds.
+    assert_eq!(h.often_used_columns(c, "Shop.ORDERS", days, 1).unwrap(), vec![("status".to_string(), 4)]);
+    assert_eq!(h.often_used_columns(c, "customers", days, 10).unwrap(), vec![("country".to_string(), 1)]);
+    assert!(h.often_used_columns(c, "nothing", days, 10).unwrap().is_empty());
+    // A new run counts on the next call.
+    h.record_run(read(c, "select total from orders", 6, answer(1, "d")));
+    h.flush();
+    assert!(h.often_used_columns(c, "orders", days, 10).unwrap().contains(&("total".to_string(), 2)));
+}
+
+fn failed(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
+    NewRun {
+        ok: false,
+        rows: None,
+        summary: "ERROR 42P01: relation does not exist".into(),
+        error: Some("ERROR 42P01: relation does not exist".into()),
+        capture: Capture::NotRead,
+        ..read(conn, sql, at, CapturedResult::default())
+    }
+}
+
+#[test]
+fn failed_runs_are_never_suggested() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    // Only failed: never offered.
+    h.record_run(failed(c, "select * from missing_table where status = 'paid'", 1));
+    h.record_run(failed(c, "select * from missing_table where status = 'paid'", 2));
+    // Failed, then fixed: offered, with only its successful run counted.
+    h.record_run(failed(c, "select * from orders where total > 5", 3));
+    h.record_run(read(c, "select * from orders where total > 5", 4, answer(1, "a")));
+    // Succeeded, then failed later: still offered, dated by its successful run.
+    h.record_run(read(c, "select * from orders where id = 5", 5, answer(1, "b")));
+    h.record_run(failed(c, "select * from orders where id = 5", 6));
+    h.import_statements("DBeaver", vec![imported(c, "select * from orders where country = 'DE'", 1)]).unwrap();
+    h.flush();
+    let pg = Engine::Postgres;
+    let conts = h.continuations(c, "select * from ", pg, 10).unwrap();
+    assert!(conts.iter().all(|c| c.insert != "missing_table"), "a failed-only query is not offered");
+    let o = conts.iter().find(|c| c.insert == "orders").expect("succeeded queries are");
+    // Two queries with a successful run and one imported, never run.
+    assert_eq!(o.run_count, 2);
+    assert!((o.share - 1.0).abs() < 1e-6, "failed runs are not in the share");
+    let wheres: Vec<String> = h.continuations(c, "select * from orders ", pg, 10).unwrap().into_iter().map(|c| c.insert).collect();
+    assert_eq!(wheres.len(), 3);
+    assert!(wheres.contains(&"where country = 'DE'".to_string()), "imported, never run, stays");
+    let id = h.continuations(c, "select * from orders where i", pg, 10).unwrap();
+    assert_eq!(id[0].insert, "d = 5");
+    assert_eq!((id[0].run_count, id[0].last_run), (1, (base() + chrono::Duration::seconds(5)).with_timezone(&chrono::Utc)));
+    // Whole recent queries the same.
+    let recent: Vec<String> = h.recent_matching(c, "", 10).unwrap().into_iter().map(|r| r.sql).collect();
+    assert_eq!(recent.len(), 3);
+    assert!(!recent.iter().any(|s| s.contains("missing_table")));
+    assert!(h.recent_matching(c, "missing_table", 10).unwrap().is_empty());
+    // Columns: the failed-only query's don't count, nor failed runs of others.
+    let days = 36_500;
+    let cols = h.often_used_columns(c, "orders", days, 10).unwrap();
+    assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)), "{cols:?}");
+    assert!(cols.contains(&("country".to_string(), 1)), "imported counts once");
+    assert!(h.often_used_columns(c, "missing_table", days, 10).unwrap().is_empty());
+}
+
+#[test]
+fn an_import_whose_failed_run_was_pruned_stays_out() {
+    let (_d, h) = open(HistoryLimits { max_runs: 1, ..Default::default() });
+    let c = uuid::Uuid::new_v4();
+    h.import_statements("DBeaver", vec![imported(c, "select * from missing_table where a = 1", 1), imported(c, "select * from kept where b = 2", 2)])
+        .unwrap();
+    h.record_run(failed(c, "select * from missing_table where a = 1", 1));
+    h.flush();
+    // A later run prunes the failed one (one run kept).
+    h.record_run(read(c, "select 1", 2, count_of("1")));
+    h.flush();
+    let q = h.query(key(c, "select * from missing_table where a = 1")).unwrap().expect("an import stays in History");
+    assert_eq!(q.run_count, 0, "its failed run was pruned");
+    let tables: Vec<String> =
+        h.continuations(c, "select * from ", Engine::Postgres, 10).unwrap().into_iter().map(|c| c.insert).collect();
+    assert!(tables.contains(&"kept".to_string()), "an untouched import stays: {tables:?}");
+    assert!(!tables.contains(&"missing_table".to_string()), "a pruned failed import stays out: {tables:?}");
+    assert!(h.recent_matching(c, "missing_table", 10).unwrap().is_empty());
+    assert!(h.often_used_columns(c, "missing_table", 36_500, 10).unwrap().is_empty());
+    assert_eq!(h.often_used_columns(c, "kept", 36_500, 10).unwrap(), vec![("b".to_string(), 1)]);
+}
+
+#[test]
+fn another_handles_writes_refresh_the_suggestions() {
+    let dir = Dir(temp_dir());
+    let one = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let two = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let c = uuid::Uuid::new_v4();
+    one.record_run(read(c, "select * from orders where id = 5", 1, answer(1, "a")));
+    one.flush();
+    // Warm the first handle's caches.
+    assert_eq!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap().len(), 1);
+    assert_eq!(one.often_used_columns(c, "orders", 36_500, 10).unwrap().len(), 1);
+    // The second handle clears this connection; the first sees it.
+    two.clear_connection(c).unwrap();
+    assert!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap().is_empty());
+    assert!(one.recent_matching(c, "", 10).unwrap().is_empty());
+    assert!(one.often_used_columns(c, "orders", 36_500, 10).unwrap().is_empty());
+    // And its new runs.
+    two.record_run(read(c, "select * from orders where total > 5", 2, answer(1, "b")));
+    two.flush();
+    assert_eq!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap()[0].insert, "where total > 5");
+}

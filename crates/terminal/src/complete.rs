@@ -22,6 +22,12 @@ fn file_commands(engine: Engine) -> &'static [&'static str] {
     }
 }
 
+/// Whether `lower_line` (the line, trimmed, lower case) starts with a
+/// command that takes a file path.
+pub(crate) fn is_file_command(engine: Engine, lower_line: &str) -> bool {
+    file_commands(engine).iter().any(|c| lower_line.starts_with(*c))
+}
+
 /// The client's own commands, with a word on each.
 fn commands(engine: Engine) -> &'static [(&'static str, &'static str)] {
     match engine {
@@ -98,6 +104,20 @@ pub(crate) struct Candidate {
     pub(crate) insert: String,
     kind: CompletionItemKind,
     detail: Option<String>,
+}
+
+impl Candidate {
+    /// The quiet kind word the suggestion list shows (phase 13c): keyword,
+    /// command, or the object's kind (table, view…).
+    pub(crate) fn kind_word(&self) -> String {
+        if self.kind == CompletionItemKind::KEYWORD {
+            "keyword".into()
+        } else if self.kind == CompletionItemKind::FUNCTION {
+            "command".into()
+        } else {
+            self.detail.as_deref().and_then(|d| d.split(" · ").next()).unwrap_or("name").to_string()
+        }
+    }
 }
 
 fn is_word(c: char) -> bool {
@@ -212,6 +232,13 @@ impl CompletionProvider for TerminalCompletions {
         let Some(tab) = self.tab.upgrade() else { return Task::ready(Ok(CompletionResponse::Array(Vec::new()))) };
         let source = text.to_string();
         let before = &source[..offset.min(source.len())];
+        // Phase 13c: SQL's names are in the suggestion list now; this menu
+        // stays for file paths and the client's commands (and for all of it
+        // while suggestions are off in the terminal).
+        let suggesting = jnana_ui::AppPrefs::global(cx).suggestions().terminal;
+        if suggesting && crate::tab::prompt_mode(tab.read(cx).engine(), before) == crate::tab::PromptMode::Sql {
+            return Task::ready(Ok(CompletionResponse::Array(Vec::new())));
+        }
         let invoked = context.trigger_kind == CompletionTriggerKind::INVOKED;
         let (start, candidates) = candidates(tab.read(cx), before, invoked, cx);
         let offset = before.len();

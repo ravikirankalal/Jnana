@@ -102,6 +102,7 @@ pub struct QueryRow {
     name_matches: Vec<Range<usize>>,
     sql_matches: Vec<Range<usize>>,
     on_click: Option<ClickHandler>,
+    suggestion: bool,
 }
 
 impl QueryRow {
@@ -127,6 +128,7 @@ impl QueryRow {
             name_matches: Vec::new(),
             sql_matches: Vec::new(),
             on_click: None,
+            suggestion: false,
         }
     }
 
@@ -219,8 +221,27 @@ impl QueryRow {
         self
     }
 
+    /// Search matches as byte ranges in the SQL as written (not compacted):
+    /// moved onto the compacted line the row draws, so collapsed spaces and
+    /// newlines before a match don't shift it. Use this when the matcher ran
+    /// on the original text.
+    pub fn sql_matches_as_written(mut self, matches: Vec<Range<usize>>) -> Self {
+        self.sql_matches = compact_ranges(&self.sql, &matches);
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
+        self
+    }
+
+    /// A whole query in the suggestion list (phase 13, board Scene): the
+    /// name (12.5 px, medium) over the SQL in the editor's mono 13 px, then
+    /// `place` and `time` in the list's where and when columns. Matches are
+    /// drawn in the primary colour, underlined. No mark, run strip or facts,
+    /// and the selected row never opens: choosing it replaces the statement.
+    pub fn suggestion(mut self) -> Self {
+        self.suggestion = true;
         self
     }
 }
@@ -244,8 +265,28 @@ pub fn full_text(name: Option<&str>, sql: &str) -> String {
     }
 }
 
+impl QueryRow {
+    fn render_suggestion(self, cx: &App) -> AnyElement {
+        use crate::suggest;
+        let body = v_flex()
+            .flex_1()
+            .min_w(rems(suggest::SQL_MIN_W))
+            .gap(rems(0.1333))
+            .children(self.name.map(|name| suggest::query_name(name, &self.name_matches, cx)))
+            .child(suggest::query_sql(&self.sql, &self.sql_matches, cx));
+        suggest::suggestion_grid(self.id, true, self.selected, self.on_click, cx)
+            .child(body)
+            .child(suggest::side(self.place, false, cx))
+            .child(suggest::side(self.time, true, cx))
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for QueryRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if self.suggestion {
+            return self.render_suggestion(cx);
+        }
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
@@ -422,7 +463,14 @@ impl RenderOnce for QueryRow {
             .when_some(on_click, |d, f| d.on_click(f))
             .child(row)
             .children(full)
+            .into_any_element()
     }
+}
+
+/// Byte ranges in `sql` as written, moved onto [`compact_sql`](crate::compact_sql)'s line.
+pub(crate) fn compact_ranges(sql: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let spans: Vec<(Range<usize>, ())> = ranges.iter().map(|r| (r.clone(), ())).collect();
+    sql_hl::collapse(sql, &spans).1.into_iter().map(|(r, ())| r).collect()
 }
 
 fn join(meta: &[SharedString]) -> String {
@@ -447,6 +495,20 @@ mod tests {
     #[test]
     fn full_text_unnamed_is_the_sql() {
         assert_eq!(full_text(None, "\nselect 1\n"), "select 1");
+    }
+
+    #[test]
+    fn matches_as_written_follow_collapsed_whitespace() {
+        // A newline after single spaces.
+        let sql = "select id\nfrom t";
+        let at = sql.find("from").unwrap();
+        let row = QueryRow::new("q", sql).sql_matches_as_written(vec![at..at + 4]);
+        assert_eq!(&crate::compact_sql(sql)[row.sql_matches[0].clone()], "from");
+        // Repeated spaces before a multibyte character.
+        let sql = "select  coalesce(xé, 0) from t";
+        let at = sql.find('x').unwrap();
+        let row = QueryRow::new("q", sql).sql_matches_as_written(vec![at..at + 1]);
+        assert_eq!(&crate::compact_sql(sql)[row.sql_matches[0].clone()], "x");
     }
 
     #[test]

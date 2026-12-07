@@ -71,6 +71,37 @@ impl AppPrefs {
         self.prefs.names.in_terminal
     }
 
+    /// Phase 13: what the editors suggest while you type (Preferences ›
+    /// Editor › Suggestions). The query tab and the terminal read these.
+    pub fn suggestions(&self) -> jnana_db::SuggestPrefs {
+        self.prefs.suggestions
+    }
+
+    /// "Show the top suggestion in grey".
+    pub fn suggest_grey(&self) -> bool {
+        self.prefs.suggestions.grey
+    }
+
+    /// "List tables, columns and keywords".
+    pub fn suggest_words(&self) -> bool {
+        self.prefs.suggestions.words
+    }
+
+    /// "List lines and queries from your history".
+    pub fn suggest_history(&self) -> bool {
+        self.prefs.suggestions.history
+    }
+
+    /// "Show keys next to suggestions".
+    pub fn suggest_key_hints(&self) -> bool {
+        self.prefs.suggestions.key_hints
+    }
+
+    /// "Suggest at the terminal prompt".
+    pub fn suggest_terminal(&self) -> bool {
+        self.prefs.suggestions.terminal
+    }
+
     pub fn store(&self) -> Option<&Store> {
         self.store.as_ref()
     }
@@ -137,6 +168,27 @@ mod tests {
         assert!(fresh.row_limit() >= 1);
         // Phase 12: every query-name preference is on by default.
         assert!(fresh.names_on_run() && fresh.rename_on_change() && fresh.names_in_files() && fresh.names_in_terminal());
+        // Phase 13: every suggestion switch is on by default.
+        assert!(
+            fresh.suggest_grey()
+                && fresh.suggest_words()
+                && fresh.suggest_history()
+                && fresh.suggest_key_hints()
+                && fresh.suggest_terminal()
+        );
+    }
+
+    #[test]
+    fn suggestion_preferences_are_saved_and_read_back() {
+        let (dir, store) = temp_store();
+        let mut prefs = AppPrefs::load(Some(store));
+        prefs.edit(|p| {
+            p.suggestions.key_hints = false;
+            p.suggestions.terminal = false;
+        });
+        let again = AppPrefs::load(Some(Store::at(&dir).with_password_storage(jnana_db::PasswordStorage::File)));
+        assert!(!again.suggest_key_hints() && !again.suggest_terminal());
+        assert!(again.suggest_grey() && again.suggest_words() && again.suggest_history());
     }
 
     #[test]

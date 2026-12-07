@@ -14,6 +14,7 @@ use gpui_kit::{Entity, Keystroke, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use jnana_terminal::TerminalTab;
+use jnana_terminal::suggest::{FooterKeys, ListDirection};
 
 fn terminals(ui: &Ui, cx: &mut TestAppContext) -> Vec<Entity<TerminalTab>> {
     ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs())
@@ -285,4 +286,219 @@ fn rename_on_the_block_is_the_users_name(cx: &mut TestAppContext) {
     assert_eq!((new.text.as_str(), new.by.clone(), new.was.clone()), ("All the orders", jnana_terminal::NameBy::User, Some(before.text.clone())));
     let back = tab.update(cx, |t, cx| t.rename_block(id, None, cx)).expect("Let Jnana name it");
     assert_eq!(back.text, before.text);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 13c: suggestions at the prompt (boards Terminal, Keys). Words come
+// from SQL keywords, which need no catalog: typing "sel" gives the grey text
+// "ect".
+// ---------------------------------------------------------------------------
+
+/// Types `text` at the prompt and waits out the suggestion pause.
+fn type_and_pause(ui: &Ui, cx: &mut TestAppContext, text: &str) {
+    ui.type_text(cx, text);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+fn prompt(tab: &Entity<TerminalTab>, cx: &mut TestAppContext) -> String {
+    tab.read_with(cx, |t, cx| t.input(cx))
+}
+
+fn grey(tab: &Entity<TerminalTab>, cx: &mut TestAppContext) -> Option<String> {
+    tab.read_with(cx, |t, _| t.suggestions().grey().map(|g| g.text))
+}
+
+/// Runs twelve statements so there is output above the prompt and the list
+/// has room to open upward (with no room it opens below, where ↓ chooses
+/// instead). `values` keeps the words the tests type out of these runs'
+/// History. Leaves the prompt empty and focused.
+fn fill_above(ui: &Ui, tab: &Entity<TerminalTab>, cx: &mut TestAppContext) {
+    for i in 0..12 {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input(&format!("values ({i});"), window, cx)));
+        ui.press(cx, "enter");
+    }
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.blocks().len()), 12);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+}
+
+/// Where the list opened, read after drawing a frame (the direction is
+/// decided while the frame is laid out).
+fn list_direction(ui: &Ui, tab: &Entity<TerminalTab>, cx: &mut TestAppContext) -> Option<ListDirection> {
+    ui.look(cx, |_, cx| tab.read(cx).suggestion_list_direction())
+}
+
+#[gpui_kit::test]
+fn the_prompt_suggests_and_its_keys_follow_the_terminal_rules(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // Runs answer at once, so Enter's run ends and Esc never interrupts one.
+    let tab = open_answering(&ui, cx);
+    fill_above(&ui, &tab, cx);
+
+    // Grey text after a half-typed keyword; nothing chosen yet.
+    type_and_pause(&ui, cx, "sel");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ect"));
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), None);
+
+    // Typing through keeps the rest.
+    ui.type_text(cx, "e");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ct"));
+
+    // Tab takes the word; the prompt never gets a space or a menu.
+    ui.press(cx, "tab");
+    assert_eq!(prompt(&tab, cx), "select");
+    assert_eq!(grey(&tab, cx), None);
+
+    // Esc: hide the list, then clear the grey text, then clear the prompt.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "fro");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("m"));
+    ui.press(cx, "escape");
+    assert!(!tab.read_with(cx, |t, _| t.suggestions().is_open()), "first Esc hides the list");
+    assert!(grey(&tab, cx).is_some());
+    ui.press(cx, "escape");
+    assert_eq!(grey(&tab, cx), None, "second Esc clears the grey text");
+    assert_eq!(prompt(&tab, cx), "fro", "the prompt is untouched");
+    ui.press(cx, "escape");
+    assert_eq!(prompt(&tab, cx), "", "then Esc clears the prompt as today");
+
+    // → at the end takes all of the grey text.
+    type_and_pause(&ui, cx, "wher");
+    ui.press(cx, "right");
+    assert_eq!(prompt(&tab, cx), "where");
+
+    // ↑ chooses from the upward list, mirrored: row 0 (the grey text) sits
+    // nearest the prompt, so the first ↑ chooses it and each further ↑
+    // counts upward. Tab inserts the chosen row.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "se");
+    let rows = tab.read_with(cx, |t, _| t.suggestions().rows().iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert!(rows.len() >= 2, "several keywords start with se: {rows:?}");
+    assert_eq!(list_direction(&ui, &tab, cx), Some(ListDirection::Up), "output above the prompt: the list opens upward");
+    ui.press(cx, "up");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(0), "the first ↑ chooses the row nearest the prompt");
+    ui.press(cx, "up");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1), "the next ↑ counts upward");
+    ui.press(cx, "tab");
+    assert!(rows[1].eq_ignore_ascii_case(&prompt(&tab, cx)), "the second row went in");
+
+    // Enter runs what is typed, never a suggestion, even with a row chosen.
+    // After ";" nothing is suggested on its own, so Ctrl+Space (⌥Esc on a
+    // Mac) opens the list for the next statement.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "select 1;");
+    ui.press(cx, jnana_ui::actions::SHOW_SUGGESTIONS_KEYS);
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| !t.suggestions().rows().is_empty()), "Ctrl+Space lists words even for an empty word");
+    ui.press(cx, "up");
+    assert!(tab.read_with(cx, |t, _| t.suggestions().chosen().is_some()), "a row is chosen before Enter");
+    ui.press(cx, "enter");
+    let ran = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.input.clone()));
+    assert_eq!(ran.as_deref(), Some("select 1;"));
+
+    // ↑ on an empty prompt is this tab's recall, as today.
+    ui.press(cx, "escape");
+    ui.press(cx, "up");
+    assert_eq!(prompt(&tab, cx), "select 1;");
+
+    // File paths keep today's completion: no grey text after \i.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "\\i ./");
+    assert_eq!(grey(&tab, cx), None);
+}
+
+/// A fresh terminal has its prompt at the top: no room above, so the list
+/// opens below it, and ↓ (not ↑) chooses row 0 first.
+#[gpui_kit::test]
+fn in_a_fresh_terminal_the_list_opens_below_and_down_chooses(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+
+    type_and_pause(&ui, cx, "se");
+    let rows = tab.read_with(cx, |t, _| t.suggestions().rows().len());
+    assert!(rows >= 2, "several keywords start with se");
+    assert_eq!(list_direction(&ui, &tab, cx), Some(ListDirection::Down), "no room above the prompt");
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.suggestions().footer_keys(true)),
+        FooterKeys::TerminalBelow,
+        "nothing chosen yet: the footer for a list below"
+    );
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), None);
+
+    ui.press(cx, "down");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(0), "↓ chooses row 0, the one nearest the prompt");
+    ui.press(cx, "down");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1), "the next ↓ counts downward");
+}
+
+/// A whole query from History, chosen in the list, replaces the statement:
+/// the statement is struck through and the footer says Tab Replace.
+#[gpui_kit::test]
+fn choosing_a_whole_query_strikes_the_statement_it_replaces(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let history = ui
+        .workspace
+        .read_with(cx, |_, cx| jnana_connections::StatementLog::global(cx).read(cx).history())
+        .expect("History is open in the test process");
+    let sql = "select id, amount from zz_quokka_refunds where approved";
+    history
+        .record(jnana_db::HistoryEntry {
+            at: chrono::Local::now() - chrono::Duration::minutes(5),
+            connection: profile().id,
+            sql: sql.into(),
+            elapsed: std::time::Duration::from_millis(5),
+            summary: "3 rows".into(),
+            ok: true,
+            file: None,
+        })
+        .expect("record a run");
+    history.record_name(profile().id, None, sql, "Quokka refunds approved", jnana_db::history::NamedBy::User);
+    history.flush();
+
+    let tab = open_answering(&ui, cx);
+    fill_above(&ui, &tab, cx);
+
+    // The name matches fuzzily; no keyword or line starts with it, so the
+    // query is the list's one row.
+    type_and_pause(&ui, cx, "quokka");
+    let rows = tab.read_with(cx, |t, _| t.suggestions().rows().iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert_eq!(rows, [sql], "the named query is offered");
+    assert_eq!(list_direction(&ui, &tab, cx), Some(ListDirection::Up));
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestion_replace_shown()), None, "nothing chosen yet");
+
+    ui.press(cx, "up");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(0));
+    let shown = ui.look(cx, |_, cx| tab.read(cx).suggestion_replace_shown()).expect("a whole query is chosen");
+    assert!(shown.struck, "the statement it replaces is struck through");
+    assert_eq!(shown.footer, FooterKeys::Replace, "the footer says Tab Replace");
+
+    // Tab replaces the statement with the query; the strike goes.
+    ui.press(cx, "tab");
+    assert_eq!(prompt(&tab, cx), sql);
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestion_replace_shown()), None);
+}
+
+/// A stale suggestion never lands: with "sel" typed and its grey "ect"
+/// showing, ← moves the caret into the word (the text is unchanged), and
+/// Tab then inserts nothing at the old caret ("seectl") and takes no grey.
+#[gpui_kit::test]
+fn tab_after_moving_the_caret_takes_no_stale_grey_text(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+
+    type_and_pause(&ui, cx, "sel");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ect"));
+
+    ui.press(cx, "left");
+    assert_eq!(prompt(&tab, cx), "sel", "← moves the caret only");
+
+    ui.press(cx, "tab");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let text = prompt(&tab, cx);
+    assert!(!text.contains("ect"), "no grey text went in: {text:?}");
+    assert_eq!(text, "sel", "Tab after the caret moved changes nothing");
 }

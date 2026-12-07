@@ -1,0 +1,235 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "Recommended, mid-word: the grey text, then words, then your history (light)"
+    },
+    "MainDark.dc.html": {
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "Recommended, mid-word (dark)"
+    },
+    "Segment.dc.html": {
+      "x": 2720,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "Recommended, after a clause: history leads, a clause as grey text (light)"
+    },
+    "SegmentDark.dc.html": {
+      "x": 4080,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "Recommended, after a clause (dark)"
+    },
+    "Strong.dc.html": {
+      "x": 0,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "A remembered clause taken word by word with Tab, or all with → (light)"
+    },
+    "Fuzzy.dc.html": {
+      "x": 1360,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "Loose matches; a whole query replaces the statement, struck through first (light)"
+    },
+    "Compare.dc.html": {
+      "x": 2720,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "Decided: recommended. Words and history in one list; Option B kept for the record (light)"
+    },
+    "GhostWord.dc.html": {
+      "x": 4080,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "The grey text alone: part of a word, the next word, a column, no history (light)"
+    },
+    "Engines.dc.html": {
+      "x": 0,
+      "y": 2140,
+      "w": 1280,
+      "h": 800,
+      "title": "Engine words: Oracle FETCH FIRST, MariaDB backticks (light)"
+    },
+    "Dismiss.dc.html": {
+      "x": 1360,
+      "y": 2240,
+      "w": 1280,
+      "h": 800,
+      "title": "Typing through keeps suggestions; a letter that doesn't fit hides them (light)"
+    },
+    "Keys.dc.html": {
+      "x": 2720,
+      "y": 2240,
+      "w": 1280,
+      "h": 800,
+      "title": "Keys: Tab, →, Enter, arrows, Esc (light)"
+    },
+    "Terminal.dc.html": {
+      "x": 4080,
+      "y": 2240,
+      "w": 1280,
+      "h": 800,
+      "title": "Terminal prompt: the list opens above the prompt (dark)"
+    },
+    "TableBar.dc.html": {
+      "x": 0,
+      "y": 3360,
+      "w": 1280,
+      "h": 800,
+      "title": "Not doing: the table query bar stays read-only"
+    },
+    "Prefs.dc.html": {
+      "x": 1360,
+      "y": 3360,
+      "w": 1280,
+      "h": 800,
+      "title": "Preferences, Editor: a switch for each source (light)"
+    },
+    "EntryPoints.dc.html": {
+      "x": 2720,
+      "y": 3360,
+      "w": 1280,
+      "h": 800,
+      "title": "Every place and every key: what is new, what changes (light)"
+    },
+    "Scene.dc.html": {
+      "x": 4080,
+      "y": 3360,
+      "w": 1192,
+      "h": 520,
+      "title": "Component: editor, terminal and query bar scenes"
+    },
+    "HintVariants.dc.html": {
+      "x": 0,
+      "y": 4480,
+      "w": 1280,
+      "h": 800,
+      "title": "Keys in the grey text: three variants, shortening after use, Windows and Linux (light)"
+    },
+    "HintEdges.dc.html": {
+      "x": 1360,
+      "y": 4480,
+      "w": 1280,
+      "h": 800,
+      "title": "Keys in the grey text: one word, a chosen row, terminal, a long line (light)"
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-06T10:00:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "noteOrder": [
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    "decide",
+    "bold",
+    "open"
+  ],
+  "notes": {
+    "bold": {
+      "fill": "blue",
+      "text": "One idea\n\nThe grey text explains itself: each key sits where it would leave the caret, Tab after the first word, ⌘→ at the end. The list below holds the alternatives, set in register with your line: what you typed dims and what would be added continues in full ink.\n\nEverything else is quiet: hints in the line-number grey with a hairline outline, one hairline between words and history, no headings, no icons, no row chosen until you press ↓.",
+      "w": 560,
+      "x": 5440,
+      "y": 820
+    },
+    "decide": {
+      "fill": "green",
+      "text": "Decided (6 Dec)\n\n1. The list holds words and history; the recommended design. Option B is not chosen.\n2. → at the end of a line and ⌘→ (Ctrl+→ on Windows and Linux) take all the grey text.\n3. History comes from this connection only.\n4. The table query bar stays read-only and gets no suggestions.\n5. Ctrl+Space opens the list; ⌥Esc on a Mac.",
+      "w": 560,
+      "x": 5440,
+      "y": 0
+    },
+    "t1": {
+      "kind": "title1",
+      "maxW": 5360,
+      "text": "Recommended: one grey suggestion, one list in two groups",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    },
+    "t2": {
+      "kind": "title1",
+      "maxW": 5360,
+      "text": "Taking a clause, replacing a statement, and Option B",
+      "w": 240,
+      "x": 0,
+      "y": 820
+    },
+    "t3": {
+      "kind": "title1",
+      "maxW": 5360,
+      "text": "Dialects, typing through, keys and the terminal",
+      "w": 240,
+      "x": 0,
+      "y": 1940
+    },
+    "t4": {
+      "kind": "title1",
+      "maxW": 5272,
+      "text": "The query bar, preferences, entry points and the component",
+      "w": 240,
+      "x": 0,
+      "y": 3060
+    },
+    "t5": {
+      "x": 0,
+      "y": 4180,
+      "text": "Keys in the grey text",
+      "kind": "title1",
+      "maxW": 2640,
+      "w": 240
+    },
+    "open": {
+      "x": 5440,
+      "y": 1640,
+      "w": 560,
+      "fill": "orange",
+      "text": "Open: how the grey text shows its keys\n\nRecommended: C, keys at their stops. Tab sits right after the word it takes, ⌘→ at the end of the clause. Alternatives: A, a legend at the end; B, solid and dotted underlines. See the variants board.\n\nWith it, recommended yes: hints shorten to hairline marks after ten uses of each key. Preferences › Editor › Show keys next to suggestions turns them off."
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "MainDark.dc.html",
+    "Segment.dc.html",
+    "SegmentDark.dc.html",
+    "Strong.dc.html",
+    "Fuzzy.dc.html",
+    "Compare.dc.html",
+    "GhostWord.dc.html",
+    "Engines.dc.html",
+    "Dismiss.dc.html",
+    "Keys.dc.html",
+    "Terminal.dc.html",
+    "TableBar.dc.html",
+    "Prefs.dc.html",
+    "EntryPoints.dc.html",
+    "HintVariants.dc.html",
+    "HintEdges.dc.html",
+    "Scene.dc.html"
+  ],
+  "pages": [],
+  "title": "Jnana phase 13: autocomplete"
+}

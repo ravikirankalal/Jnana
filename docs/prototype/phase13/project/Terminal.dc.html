@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal prompt</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #1B1E24; color: #E4E2DC; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">At the terminal prompt, the same grey text and list, opening upward</h1>
+  <div style="color: #9AA0AB; margin-top: 4px">The prompt sits at the bottom, so the list opens above it, still in register with what you type after <span style="font-family: 'JetBrains Mono', monospace">shop=&gt;</span>.</div>
+  <div style="margin-top: 18px"><dc-import name="Scene" theme="dark" state="terminal" h="{{h}}" hint-size="1192px,340px"></dc-import></div>
+  <div style="margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Tab changes here</div><div style="color: #9AA0AB; margin-top: 4px">Today Tab completes like psql: the common start, then a list of names. Now Tab takes a word of the grey text, and the names are in the list. File paths after <span style="font-family: 'JetBrains Mono', monospace">\i</span> or <span style="font-family: 'JetBrains Mono', monospace">@</span> and the client's own commands keep today's list, since they don't come from your queries.</div></div>
+    <div><div style="font-weight: 600">Enter still runs</div><div style="color: #9AA0AB; margin-top: 4px">At the prompt Enter runs a complete statement, so a chosen row goes in with Tab. ↑ chooses from the list while it shows; otherwise ↑ steps back through this tab's statements as today.</div></div>
+    <div><div style="font-weight: 600">⌃R stays the full search</div><div style="color: #9AA0AB; margin-top: 4px">Hints in the grey text show Tab only, never Enter, which runs. The list shows a few words and the best lines as you type; ⌃R opens the full history search with its filter and preview, unchanged.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h: 340 }; }
+}
+</script>
+</body>
+</html>

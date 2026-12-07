@@ -42,7 +42,7 @@ use uuid::Uuid;
 use super::actions::{self, RowAction, actions_for};
 use super::commands::{PaletteCommand, Route};
 use super::index::{self, Item, Kind, Row, Scope, Target};
-use super::matcher;
+use jnana_db::fuzzy as matcher;
 use super::memory::{self, Memory};
 use super::preview::{self, Preview, PreviewContext, TableInfo};
 use super::sources::{self, FileEntry, OpenTabs, RecentQuery};

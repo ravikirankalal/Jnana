@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Table query bar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Not doing: the bar stays read-only</h1>
+  <div style="color: #5B616C; margin-top: 4px">Decided 6 Dec. The table query bar keeps its pills and its read-only SQL view, and gets no suggestions.</div>
+  <div style="margin-top: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">What stays</div><div style="color: #5B616C; margin-top: 4px">Pills build the filter; SQL mode shows the SQL they make, with Copy. Nothing in the bar is typed as SQL, so there is nothing to complete.</div></div>
+    <div><div style="font-weight: 600">Where to write the SQL instead</div><div style="color: #5B616C; margin-top: 4px">Copy it into a query tab, where the grey text, its keys and the list all work.</div></div>
+    <div><div style="font-weight: 600">No values either</div><div style="color: #5B616C; margin-top: 4px">Pill value fields and cell editing take values, not SQL, so they get no suggestions, as before.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

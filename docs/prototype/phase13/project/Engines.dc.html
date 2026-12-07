@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Engine words</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">The grey text speaks the connection's dialect</h1>
+  <div style="color: #5B616C; margin-top: 4px">Keywords and quoting come from the engine of the tab's connection, as completions do today.</div>
+  <div style="margin-top: 20px; display: flex; flex-direction: column; gap: 18px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Oracle.</span> <span style="color: #5B616C">Oracle has no limit clause; after an order by, the next word is fetch, then first, then rows, each its own Tab.</span></div><dc-import name="Scene" theme="light" state="oracle" h="{{h1}}" hint-size="1192px,116px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">MariaDB.</span> <span style="color: #5B616C">Inside backticks, the grey text finishes the name and closes the quote, so Tab leaves <span style="font-family: 'JetBrains Mono', monospace">`order_items`</span> complete.</span></div><dc-import name="Scene" theme="light" state="mysql" h="{{h2}}" hint-size="1192px,72px"></dc-import></div>
+  </div>
+  <div style="margin-top: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Postgres</div><div style="color: #5B616C; margin-top: 4px">Names that need double quotes get them, as completions quote today: a grey <span style="font-family: 'JetBrains Mono', monospace">"Order"</span> for a mixed-case table, closing quote included.</div></div>
+    <div><div style="font-weight: 600">Your case, not the engine's</div><div style="color: #5B616C; margin-top: 4px">Keywords follow the case of what you typed before them; Oracle names follow the catalog, upper case unless you write lower.</div></div>
+    <div><div style="font-weight: 600">Lines from history keep their dialect</div><div style="color: #5B616C; margin-top: 4px">Rows come only from queries on this connection, so an Oracle tab never offers a MariaDB limit.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { h1: 116, h2: 72 }; }
+}
+</script>
+</body>
+</html>

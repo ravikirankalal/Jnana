@@ -33,6 +33,7 @@ const KEYCHAIN_SERVICE: &str = "dev.jnana.connections";
 const PREFERENCES_FILE: &str = "preferences.json";
 pub(crate) const HISTORY_FILE: &str = "history.jsonl";
 const COLUMN_PINS_FILE: &str = "column-pins.json";
+const HINT_USES_FILE: &str = "hint-uses.json";
 /// Pin sets kept; beyond this the least recently changed ones are dropped.
 const COLUMN_PINS_MAX: usize = 500;
 const FAVORITES_FILE: &str = "favorites.json";
@@ -74,6 +75,69 @@ pub struct Preferences {
     pub agents: crate::agents::AgentPrefs,
     /// Query names (phase 12, Preferences › Editor › Query names).
     pub names: NamePrefs,
+    /// Autocomplete (phase 13, Preferences › Editor › Suggestions).
+    pub suggestions: SuggestPrefs,
+}
+
+/// What the editors suggest while you type (phase 13). All on by default; a
+/// preferences file from before phase 13 loads with these defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SuggestPrefs {
+    /// Grey text after the caret: the one best next step.
+    pub grey: bool,
+    /// The list's Words group: keywords, tables, columns.
+    pub words: bool,
+    /// Suggestions from this connection's History (continuations and
+    /// whole recent queries).
+    pub history: bool,
+    /// "Show keys next to suggestions": keycaps and their hairline marks.
+    pub key_hints: bool,
+    /// Suggest at the terminal prompt too.
+    pub terminal: bool,
+}
+
+impl Default for SuggestPrefs {
+    fn default() -> Self {
+        Self { grey: true, words: true, history: true, key_hints: true, terminal: true }
+    }
+}
+
+/// How often each suggestion key was used (phase 13): after ten uses a key's
+/// keycap shortens to a hairline mark. Kept in its own file, not in
+/// Preferences, so a Preferences save from a window holding an older copy
+/// never sets the counts back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HintUses {
+    /// Tab took a grey word.
+    pub tab: u32,
+    /// → at a line's end, or ⌘→ / Ctrl+→, took all the grey text.
+    pub take_all: u32,
+}
+
+/// Which suggestion key was used, for [`Store::bump_hint_use`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HintKey {
+    Tab,
+    TakeAll,
+}
+
+impl HintUses {
+    /// Uses after which a key's keycap becomes a hairline mark.
+    pub const SHORTEN_AFTER: u32 = 10;
+
+    pub fn get(&self, key: HintKey) -> u32 {
+        match key {
+            HintKey::Tab => self.tab,
+            HintKey::TakeAll => self.take_all,
+        }
+    }
+
+    /// Whether `key`'s hint is drawn as a mark rather than a keycap.
+    pub fn shortened(&self, key: HintKey) -> bool {
+        self.get(key) >= Self::SHORTEN_AFTER
+    }
 }
 
 /// When Jnana names queries (phase 12). All on by default; a preferences
@@ -142,6 +206,7 @@ impl Default for Preferences {
             terminal: crate::console::TerminalDefaults::default(),
             agents: crate::agents::AgentPrefs::default(),
             names: NamePrefs::default(),
+            suggestions: SuggestPrefs::default(),
         }
     }
 }
@@ -551,6 +616,35 @@ impl Store {
 
     pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {
         write_json(&self.dir, PREFERENCES_FILE, prefs)
+    }
+
+    pub fn hint_uses_path(&self) -> PathBuf {
+        self.dir.join(HINT_USES_FILE)
+    }
+
+    /// How often each suggestion key was used; zeros when nothing is saved
+    /// or the file can't be read (the counts only shorten hints).
+    pub fn hint_uses(&self) -> HintUses {
+        read_json(&self.hint_uses_path()).ok().flatten().unwrap_or_default()
+    }
+
+    /// Counts one use of `key` and returns the new counts. Counting stops
+    /// once the hint is shortened, so the file is not rewritten on every
+    /// keystroke after that.
+    pub fn bump_hint_use(&self, key: HintKey) -> Result<HintUses> {
+        // Read-modify-write under one lock: two windows may bump at once.
+        static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _guard = LOCK.lock();
+        let mut uses = self.hint_uses();
+        if uses.shortened(key) {
+            return Ok(uses);
+        }
+        match key {
+            HintKey::Tab => uses.tab += 1,
+            HintKey::TakeAll => uses.take_all += 1,
+        }
+        write_json(&self.dir, HINT_USES_FILE, &uses)?;
+        Ok(uses)
     }
 
     pub fn column_pins_path(&self) -> PathBuf {
@@ -984,6 +1078,7 @@ mod tests {
             },
             agents: crate::agents::AgentPrefs { enabled: true, ..Default::default() },
             names: NamePrefs { in_files: false, ..Default::default() },
+            suggestions: SuggestPrefs { words: false, ..Default::default() },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);
@@ -1019,6 +1114,49 @@ mod tests {
         fs::write(store.preferences_path(), r#"{"names":{"in_terminal":false}}"#).unwrap();
         let p = store.load_preferences().unwrap();
         assert_eq!(p.names, NamePrefs { in_terminal: false, ..NamePrefs::default() });
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn preferences_from_before_suggestions_load() {
+        let store = temp_store();
+        fs::create_dir_all(store.dir()).unwrap();
+        // A file as phase 12 wrote it: no "suggestions".
+        fs::write(store.preferences_path(), r#"{"row_limit":500,"names":{"in_files":false}}"#).unwrap();
+        let p = store.load_preferences().unwrap();
+        assert_eq!(p.suggestions, SuggestPrefs { grey: true, words: true, history: true, key_hints: true, terminal: true });
+        assert!(!p.names.in_files);
+        // A partial "suggestions" keeps the rest on, and it round-trips.
+        fs::write(store.preferences_path(), r#"{"suggestions":{"key_hints":false}}"#).unwrap();
+        let mut p = store.load_preferences().unwrap();
+        assert_eq!(p.suggestions, SuggestPrefs { key_hints: false, ..SuggestPrefs::default() });
+        p.suggestions.terminal = false;
+        store.save_preferences(&p).unwrap();
+        assert_eq!(store.load_preferences().unwrap().suggestions, SuggestPrefs { key_hints: false, terminal: false, ..SuggestPrefs::default() });
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn hint_uses_count_up_to_shortening() {
+        let store = temp_store();
+        // Nothing saved yet: zeros, and nothing to shorten.
+        assert_eq!(store.hint_uses(), HintUses::default());
+        assert!(!store.hint_uses().shortened(HintKey::Tab));
+        for n in 1..=HintUses::SHORTEN_AFTER {
+            assert_eq!(store.bump_hint_use(HintKey::Tab).unwrap().tab, n);
+        }
+        let uses = store.hint_uses();
+        assert_eq!((uses.tab, uses.take_all), (HintUses::SHORTEN_AFTER, 0));
+        assert!(uses.shortened(HintKey::Tab) && !uses.shortened(HintKey::TakeAll));
+        // Counting stops once shortened.
+        assert_eq!(store.bump_hint_use(HintKey::Tab).unwrap().tab, HintUses::SHORTEN_AFTER);
+        assert_eq!(store.bump_hint_use(HintKey::TakeAll).unwrap().take_all, 1);
+        // Saving Preferences leaves the counts alone.
+        store.save_preferences(&Preferences::default()).unwrap();
+        assert_eq!(store.hint_uses().take_all, 1);
+        // A damaged file reads as zeros.
+        fs::write(store.hint_uses_path(), "not json").unwrap();
+        assert_eq!(store.hint_uses(), HintUses::default());
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

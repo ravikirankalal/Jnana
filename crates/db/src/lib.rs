@@ -10,6 +10,7 @@ pub mod control;
 pub mod discover;
 pub mod fmt;
 pub mod found;
+pub mod fuzzy;
 pub mod gate;
 pub mod history;
 pub mod import;
@@ -25,6 +26,7 @@ mod run;
 mod user;
 pub mod sql;
 pub mod store;
+pub mod suggest;
 pub mod stream;
 pub mod tns;
 pub mod tls;
@@ -46,7 +48,8 @@ pub use profile::{
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };
 pub use store::{
-    ColumnPins, FavoriteTable, FavoriteTables, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    ColumnPins, FavoriteTable, FavoriteTables, HintKey, HintUses, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};

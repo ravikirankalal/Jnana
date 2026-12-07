@@ -23,6 +23,7 @@
 
 mod codec;
 mod diff;
+mod columns;
 mod identity;
 mod shape;
 mod tables;
@@ -63,6 +64,8 @@ pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
 }
 pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
+pub(crate) use identity::{NormWord, norm_words};
+pub use columns::columns_used;
 pub use tables::tables_used;
 pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
 pub(crate) use shape::{key_rule, single_table};
@@ -720,6 +723,9 @@ pub struct History {
     /// Only when the file's counter can't be read: the next id after the
     /// highest this process has seen.
     next_id: std::sync::atomic::AtomicI64,
+    /// Each connection's queries for suggestions (phase 13), kept until
+    /// History changes.
+    suggest: crate::suggest::Cache,
 }
 
 impl std::fmt::Debug for History {
@@ -943,6 +949,7 @@ impl History {
             thread: Mutex::new(Some(thread)),
             ids: Mutex::new(ids),
             next_id: std::sync::atomic::AtomicI64::new(last_id + 1),
+            suggest: crate::suggest::Cache::default(),
         })
     }
 
@@ -1047,6 +1054,78 @@ impl History {
     }
 
     // -- Queries ------------------------------------------------------------
+
+    /// History rows of this connection whose normalised SQL starts with the
+    /// statement typed so far (same normalisation as "the same query"), each
+    /// cut to the end of the current clause, or the line when the clause
+    /// doesn't end there. Deduplicated, ranked by recency and runs.
+    ///
+    /// `typed` is the statement from its start to the caret. The first call
+    /// after History changes reads the connection's latest
+    /// [`crate::suggest::POOL_MAX`] queries; later calls work in memory.
+    /// Call it off the UI thread (after the input debounce).
+    pub fn continuations(&self, connection: uuid::Uuid, typed: &str, engine: Engine, limit: usize) -> Result<Vec<crate::suggest::Continuation>> {
+        let pool = self.suggest_pool(connection)?;
+        Ok(crate::suggest::continuations(&pool, typed, engine, limit, chrono::Utc::now()))
+    }
+
+    /// Whole queries of this connection fuzzily matching `typed`, ranked as
+    /// ⌘Y Queries ranks them (by name, else by SQL at half the score; then
+    /// the most recently run). Empty `typed` gives the most recent ones.
+    /// Same cache as [`History::continuations`]; call it off the UI thread.
+    pub fn recent_matching(&self, connection: uuid::Uuid, typed: &str, limit: usize) -> Result<Vec<crate::suggest::RecentQuery>> {
+        let pool = self.suggest_pool(connection)?;
+        Ok(crate::suggest::recent_matching(pool.rows(), typed, limit))
+    }
+
+    /// What the suggestion caches compare to see a change: this handle's
+    /// write counter and the file's `data_version`, which moves when any
+    /// other connection commits (another History handle or process clearing
+    /// or adding runs), so their writes refresh the caches too.
+    fn suggest_generation(&self) -> u64 {
+        let own = *self.inner.changes.borrow();
+        let file: i64 = self.read.lock().query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap_or(0);
+        own.wrapping_shl(32) ^ (file as u64)
+    }
+
+    fn suggest_pool(&self, connection: uuid::Uuid) -> Result<Arc<crate::suggest::Pool>> {
+        // Taken before reading, so a write committed meanwhile reloads next time.
+        let generation = self.suggest_generation();
+        self.suggest.pool(connection, generation, || self.suggest_rows(connection, crate::suggest::POOL_MAX))
+    }
+
+    /// The connection's queries for suggestions, newest first: only runs
+    /// that succeeded count (a statement that failed, e.g. on a table that
+    /// doesn't exist, is never suggested), so a query with no successful
+    /// run is left out; one imported and never run stays, counted once.
+    /// "Never run" is no run kept and `last_ok` still set: a failed run
+    /// clears `last_ok`, which outlives the run's pruning, so an import
+    /// whose failed runs were pruned stays out.
+    fn suggest_rows(&self, connection: uuid::Uuid, limit: usize) -> Result<Vec<crate::suggest::Row>> {
+        let db = self.read.lock();
+        let sql = format!(
+            "SELECT * FROM (SELECT {QUERY_COLUMNS}, \
+             (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok_n, \
+             (SELECT max(r.at) FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok_at, \
+             q.run_count AS rc, q.last_run AS lr, q.last_ok AS lo \
+             FROM queries q WHERE q.connection = ?1) \
+             WHERE ok_n > 0 OR (rc = 0 AND lo) ORDER BY coalesce(ok_at, lr) DESC LIMIT ?2"
+        );
+        let mut stmt = db.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), limit.min(i64::MAX as usize) as i64], |row| {
+            let q = query_from_row(row)?;
+            let ok_runs: i64 = row.get(20)?;
+            let ok_at: Option<i64> = row.get(21)?;
+            Ok(crate::suggest::Row {
+                text: q.text,
+                name: q.name,
+                named_by: q.named_by,
+                run_count: ok_runs.clamp(0, u32::MAX as i64) as u32,
+                last_run: ok_at.map(local).unwrap_or(q.last_run).with_timezone(&chrono::Utc),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 
     pub fn query(&self, key: QueryKey) -> Result<Option<QuerySummary>> {
         let db = self.read.lock();
@@ -1376,6 +1455,44 @@ impl History {
             rows.collect::<rusqlite::Result<_>>()?
         };
         Ok(tables::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported))), limit))
+    }
+
+    /// Columns this connection's queries name on `table` (phase 13), most
+    /// used first: from the select list, WHERE / HAVING, SET and GROUP BY /
+    /// ORDER BY ([`columns_used`]); `o.status` counts for the table `o`
+    /// stands for, and a bare column only when its statement names one
+    /// table. Each run in the last `days` days counts once per column its
+    /// query names, an imported statement once. `table` may be qualified
+    /// (`shop.orders`); it is compared without case and without schema.
+    /// Columns are spelled as in the most recent query naming them; match
+    /// them to the catalog without case.
+    ///
+    /// The connection's counts are worked out once per History change (and
+    /// at most every 10 minutes for the `days` window); call it off the UI
+    /// thread.
+    pub fn often_used_columns(&self, connection: uuid::Uuid, table: &str, days: u32, limit: usize) -> Result<Vec<(String, u32)>> {
+        let generation = self.suggest_generation();
+        let all = self.suggest.columns(connection, days, generation, || {
+            let since = micros(Local::now() - chrono::Duration::days(i64::from(days)));
+            let rows: Vec<(String, i64, bool)> = {
+                let db = self.read.lock();
+                let mut stmt = db.prepare_cached(
+                    // Successful runs only: a failed statement's columns may not exist.
+                    "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2 AND r.ok), \
+                     q.imported_from IS NOT NULL AND q.run_count = 0 AND q.last_ok \
+                     FROM queries q WHERE q.connection = ?1 ORDER BY q.last_run DESC LIMIT 5000",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            Ok(columns::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported)))))
+        })?;
+        let name = table.rsplit('.').next().unwrap_or(table).trim_matches(|c| c == '"' || c == '`').to_lowercase();
+        let mut cols = all.get(&name).cloned().unwrap_or_default();
+        cols.truncate(limit);
+        Ok(cols)
     }
 
     /// Forgets everything (see [`History::clear_all`]).

@@ -16,28 +16,46 @@ pub fn normalize(sql: &str, engine: Engine) -> String {
 /// [`normalize`] by explicit rules (history imported without an engine
 /// uses [`LexRules::hint`]).
 pub(crate) fn normalize_by(src: &str, rules: &LexRules) -> String {
-    let tokens = sql::lex(src, rules);
-    let mut words: Vec<String> = Vec::with_capacity(tokens.len());
-    for t in &tokens {
-        let text = &src[t.start..t.end];
-        match t.kind {
-            TokenKind::Whitespace => {}
-            TokenKind::Comment => {
-                if rules.executable_comments && sql::is_executable_comment(text) {
-                    words.push(text.to_string());
-                }
-            }
-            TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type => {
-                words.push(text.to_lowercase());
-            }
-            _ => words.push(text.to_string()),
-        }
-    }
+    let mut words: Vec<String> = norm_words(src, rules).into_iter().map(|w| w.text).collect();
     // A trailing `;` (or SQL*Plus `/` line) is not part of the query.
     while words.last().is_some_and(|w| w == ";" || w.trim() == "/") {
         words.pop();
     }
     words.join(" ")
+}
+
+/// One word of a normalised query, with where it sits in the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NormWord {
+    /// As normalised: keywords and unquoted identifiers lower-cased.
+    pub text: String,
+    pub kind: TokenKind,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The words [`normalize_by`] joins, with their source ranges (the
+/// suggestions match typed text against History word by word, phase 13).
+pub(crate) fn norm_words(src: &str, rules: &LexRules) -> Vec<NormWord> {
+    let tokens = sql::lex(src, rules);
+    let mut words = Vec::with_capacity(tokens.len());
+    for t in &tokens {
+        let text = &src[t.start..t.end];
+        let norm = match t.kind {
+            TokenKind::Whitespace => continue,
+            TokenKind::Comment => {
+                if rules.executable_comments && sql::is_executable_comment(text) {
+                    text.to_string()
+                } else {
+                    continue;
+                }
+            }
+            TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type => text.to_lowercase(),
+            _ => text.to_string(),
+        };
+        words.push(NormWord { text: norm, kind: t.kind, start: t.start, end: t.end });
+    }
+    words
 }
 
 /// The identity of a query on a connection: the first 16 bytes of the

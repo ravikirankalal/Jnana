@@ -641,3 +641,231 @@ fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.history_target(cx)), None);
 }
+
+// --- Suggestions in the editor (phase 13b): the key table -------------------
+
+mod suggestions {
+    use super::*;
+    use crate::suggest::{Cont, Found, Recent, Row, Word, first_word_end};
+
+    const WHERE: &str = "select id, total from orders where ";
+    const PAID: &str = "status = 'paid' and placed_at >= now()";
+
+    fn text(tab: &Entity<QueryTab>, cx: &mut VisualTestContext) -> String {
+        tab.read_with(cx, |t, cx| t.editor().read(cx).value().to_string())
+    }
+
+    fn cont(insert: &str, strong: bool) -> Cont {
+        Cont { insert: insert.into(), first_word: 0..first_word_end(insert), strong, dominant: true, time: Some("07:12".into()) }
+    }
+
+    /// A tab holding `sql`, the caret at its end, the editor focused and
+    /// `found` suggested there.
+    fn suggested<'a>(cx: &'a mut TestAppContext, sql: &str, prefix: &str, found: Found) -> (Entity<QueryTab>, &'a mut VisualTestContext) {
+        let sql = sql.to_string();
+        let end = sql.len();
+        let (tab, cx) = open(cx, move |window, cx| QueryTab::new(None, sql, false, window, cx));
+        move_cursor_to(&tab, end, cx);
+        focus_editor(&tab, cx);
+        tab.update(cx, |t, cx| t.show_suggestions_for_test(prefix, found, cx));
+        cx.run_until_parked();
+        (tab, cx)
+    }
+
+    fn segment(statement_end: usize) -> Found {
+        Found {
+            continuations: vec![cont(PAID, true), cont("customer_id = 42", false)],
+            recent: vec![Recent { sql: "select * from customers".into(), name: Some("All customers".into()), hits: vec![], time: None }],
+            statement: 0..statement_end,
+            ..Found::default()
+        }
+    }
+
+    const TAKE_ALL: &str = if cfg!(target_os = "macos") { "cmd-right" } else { "ctrl-right" };
+
+    #[gpui_kit::test]
+    fn tab_takes_one_word_and_take_all_the_rest(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().grey().is_some()), "history leads with grey text");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}status"));
+        cx.simulate_keystrokes(TAKE_ALL);
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}{PAID}"));
+    }
+
+    #[gpui_kit::test]
+    fn right_at_a_line_end_takes_all(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}{PAID}"));
+    }
+
+    #[gpui_kit::test]
+    fn without_suggestions_tab_and_arrows_reach_the_editor(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", Found { statement: 0..WHERE.len(), ..Found::default() });
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let after = text(&tab, cx);
+        assert!(after.len() > WHERE.len() && !after.contains("status"), "Tab indents: {after:?}");
+    }
+
+    #[gpui_kit::test]
+    fn down_chooses_up_gives_the_caret_back_and_enter_inserts(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("down down");
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1));
+        cx.simulate_keystrokes("up up");
+        cx.run_until_parked();
+        assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), None, "the caret again");
+        assert_eq!(text(&tab, cx), WHERE, "the arrows never moved the caret");
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), format!("{WHERE}customer_id = 42"));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().rows().is_empty()), "the list is done");
+    }
+
+    #[gpui_kit::test]
+    fn a_chosen_whole_query_replaces_the_statement(cx: &mut TestAppContext) {
+        let sql = format!("select 1;\n{WHERE}");
+        let first = "select 1;\n".len();
+        let mut found = segment(sql.len());
+        found.statement = first..sql.len();
+        let (tab, cx) = suggested(cx, &sql, "", found);
+        cx.simulate_keystrokes("down down down");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().chosen_row().is_some_and(Row::is_query)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), "select 1;\nselect * from customers");
+    }
+
+    #[gpui_kit::test]
+    fn escape_unchooses_then_hides_the_list_then_the_grey_text(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        cx.simulate_keystrokes("down escape");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.suggestions().chosen(), None);
+            assert!(!t.suggestions().rows().is_empty());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert!(t.suggestions().rows().is_empty());
+            assert!(t.suggestions().grey().is_some());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()));
+        assert_eq!(text(&tab, cx), WHERE);
+    }
+
+    #[gpui_kit::test]
+    fn mid_word_the_top_word_leads_and_tab_completes_it(cx: &mut TestAppContext) {
+        let sql = "select * from ord";
+        let start = sql.len() - 3;
+        let found = Found {
+            words: vec![
+                Word { insert: "orders".into(), kind: "table · often used".into(), start },
+                Word { insert: "order_items".into(), kind: "table".into(), start },
+            ],
+            continuations: vec![cont("orders o join customers c on c.id = o.customer_id", false)],
+            statement: 0..sql.len(),
+            ..Found::default()
+        };
+        let (tab, cx) = suggested(cx, sql, "ord", found);
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.suggestions().grey().map(|g| g.text().to_string()), Some("ers".into()));
+            assert!(t.suggestions().rows()[0].is_word(), "words lead mid-word");
+        });
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&tab, cx), "select * from orders");
+    }
+
+    #[gpui_kit::test]
+    fn mid_line_there_is_no_grey_text_and_tab_reaches_the_editor(cx: &mut TestAppContext) {
+        let sql = format!("{WHERE} -- note");
+        let (tab, cx) = open(cx, {
+            let sql = sql.clone();
+            move |window, cx| QueryTab::new(None, sql, false, window, cx)
+        });
+        move_cursor_to(&tab, WHERE.len(), cx);
+        focus_editor(&tab, cx);
+        tab.update(cx, |t, cx| t.show_suggestions_for_test("", segment(sql.len()), cx));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().grey().is_none()));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let after = text(&tab, cx);
+        assert!(!after.contains("status"), "no suggestion taken: {after:?}");
+        // The editor took the Tab itself (an indent), the line kept as typed.
+        assert_ne!(after, sql, "Tab reached the editor");
+        assert!(after.ends_with(" -- note") && after.contains(WHERE.trim_end()), "{after:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_closes_the_list_and_the_grey_text(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        cx.dispatch_action(jnana_ui::actions::RunStatement);
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on run");
+        tab.update(cx, |t, cx| t.show_suggestions_for_test("", segment(WHERE.len()), cx));
+        cx.dispatch_action(jnana_ui::actions::RunScript);
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on run script");
+    }
+
+    #[gpui_kit::test]
+    fn the_focus_out_handler_closes_the_suggestions(cx: &mut TestAppContext) {
+        // Tests the handler, not the wiring: the editor's focus-out listener
+        // calls it, but a test window does not deliver focus-out events (the
+        // wiring was checked in the real app on :97).
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        tab.update(cx, |t, cx| t.on_editor_focus_out(cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on blur");
+    }
+
+    #[gpui_kit::test]
+    fn clearing_history_drops_the_rows_shown_from_it(cx: &mut TestAppContext) {
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        // Another connection's history: this tab (no connection) keeps its rows.
+        cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(uuid::Uuid::new_v4()), cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()), "kept: not this tab's history");
+        // All history: the rows go.
+        cx.update(|_, cx| jnana_ui::HistoryCleared::notify(None, cx));
+        cx.run_until_parked();
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "dropped with the history");
+    }
+
+    #[gpui_kit::test]
+    fn a_row_click_inserts_after_focus_out_cleared_the_list(cx: &mut TestAppContext) {
+        // Review M3: a mouse-down on the list blurs the editor, whose
+        // focus-out clears the model before the click lands. The row's click
+        // carries its edit and the text and caret it is for, so it still
+        // inserts; a click for text that changed since does nothing.
+        let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
+        let (effect, at) = tab.read_with(cx, |t, cx| {
+            let editor = t.editor().read(cx);
+            (t.suggestions().insert_row(0).expect("a row"), (editor.value().to_string(), editor.cursor()))
+        });
+        tab.update(cx, |t, cx| t.on_editor_focus_out(cx));
+        assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "the blur cleared the list");
+        let stale = (format!("{WHERE}x"), at.1);
+        tab.update_in(cx, |t, window, cx| t.click_suggestion(effect.clone(), &stale, window, cx));
+        assert_eq!(text(&tab, cx), WHERE, "a click for other text does nothing");
+        tab.update_in(cx, |t, window, cx| t.click_suggestion(effect, &at, window, cx));
+        cx.run_until_parked();
+        let after = text(&tab, cx);
+        assert_ne!(after, WHERE, "the row was inserted");
+    }
+}

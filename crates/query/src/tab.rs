@@ -13,7 +13,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, RangeDecoration, RangeDecorationCollection,
+    Editor, EditorState, Enter as InputEnter, Escape as InputEscape, GutterDecoration, GutterDecorationCollection, IndentInline,
+    InputEvent, MoveDown, MoveEnd, MoveRight, MoveToNextWord, MoveUp, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -39,7 +40,7 @@ use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
-    ShowHistory, TogglePinColumn, ToggleOutput, ToggleRawResults,
+    ShowHistory, ShowSuggestions, TogglePinColumn, ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
 
@@ -53,6 +54,7 @@ use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
 use crate::statements::Statements;
+use crate::suggest::Key;
 
 mod agent_ui;
 pub use agent_ui::LineEdit;
@@ -65,6 +67,7 @@ pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
+mod ghost;
 mod names_ui;
 pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
@@ -425,6 +428,8 @@ pub struct QueryTab {
     /// The names the last run sent, sent again when it is relaunched
     /// after a reconnect.
     last_run_names: Vec<jnana_db::gate::RunName>,
+    /// Suggestions in the editor (13b): grey text, the list, their keys.
+    suggest: ghost::EditorSuggest,
     /// A name the user gave the tab; replaces the title derived from its SQL.
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
@@ -511,9 +516,10 @@ impl QueryTab {
                 .gutter_decorations_width(gutter_width)
                 .default_value(sql.clone())
         });
-        let completions = SqlCompletions::new(cx.weak_entity());
-        let (ran_range, agent_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
-            editor.lsp_mut().completion_provider = Some(Rc::new(completions));
+        // Words for the suggestions (13b), asked directly: the kit's own
+        // completion menu is not used.
+        let completions = Rc::new(SqlCompletions::new(cx.weak_entity()));
+        let (ran_range, agent_range, keyword_marks, gutter_band, strike) = editor.update(cx, |editor, cx| {
             (
                 editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_range_decorations_collection(Vec::new(), cx),
@@ -521,6 +527,7 @@ impl QueryTab {
                 // Reserves the strip even while no statement is marked, so
                 // the text never shifts.
                 editor.create_gutter_decorations_collection(Vec::new(), cx),
+                editor.create_decorations_collection(Vec::new(), cx),
             )
         });
         let activity = jnana_ui::panes::activity(window, cx);
@@ -533,9 +540,11 @@ impl QueryTab {
                 // over dialogs and the palette.
                 if matches!(event, InputEvent::Blur) {
                     this.dismiss_completions(cx);
+                    this.clear_suggestions(cx);
                 }
                 if matches!(event, InputEvent::Change) {
                     this.on_text_edited(window, cx);
+                    this.suggest_after_edit(window, cx);
                 }
             }),
             cx.observe(&editor, |this, editor, cx| {
@@ -557,9 +566,13 @@ impl QueryTab {
             // The editor keeps its completion list open across a blur (it
             // emits no Blur while a menu is open), so close it here: a dialog
             // or the palette taking focus must not have the list float above it.
-            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.dismiss_completions(cx)),
+            // The suggestions too (phase 13): hidden while unfocused, and gone
+            // rather than back on refocus.
+            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.on_editor_focus_out(cx)),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
+            // History cleared: its rows shown in the suggestions go too.
+            cx.observe_global::<jnana_ui::HistoryCleared>(|this, cx| this.on_history_cleared(cx)),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
         let tab = cx.weak_entity();
@@ -613,6 +626,7 @@ impl QueryTab {
             explain_run: None,
             last_script: None,
             last_run_names: Vec::new(),
+            suggest: ghost::EditorSuggest::new(completions, strike),
             custom_title: None,
             word_wrap: false,
             steps_open: false,
@@ -1522,11 +1536,19 @@ impl QueryTab {
         self.keyword_marks.set(marks.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
     }
 
+    /// The editor lost focus: its completion overlay and the suggestions go.
+    fn on_editor_focus_out(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
+        self.clear_suggestions(cx);
+    }
+
     fn dismiss_completions(&self, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
     }
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        // Every run (keys, buttons, the gutter) closes the suggestions.
+        self.clear_suggestions(cx);
         // Your own SQL ends edit mode; with pending changes the grid asks
         // first, and runs this again once they are discarded.
         if kind != RunKind::Table {
@@ -2315,10 +2337,13 @@ impl QueryTab {
     }
 
     fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        // A run closes the suggestions: the list must not sit over results.
+        self.clear_suggestions(cx);
         self.run_statement(window, cx);
     }
 
     fn on_run_script(&mut self, _: &RunScript, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_suggestions(cx);
         self.run_script(window, cx);
     }
 
@@ -3455,6 +3480,8 @@ impl Render for QueryTab {
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
         let gutter = self.render_gutter(window, cx);
+        let ghost = self.render_ghost(window, cx);
+        let suggestion_list = self.render_suggestion_list(window, cx);
         let editor = v_flex()
             .size_full()
             .children(self.render_session_notice(cx))
@@ -3477,6 +3504,9 @@ impl Render for QueryTab {
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
                 .children(gutter)
+                // Grey text at the caret (phase 13).
+                .children(ghost)
+                .children(suggestion_list)
                 // The note after a run floats over the editor's top right.
                 .children(self.render_name_note(cx)),
             );
@@ -3488,6 +3518,29 @@ impl Render for QueryTab {
         v_flex()
             .key_context(QUERY_CONTEXT)
             .track_focus(&self.focus_handle)
+            // Suggestions (13b) see the editor's keys first; a key they do
+            // not take goes on to the editor.
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| this.suggest_capture(Key::Tab, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.suggest_capture(Key::RightAtEnd, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveEnd, window, cx| this.suggest_capture(Key::TakeAll, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveToNextWord, window, cx| {
+                // ⌥→ on macOS moves a word; Ctrl+→ elsewhere takes all.
+                if !cfg!(target_os = "macos") {
+                    this.suggest_capture(Key::TakeAll, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, action: &InputEnter, window, cx| {
+                if !action.secondary && !action.shift {
+                    this.suggest_capture(Key::Enter, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputEscape, window, cx| this.suggest_capture(Key::Escape, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.suggest_capture(Key::Up, window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.suggest_capture(Key::Down, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSuggestions, window, cx| {
+                this.editor.focus_handle(cx).focus(window, cx);
+                this.suggest_key(Key::Open, window, cx);
+            }))
             .on_action(cx.listener(Self::on_run_statement))
             .on_action(cx.listener(Self::on_run_script))
             .on_action(cx.listener(|this, _: &RunTableQuery, window, cx| {

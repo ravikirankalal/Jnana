@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Keys</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Tab for a word, → for all of it, ↓ to choose</h1>
+  <div style="color: #5B616C; margin-top: 4px">Only Tab and → at the end of a line take on new jobs, and only while grey text shows; the grey text names them where they act. Choosing a row with ↓ is the only step that changes what Enter does.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 13px; line-height: 19px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 6px 0; font-weight: 500; width: 130px">Key</th><th scope="col" style="padding: 0 12px 6px 0; font-weight: 500">Nothing chosen</th><th scope="col" style="padding: 0 0 6px 0; font-weight: 500">A row chosen</th></tr></thead>
+    <tbody>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">Tab</td><td style="padding: 6px 12px 6px 0">Takes the next word of the grey text; with none, indents as today</td><td style="padding: 6px 0">Inserts the row</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">→ at line end</td><td style="padding: 6px 12px 6px 0">Takes all of the grey text. Also ⌘→ on a Mac, Ctrl+→ on Windows and Linux</td><td style="padding: 6px 0">Moves the caret; the list closes</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">Enter</td><td style="padding: 6px 12px 6px 0">New line; the grey text goes</td><td style="padding: 6px 0">Inserts the row; a whole query replaces the statement</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">↓ ↑</td><td style="padding: 6px 12px 6px 0">↓ chooses the first row, the grey text; ↑ moves the caret as usual</td><td style="padding: 6px 0">Move between rows; ↑ from the first row gives the caret back</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">Esc</td><td style="padding: 6px 12px 6px 0">Hides the list; a second Esc clears the grey text</td><td style="padding: 6px 0">Unchooses the row first</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">Typing</td><td style="padding: 6px 12px 6px 0">Narrows both; a letter neither expects hides both</td><td style="padding: 6px 0">Unchooses the row and narrows</td></tr>
+      <tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">Ctrl+Space</td><td style="padding: 6px 12px 6px 0">Opens the list now, even before a word. ⌥Esc on a Mac (both new)</td><td style="padding: 6px 0">Nothing</td></tr>
+      <tr style="border-top: 1px solid #DADAD2; border-bottom: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 600">⌘↵</td><td style="padding: 6px 12px 6px 0" colspan="2">Runs the statement as typed; a suggestion is never run</td></tr>
+    </tbody>
+  </table>
+  <div style="margin-top: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Why Tab takes one word</div><div style="color: #5B616C; margin-top: 4px">When the grey text is a whole clause, a word at a time lets you keep the start and change the end. For a single word, one Tab finishes it.</div></div>
+    <div><div style="font-weight: 600">→ changes only at the end of a line</div><div style="color: #5B616C; margin-top: 4px">Grey text appears only at the end of a line. There → and Ctrl+→ move to the next line today; while grey text shows they take it instead, as in fish and zsh. With no grey text they work as before.</div></div>
+    <div><div style="font-weight: 600">Enter stays a new line</div><div style="color: #5B616C; margin-top: 4px">Nothing is chosen until you press ↓, so Enter never inserts by surprise. With a row chosen, Tab and Enter both insert it.</div></div>
+  </div>
+  <div style="margin-top: 24px; display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">The keys are in the grey text.</span> <span style="color: #5B616C">Tab sits where it would stop, after <span style="font-family: 'JetBrains Mono', monospace">status</span>; ⌘→ at the end. The list's footer keeps its own keys.</span></div><dc-import name="Scene" theme="light" state="st1" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { yes: true, h: 40 }; }
+}
+</script>
+</body>
+</html>

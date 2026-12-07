@@ -461,7 +461,8 @@ pub fn row_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::{matcher, sources};
+    use crate::palette::sources;
+    use jnana_db::fuzzy as matcher;
     use gpui_kit::component::highlighter::HighlightTheme;
 
     fn tok(color: f32, comment: bool) -> Tok {
