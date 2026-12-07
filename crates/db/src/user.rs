@@ -1325,7 +1325,12 @@ impl UserSession {
             origin,
             purpose,
             ok: !failed,
-            rows_changed: if let StreamOutcome::Affected(n) = &outcome { *n } else { 0 },
+            // A write with RETURNING comes back as rows: those it changed.
+            rows_changed: match &outcome {
+                StreamOutcome::Affected(n) => *n,
+                StreamOutcome::Rows { count, .. } if matches!(class, StatementClass::Write) => *count as u64,
+                _ => 0,
+            },
             server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
                 if !lost && (sql::server_rolled_back(engine, e)
                     || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),

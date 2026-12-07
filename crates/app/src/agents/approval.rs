@@ -167,6 +167,27 @@ fn wants(dry: &DryRun, title: &str) -> String {
     }
 }
 
+/// The `run` arguments of `sql`'s dry run: inside BEGIN / ROLLBACK, after
+/// the preview SELECT of an UPDATE or DELETE. The names are the agent's
+/// statements' (`_names`), never of the lines Jnana adds around them.
+fn dry_run_args(args: &Value, sql: &str, reason: &str, said: Option<&str>, engine: jnana_db::Engine) -> Result<Value, String> {
+    let body = sql.trim().trim_end_matches(';').trim();
+    let mut a = args.clone();
+    let (input, added) = super::object_tools::dry_run_input(engine, body);
+    a["_names"] = json!(super::names::require(args, sql, engine)?);
+    a["sql"] = json!(input);
+    a["_added"] = json!(added);
+    a["reason"] = json!(reason);
+    a["_title"] = json!(format!("Dry run: {body}"));
+    a["_approved"] = json!(true);
+    a["_dry_run"] = json!(true);
+    a["preview_ms"] = json!(0);
+    if let Some(said) = said {
+        a["_said"] = json!(said);
+    }
+    Ok(a)
+}
+
 /// The dry run of `sql` in the agent's terminal, as a block drawn as one
 /// (dashed, hatched, "added by Jnana"), and what it showed. `said`: how the
 /// user allowed it, for its header.
@@ -183,21 +204,34 @@ async fn dry_run(
 ) -> Result<DryRun, String> {
     let engine = cx.update(|cx| tab.read(cx).engine());
     let body = sql.trim().trim_end_matches(';').trim();
-    let mut a = args.clone();
-    let (input, added) = super::object_tools::dry_run_input(engine, body);
-    a["sql"] = json!(input);
-    a["_added"] = json!(added);
-    a["reason"] = json!(reason);
-    a["_title"] = json!(format!("Dry run: {body}"));
-    a["_approved"] = json!(true);
-    a["_dry_run"] = json!(true);
-    a["preview_ms"] = json!(0);
-    if let Some(said) = said {
-        a["_said"] = json!(said);
-    }
+    let a = dry_run_args(args, sql, reason, said, engine)?;
     let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
     Ok(match out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64()) {
         Some(id) => cx.update(|cx| tab.read(cx).dry_run_outcome(id, body)),
         None => DryRun::Failed("The dry run didn't finish.".into()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dry_run_names_only_the_agent_s_statement_not_its_preview() {
+        let args = json!({ "name": "Mark two rows paid" });
+        let sql = "UPDATE public.agent_test SET status = 'paid' WHERE id IN (2, 4);";
+        let a = dry_run_args(&args, sql, "Testing", None, jnana_db::Engine::Postgres).expect("one statement, one name");
+        assert_eq!(a["_names"], json!(["Mark two rows paid"]));
+        let input = a["sql"].as_str().unwrap();
+        assert!(input.starts_with("BEGIN;") && input.ends_with("ROLLBACK;"), "{input}");
+        assert!(input.matches("SELECT").count() == 1, "the preview SELECT is added: {input}");
+        // `run` takes `_names` as given, so the preview never needs a name.
+        assert!(super::super::names::require(&args, input, jnana_db::Engine::Postgres).is_err(), "named on the wrapped SQL, it would be refused");
+    }
+
+    #[test]
+    fn a_dry_run_without_a_name_is_refused_with_the_hint() {
+        let err = dry_run_args(&json!({}), "DELETE FROM t WHERE id = 1", "Testing", None, jnana_db::Engine::Postgres).unwrap_err();
+        assert!(err.starts_with("name is required"), "{err}");
+    }
 }

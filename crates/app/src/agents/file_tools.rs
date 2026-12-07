@@ -583,6 +583,16 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     } else {
         "done".to_string()
     };
+    // Writes that wait for Commit in the file's session aren't saved yet.
+    let mut out = out;
+    if !timed_out
+        && let Some(txn) = cx.update(|cx| {
+            let f = file.read(cx);
+            super::tools::transaction_of(f.session_key(cx), f.connection(cx)?, cx)
+        })
+    {
+        out["transaction"] = txn;
+    }
     finish(&file, ix, Some(outcome), cx);
     calm_strip(client, &file, step, cx);
     Ok(out)
@@ -627,7 +637,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name is required: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name.",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name is required: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name; transaction when its writes are not committed yet (with Confirm commits on, the user commits them).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["name", "reason"] },
