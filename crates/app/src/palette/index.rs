@@ -653,7 +653,7 @@ fn empty_rows(items: &[Item], scope: Scope, front: Option<Uuid>) -> Option<Vec<R
             &["action:new-connection", "action:add-folder"],
         ),
         Scope::Queries => {
-            ("No queries yet".into(), "Every query you run, on any connection, is kept here.", &["action:new-tab"])
+            ("No queries yet".into(), "Every query you run on this connection is kept here.", &["action:new-tab"])
         }
         Scope::Tables => (
             match front_name() {
