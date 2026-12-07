@@ -1485,9 +1485,7 @@ impl TerminalTab {
             if let Outcome::Rows(rows) = &r.outcome {
                 b.table = Some(Table::from_result(rows));
             }
-            if let Outcome::Affected(n) = r.outcome
-                && matches!(jnana_db::safety::classify(&r.sql, engine), jnana_db::StatementClass::Write)
-            {
+            if let Some(n) = crate::block::rows_changed_by(&r.outcome, &r.sql, engine) {
                 b.affected.push(crate::block::Affected { statement: r.sql.clone(), rows: n });
             }
         }

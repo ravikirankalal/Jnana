@@ -408,6 +408,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if approved {
         out["status"] = json!("approved");
     }
+    // A write that waits for Commit isn't saved: say so, or "approved"
+    // reads as done.
+    if !timed_out && let Some(txn) = cx.update(|cx| transaction_of(tab.read(cx).session_key(), tab.read(cx).connection(), cx)) {
+        out["transaction"] = txn;
+    }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
     }
@@ -415,6 +420,28 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         out["waiting_for_user"] = json!("The user is asked to confirm this in Jnana. Call read_terminal later to see what they chose.");
     }
     Ok(out)
+}
+
+/// What the agent hears about a transaction its run left open: nothing is
+/// saved until it ends. With Confirm commits on (`confirms`), ending it is
+/// the user's (the Commit bar), so the agent waits; otherwise it may send
+/// COMMIT or ROLLBACK itself.
+pub(super) fn open_transaction(writes: usize, rows: u64, confirms: bool) -> Value {
+    let what = format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows));
+    let message = if confirms {
+        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks.")
+    } else {
+        format!("{what}. Send COMMIT to save it or ROLLBACK to undo it.")
+    };
+    json!({ "open": true, "writes": writes, "rows_changed": rows, "waits_for_user": confirms, "message": message })
+}
+
+/// The open transaction on `key`'s session, for a tool's answer.
+pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connection: Uuid, cx: &App) -> Option<Value> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let txn = registry.txn(key?)?;
+    let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
+    Some(open_transaction(txn.writes.len(), txn.rows_changed, confirms))
 }
 
 /// A step's header from its queries' names: the name, or the first and
@@ -529,7 +556,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name is required: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name is required: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -581,6 +608,22 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_transaction_says_who_ends_it() {
+        let waits = open_transaction(1, 5, true);
+        assert_eq!(waits["open"], json!(true));
+        assert_eq!(waits["waits_for_user"], json!(true));
+        let message = waits["message"].as_str().unwrap();
+        assert!(message.starts_with("1 write is not committed yet (5 rows changed)"), "{message}");
+        assert!(message.contains("Commit bar") && message.contains("don't send COMMIT yourself"), "{message}");
+
+        let own = open_transaction(2, 1, false);
+        assert_eq!(own["waits_for_user"], json!(false));
+        let message = own["message"].as_str().unwrap();
+        assert!(message.starts_with("2 writes are not committed yet (1 row changed)"), "{message}");
+        assert!(message.contains("Send COMMIT"), "{message}");
+    }
 
     #[test]
     fn every_tool_has_a_schema_and_run_needs_a_reason() {

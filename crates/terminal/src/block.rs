@@ -402,6 +402,18 @@ pub struct Affected {
     pub rows: u64,
 }
 
+/// The rows a write statement changed, from its outcome: the count it
+/// reported, or the rows it returned (a write with RETURNING); `None` for
+/// a read or a failure.
+pub fn rows_changed_by(outcome: &jnana_db::Outcome, sql: &str, engine: jnana_db::Engine) -> Option<u64> {
+    let n = match outcome {
+        jnana_db::Outcome::Affected(n) => *n,
+        jnana_db::Outcome::Rows(rows) => rows.row_count() as u64,
+        _ => return None,
+    };
+    matches!(jnana_db::safety::classify(sql, engine), jnana_db::StatementClass::Write).then_some(n)
+}
+
 impl Block {
     /// Rows its writes changed in all; `None` when no write reported a
     /// count.
@@ -787,6 +799,22 @@ mod millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_s_returned_rows_are_the_rows_it_changed() {
+        let pg = jnana_db::Engine::Postgres;
+        let returned = || {
+            jnana_db::Outcome::Rows(jnana_db::ResultSet {
+                columns: vec![jnana_db::Column::new("id", "int4")],
+                cells: vec![Some("2".into()), Some("4".into())],
+                truncated: false,
+            })
+        };
+        let update = "UPDATE t SET status = 'paid' WHERE id IN (2, 4) RETURNING id";
+        assert_eq!(rows_changed_by(&returned(), update, pg), Some(2));
+        assert_eq!(rows_changed_by(&jnana_db::Outcome::Affected(3), "DELETE FROM t", pg), Some(3));
+        assert_eq!(rows_changed_by(&returned(), "SELECT id FROM t", pg), None, "a read changes nothing");
+    }
 
     #[test]
     fn data_rows_skip_headings_rules_and_footer() {
