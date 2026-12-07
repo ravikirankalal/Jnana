@@ -907,6 +907,17 @@ fn scratch_items(open: &OpenTabs, names: &HashMap<Uuid, String>, memory: &Memory
         .collect()
 }
 
+/// Keeps only the tables, queries and files of the connection in front
+/// (and those of no connection): another connection's would open it in a
+/// new tab, which the palette doesn't offer yet. Tabs and connections, the
+/// ways to switch, stay.
+pub fn front_only(items: &mut Vec<Item>, front: Option<Uuid>) {
+    items.retain(|i| match i.kind {
+        Kind::Table | Kind::Query | Kind::File | Kind::Scratch => i.connection.is_none() || i.connection == front,
+        Kind::Action | Kind::QueryTab | Kind::ConnTab | Kind::Conn => true,
+    });
+}
+
 /// Every saved connection's display name.
 pub fn connection_names(cx: &App) -> HashMap<Uuid, String> {
     ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| (p.id, p.display_name())).collect()
@@ -1432,5 +1443,30 @@ mod tests {
         assert_eq!(items[0].detail, "Jnana folder");
         assert_eq!(items[0].conn_name, "shop");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_front_connection_s_tables_queries_and_files_are_suggested() {
+        let (front, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let on = |kind: Kind, key: &str, connection: Option<Uuid>| Item { connection, ..base(kind, key.into(), key) };
+        let mut items = vec![
+            on(Kind::Table, "orders-front", Some(front)),
+            on(Kind::Table, "orders-other", Some(other)),
+            on(Kind::Query, "query-other", Some(other)),
+            on(Kind::File, "file-other", Some(other)),
+            on(Kind::Scratch, "scratch-other", Some(other)),
+            on(Kind::Scratch, "scratch-kept", None),
+            on(Kind::QueryTab, "tab-other", Some(other)),
+            on(Kind::Conn, "conn-other", None),
+            on(Kind::Action, "action", None),
+        ];
+        front_only(&mut items, Some(front));
+        let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, vec!["orders-front", "scratch-kept", "tab-other", "conn-other", "action"]);
+
+        // No connection in front: nothing tied to one is suggested.
+        let mut items = vec![on(Kind::Query, "query", Some(front)), on(Kind::Action, "action", None)];
+        front_only(&mut items, None);
+        assert_eq!(items.len(), 1);
     }
 }

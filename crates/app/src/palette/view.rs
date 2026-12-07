@@ -190,7 +190,8 @@ impl PaletteView {
         // have the Recent view whole on the first frame.
         let history = sources::history(cx);
         let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
-        let items = sources::gather(&open, &commands, &queries, &sources::Spots::new(), &memory, now, cx);
+        let mut items = sources::gather(&open, &commands, &queries, &sources::Spots::new(), &memory, now, cx);
+        sources::front_only(&mut items, open.active);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
         let roots = sources::file_roots(&open, cx);
         let view = cx.entity().downgrade();
@@ -390,6 +391,7 @@ impl PaletteView {
         let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.statement_lines, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
+        sources::front_only(&mut items, self.open.active);
         self.items = items;
         self.rebuild_rows(keep, cx);
     }
