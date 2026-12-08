@@ -265,6 +265,13 @@ pub struct Workspace {
     /// Closed connections and the tabs they had (14l): opening one again
     /// brings them back. Kept in session.txt.
     remembered: Vec<crate::restore::Remembered>,
+    /// Untitled tabs' drafts written when Jnana last began to quit (14l).
+    leave_drafts: HashMap<EntityId, std::path::PathBuf>,
+    /// Terminals whose transaction Close connection's question rolled
+    /// back, with its writes (14l).
+    rolled_back_on_close: HashMap<Uuid, usize>,
+    /// Watches that question's answers while it is asked.
+    close_watch: Option<Subscription>,
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
@@ -500,6 +507,9 @@ impl Workspace {
             restored: Vec::new(),
             restoring: true,
             remembered: Vec::new(),
+            leave_drafts: HashMap::new(),
+            rolled_back_on_close: HashMap::new(),
+            close_watch: None,
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
@@ -702,6 +712,9 @@ impl Workspace {
             tab.all().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
         // A transaction open: Commit, Roll back or Cancel first.
         if connection::has_open_transaction(id, cx) {
+            // Each terminal's writes before the question: a Roll back here
+            // is said when the terminal comes back (14l).
+            self.watch_close_rollbacks(id, cx);
             let this = cx.entity().downgrade();
             // Once per session with a transaction, in id order.
             let keys = connection::sessions_with_transaction(id, cx);
@@ -2890,7 +2903,10 @@ impl Workspace {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
                     bar.left(status_reconnect(id))
-                } else if connections.txn(key).is_some() {
+                } else if let Some(txn) = connections.txn(key) {
+                    // Writes the server holds but Jnana couldn't count say
+                    // so (phase 14n), never "0 writes".
+                    let text: SharedString = txn_status_text(txn.uncounted()).into();
                     bar.left(
                         h_flex()
                             .px_2()
@@ -2898,7 +2914,7 @@ impl Workspace {
                             .text_xs()
                             .text_color(cx.theme().warning)
                             .child(Icon::new(AppIcon::Warning).xsmall())
-                            .child("Transaction open"),
+                            .child(text),
                     )
                 } else {
                     // The connection's commit mode, as in the mockups (Production
@@ -2977,6 +2993,17 @@ impl Workspace {
 /// the strip scrolls instead.
 fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
     if share < min { (min, true) } else { (share.min(max), false) }
+}
+
+/// The status bar's open-transaction words: "Transaction open", or
+/// "Transaction open · writes not counted" when the server holds writes
+/// Jnana couldn't count (phase 14n).
+fn txn_status_text(uncounted: bool) -> String {
+    if uncounted {
+        format!("Transaction open · {}", jnana_terminal::prompt::writes_text(0, true))
+    } else {
+        "Transaction open".into()
+    }
 }
 
 /// `name` cut to at most `max` characters in the middle ("nfs_acq…pute_txn"),
@@ -3373,6 +3400,18 @@ fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoEl
 mod tests {
     use super::*;
     use gpui_kit::px;
+
+    #[test]
+    fn uncounted_writes_say_so_in_the_status_bar_and_pool() {
+        assert_eq!(txn_status_text(false), "Transaction open");
+        assert_eq!(txn_status_text(true), "Transaction open · writes not counted");
+        // The pool's copy can't use the terminal's words; they must match.
+        assert_eq!(jnana_connections::pool_ui::NOT_COUNTED, jnana_terminal::prompt::NOT_COUNTED);
+        assert_eq!(
+            jnana_connections::pool_ui::ConnState::InTransaction(None).text(),
+            format!("In transaction, {}", jnana_terminal::prompt::writes_text(0, true))
+        );
+    }
 
     #[test]
     fn tabs_share_the_bar_between_their_limits() {

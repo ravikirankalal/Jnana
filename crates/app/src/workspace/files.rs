@@ -418,7 +418,9 @@ impl Workspace {
     /// pending edits, without dialogs; never-saved tabs in Ask mode then get
     /// their close prompt, in turn. `then` runs unless one was cancelled.
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
-        // Which connections and tabs are open, for the next launch.
+        // Which connections and tabs are open, for the next launch, with
+        // untitled tabs' text as drafts (14l).
+        self.keep_drafts_for_leaving(cx);
         self.persist_session(cx);
         let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect();
         let outcome = flush(&tabs, cx);

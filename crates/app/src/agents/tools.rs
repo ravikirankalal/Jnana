@@ -443,14 +443,24 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
 /// saved until it ends. With Confirm commits on (`confirms`), ending it is
 /// the user's (the Commit bar), so the agent waits; otherwise it may send
 /// COMMIT or ROLLBACK itself.
-pub(super) fn open_transaction(writes: usize, rows: u64, confirms: bool) -> Value {
-    let what = format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows));
+/// `uncounted` (phase 14n): the server holds writes the parser couldn't
+/// count, so `writes` is null and the message doesn't give a number.
+pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confirms: bool) -> Value {
+    let what = if uncounted {
+        format!("A transaction is open and not committed yet ({})", jnana_terminal::prompt::writes_text(writes, true))
+    } else {
+        format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows))
+    };
     let message = if confirms {
         format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks.")
     } else {
         format!("{what}. Send COMMIT to save it or ROLLBACK to undo it.")
     };
-    json!({ "open": true, "writes": writes, "rows_changed": rows, "waits_for_user": confirms, "message": message })
+    if uncounted {
+        json!({ "open": true, "writes": null, "uncounted": true, "rows_changed": rows, "waits_for_user": confirms, "message": message })
+    } else {
+        json!({ "open": true, "writes": writes, "rows_changed": rows, "waits_for_user": confirms, "message": message })
+    }
 }
 
 /// The open transaction on `key`'s session, for a tool's answer.
@@ -458,7 +468,7 @@ pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connect
     let registry = ConnectionRegistry::global(cx).read(cx);
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
-    Some(open_transaction(txn.writes.len(), txn.rows_changed, confirms))
+    Some(open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms))
 }
 
 /// A step's header from its queries' names: the name, or the first and
@@ -628,18 +638,33 @@ mod tests {
 
     #[test]
     fn an_open_transaction_says_who_ends_it() {
-        let waits = open_transaction(1, 5, true);
+        let waits = open_transaction(1, false, 5, true);
         assert_eq!(waits["open"], json!(true));
         assert_eq!(waits["waits_for_user"], json!(true));
         let message = waits["message"].as_str().unwrap();
         assert!(message.starts_with("1 write is not committed yet (5 rows changed)"), "{message}");
         assert!(message.contains("Commit bar") && message.contains("don't send COMMIT yourself"), "{message}");
 
-        let own = open_transaction(2, 1, false);
+        let own = open_transaction(2, false, 1, false);
         assert_eq!(own["waits_for_user"], json!(false));
+        assert_eq!(own["writes"], json!(2));
+        assert!(own.get("uncounted").is_none(), "only when uncounted");
         let message = own["message"].as_str().unwrap();
         assert!(message.starts_with("2 writes are not committed yet (1 row changed)"), "{message}");
         assert!(message.contains("Send COMMIT"), "{message}");
+    }
+
+    #[test]
+    fn an_uncounted_transaction_has_no_write_count() {
+        for confirms in [true, false] {
+            let t = open_transaction(0, true, 0, confirms);
+            assert_eq!(t["open"], json!(true));
+            assert_eq!(t["writes"], Value::Null, "not \"0 writes\"");
+            assert_eq!(t["uncounted"], json!(true));
+            assert_eq!(t["waits_for_user"], json!(confirms), "unchanged");
+            let message = t["message"].as_str().unwrap();
+            assert!(message.contains("writes not counted") && !message.contains("0 writes"), "{message}");
+        }
     }
 
     #[test]

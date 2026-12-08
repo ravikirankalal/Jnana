@@ -130,14 +130,18 @@ fn a_terminal_in_front_comes_back_in_front(cx: &mut TestAppContext) {
 fn untitled_text_comes_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, DRAFT.into(), window, cx)));
+    // Its own text: tests running beside it share the drafts folder.
+    let text = format!("SELECT 'untitled {}';", Uuid::new_v4().simple());
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, text.clone(), window, cx)));
     close(&ui, cx, id);
     reopen(&ui, cx, id);
     let untitled: Vec<String> = kinds(&ui, cx).into_iter().filter(|k| k.starts_with("untitled")).collect();
-    assert_eq!(untitled, vec![format!("untitled {DRAFT}")], "in an untitled tab, not a file");
+    assert_eq!(untitled, vec![format!("untitled {text}")], "in an untitled tab, not a file");
     // The draft is gone once its text is back.
     let drafts = ui.workspace.read_with(cx, |_, cx| jnana::restore::drafts::dir(id, cx));
-    let left = std::fs::read_dir(&drafts).map(|d| d.count()).unwrap_or(0);
+    let left = std::fs::read_dir(&drafts)
+        .map(|d| d.flatten().filter(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t == text)).count())
+        .unwrap_or(0);
     assert_eq!(left, 0, "no draft left behind in {}", drafts.display());
 }
 
@@ -210,4 +214,48 @@ fn the_tab_menu_offers_close_and_forget_tabs(cx: &mut TestAppContext) {
             assert!(has_visible_label(window, label), "{label}");
         }
     });
+}
+
+#[gpui_kit::test]
+fn a_filtered_and_sorted_table_tab_comes_back_the_same(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let table = ui.open_table(cx, "public", "orders");
+    let state = jnana_query::TableState::from_line("limit=50\tany=0\tview=pills\tsort=created_at|desc\tfilter=status|text|eq|paid|");
+    assert!(!state.is_default() && state.filters.len() == 1 && state.sorts.len() == 1, "{state:?}");
+    let set = state.clone();
+    ui.act(cx, |window, cx| table.update(cx, |t, cx| t.set_table_state(set, window, cx)));
+    assert_eq!(table.read_with(cx, |t, cx| t.table_state(cx)), Some(state.clone()), "set as asked");
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    let back = ui.tabs(cx).into_iter().find(|t| t.read_with(cx, |q, _| q.table_target().is_some())).expect("the table tab is back");
+    assert_eq!(back.read_with(cx, |t, cx| t.table_state(cx)), Some(state), "same filters, sort and limit");
+}
+
+#[gpui_kit::test]
+fn quitting_keeps_untitled_text_of_open_connections_as_drafts(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let text = format!("SELECT 'open at quit {}';", Uuid::new_v4().simple());
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, text.clone(), window, cx)));
+    let read_drafts = |ui: &Ui, cx: &mut TestAppContext| -> Vec<(std::path::PathBuf, String)> {
+        let dir = ui.workspace.read_with(cx, |_, cx| jnana::restore::drafts::dir(id, cx));
+        std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|f| f.path()).filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t))).collect())
+            .unwrap_or_default()
+    };
+    ui.act(cx, |_, cx| ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
+    let first: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
+    assert_eq!(first.len(), 1, "written once");
+    // A quit that was cancelled, then another: the draft is replaced, not doubled.
+    ui.act(cx, |_, cx| ui.workspace.update(cx, |ws, cx| ws.keep_drafts_for_leaving(cx)));
+    let second: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
+    assert_eq!(second.len(), 1, "one draft per tab");
+    assert!(!first[0].0.exists() || first[0].0 == second[0].0, "the first one is gone");
+    // Closing the connection writes its own draft; the quit one goes.
+    close(&ui, cx, id);
+    let after: Vec<_> = read_drafts(&ui, cx).into_iter().filter(|(_, t)| *t == text).collect();
+    assert_eq!(after.len(), 1, "only the close's draft");
+    reopen(&ui, cx, id);
+    assert!(read_drafts(&ui, cx).into_iter().all(|(_, t)| t != text), "consumed when it came back");
 }

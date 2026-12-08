@@ -492,6 +492,10 @@ pub struct QueryTab {
     /// A restored table tab: its table query runs when the tab is first
     /// drawn (comes to the front), so tabs never looked at run nothing.
     run_when_shown: bool,
+    /// A table query run is deferred and not started yet (a new table tab's
+    /// first run, or a restored one's on first show); it reads the table
+    /// query's SQL when it starts, so [`Self::set_table_state`] needn't run.
+    table_run_queued: bool,
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
@@ -658,6 +662,7 @@ impl QueryTab {
             run_sent: 0,
             held: false,
             run_when_shown: false,
+            table_run_queued: false,
             pending_marks: Vec::new(),
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
@@ -677,8 +682,41 @@ impl QueryTab {
         this.make_table_tab(connection, target, cx);
         this.adopt_table_script(window, cx);
         this.title = this.compute_title(cx);
-        cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+        this.queue_table_run(window, cx);
         this
+    }
+
+    /// Runs the table query once the current update is done.
+    fn queue_table_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_run_queued = true;
+        cx.defer_in(window, |this, window, cx| {
+            this.table_run_queued = false;
+            this.run_table_query(window, cx);
+        });
+    }
+
+    /// A table tab's filters, sorts, limit and bar view, for the session to
+    /// keep (14l); `None` for a regular query tab.
+    pub fn table_state(&self, cx: &App) -> Option<crate::table_state::TableState> {
+        self.table.as_ref()?;
+        self.results_ui.read(cx).table_state()
+    }
+
+    /// Puts a kept [`crate::table_state::TableState`] back on a table tab and
+    /// runs its table query once: a run that is already queued (a new tab's
+    /// first run) or waits for the tab to be shown (a restored tab) picks the
+    /// new query up instead of running twice. Nothing in a regular tab. A
+    /// table query already running is not interrupted (as with any bar
+    /// change while it runs); ⌘0 runs the restored query.
+    pub fn set_table_state(&mut self, state: crate::table_state::TableState, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table.is_none() {
+            return;
+        }
+        let Some(sql) = self.results_ui.update(cx, |c, cx| c.apply_table_state(&state, cx)) else { return };
+        self.set_table_query_sql(sql, cx);
+        if !self.table_run_queued && !self.run_when_shown {
+            self.run_table_query(window, cx);
+        }
     }
 
     pub fn title(&self) -> SharedString {
@@ -3400,7 +3438,7 @@ impl Render for QueryTab {
         // Only the tab in front is drawn: a restored table tab runs its table
         // query now, the first time it is shown.
         if std::mem::take(&mut self.run_when_shown) {
-            cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+            self.queue_table_run(window, cx);
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();

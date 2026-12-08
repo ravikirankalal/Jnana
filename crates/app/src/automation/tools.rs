@@ -236,7 +236,11 @@ fn block_json(b: &Block) -> Value {
 /// settings changed count, the server pid.
 fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
     let t = tab.read(cx);
-    let txn = t.txn(cx).map(|x| json!({ "writes": x.writes, "rows": x.rows, "first_write": x.first_write, "pid": x.pid }));
+    // Uncounted (phase 14n): writes null, never "0 writes".
+    let txn = t.txn(cx).map(|x| {
+        let writes = if x.uncounted { Value::Null } else { json!(x.writes) };
+        json!({ "writes": writes, "uncounted": x.uncounted, "rows": x.rows, "first_write": x.first_write, "pid": x.pid })
+    });
     let (pills, collapse, columns) = t.prompt_pills(cx);
     json!({
         "terminal": tab.entity_id().as_u64(),

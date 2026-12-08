@@ -220,6 +220,10 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                     "running": t.is_running(),
                     "user_typing": !t.input(cx).trim().is_empty(),
                     "blocks": t.blocks().len(),
+                    // Its open transaction, as run answers it (writes null
+                    // and uncounted true when the server's writes weren't
+                    // counted, phase 14n); null when none is open.
+                    "transaction": super::tools::transaction_of(t.session_key(), t.connection(), cx),
                 })
             })
             .collect();
@@ -504,7 +508,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count).",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({

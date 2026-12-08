@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
 use jnana_db::QueryKey;
+use jnana_query::TableState;
 use jnana_terminal::LastAgent;
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
@@ -44,7 +45,9 @@ pub const SESSION_FILE: &str = "session.txt";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedTab {
     File(PathBuf),
-    Table { schema: String, name: String },
+    /// A table tab; `state`: its filters, sort, limit and view when not
+    /// the default (14l).
+    Table { schema: String, name: String, state: Option<TableState> },
     /// A terminal tab, by its id (which names its saved blocks); which
     /// agent last worked in it (14j), and the writes of a transaction it
     /// had open when it closed (rolled back with it).
@@ -170,7 +173,15 @@ fn tab_lines(out: &mut String, c: &SavedConnection) {
         match tab {
             SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
             SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
-            SavedTab::Table { schema, name } => out.push_str(&format!("table {} {schema}\t{name}\n", c.id)),
+            SavedTab::Table { schema, name, state } => {
+                out.push_str(&format!("table {} {schema}\t{name}", c.id));
+                // The state line has tabs of its own: the rest of the line, verbatim.
+                if let Some(state) = state.as_ref().filter(|s| !s.is_default()) {
+                    out.push('\t');
+                    out.push_str(&state.to_line());
+                }
+                out.push('\n');
+            }
             SavedTab::Terminal { id, last_agent, open_writes } => {
                 out.push_str(&format!("terminal {} {id}", c.id));
                 if last_agent.is_some() || open_writes.is_some() {
@@ -294,8 +305,11 @@ fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
             SavedTab::History { key: QueryKey::from_hex(key.trim())?, sql: unescape(sql) }
         }
         _ => {
-            let (schema, name) = value.split_once('\t')?;
-            SavedTab::Table { schema: schema.into(), name: name.into() }
+            let mut parts = value.splitn(3, '\t');
+            let (schema, name) = (parts.next()?, parts.next()?);
+            // No third part: the default state.
+            let state = parts.next().map(TableState::from_line).filter(|s| !s.is_default());
+            SavedTab::Table { schema: schema.into(), name: name.into(), state }
         }
     })
 }
@@ -356,12 +370,58 @@ pub mod drafts {
         Ok(path)
     }
 
+    /// The folder every connection's drafts folder is in.
+    fn root(cx: &App) -> PathBuf {
+        crate::scratch::dir(cx).with_file_name("drafts")
+    }
+
+    /// Whether `path` is a draft Jnana may remove: an absolute `.sql` file
+    /// directly in a connection's drafts folder (`<root>/<uuid>/<name>.sql`).
+    pub(crate) fn is_removable(path: &std::path::Path, root: &std::path::Path) -> bool {
+        path.is_absolute()
+            && path.extension().is_some_and(|e| e == "sql")
+            && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+            && path.parent().and_then(|p| p.parent()) == Some(root)
+            && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|n| n.parse::<Uuid>().is_ok())
+    }
+
     /// Removes a draft (it came back into a tab, or was forgotten). Only a
-    /// file inside the drafts folder is ever removed.
+    /// file in a connection's drafts folder is ever removed.
     pub fn remove(path: &std::path::Path, cx: &App) {
-        let root = crate::scratch::dir(cx).with_file_name("drafts");
-        if path.starts_with(&root) && path.extension().is_some_and(|e| e == "sql") {
+        if is_removable(path, &root(cx)) {
             let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The drafts on disk that `keep` doesn't name, without removing
+    /// anything (the dry run): absolute paths in connections' drafts
+    /// folders only.
+    pub fn unreferenced(keep: &[PathBuf], cx: &App) -> Vec<PathBuf> {
+        let root = root(cx);
+        let Ok(dirs) = std::fs::read_dir(&root) else { return Vec::new() };
+        let mut out = Vec::new();
+        for dir in dirs.flatten().map(|d| d.path()).filter(|d| d.is_dir()) {
+            let Ok(files) = std::fs::read_dir(&dir) else { continue };
+            for path in files.flatten().map(|f| f.path()) {
+                if path.is_file() && is_removable(&path, &root) && !keep.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Removes the drafts nothing remembers any more: lists them first
+    /// ([`unreferenced`]), logs the list, then removes exactly those paths.
+    pub fn sweep(keep: &[PathBuf], cx: &App) {
+        let gone = unreferenced(keep, cx);
+        if gone.is_empty() {
+            return;
+        }
+        log::info!("removing {} draft(s) nothing remembers: {}", gone.len(), gone.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+        for path in &gone {
+            remove(path, cx);
         }
     }
 }
@@ -386,7 +446,7 @@ mod tests {
                     id: a,
                     tabs: vec![
                         SavedTab::File("/home/me/Jnana/nfs prod/Query 1.sql".into()),
-                        SavedTab::Table { schema: "public".into(), name: "orders".into() },
+                        SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None },
                         SavedTab::terminal(Uuid::new_v4()),
                         SavedTab::History {
                             key: QueryKey::of(a, jnana_db::Engine::Postgres, "select 1"),
@@ -420,6 +480,24 @@ mod tests {
     /// 14l: remembered connections, the front tab, drafts and agent
     /// terminals read back as written.
     #[test]
+    fn a_table_tab_s_state_reads_back_as_written() {
+        let id = Uuid::new_v4();
+        let mut state = TableState::default();
+        state.sorts = vec![("created_at".into(), true), ("id".into(), false)];
+        state.limit = Some(250);
+        assert!(!state.is_default());
+        let tabs = vec![
+            SavedTab::Table { schema: "public".into(), name: "orders".into(), state: Some(state.clone()) },
+            SavedTab::Table { schema: "public".into(), name: "customers".into(), state: None },
+        ];
+        let session = SavedSession { connections: vec![SavedConnection { id, tabs: tabs.clone() }], front: Some(id) };
+        let text = session.to_text();
+        // The default state takes no column; an old two-column line loads.
+        assert!(text.contains(&format!("table {id} public\tcustomers\n")), "{text}");
+        assert_eq!(SavedSession::parse(&text).connections[0].tabs, tabs);
+    }
+
+    #[test]
     fn remembered_connections_read_back_as_written() {
         let (open, closed) = (Uuid::new_v4(), Uuid::new_v4());
         let agent_terminal = SavedTab::Terminal {
@@ -437,7 +515,7 @@ mod tests {
                         SavedTab::Draft("/data/drafts/x/1.sql".into()),
                         agent_terminal.clone(),
                         SavedTab::Terminal { id: Uuid::new_v4(), last_agent: None, open_writes: Some(1) },
-                        SavedTab::Table { schema: "public".into(), name: "orders".into() },
+                        SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None },
                     ],
                 },
                 front: Some(1),
@@ -460,8 +538,34 @@ mod tests {
         let (id, terminal) = (Uuid::new_v4(), Uuid::new_v4());
         let text = format!("front {id}\nconnection {id}\nterminal {id} {terminal}\ntable {id} public\torders\n");
         let file = SessionFile::parse(&text);
-        assert_eq!(file.session.connections[0].tabs, vec![SavedTab::terminal(terminal), SavedTab::Table { schema: "public".into(), name: "orders".into() }]);
+        assert_eq!(file.session.connections[0].tabs, vec![SavedTab::terminal(terminal), SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None }]);
         assert!(file.remembered.is_empty() && file.fronts.is_empty());
         assert_eq!(SavedSession::parse(&text).front, Some(id));
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::drafts::is_removable;
+
+    #[test]
+    fn only_drafts_in_a_connection_folder_are_removable() {
+        let root = Path::new("/data/jnana/drafts");
+        let conn = "5a1e1f3c-0d5b-4c2e-9a77-2f0c1f6b9e01";
+        let ok = PathBuf::from(format!("/data/jnana/drafts/{conn}/x.sql"));
+        assert!(is_removable(&ok, root));
+        for bad in [
+            format!("/data/jnana/drafts/{conn}/x.txt"),
+            "/data/jnana/drafts/x.sql".to_string(),
+            "/data/jnana/drafts/not-a-uuid/x.sql".to_string(),
+            format!("/data/jnana/drafts/{conn}/../../scratch/x.sql"),
+            format!("/data/jnana/drafts/{conn}/deeper/x.sql"),
+            format!("drafts/{conn}/x.sql"),
+            "/data/jnana/scratch/x.sql".to_string(),
+        ] {
+            assert!(!is_removable(Path::new(&bad), root), "{bad}");
+        }
     }
 }

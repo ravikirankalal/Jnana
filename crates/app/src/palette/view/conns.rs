@@ -493,6 +493,7 @@ impl PaletteView {
                 running: sessions.iter().filter(|s| s.state.as_ref().is_some_and(|st| st.running.is_some())).count(),
                 transactions: txns.len(),
                 changes: txns.iter().map(|t| t.writes.len() as u64).sum(),
+                uncounted: txns.iter().any(|t| t.uncounted()),
                 tabs,
                 database: if first.current_database.is_empty() { p.database.clone() } else { first.current_database.clone() },
                 schema: first.current_schema.clone(),

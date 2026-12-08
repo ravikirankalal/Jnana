@@ -238,6 +238,24 @@ impl ResultsControls {
         &self.query
     }
 
+    /// A table tab's table query bar as the session keeps it (14l); `None`
+    /// in a regular tab.
+    pub fn table_state(&self) -> Option<crate::table_state::TableState> {
+        self.table.as_ref()?;
+        Some(crate::table_state::TableState::from_query(&self.query, self.sql_mode))
+    }
+
+    /// Puts a kept table query bar back, without running it (the tab runs
+    /// it). The table query's SQL; `None` in a regular tab.
+    pub fn apply_table_state(&mut self, state: &crate::table_state::TableState, cx: &mut Context<Self>) -> Option<String> {
+        self.table.as_ref()?;
+        self.query = state.to_query();
+        self.sql_mode = state.sql_view;
+        self.filters_open = false;
+        cx.notify();
+        self.table_sql()
+    }
+
     /// Edit mode is on.
     pub fn is_edit_mode(&self) -> bool {
         self.editing

@@ -49,10 +49,20 @@ enum Made {
 /// Lets go of a remembered connection's tabs: its terminals' saved blocks
 /// and its drafts.
 fn forget_entry(entry: &Remembered, cx: &App) {
+    forget_entry_except(entry, &SavedConnection { id: entry.saved.id, tabs: Vec::new() }, cx);
+}
+
+/// Lets go of what a remembered connection pointed to that `kept` (what
+/// came back instead) doesn't: terminals' saved blocks and drafts. Drafts
+/// are removed only inside that connection's drafts folder.
+fn forget_entry_except(entry: &Remembered, kept: &SavedConnection, cx: &App) {
+    let own = restore::drafts::dir(entry.saved.id, cx);
+    let keeps_terminal = |id: &Uuid| kept.tabs.iter().any(|t| matches!(t, SavedTab::Terminal { id: k, .. } if k == id));
+    let keeps_draft = |path: &std::path::Path| kept.tabs.iter().any(|t| matches!(t, SavedTab::Draft(p) if p == path));
     for tab in &entry.saved.tabs {
         match tab {
-            SavedTab::Terminal { id, .. } => jnana_terminal::store::forget(*id, cx),
-            SavedTab::Draft(path) => restore::drafts::remove(path, cx),
+            SavedTab::Terminal { id, .. } if !keeps_terminal(id) => jnana_terminal::store::forget(*id, cx),
+            SavedTab::Draft(path) if !keeps_draft(path) && path.parent() == Some(own.as_path()) => restore::drafts::remove(path, cx),
             _ => {}
         }
     }
@@ -67,7 +77,19 @@ impl Workspace {
         // What was open when Jnana quit, and what was closed before, is
         // remembered: each connection's tabs come back when it is opened
         // (14l).
-        self.remembered = restore::load_file(cx).map(restore::SessionFile::remembered_at_launch).unwrap_or_default();
+        if let Some(file) = restore::load_file(cx) {
+            self.remembered = file.remembered_at_launch();
+            // Drafts nothing remembers (a quit cut short, a crash) go: the
+            // list first, then exactly those paths (connections' drafts
+            // folders only).
+            let keep: Vec<std::path::PathBuf> = self
+                .remembered
+                .iter()
+                .flat_map(|r| r.saved.tabs.iter())
+                .filter_map(|t| if let SavedTab::Draft(p) = t { Some(p.clone()) } else { None })
+                .collect();
+            restore::drafts::sweep(&keep, cx);
+        }
         let connections = ConnectionRegistry::global(cx);
         // `Connections` opens its first profile as it loads; the window
         // decides instead. Dropping that attempt before it ran costs nothing.
@@ -94,8 +116,14 @@ impl Workspace {
             if !self.conns.open(saved.id) {
                 continue;
             }
-            // What this restores replaces what was remembered of it.
-            self.remembered.retain(|r| r.saved.id != saved.id);
+            // What this restores replaces what was remembered of it; the
+            // remembered drafts and blocks it doesn't bring back go.
+            let (dropped, kept): (Vec<Remembered>, Vec<Remembered>) =
+                std::mem::take(&mut self.remembered).into_iter().partition(|r| r.saved.id == saved.id);
+            self.remembered = kept;
+            for entry in &dropped {
+                forget_entry_except(entry, saved, cx);
+            }
             self.restore_connection(saved, None, Ended::Quit, window, cx);
         }
         let front = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id());
@@ -175,10 +203,15 @@ impl Workspace {
                     self.restore_history(id, *key, sql.clone(), window, cx);
                     self.histories_of(id).last().map(|t| Made::Other(t.entity_id().as_u64()))
                 }
-                SavedTab::Table { schema, name } => {
+                SavedTab::Table { schema, name, state } => {
                     let target = TableTarget::new(schema.clone(), name.clone());
                     let query = cx.new(|cx| QueryTab::new_table(id, target, window, cx));
-                    Some(Made::Query(self.restore_query(id, query, window, cx)))
+                    let query = self.restore_query(id, query, window, cx);
+                    // Its filters, sort, limit and view (14l); no second run.
+                    if let Some(state) = state.clone() {
+                        query.update(cx, |q, cx| q.set_table_state(state, window, cx));
+                    }
+                    Some(Made::Query(query))
                 }
             };
             // Terminals and history tabs don't count: a connection always
@@ -246,11 +279,85 @@ impl Workspace {
     /// with `remember` false, forgets what was remembered of it instead.
     pub(super) fn remember_tabs(&mut self, id: Uuid, remember: bool, cx: &App) {
         self.forget_remembered(id, cx);
-        if !remember {
+        // Drafts written when Jnana began to quit (and stayed): closing
+        // writes its own, so these go.
+        let tabs: Vec<gpui_kit::EntityId> = self.conns.get(id).map(|c| c.all().map(|q| q.entity_id()).collect()).unwrap_or_default();
+        for tab in tabs {
+            if let Some(path) = self.leave_drafts.remove(&tab) {
+                restore::drafts::remove(&path, cx);
+            }
+        }
+        if remember && let Some((saved, front)) = self.saved_connection(id, true, cx) {
+            self.remembered.push(Remembered { saved, front, ended: Ended::Closed });
+        }
+        // What Close connection's question rolled back is now said (or not).
+        let terminals: Vec<Uuid> = self.terminals_of(id).iter().map(|t| t.read(cx).id()).collect();
+        self.rolled_back_on_close.retain(|t, _| !terminals.contains(t));
+        self.close_watch = None;
+    }
+
+    /// Before Close connection asks about `id`'s open transactions: each
+    /// terminal's uncommitted writes, so that a terminal whose transaction
+    /// that question rolls back says so when it comes back (14l).
+    pub(super) fn watch_close_rollbacks(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let counts: Vec<(jnana_connections::SessionKey, Uuid, usize)> = self
+            .terminals_of(id)
+            .iter()
+            .filter_map(|t| {
+                let t = t.read(cx);
+                Some((t.session_key()?, t.id(), t.open_writes(cx)?))
+            })
+            .collect();
+        if counts.is_empty() {
+            self.close_watch = None;
             return;
         }
-        if let Some((saved, front)) = self.saved_connection(id, true, cx) {
-            self.remembered.push(Remembered { saved, front, ended: Ended::Closed });
+        let transactions = jnana_query::txn::Transactions::ensure(cx);
+        self.close_watch = Some(cx.subscribe(&transactions, move |this, _, event: &jnana_query::txn::TxEvent, _| {
+            use jnana_query::txn::TxEvent;
+            let Some((_, terminal, writes)) = counts.iter().find(|(key, ..)| *key == event.key()) else { return };
+            match event {
+                TxEvent::RolledBack { .. } | TxEvent::Lost { commit: false, .. } => {
+                    this.rolled_back_on_close.insert(*terminal, *writes);
+                }
+                TxEvent::Committed { .. } => {
+                    this.rolled_back_on_close.remove(terminal);
+                }
+                _ => {}
+            }
+        }));
+    }
+
+    /// Quit (and window close): untitled query tabs with text are written
+    /// to drafts, so they come back with their connection next launch
+    /// (14l). Drafts written by an earlier quit that was cancelled are
+    /// replaced.
+    pub fn keep_drafts_for_leaving(&mut self, cx: &App) {
+        let tabs: Vec<(Uuid, Entity<QueryTab>)> =
+            self.conns.tabs().iter().flat_map(|c| c.all().map(move |q| (c.id, q.clone()))).collect();
+        let mut old = std::mem::take(&mut self.leave_drafts);
+        for (connection, q) in tabs {
+            if let Some(path) = old.remove(&q.entity_id()) {
+                restore::drafts::remove(&path, cx);
+            }
+            let tab = q.read(cx);
+            if tab.table_target().is_some() || scripts::tab_file(&q, cx).is_some() {
+                continue;
+            }
+            let text = tab.sql(cx);
+            if text.trim().is_empty() {
+                continue;
+            }
+            match restore::drafts::write(connection, &text, cx) {
+                Ok(path) => {
+                    self.leave_drafts.insert(q.entity_id(), path);
+                }
+                Err(e) => log::warn!("couldn’t keep an untitled tab’s text: {e}"),
+            }
+        }
+        // Tabs closed since: their drafts go.
+        for path in old.into_values() {
+            restore::drafts::remove(&path, cx);
         }
     }
 
@@ -274,7 +381,8 @@ impl Workspace {
         let front_query = conn.front_query().cloned();
         for q in conn.all() {
             let saved = if let Some(t) = q.read(cx).table_target() {
-                Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string() })
+                let state = q.read(cx).table_state(cx).filter(|s| !s.is_default());
+                Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
             } else if let Some(path) = scripts::tab_file(q, cx) {
                 Some(SavedTab::File(path))
             } else if drafts {
@@ -284,7 +392,9 @@ impl Workspace {
                     .flatten()
                     .map(SavedTab::Draft)
             } else {
-                None
+                // Written when Jnana last began to quit (14l): kept for the
+                // next launch, whatever is saved after.
+                self.leave_drafts.get(&q.entity_id()).filter(|p| p.is_file()).cloned().map(SavedTab::Draft)
             };
             if let Some(saved) = saved {
                 if front_query.as_ref() == Some(q) {
@@ -298,7 +408,9 @@ impl Workspace {
                 front = Some(tabs.len());
             }
             let terminal = t.read(cx);
-            tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes: terminal.open_writes(cx) });
+            // Still open, or rolled back by Close connection's question.
+            let open_writes = terminal.open_writes(cx).or_else(|| self.rolled_back_on_close.get(&terminal.id()).copied());
+            tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes });
         }
         for (h, saved) in self.histories_of(id).iter().zip(self.saved_histories_of(id, cx)) {
             if conn.other_front == Some(h.entity_id().as_u64()) {

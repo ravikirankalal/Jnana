@@ -54,7 +54,7 @@ impl QueryTab {
                 let mut this = Self::new(Some(connection), body, false, window, cx);
                 this.make_table_tab(connection, TableTarget::new(schema, table), cx);
                 this.attach_file(path, Some(header), cx);
-                cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+                this.queue_table_run(window, cx);
                 this
             }
             Opened::Query { text, missing } => {
