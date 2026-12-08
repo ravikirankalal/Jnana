@@ -459,3 +459,16 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
   - Preferences › Agents has an Always allow switch per allowed client, which can also turn it on. Turning it off doesn't end agent mode where it is already on. Removing the client ends it.
   - When it applies, an Activity line says "{agent} is always allowed · Agent mode turned on without asking".
   - Stored as `AllowedClient.always_allow`.
+- **Agent-mode dialog redesign (approved 9 Dec; canvas boards AllowAsk, AllowProd and their dark versions, v11).**
+  - The title shows the environment word in the tab bar's colours.
+  - The agent's reason appears under the title, in the agent's voice ("{agent} says “…”").
+  - The paragraph becomes three facts: access level, "You can watch it", and duration.
+  - On Production there is no checkbox, only a line.
+  - The primary button reads "Turn on and always allow" while the box is ticked.
+  - Esc = Not now and ↵ = the primary; both answer the agent.
+  - The Read and write access line: "Each write is dry-run first and runs only if the dry run works."
+- **Finding the terminal, option A (approved 9 Dec; canvas "Jnana: finding the terminal").**
+  - A ghost terminal button sits right of + in the tab bar, with the tooltip "New terminal ⌃`". It stays next to +, so the tabs overflow first.
+  - The empty state gets a second button, "New terminal ⌃`".
+  - Keyboard shortcuts lists New terminal.
+  - ⌃` with no connection open opens ⌘K on the connection list; the connection picked there opens with a terminal.
