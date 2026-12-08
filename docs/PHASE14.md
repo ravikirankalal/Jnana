@@ -11,7 +11,9 @@ Agents also crowd Jnana: several can share one connection, they lose their termi
 
 This phase removes those dead ends. Agents should be able to do the same work in fewer calls, with no guessing, and never stall without saying why. Each connection should have one agent at a time, which can pick up where it left off in the terminal it already has.
 
-Status: **proposed**. The decisions below are open until the project owner approves them. Decision 7 (one agent per connection) is the project owner's own, 8 Dec. These UI changes are drawn as a canvas first:
+Status: **approved** by the project owner on 8 Dec 2026, decisions 1 to 11 as written. Decision 7 (one agent per connection) and decision 10 (tabs come back with their connection) are the owner's own.
+
+Most of this phase is backend. The canvas covers only the three new visual states: 14a's Commit bar line, 14i/14j's agent strip ("not connected", Release), and 14i's busy line. Preference switches and menu items follow existing patterns and are listed on its entry-points board. These UI changes are drawn first:
 - 14a's Commit bar line;
 - 14b's waiting line;
 - 14i's Release and preference;
@@ -39,7 +41,7 @@ The canvas is "Jnana phase 14: agent control", with an entry-points board, per t
 | E12 | After an MCP disconnect or a Jnana restart, an agent can't find its terminals. The Hub keys terminals by the socket's `ClientId`, which is new on every connection, and agents' terminals aren't restored at launch (`restore_ui.rs` skips them) | The agent starts over in a new terminal and loses its context (blocks, names, open transaction) |
 | E13 | Each run opened one terminal, but every new session or reconnect opens another, and the old ones stay open "for the user to read" (`Hub::remove`). There is no way for an agent to close one | Agent tabs pile up in Jnana |
 
-## Decisions (open, for the project owner)
+## Decisions (approved by the project owner, 8 Dec)
 
 1. **Names are filled in, not required (14c).** A statement sent without a name gets Jnana's generated one (`named_by: jnana`). A name the agent gives still wins. *Alternative:* keep `name` required.
 2. **`wait_transaction` waits 10 minutes by default (14a),** like approvals. It returns `still_open` after that, and the same call resumes.
@@ -345,4 +347,4 @@ Unit and headless tests are written with the code. They run together in the QA p
 
 ## Status
 
-Not started. Waiting for the decisions above and the 14a/14b canvas.
+The plan and decisions 1 to 11 were approved on 8 Dec. The backend parts can start: 14d, 14l (store and restore), 14j, 14i, 14k, 14c, 14e, 14h, 14f and 14g. The UI pieces of 14a, 14i, 14j, 14k and 14l wait for the canvas "Jnana phase 14: agent control".
