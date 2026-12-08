@@ -104,6 +104,10 @@ pub struct AllowedClient {
     /// When it last connected (RFC 3339).
     #[serde(default)]
     pub last_seen: Option<String>,
+    /// "Always allow this agent" (phase 14): the user's standing yes for
+    /// this client (same name and program). Absent in older files: false.
+    #[serde(default)]
+    pub always_allow: bool,
 }
 
 /// Preferences › Agents › Bring Jnana to the front (phase 9 decision 9).
@@ -201,6 +205,13 @@ impl AgentPrefs {
         self.clients.iter().find(|c| c.name == name && c.path == path)
     }
 
+    /// Whether the allowed client with exactly this name and program path
+    /// is always allowed ("Always allow this agent"). False for a client
+    /// not in the list, or one matching only by name.
+    pub fn always_allows(&self, client_name: &str, program: &str) -> bool {
+        self.client(client_name, program).is_some_and(|c| c.always_allow)
+    }
+
     /// The session tag for an agent's terminal on `profile`; `None` when the
     /// agent has no access there.
     pub fn session_for(&self, name: &str, profile: &ConnectionProfile) -> Option<AgentSession> {
@@ -259,9 +270,51 @@ mod tests {
             path: "/usr/local/bin/claude".into(),
             allowed_at: "2026-12-05T10:41:00Z".into(),
             last_seen: None,
+            always_allow: false,
         });
         assert!(prefs.client("Claude Code", "/usr/local/bin/claude").is_some());
         assert!(prefs.client("Claude Code", "/tmp/claude").is_none(), "same name, other program");
+    }
+
+    #[test]
+    fn always_allow_round_trips_and_matches_name_and_program() {
+        let mut prefs = AgentPrefs::default();
+        prefs.clients.push(AllowedClient {
+            name: "Claude Code".into(),
+            path: "/usr/local/bin/claude".into(),
+            allowed_at: "2026-12-05T10:41:00Z".into(),
+            last_seen: Some("2026-12-09T08:00:00Z".into()),
+            always_allow: true,
+        });
+        prefs.clients.push(AllowedClient {
+            name: "Cursor".into(),
+            path: "/Applications/Cursor.app/Contents/MacOS/Cursor".into(),
+            allowed_at: "2026-12-05T10:42:00Z".into(),
+            last_seen: None,
+            always_allow: false,
+        });
+        assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        assert!(!prefs.always_allows("Claude Code", "/tmp/claude"), "same name, other program");
+        assert!(!prefs.always_allows("claude code", "/usr/local/bin/claude"), "the name must match exactly");
+        assert!(!prefs.always_allows("Cursor", "/Applications/Cursor.app/Contents/MacOS/Cursor"), "allowed, not always");
+        assert!(!prefs.always_allows("Unknown", ""));
+
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains("\"always_allow\":true"), "{json}");
+        let back: AgentPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, prefs);
+        assert!(back.always_allows("Claude Code", "/usr/local/bin/claude"));
+    }
+
+    #[test]
+    fn an_old_allowed_client_without_always_allow_reads_as_false() {
+        let p: AgentPrefs = serde_json::from_str(
+            r#"{"enabled": true, "clients": [{"name": "Claude Code", "path": "/usr/local/bin/claude", "allowed_at": "2026-12-05T10:41:00Z"}]}"#,
+        )
+        .unwrap();
+        assert!(!p.clients[0].always_allow);
+        assert!(!p.always_allows("Claude Code", "/usr/local/bin/claude"));
+        assert!(p.client("Claude Code", "/usr/local/bin/claude").is_some(), "still allowed");
     }
 
     #[test]
