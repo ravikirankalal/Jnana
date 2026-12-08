@@ -38,6 +38,8 @@ pub struct SessionRec {
     pub detached_at: Option<DateTime<Utc>>,
     /// The socket attached now (this run of Jnana only).
     pub held_by: Option<ClientId>,
+    /// 14i: the connections it holds, since when.
+    pub holds: Vec<(Uuid, DateTime<Utc>)>,
 }
 
 impl SessionRec {
@@ -86,6 +88,10 @@ impl Sessions {
         &self.list
     }
 
+    pub fn all_mut(&mut self) -> &mut [SessionRec] {
+        &mut self.list
+    }
+
     /// The session `client` is attached to.
     pub fn of_client(&self, client: ClientId) -> Option<&SessionRec> {
         self.list.iter().find(|s| s.held_by == Some(client))
@@ -103,6 +109,7 @@ impl Sessions {
             last_seen: now,
             detached_at: None,
             held_by: Some(client),
+            holds: Vec::new(),
         });
         token
     }
@@ -130,11 +137,12 @@ impl Sessions {
     /// goes.
     pub fn attach(&mut self, token: &str, name: &str, path: &str, client: ClientId, now: DateTime<Utc>) -> Result<(), AgentError> {
         self.check(token, name, path, client, now)?;
-        let (mut terminals, mut files) = (Vec::new(), Vec::new());
+        let (mut terminals, mut files, mut holds) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(at) = self.list.iter().position(|s| s.held_by == Some(client) && s.token != token) {
             let old = self.list.remove(at);
             terminals = old.terminals;
             files = old.files;
+            holds = old.holds;
         }
         let s = self.get_mut(token).expect("checked");
         s.held_by = Some(client);
@@ -150,7 +158,92 @@ impl Sessions {
                 s.files.push(f);
             }
         }
+        for h in holds {
+            if !s.holds.iter().any(|(c, _)| *c == h.0) {
+                s.holds.push(h);
+            }
+        }
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // 14i: one agent per connection
+    // -----------------------------------------------------------------------
+
+    /// The session holding `connection`, and since when.
+    pub fn holder(&self, connection: Uuid, now: DateTime<Utc>) -> Option<(&SessionRec, DateTime<Utc>)> {
+        self.list.iter().filter(|s| !s.expired(now)).find_map(|s| s.holds.iter().find(|(c, _)| *c == connection).map(|(_, since)| (s, *since)))
+    }
+
+    /// Whether session `token` may work on `connection`: with "One agent
+    /// per connection" on, no other session holds it. `connection_name`
+    /// for the refusal.
+    pub fn check_hold(&self, token: &str, connection: Uuid, connection_name: &str, one_per_connection: bool, now: DateTime<Utc>) -> Result<(), AgentError> {
+        if !one_per_connection {
+            return Ok(());
+        }
+        match self.holder(connection, now) {
+            Some((s, since)) if s.token != token => {
+                let me = self.get(token).map(|m| m.name.as_str());
+                let who = if me == Some(s.name.as_str()) { format!("{} (another session)", s.name) } else { s.name.clone() };
+                Err(err(Code::ConnectionBusy, format!("{who} is working on {connection_name} since {}", ist(since))).hint("ask the user to release it, or wait"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Session `token` holds `connection` from now (its first terminal or
+    /// file there). Whether it is a new hold.
+    pub fn hold(&mut self, token: &str, connection: Uuid, now: DateTime<Utc>) -> bool {
+        let Some(s) = self.get_mut(token) else { return false };
+        if s.holds.iter().any(|(c, _)| *c == connection) {
+            return false;
+        }
+        s.holds.push((connection, now));
+        true
+    }
+
+    /// Ends every hold on `connection` (Release, or its last tab there
+    /// closed). The tokens that held it.
+    pub fn release(&mut self, connection: Uuid) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &mut self.list {
+            let before = s.holds.len();
+            s.holds.retain(|(c, _)| *c != connection);
+            if s.holds.len() != before {
+                out.push(s.token.clone());
+            }
+        }
+        out
+    }
+
+    /// Ends session `token`'s hold on `connection`.
+    pub fn release_by(&mut self, token: &str, connection: Uuid) -> bool {
+        let Some(s) = self.get_mut(token) else { return false };
+        let before = s.holds.len();
+        s.holds.retain(|(c, _)| *c != connection);
+        s.holds.len() != before
+    }
+
+    /// A tab on `connection` closed: every session holding it that has no
+    /// terminal or file left there (`has_tabs` says) lets it go. Whether
+    /// any did.
+    pub fn release_unused(&mut self, connection: Uuid, now: DateTime<Utc>, has_tabs: impl Fn(&str) -> bool) -> bool {
+        let mut changed = false;
+        for s in &mut self.list {
+            if s.expired(now) || !s.holds.iter().any(|(c, _)| *c == connection) || has_tabs(&s.token) {
+                continue;
+            }
+            s.holds.retain(|(c, _)| *c != connection);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Ends every hold (agents turned off, or the preference off). The
+    /// connections that were held.
+    pub fn release_all(&mut self) -> Vec<Uuid> {
+        self.list.iter_mut().flat_map(|s| std::mem::take(&mut s.holds).into_iter().map(|(c, _)| c)).collect()
     }
 
     /// `client`'s socket left: its session waits for the grace.
@@ -196,6 +289,7 @@ impl Sessions {
                 "files": s.files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
                 "last_seen": s.last_seen.to_rfc3339(),
                 "detached_at": s.detached_at.map(|d| d.to_rfc3339()),
+                "holds": s.holds.iter().map(|(c, since)| json!({ "connection": c.to_string(), "since": since.to_rfc3339() })).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -222,6 +316,11 @@ impl Sessions {
                             last_seen,
                             detached_at: Some(s.get("detached_at").and_then(time).unwrap_or(last_seen)),
                             held_by: None,
+                            holds: s
+                                .get("holds")
+                                .and_then(Value::as_array)
+                                .map(|h| h.iter().filter_map(|h| Some((h.get("connection")?.as_str()?.parse().ok()?, time(h.get("since")?)?))).collect())
+                                .unwrap_or_default(),
                         })
                     })
                     .collect()
@@ -344,6 +443,72 @@ mod tests {
         assert_eq!((r.held_by, r.detached_at), (None, Some(at(3))), "waits from when it was last seen");
         assert_eq!((r.terminals.clone(), r.files.clone()), (vec![t], vec![PathBuf::from("/tmp/q.sql")]));
         assert!(back.clone().expire(at(19)).len() == 1);
+    }
+
+    #[test]
+    fn a_second_session_is_refused_on_a_held_connection() {
+        let mut s = Sessions::default();
+        let conn = Uuid::new_v4();
+        let first = s.issue(CLAUDE, BIN, 1, at(0));
+        let second = s.issue(CLAUDE, BIN, 2, at(0));
+        let codex = s.issue("Codex", "/usr/local/bin/codex", 3, at(0));
+        assert!(s.check_hold(&first, conn, "Local Postgres", true, at(1)).is_ok(), "free");
+        assert!(s.hold(&first, conn, at(1)));
+        assert!(!s.hold(&first, conn, at(2)), "held once");
+        assert!(s.check_hold(&first, conn, "Local Postgres", true, at(2)).is_ok(), "its own hold");
+        let busy = s.check_hold(&second, conn, "Local Postgres", true, at(2)).unwrap_err();
+        assert_eq!(busy.code, Code::ConnectionBusy);
+        assert_eq!(busy.message, "Claude Code (another session) is working on Local Postgres since 16:31 IST");
+        assert_eq!(busy.hint.as_deref(), Some("ask the user to release it, or wait"));
+        let other = s.check_hold(&codex, conn, "Local Postgres", true, at(2)).unwrap_err();
+        assert_eq!(other.message, "Claude Code is working on Local Postgres since 16:31 IST");
+        assert!(s.check_hold(&second, Uuid::new_v4(), "Other", true, at(2)).is_ok(), "other connections aren't affected");
+        assert!(s.check_hold(&second, conn, "Local Postgres", false, at(2)).is_ok(), "preference off: shared");
+    }
+
+    #[test]
+    fn a_hold_ends_by_release_by_expiry_or_when_agents_go_off() {
+        let mut s = Sessions::default();
+        let conn = Uuid::new_v4();
+        let first = s.issue(CLAUDE, BIN, 1, at(0));
+        let second = s.issue(CLAUDE, BIN, 2, at(0));
+        s.hold(&first, conn, at(1));
+        // Disconnected within the grace: still held.
+        s.detach(1, at(2));
+        assert!(s.check_hold(&second, conn, "c", true, at(10)).is_err(), "kept within the grace");
+        // Release (the user, or its last tab there closed).
+        assert_eq!(s.release(conn), vec![first.clone()]);
+        assert!(s.check_hold(&second, conn, "c", true, at(10)).is_ok());
+        // Expiry.
+        s.hold(&first, conn, at(11));
+        assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
+        s.expire(at(18));
+        assert!(s.check_hold(&second, conn, "c", true, at(18)).is_ok());
+        // Agents turned off.
+        s.hold(&second, conn, at(19));
+        assert_eq!(s.release_all(), vec![conn]);
+        assert!(s.holder(conn, at(19)).is_none());
+    }
+
+    #[test]
+    fn closing_the_last_tab_there_lets_the_connection_go() {
+        let mut s = Sessions::default();
+        let (conn, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = s.issue(CLAUDE, BIN, 1, at(0));
+        let second = s.issue("Codex", "/usr/local/bin/codex", 2, at(0));
+        s.hold(&first, conn, at(1));
+        s.hold(&first, other, at(1));
+        // A terminal closed, another of its tabs is still open there.
+        assert!(!s.release_unused(conn, at(2), |_| true));
+        assert!(s.check_hold(&second, conn, "c", true, at(2)).is_err(), "still held");
+        // Its last one closed.
+        assert!(s.release_unused(conn, at(3), |_| false));
+        assert!(s.check_hold(&second, conn, "c", true, at(3)).is_ok(), "free for another agent");
+        assert!(s.check_hold(&second, other, "c", true, at(3)).is_err(), "other connections stay held");
+        // The preference off: nobody is refused.
+        assert!(s.check_hold(&second, other, "c", false, at(3)).is_ok());
+        // Its own session is never refused.
+        assert!(s.check_hold(&first, other, "c", true, at(3)).is_ok());
     }
 
     #[test]

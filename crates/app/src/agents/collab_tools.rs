@@ -24,7 +24,7 @@ const USER_WAIT_MS: u64 = 300_000;
 const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
-pub const TOOLS: [&str; 8] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front", "resume"];
+pub const TOOLS: [&str; 9] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front", "resume", "close_terminal"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -39,6 +39,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "history_search" => history_search(client, args, cx),
         "bring_to_front" => bring_to_front(args, t, cx),
         "resume" => resume(client, args, t, cx),
+        "close_terminal" => close_terminal(client, args, t, cx),
         _ => return None,
     })
 }
@@ -197,6 +198,18 @@ pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut A
     });
 }
 
+/// 14k: seconds since the terminal's last run ended (0 while one runs;
+/// `null` when nothing ran there yet).
+fn idle_for(running: bool, last_run: Option<chrono::DateTime<chrono::Local>>, now: chrono::DateTime<chrono::Local>) -> Value {
+    if running {
+        return json!(0);
+    }
+    match last_run {
+        Some(at) => json!((now - at).num_seconds().max(0)),
+        None => Value::Null,
+    }
+}
+
 /// The agent's terminals, with their connection and state.
 fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp) -> Res {
     let resumable = args.get("resumable").and_then(Value::as_bool) == Some(true);
@@ -212,6 +225,10 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
             .map(|(tab, yours)| {
                 let t = tab.read(cx);
                 json!({
+                    // 14k: what you have, before opening more.
+                    "handle": t.title().to_string(),
+                    "session": if yours { "yours" } else { "not yours" },
+                    "idle_for": idle_for(t.is_running(), t.last_run().map(|(_, _, at)| at), chrono::Local::now()),
                     "opened_by": if yours { "you" } else { "the user" },
                     // The user's terminals: with read and write access only.
                     "can_run": yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite),
@@ -257,6 +274,55 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
         }
         out
     }))
+}
+
+/// `close_terminal { terminal, force? }` (14k): closes one of the agent's
+/// terminals. Refused with `transaction_open` while it runs a statement or
+/// has a transaction open, unless `force` (which stops the run and rolls
+/// the transaction back); `force` is never honoured on Production.
+fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    if args.get("terminal").is_none_or(Value::is_null) {
+        return Err(bad_args("terminal", "\"terminal\" is required: the id or title of one of your terminals (see list_tabs)"));
+    }
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let (title, running, writes, production) = cx.update(|cx| {
+        let tb = tab.read(cx);
+        let production = jnana_connections::ConnectionRegistry::global(cx)
+            .read(cx)
+            .profile(tb.connection())
+            .is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
+        (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| x.writes), production)
+    });
+    close_refusal(&title, running, writes, force, production)?;
+    if running {
+        cx.update(|cx| tab.update(cx, |tb, cx| tb.cancel(cx)));
+    }
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
+    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.close_terminal(&tab, window, cx))).map_err(window_gone)?;
+    Ok(json!({ "closed": title, "rolled_back": writes.is_some() }))
+}
+
+/// Whether `close_terminal` may close a terminal now (14k).
+pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, force: bool, production: bool) -> Result<(), AgentError> {
+    if !running && writes.is_none() {
+        return Ok(());
+    }
+    if force && !production {
+        return Ok(());
+    }
+    let what = match (running, writes) {
+        (true, _) => "a statement is still running there".to_string(),
+        (false, Some(1)) => "its transaction is open (1 write)".to_string(),
+        (false, Some(n)) => format!("its transaction is open ({n} writes)"),
+        (false, None) => unreachable!("checked above"),
+    };
+    let hint = if production {
+        "on Production force isn't honoured: commit or roll back first (or stop the run), or ask the user"
+    } else {
+        "commit or roll back first (or stop the run), or pass force: true to roll back and close"
+    };
+    Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: {what}")).hint(hint))
 }
 
 /// `resume { session }` (14j): takes a session of the same client (name
@@ -532,7 +598,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (its title, as terminal takes it), session (yours or not yours), idle_for (seconds since its last run ended, 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
@@ -602,6 +668,18 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Takes your earlier session back after a new connection (your terminals and files come back as yours). session is the token open_terminal or list_tabs gave you; if you lost it, list_tabs with resumable: true lists your sessions no one holds. Works within 15 minutes of your last disconnect, for the same client and program; otherwise refused with no_session. Returns the session's terminals (last block, transaction, transaction_lost when Jnana or the connection closed with one open), files and notes (times in IST).",
             "inputSchema": { "type": "object", "properties": { "session": { "type": "string" } }, "required": ["session"] },
         }),
+        json!({
+            "name": "close_terminal",
+            "description": "Closes one of your terminals when you no longer need it. Refused with transaction_open while a statement runs there or its transaction is open: commit or roll back first, or pass force: true to stop the run, roll back and close (never honoured on Production). When you close your last terminal and file on a connection, another agent may work there.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal": { "type": "string", "description": "One of your terminals: its id or title (list_tabs gives handle)." },
+                    "force": { "type": "boolean", "description": "Stop the run and roll the open transaction back, then close. Not on Production." },
+                },
+                "required": ["terminal"],
+            },
+        }),
     ]
 }
 
@@ -638,5 +716,37 @@ mod tests {
         assert_eq!(hint(super::rows_and_note(&json!({ "rows": "1" })).unwrap_err()), "argument: rows");
         assert_eq!(hint(super::rows_and_note(&json!({ "rows": [1, "x"] })).unwrap_err()), "argument: rows");
         assert_eq!(super::rows_and_note(&json!({ "note": "Look here" })).unwrap(), (None, Some("Look here".to_string())));
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::super::errors::Code;
+    use super::{close_refusal, idle_for};
+    use serde_json::json;
+
+    /// 14k: close_terminal is refused while a statement runs or a
+    /// transaction is open, unless force; force never on Production.
+    #[test]
+    fn close_terminal_refuses_a_running_or_open_terminal_unless_forced() {
+        assert!(close_refusal("t1", false, None, false, false).is_ok(), "idle: closes");
+        assert!(close_refusal("t1", false, None, false, true).is_ok(), "idle on Production: closes");
+        let open = close_refusal("t1", false, Some(2), false, false).unwrap_err();
+        assert_eq!(open.code, Code::TransactionOpen);
+        assert_eq!(open.message, "t1 wasn't closed: its transaction is open (2 writes)");
+        assert!(open.hint.as_deref().is_some_and(|h| h.contains("force: true")));
+        assert_eq!(close_refusal("t1", true, None, false, false).unwrap_err().code, Code::TransactionOpen, "running");
+        assert!(close_refusal("t1", true, Some(1), true, false).is_ok(), "forced");
+        let prod = close_refusal("t1", false, Some(1), true, true).unwrap_err();
+        assert_eq!(prod.code, Code::TransactionOpen, "force is never honoured on Production");
+        assert!(prod.hint.as_deref().is_some_and(|h| h.contains("Production")));
+    }
+
+    #[test]
+    fn idle_for_counts_seconds_since_the_last_run() {
+        let now = chrono::Local::now();
+        assert_eq!(idle_for(true, Some(now - chrono::Duration::seconds(30)), now), json!(0), "running");
+        assert_eq!(idle_for(false, Some(now - chrono::Duration::seconds(30)), now), json!(30));
+        assert_eq!(idle_for(false, None, now), serde_json::Value::Null, "nothing ran yet");
     }
 }

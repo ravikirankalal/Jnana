@@ -195,10 +195,8 @@ impl Workspace {
                             t.note_rolled_back(when, writes, cx);
                         }
                     });
-                    // 14j: the agent's next answer reports it (transaction_lost).
-                    if let Some(writes) = open_writes {
-                        crate::agents::note_lost(terminal, when, writes, cx);
-                    }
+                    // 14i: Release shows only while that agent holds the connection.
+                    crate::agents::sync_holds(&tab, cx);
                     self.add_terminal(id, tab.clone(), false, window, cx);
                     Some(Made::Other(tab.entity_id().as_u64()))
                 }

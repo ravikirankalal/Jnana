@@ -36,7 +36,7 @@ Name every query: name is required on run, batch steps, ask_to_run, explain, dry
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
 so the user finds your queries by name. A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
 read_file and read_terminal return each query's name. \
-open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token).";
+open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token). Reuse your terminal: open_terminal gives back the one you have on that connection. Open a second one (new: true) only for parallel work, and close_terminal what you no longer need when you are done. While you work on a connection another agent is refused there (connection_busy), and so are you where another agent works: ask the user to release it, or wait.";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {

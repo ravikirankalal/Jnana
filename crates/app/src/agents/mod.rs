@@ -197,12 +197,20 @@ impl Hub {
         {
             rec.terminals.push(terminal);
         }
+        let connection = tab.read(cx).connection();
+        let holds = self.holds(&token, connection);
         tab.update(cx, |t, cx| {
             t.set_agent_connected(true, cx);
             t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx);
+            t.set_agent_holds(holds, cx);
         });
         sessions::save(&self.sessions);
         cx.notify();
+    }
+
+    /// Whether session `token` holds `connection` now (14i).
+    fn holds(&self, token: &str, connection: uuid::Uuid) -> bool {
+        self.sessions.get(token).is_some_and(|s| !s.expired(chrono::Utc::now()) && s.holds.iter().any(|(c, _)| *c == connection))
     }
 
     /// A client in: it resumes `session` when that is its own and free
@@ -257,6 +265,125 @@ impl Hub {
         if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {
             live.files.push(tab.downgrade());
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // 14i: one agent per connection
+    // -----------------------------------------------------------------------
+
+    /// Whether `id`'s session may work on `connection` (`connection_busy`
+    /// when another session holds it and the preference is on).
+    pub(crate) fn check_hold(&self, id: ClientId, connection: uuid::Uuid, cx: &App) -> Result<(), AgentError> {
+        let Some(token) = self.session_token(id) else { return Err(errors::client_gone()) };
+        let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+        let one = AppPrefs::global(cx).prefs().agents.one_per_connection;
+        self.sessions.check_hold(&token, connection, &name, one, chrono::Utc::now())
+    }
+
+    /// `id`'s session holds `connection` from its first terminal or file
+    /// there (with the preference on); its terminals there offer Release.
+    pub(crate) fn hold(&mut self, id: ClientId, connection: uuid::Uuid, cx: &mut Context<Self>) {
+        if !AppPrefs::global(cx).prefs().agents.one_per_connection {
+            return;
+        }
+        let Some(token) = self.session_token(id) else { return };
+        if self.sessions.hold(&token, connection, chrono::Utc::now()) {
+            self.set_holds(&token, connection, true, cx);
+            sessions::save(&self.sessions);
+            cx.notify();
+        }
+    }
+
+    /// Who holds `connection`: the agent's name, since when, and whether
+    /// it is `id`'s own session.
+    pub(crate) fn holder(&self, id: Option<ClientId>, connection: uuid::Uuid) -> Option<(String, chrono::DateTime<chrono::Utc>, bool)> {
+        let mine = id.and_then(|id| self.session_token(id));
+        self.sessions.holder(connection, chrono::Utc::now()).map(|(s, since)| (s.name.clone(), since, Some(&s.token) == mine.as_ref()))
+    }
+
+    /// The strip's Release on session `token`'s terminals on `connection`.
+    fn set_holds(&self, token: &str, connection: uuid::Uuid, holds: bool, cx: &mut Context<Self>) {
+        let tabs: Vec<Entity<TerminalTab>> = self.live.get(token).map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default();
+        for tab in tabs {
+            if tab.read(cx).connection() == connection {
+                tab.update(cx, |t, cx| t.set_agent_holds(holds, cx));
+            }
+        }
+    }
+
+    /// Release (the strip or the Agent page): no session holds
+    /// `connection` any more.
+    pub(crate) fn release_connection(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
+        let tokens = self.sessions.release(connection);
+        for token in &tokens {
+            self.set_holds(token, connection, false, cx);
+        }
+        if !tokens.is_empty() {
+            sessions::save(&self.sessions);
+            cx.notify();
+        }
+    }
+
+    /// Every hold ends (agents off, or "One agent per connection" off).
+    fn release_all(&mut self, cx: &mut Context<Self>) {
+        let held = self.sessions.release_all();
+        if held.is_empty() {
+            return;
+        }
+        let tabs: Vec<Entity<TerminalTab>> = self.live.values().flat_map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade)).collect();
+        for tab in tabs {
+            tab.update(cx, |t, cx| t.set_agent_holds(false, cx));
+        }
+        sessions::save(&self.sessions);
+        cx.notify();
+    }
+
+    /// A terminal or file on `connection` closed: a session with none of
+    /// its tabs left there lets the connection go. `terminals` and `files`
+    /// are the connection's tabs still open.
+    pub(crate) fn recheck(
+        &mut self,
+        connection: uuid::Uuid,
+        terminals: &[Entity<TerminalTab>],
+        files: &[Entity<jnana_query::QueryTab>],
+        cx: &mut Context<Self>,
+    ) {
+        // Each tab still open there, by the session it is (or was last) in.
+        let mut left: Vec<String> = terminals.iter().filter_map(|t| self.session_of_terminal(t, cx)).collect();
+        left.extend(files.iter().filter_map(|f| self.live.iter().find(|(_, l)| l.files.iter().any(|w| w.entity_id() == f.entity_id())).map(|(t, _)| t.clone())));
+        let changed = self.sessions.release_unused(connection, chrono::Utc::now(), |token| left.iter().any(|t| t == token));
+        if changed {
+            sessions::save(&self.sessions);
+            cx.notify();
+        }
+    }
+
+    /// Release on a terminal's strip: it is the user's now, no longer the
+    /// session's (it can be taken back only while the connection is free).
+    pub(crate) fn forget_terminal(&mut self, tab: &Entity<TerminalTab>, cx: &App) {
+        let terminal = tab.read(cx).id();
+        for live in self.live.values_mut() {
+            live.terminals.retain(|w| w.entity_id() != tab.entity_id());
+        }
+        for s in self.sessions.all_mut() {
+            s.terminals.retain(|t| *t != terminal);
+        }
+        sessions::save(&self.sessions);
+    }
+
+    /// The session terminal `tab` is (or was last) the agent's in.
+    pub(crate) fn session_of_terminal(&self, tab: &Entity<TerminalTab>, cx: &App) -> Option<String> {
+        self.live_session_of(tab).or_else(|| tab.read(cx).last_agent().and_then(|a| a.session))
+    }
+
+    /// The session whose open terminals include `tab`.
+    pub(crate) fn live_session_of(&self, tab: &Entity<TerminalTab>) -> Option<String> {
+        self.live.iter().find(|(_, l)| l.terminals.iter().any(|w| w.entity_id() == tab.entity_id())).map(|(token, _)| token.clone())
+    }
+
+    /// Session `token`'s terminals open on `connection`.
+    pub(crate) fn session_terminals_on(&self, id: ClientId, connection: uuid::Uuid, cx: &App) -> Vec<Entity<TerminalTab>> {
+        self.terminals(id).into_iter().filter(|t| t.read(cx).connection() == connection).collect()
     }
 
     /// The answer a resumed session gives on its client's next tool call.
@@ -525,6 +652,11 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
         move |cx: &mut App| {
             let enabled = AppPrefs::global(cx).prefs().agents.enabled;
             let listening = hub.read(cx).stop.is_some();
+            // 14i: agents off, or "One agent per connection" off: no holds.
+            let one = AppPrefs::global(cx).prefs().agents.one_per_connection;
+            if (!enabled || !one) && hub.read(cx).sessions.all().iter().any(|s| !s.holds.is_empty()) {
+                hub.update(cx, |h, cx| h.release_all(cx));
+            }
             if enabled && !listening {
                 if let Some(listener) = bind() {
                     let stop = Arc::new(AtomicBool::new(false));
@@ -621,8 +753,126 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     .detach();
 }
 
-pub(crate) use resume::note_lost;
 pub use resume::retag;
+
+/// The user released `connection` (the strip's Release or the Agent
+/// page's, 14i): no agent holds it, and the holder's terminals there are
+/// the user's.
+pub fn release(connection: uuid::Uuid, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| h.release_connection(connection, cx));
+}
+
+/// Who holds `connection` now (the Agent page): the agent and since when.
+pub fn holder(connection: uuid::Uuid, cx: &App) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    Hub::try_global(cx)?.read(cx).holder(None, connection).map(|(name, since, _)| (name, since))
+}
+
+/// 14i: may `client` work on `connection`? A refusal (`connection_busy`)
+/// leaves the "busy" line in that connection's Activity (canvas Busy):
+/// "Codex was refused: Claude Code is working on Local Postgres since 16:52".
+pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App) -> Result<(), AgentError> {
+    let hub = Hub::global(cx);
+    let refused = hub.read(cx).check_hold(client, connection, cx);
+    if refused.is_err() {
+        let who = hub.read(cx).client_name(client).unwrap_or_default();
+        let holder = hub.read(cx).holder(Some(client), connection);
+        let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+        if let Some((by, since, _)) = holder {
+            let title = busy_line(&who, &by, &conn, since);
+            let steps = crate::agent_steps::AgentSteps::global(cx);
+            steps.update(cx, |s, cx| {
+                let entry = crate::agent_steps::Entry {
+                    step: None,
+                    by: jnana_terminal::RunBy::Agent,
+                    title,
+                    reason: String::new(),
+                    tab: None,
+                    block: None,
+                    file: None,
+                    outcome: Some("refused".into()),
+                    name: None,
+                    sql: None,
+                    tag: None,
+                    queries: Vec::new(),
+                };
+                s.push(connection, entry, cx);
+            });
+        }
+    }
+    refused
+}
+
+/// A file or table tab becomes `client`'s (open_file, adopt_file, table
+/// tools): refused with `connection_busy` while another agent holds its
+/// connection (14i); else its session holds the connection from now.
+pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>, cx: &mut App) -> Result<(), AgentError> {
+    let connection = file.read(cx).connection(cx);
+    if let Some(connection) = connection {
+        check_hold(client, connection, cx)?;
+    }
+    Hub::global(cx).update(cx, |h, cx| {
+        h.add_file(client, file, cx);
+        if let Some(connection) = connection {
+            h.hold(client, connection, cx);
+        }
+    });
+    Ok(())
+}
+
+/// The Activity line of a refused agent, the time local (IST here).
+fn busy_line(who: &str, holder: &str, connection: &str, since: chrono::DateTime<chrono::Utc>) -> String {
+    let at = sessions::ist(since);
+    let at = at.trim_end_matches(" IST");
+    format!("{who} was refused: {holder} is working on {connection} since {at}")
+}
+
+/// Release on terminal `tab`'s strip: the session no longer has it.
+pub fn forget_terminal(tab: &Entity<TerminalTab>, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| h.forget_terminal(tab, cx));
+}
+
+/// Whether terminal `tab` is the session's that holds its connection.
+pub fn holds_terminal(tab: &Entity<TerminalTab>, cx: &App) -> bool {
+    let Some(hub) = Hub::try_global(cx) else { return false };
+    let hub = hub.read(cx);
+    let connection = tab.read(cx).connection();
+    hub.session_of_terminal(tab, cx).is_some_and(|token| hub.holds(&token, connection))
+}
+
+/// A terminal that remembers an agent (reopened, or re-tagged): its strip
+/// offers Release only while that session holds the connection (14i).
+pub fn sync_holds(tab: &Entity<TerminalTab>, cx: &mut App) {
+    // Before the agents service starts, the strip keeps what it remembers.
+    if tab.read(cx).last_agent().is_none() || Hub::try_global(cx).is_none() {
+        return;
+    }
+    let holds = holds_terminal(tab, cx);
+    tab.update(cx, |t, cx| t.set_agent_holds(holds, cx));
+}
+
+/// 14k: an agent's terminal whose session expired (or never had one) and
+/// that runs nothing: "Close finished agent terminals" closes it.
+pub fn is_finished(tab: &Entity<TerminalTab>, cx: &App) -> bool {
+    let t = tab.read(cx);
+    if (t.agent().is_none() && t.last_agent().is_none()) || t.is_running() {
+        return false;
+    }
+    let Some(hub) = Hub::try_global(cx) else { return true };
+    let hub = hub.read(cx);
+    match hub.session_of_terminal(tab, cx) {
+        Some(token) => hub.sessions.get(&token).is_none_or(|s| s.expired(chrono::Utc::now())),
+        None => true,
+    }
+}
+
+/// A tab on `connection` closed (14i): sessions with nothing left there
+/// let it go.
+pub fn tabs_closed(connection: uuid::Uuid, terminals: &[Entity<TerminalTab>], files: &[Entity<jnana_query::QueryTab>], cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| h.recheck(connection, terminals, files, cx));
+}
 
 /// When this run of Jnana started (14j's "Jnana restarted at 16:49 IST").
 pub(crate) fn started_at() -> chrono::DateTime<chrono::Utc> {
@@ -887,4 +1137,14 @@ pub fn disconnect(name: &str, cx: &mut App) {
 /// Whether a client of that name is connected now.
 pub fn is_connected(name: &str, cx: &App) -> bool {
     Hub::try_global(cx).is_some_and(|h| h.read(cx).is_connected(name))
+}
+
+#[cfg(test)]
+mod tests {
+    /// 14i (canvas Busy): the Activity line when an agent is refused.
+    #[test]
+    fn a_refused_agent_leaves_the_busy_line() {
+        let since = chrono::DateTime::parse_from_rfc3339("2026-12-08T11:22:00Z").unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since), "Codex was refused: Claude Code is working on Local Postgres since 16:52");
+    }
 }

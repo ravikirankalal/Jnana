@@ -234,6 +234,8 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let terminal = cx.update(|cx| own_terminal(client, args, cx))?;
     let connection: Uuid = cx.update(|cx| terminal.read(cx).connection());
+    // 14i: before anything is created there.
+    cx.update(|cx| super::check_hold(client, connection, cx))?;
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
     let path = file_in(&folder, &name)?;
     let created = !path.exists();
@@ -262,7 +264,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_file(connection, &path, window, cx)))
         .map_err(window_gone)?
         .ok_or_else(|| err(Code::Disconnected, "the file didn't open (its connection is gone)"))?;
-    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_file(client, &file, cx)));
+    cx.update(|cx| super::claim_file(client, &file, cx))?;
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (title, strip) = if created {
         (format!("Created {file_name}"), "created this file. You can type in it too; its edits are undone with ⌘Z.")
@@ -288,7 +290,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
 fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = readable_file(client, args, t, cx)?;
     show(&file, t, cx)?;
-    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_file(client, &file, cx)));
+    cx.update(|cx| super::claim_file(client, &file, cx))?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&file, cx));
     let (step, ix) = begin_step(client, &file, &format!("Opened {name}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;

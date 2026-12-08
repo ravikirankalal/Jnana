@@ -48,7 +48,7 @@ fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         return Err(bad_args("file", "that tab isn't a table tab; open the table from the sidebar, or use open_file for a query tab"));
     }
     show(&tab, t, cx)?;
-    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_file(client, &tab, cx)));
+    cx.update(|cx| super::claim_file(client, &tab, cx))?;
     Ok(tab)
 }
 

@@ -428,4 +428,9 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
   - After Release, the tag stays. That's harmless: it only governs the agent's own runs.
   - When an agent takes back a reopened terminal whose session the user already opened, the session must be re-tagged: 14j reopens it, or db-owner adds a re-tag.
   - Done in 84431ab: the terminal reopens the session for the agent before its run, or refuses the run while the user's transaction is open.
+- **14i and 14k, as built:**
+  - `list_tabs`: `idle_for` is in seconds (0 while running, null if nothing ran yet), and `handle` is the terminal's title until 14g adds short handles.
+  - A Release forgets the terminal from the agent's session. The agent can adopt it later only if the connection is free and the terminal still remembers that agent.
+  - `transaction_lost` comes again on a later resume while the rolled-back note is still on the tab.
+  - Holds are saved with the session, so they survive a disconnect within the grace, and a restart.
 - **Issue #111 is in Phase 14 (8 Dec, the project owner):** after an UPDATE in a query tab, the Commit / Rollback bar doesn't show, mostly while an agent's banner is in the tab. Fixed by query-owner, with a test for counted and uncounted writes.

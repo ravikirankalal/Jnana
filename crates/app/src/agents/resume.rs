@@ -9,10 +9,8 @@
 //!   running, transaction, transaction_lost? } ], files, requests, notes }
 //! ```
 
-use std::collections::HashMap;
-
 use chrono::{DateTime, Utc};
-use gpui_kit::{App, Entity, Global};
+use gpui_kit::{App, Entity};
 use jnana_connections::ConnectionRegistry;
 use jnana_terminal::{LastAgent, RolledBackWhen, TerminalTab};
 use jnana_ui::AppPrefs;
@@ -22,8 +20,8 @@ use uuid::Uuid;
 use super::sessions::ist;
 use super::{ClientId, Hub, Target};
 
-/// A transaction a terminal lost while away (14l's rolled-back note), for
-/// its agent's next answer.
+/// A transaction a terminal lost while away: its rolled-back note
+/// (`TerminalTab::rolled_back`, 14l), for its agent's next answer.
 #[derive(Clone, Copy, Debug)]
 struct Lost {
     when: RolledBackWhen,
@@ -31,18 +29,16 @@ struct Lost {
     at: DateTime<Utc>,
 }
 
-#[derive(Default)]
-struct LostTxns(HashMap<Uuid, Lost>);
-impl Global for LostTxns {}
-
-/// A reopened terminal's transaction was rolled back while it was away
-/// (called where 14l restores it with its rolled-back note).
-pub(crate) fn note_lost(terminal: Uuid, when: RolledBackWhen, writes: usize, cx: &mut App) {
-    let at = match when {
-        RolledBackWhen::JnanaQuit => super::started_at(),
-        RolledBackWhen::ConnectionClosed => Utc::now(),
-    };
-    cx.default_global::<LostTxns>().0.insert(terminal, Lost { when, writes, at });
+/// The terminal's rolled-back note, timed: a quit at this run's start, a
+/// closed connection now (it was reopened for the resume).
+fn lost_of(tab: &TerminalTab) -> Option<Lost> {
+    tab.rolled_back().map(|(when, writes)| {
+        let at = match when {
+            RolledBackWhen::JnanaQuit => super::started_at(),
+            RolledBackWhen::ConnectionClosed => Utc::now(),
+        };
+        Lost { when, writes, at }
+    })
 }
 
 fn writes_word(n: usize) -> String {
@@ -130,11 +126,9 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
             tab.update(cx, |t, cx| t.set_agent_connected(true, cx));
         }
         hub.update(cx, |h, _| h.adopt_terminal(token, &tab, terminal));
-        let lost = cx.try_global::<LostTxns>().and_then(|l| l.0.get(&terminal).copied());
-        if lost.is_some() {
-            cx.default_global::<LostTxns>().0.remove(&terminal);
-        }
+        super::sync_holds(&tab, cx);
         let t = tab.read(cx);
+        let lost = lost_of(t);
         let handle = t.title().to_string();
         let connection_name = profile.as_ref().map(|p| p.display_name()).unwrap_or_default();
         if let Some(lost) = &lost {

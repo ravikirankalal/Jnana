@@ -166,6 +166,36 @@ pub fn render(cx: &App) -> AnyElement {
                 }),
         );
 
+    // 14i (canvas EntryPoints): while one agent works on a connection,
+    // others are refused.
+    let one_per_connection = h_flex()
+        .items_start()
+        .gap_2p5()
+        .px_3()
+        .py_2p5()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("One agent per connection"))
+                .child(note("While one agent works on a connection, others are refused.")),
+        )
+        .child(
+            div().flex_none().pt_0p5().child(
+                Switch::new("agents-one-per-connection")
+                    .checked(prefs.one_per_connection)
+                    .accessibility_label("One agent per connection")
+                    .on_change(|on: &bool, _, cx| {
+                        let on = *on;
+                        AppPrefs::update(cx, move |p| p.agents.one_per_connection = on);
+                    }),
+            ),
+        );
+
     let can_do = v_flex()
         .gap_1p5()
         .child(section("What an agent can do", cx))
@@ -238,6 +268,7 @@ pub fn render(cx: &App) -> AnyElement {
                                 .children(own),
                         )
                         .child(front)
+                        .child(one_per_connection)
                         .child(can_do),
                 )
                 .child(v_flex().flex_1().min_w_0().gap_5().child(connect).child(allowed)),

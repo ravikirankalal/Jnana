@@ -425,6 +425,7 @@ impl Workspace {
                     for tab in removed {
                         this.drop_queries(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
+                        this.recheck_holds(tab.id, cx);
                         this.drop_histories(tab.id);
                     }
                     this.sync_active(window, cx);
@@ -759,6 +760,7 @@ impl Workspace {
         self.drop_queries(&tab.strip(), cx);
         // A remembered terminal keeps its saved blocks.
         self.drop_terminals(id, remember, cx);
+        self.recheck_holds(id, cx);
         self.drop_histories(id);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -1065,8 +1067,12 @@ impl Workspace {
     }
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = tab.read(cx).connection(cx);
         if let Some(removed) = self.conns.remove_query(tab) {
             self.drop_queries(&[removed], cx);
+            if let Some(connection) = connection {
+                self.recheck_holds(connection, cx);
+            }
             self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);

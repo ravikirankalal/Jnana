@@ -47,7 +47,7 @@ pub(super) type Res = Result<Value, AgentError>;
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     match tool {
-        "list_connections" => Ok(cx.update(list_connections)),
+        "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
         "open_terminal" => open_terminal(client, args, t, cx).await,
         "run" => run_input(client, args, t, cx).await,
         "read_terminal" => {
@@ -111,8 +111,9 @@ fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
         .collect()
 }
 
-fn list_connections(cx: &mut App) -> Value {
+fn list_connections(client: ClientId, cx: &mut App) -> Value {
     let registry = ConnectionRegistry::global(cx).read(cx);
+    let hub = Hub::global(cx).read(cx);
     let rows: Vec<Value> = visible(cx)
         .into_iter()
         .map(|(p, access)| {
@@ -122,7 +123,7 @@ fn list_connections(cx: &mut App) -> Value {
                 ConnStatus::Connected => "connected",
                 ConnStatus::Failed(_) => "failed",
             };
-            json!({
+            let mut row = json!({
                 "id": p.id.to_string(),
                 "name": p.name,
                 "engine": engine_word(p.engine),
@@ -131,7 +132,15 @@ fn list_connections(cx: &mut App) -> Value {
                 "access": access.word(),
                 "status": status,
                 "agent_mode": crate::agent_mode::AgentMode::is_on(p.id, cx),
-            })
+            });
+            // 14i: who works on it now (one agent per connection).
+            let holder = hub.holder(Some(client), p.id);
+            row["held_by_you"] = json!(holder.as_ref().is_some_and(|(_, _, mine)| *mine));
+            row["busy_by"] = match holder {
+                Some((agent, since, false)) => json!({ "agent": agent, "since": super::sessions::ist(since) }),
+                _ => Value::Null,
+            };
+            row
         })
         .collect();
     json!({ "connections": rows })
@@ -172,12 +181,61 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
         .ok_or_else(|| err(Code::NoAccess, format!("agents have no access to {}", profile.name)))?;
     // Phase 9: only on a connection in agent mode; the user turns it on.
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    // 14i: one agent per connection.
+    cx.update(|cx| super::check_hold(client, profile.id, cx))?;
     super::turn_on::ensure(&name, &reason, &profile, access, t, cx).await?;
+    let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
+    // 14k: reuse first, adopt before adding, more only on purpose.
+    let mine = cx.update(|cx| Hub::global(cx).read(cx).session_terminals_on(client, profile.id, cx));
+    let cap = usize::from(cx.update(|cx| AppPrefs::global(cx).prefs().agents.terminals_per_connection()));
+    let adopt = if !new && mine.is_empty() { cx.update(|cx| adoptable(client, profile.id, &ws, cx)) } else { None };
+    let pick = pick_terminal(new, mine.len(), cap, adopt.is_some());
+    if pick == Pick::TooMany {
+        let handles: Vec<String> = cx.update(|cx| mine.iter().map(|t| t.read(cx).title().to_string()).collect());
+        return Err(too_many_terminals(&profile.name, cap, &handles));
+    } else if pick == Pick::Reuse
+        && let Some(tab) = mine.last().cloned()
+    {
+        show_tab(&tab, t, cx)?;
+        cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.hold(client, profile.id, cx)));
+        return Ok(cx.update(|cx| {
+            let mut out = terminal_answer(client, &tab, &profile, access, cx);
+            out["reused"] = json!(true);
+            out
+        }));
+    } else if pick == Pick::Adopt
+        && let Some(tab) = adopt
+    {
+        cx.update(|cx| {
+            let token = Hub::global(cx).read(cx).session_token(client).unwrap_or_default();
+            super::forget_terminal(&tab, cx);
+            super::retag(&tab, &name, &token, cx);
+            Hub::global(cx).update(cx, |h, cx| {
+                h.add_terminal(client, &tab, cx);
+                h.hold(client, profile.id, cx);
+            });
+        });
+        show_tab(&tab, t, cx)?;
+        let title = cx.update(|cx| format!("Took over {}", tab.read(cx).title()));
+        super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+        return Ok(cx.update(|cx| {
+            let mut out = terminal_answer(client, &tab, &profile, access, cx);
+            out["adopted"] = json!(true);
+            let blocks = tab.read(cx).blocks();
+            out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(block_json).collect::<Vec<_>>());
+            out
+        }));
+    }
     let tab = cx
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_terminal(profile.id, agent, window, cx)))
         .map_err(window_gone)?
         .ok_or_else(|| err(Code::Disconnected, "the connection is gone"))?;
-    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_terminal(client, &tab, cx)));
+    cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, cx| {
+            h.add_terminal(client, &tab, cx);
+            h.hold(client, profile.id, cx);
+        })
+    });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
     let started = Instant::now();
@@ -191,23 +249,105 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
         }
         sleep(cx, Duration::from_millis(100)).await;
     }
-    Ok(cx.update(|cx| {
-        let session = Hub::global(cx).read(cx).session_token(client);
+    Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
+}
+
+/// The last blocks an adopted terminal's answer gives.
+const ADOPTED_BLOCKS: usize = 5;
+
+/// `open_terminal`'s answer.
+fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &ConnectionProfile, access: AgentAccess, cx: &App) -> Value {
+    let session = Hub::global(cx).read(cx).session_token(client);
+    let t = tab.read(cx);
+    json!({
+        "terminal": t.title().to_string(),
+        "id": tab.entity_id().as_u64(),
+        // 14j: keep it; resume { session } takes your tabs back after a
+        // new connection.
+        "session": session,
+        "connection": profile.name,
+        "engine": engine_word(profile.engine),
+        "access": access.word(),
+        "connected": t.session().is_some(),
+        "error": t.open_error(),
+        "prompt": t.native_prompt(cx),
+    })
+}
+
+/// What `open_terminal` does (14k).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// Gives back the session's terminal there.
+    Reuse,
+    /// Takes over one an earlier session of this client left there.
+    Adopt,
+    /// Opens a new one.
+    Open,
+    /// `new: true` past the cap.
+    TooMany,
+}
+
+/// Reuse first, adopt before adding, more only on purpose (`new`), at most
+/// `cap` of the session's own on one connection.
+fn pick_terminal(new: bool, mine: usize, cap: usize, can_adopt: bool) -> Pick {
+    match (new, mine) {
+        (true, n) if n >= cap => Pick::TooMany,
+        (true, _) => Pick::Open,
+        (false, 0) if can_adopt => Pick::Adopt,
+        (false, 0) => Pick::Open,
+        (false, _) => Pick::Reuse,
+    }
+}
+
+/// Whether a terminal another session left may be adopted: the same
+/// client name, nothing running, and its session gone or waiting to be
+/// resumed (never one a connected agent has).
+fn may_adopt(same_name: bool, running: bool, left: Left) -> bool {
+    same_name && !running && left != Left::Held
+}
+
+/// What became of the session a terminal was left by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// Expired, or never had one (before 14j).
+    Gone,
+    /// This client's, waiting within the grace; no socket holds it.
+    Resumable,
+    /// Another live session's.
+    Held,
+}
+
+/// 14k: past the cap on `new: true`.
+pub(super) fn too_many_terminals(connection: &str, cap: usize, handles: &[String]) -> AgentError {
+    let reuse = match handles {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    };
+    err(Code::TooManyTerminals, format!("you have {cap} terminals on {connection}, as many as you may open"))
+        .hint(format!("reuse {reuse}, or close_terminal one"))
+}
+
+/// 14k: a terminal on `connection` that client `client`'s earlier session
+/// left there (same client name; its session expired, or is resumable and
+/// not held by a connected agent), running nothing.
+fn adoptable(client: ClientId, connection: Uuid, ws: &Entity<Workspace>, cx: &App) -> Option<Entity<TerminalTab>> {
+    let hub = Hub::global(cx).read(cx);
+    let (name, path) = hub.client_of(client)?;
+    let own = hub.session_token(client);
+    let now = chrono::Utc::now();
+    let resumable: Vec<String> = hub.sessions().resumable(&name, &path, own.as_deref(), now).into_iter().map(|s| s.token.clone()).collect();
+    ws.read(cx).terminals_of(connection).into_iter().rev().find(|tab| {
         let t = tab.read(cx);
-        json!({
-            "terminal": t.title().to_string(),
-            "id": tab.entity_id().as_u64(),
-            // 14j: keep it; resume { session } takes your tabs back after a
-            // new connection.
-            "session": session,
-            "connection": profile.name,
-            "engine": engine_word(profile.engine),
-            "access": access.word(),
-            "connected": t.session().is_some(),
-            "error": t.open_error(),
-            "prompt": t.native_prompt(cx),
-        })
-    }))
+        let Some(last) = t.last_agent() else { return false };
+        let left = match hub.live_session_of(tab).or(last.session) {
+            None => Left::Gone,
+            Some(token) if hub.sessions().get(&token).is_none_or(|s| s.expired(now)) => Left::Gone,
+            Some(token) if resumable.contains(&token) => Left::Resumable,
+            Some(_) => Left::Held,
+        };
+        may_adopt(last.name == name, t.is_running(), left)
+    })
 }
 
 /// One of the client's own terminals, by `terminal` (id or title); the
@@ -281,6 +421,12 @@ pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
             "running in the user's terminal needs read and write access on this connection, and yours is read only. Run it in your own terminal, or ask_to_run so the user runs it.",
         ));
     }
+    // 14i: in the user's terminal too, only while no other agent holds the
+    // connection.
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        super::check_hold(client, connection, cx)
+    })?;
     let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     Ok((tab, Some(name)))
 }
@@ -575,12 +721,13 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_terminal",
-            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection.",
+            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection. It gives back your terminal on that connection when you have one (reused: true), or takes over one an earlier session of yours left there (adopted: true, with its last blocks). new: true opens another, for parallel work only (at most 2 per connection by default). Another agent working on the connection: connection_busy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "connection": { "type": "string", "description": "The connection's name or id from list_connections." },
                     "reason": { "type": "string", "description": "Why you want to work there; the user reads it if they are asked to turn on agent mode." },
+                    "new": { "type": "boolean", "description": "Open another terminal even though you have one there, to run something in parallel. Past the cap: too_many_terminals." },
                 },
                 "required": ["connection"],
             },
@@ -639,6 +786,35 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 14k: reuse first, adopt before adding, more only on purpose.
+    #[test]
+    fn open_terminal_reuses_adopts_and_caps() {
+        assert_eq!(pick_terminal(false, 1, 2, true), Pick::Reuse, "its own terminal there comes back");
+        assert_eq!(pick_terminal(false, 2, 2, false), Pick::Reuse);
+        assert_eq!(pick_terminal(false, 0, 2, true), Pick::Adopt, "one an earlier session left");
+        assert_eq!(pick_terminal(false, 0, 2, false), Pick::Open);
+        assert_eq!(pick_terminal(true, 1, 2, true), Pick::Open, "new: true opens a second one");
+        assert_eq!(pick_terminal(true, 2, 2, false), Pick::TooMany, "past the cap");
+        assert_eq!(pick_terminal(true, 0, 1, false), Pick::Open);
+    }
+
+    #[test]
+    fn only_a_left_terminal_of_the_same_client_is_adopted() {
+        assert!(may_adopt(true, false, Left::Gone), "its session expired");
+        assert!(may_adopt(true, false, Left::Resumable), "its session waits to be resumed");
+        assert!(!may_adopt(true, false, Left::Held), "never one a connected agent has");
+        assert!(!may_adopt(false, false, Left::Gone), "another client's");
+        assert!(!may_adopt(true, true, Left::Gone), "running something");
+    }
+
+    #[test]
+    fn too_many_terminals_says_which_to_reuse() {
+        let e = too_many_terminals("Local Postgres", 2, &["t1".into(), "t2".into()]);
+        assert_eq!(e.code, Code::TooManyTerminals);
+        assert_eq!(e.hint.as_deref(), Some("reuse t1 or t2, or close_terminal one"));
+        assert_eq!(too_many_terminals("x", 3, &["a".into(), "b".into(), "c".into()]).hint.as_deref(), Some("reuse a, b or c, or close_terminal one"));
+    }
 
     #[test]
     fn an_open_transaction_says_who_ends_it() {

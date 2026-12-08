@@ -183,6 +183,36 @@ impl Workspace {
                 }
             }))
         });
+        // 14i: Release beside Stop while an agent holds the connection
+        // (canvas decision 4's tooltip).
+        let release = crate::agents::holder(connection, cx).is_some().then(|| {
+            Button::new("agent-release")
+                .outline()
+                .small()
+                .label("Release")
+                .tooltip(SharedString::from(format!("Frees {name} for another agent")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.release_agent_on(connection, cx);
+                    cx.notify();
+                }))
+        });
+        // 14k (canvas decision 5): under the status, only when there are some.
+        let finished = self.finished_agent_terminals(connection, cx).len();
+        let finished_row = (finished > 0).then(|| {
+            let text = if finished == 1 { "1 agent terminal is finished".to_string() } else { format!("{finished} agent terminals are finished") };
+            v_flex()
+                .items_start()
+                .gap_1p5()
+                .pt_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
+                .child(Button::new("agent-close-finished").outline().small().label("Close finished agent terminals").on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.close_finished_agent_terminals(connection, window, cx);
+                    },
+                )))
+        });
         let header = v_flex()
             .flex_none()
             .gap_2()
@@ -208,8 +238,10 @@ impl Workspace {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(status))
                             .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(detail)),
                     )
-                    .children(stop),
-            );
+                    .children(stop)
+                    .children(release),
+            )
+            .children(finished_row);
         let empty = entries.is_empty();
         let mut rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
         // A write waiting for the user's OK (phase 10): answered here, or,
