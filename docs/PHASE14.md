@@ -16,7 +16,8 @@ Status: **proposed**. The decisions below are open until the project owner appro
 - 14b's waiting line;
 - 14i's Release and preference;
 - 14j's restored agent terminal;
-- 14k's preference and cleanup action.
+- 14k's preference and cleanup action;
+- 14l's preference and "Close and forget tabs".
 
 The canvas is "Jnana phase 14: agent control", with an entry-points board, per the standing rule. They are built only after approval. Everything else is server-side, in the MCP tools and the bridge.
 
@@ -49,13 +50,14 @@ The canvas is "Jnana phase 14: agent control", with an entry-points board, per t
 7. **One agent per connection, by default (14i).** The project owner asked for this on 8 Dec. A preference allows more; it is off by default.
 8. **Resume grace of 15 minutes (14i, 14j).** A disconnected agent keeps its hold on the connection and its terminals for 15 minutes, so it can resume. After that, the connection is free for another agent.
 9. **Agents reuse terminals (14k).** `open_terminal` returns the agent's existing terminal on that connection. A second terminal needs `new: true`, and at most 2 per agent per connection (a preference).
-10. **Agents' terminals are restored at launch (14j).** This reverses phase 8's "not restored", so a restart doesn't lose the agent's work. Open transactions still end at a restart, and the agent is told.
+10. **A connection's tabs come back whenever the connection is reopened (14l), not only at launch.** This applies to every kind of tab: query, file, table, history and terminal tabs, agents' terminals included. The project owner set this on 8 Dec. It reverses phase 8's "agents' terminals are not restored". Open transactions still end when a connection closes or Jnana quits, and an agent is told (14j).
+11. **Untitled query tabs are kept as drafts (14l).** Their text comes back with the connection, like the scratch tab's. *Alternative:* only saved files come back.
 
 ## Parts and owners
 
 Build order:
 1. 14d, the error shape the others use.
-2. 14j, the agent session that 14i and 14k key on.
+2. 14l (tabs come back with the connection), then 14j, the agent session that 14i and 14k key on. 14j's restored terminals use 14l.
 3. 14i and 14k.
 4. 14a, 14b and 14c.
 5. 14e and 14h.
@@ -74,6 +76,7 @@ Build order:
 | 14i | shell-owner + db-owner (`AgentPrefs`) | One agent per connection: hold, `connection_busy`, release, the preference |
 | 14j | shell-owner + terminal-owner (restore) | Agent sessions that survive MCP disconnects and Jnana restarts: `resume`, restored agent terminals |
 | 14k | shell-owner | Fewer terminals: reuse, adopt, a cap, `close_terminal` |
+| 14l | shell-owner + query-owner (drafts) + terminal-owner (blocks) | A connection's tabs come back when it is reopened, in the same run or at launch, all kinds of tab |
 
 ## 14a: the Commit hand-off (E1)
 
@@ -212,9 +215,9 @@ check { sql, connection | terminal }
   notes: [ "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back" ] }
 ```
 
-**Restoring agent terminals at launch.**
-- `restore_ui.rs` saves agent terminals too, with their session, handle and the agent's name, and restores their blocks as user terminals restore theirs.
-- The database session opens on first use. Open transactions can't survive a restart: the terminal shows "Rolled back when Jnana quit", and the session's next answer reports `transaction_lost`.
+**Agent terminals come back (via 14l).**
+- Agents' terminals are saved with their connection's tabs like any terminal, plus their session, handle and the agent's name. They come back whenever the connection is reopened: at launch, or when the user closes and reopens the connection.
+- The database session opens on first use. Open transactions can't survive a close or a restart: the terminal shows "Rolled back when the connection closed" (or "when Jnana quit"), and the session's next answer reports `transaction_lost`.
 - While no agent is attached, the agent strip says "{agent} · disconnected · can resume for 15 min". After the grace, the terminal is the user's like any other (canvas board AgentResume).
 
 ## 14i: one agent per connection (E11)
@@ -252,6 +255,38 @@ check { sql, connection | terminal }
 - **The user's side:** the Agent page gets "Close finished agent terminals". It closes terminals whose session has expired and that have no running statement (canvas first).
 - **Counting:** `list_tabs` shows each terminal's `handle`, `session` (yours or not) and `idle_for`, so an agent can see what it has before opening more.
 
+## 14l: tabs come back with their connection
+
+**Today:**
+- At launch, Jnana brings back each open connection's file, table, terminal (with its blocks) and history tabs (`restore_ui.rs`, `SavedTab`).
+- Closing a connection drops all its tabs (`Workspace::close_connection`), so reopening it in the same run starts with an empty scratch tab.
+- Agents' terminals and untitled query tabs are never saved.
+
+**From this phase, a connection's tabs belong to the connection:**
+- **Closing remembers.** Closing a connection saves its tab list (the same `SavedConnection` as at launch) into a per-connection store, `restore::remembered`. It is kept in the session file, so it also survives a quit.
+- **Reopening restores.** Opening the connection again brings its tabs back in their order, with the front tab in front, exactly as launch restore does. This applies however it's opened: the sidebar, ⌘K, ⌘N recent, or an agent's `open_terminal`.
+  - Tables read the server when shown.
+  - Terminals bring back their blocks.
+  - The connection connects on first use, and a Production connection waits for its Connect click.
+- **Every kind of tab:**
+
+  | Tab | What comes back |
+  |---|---|
+  | File | The file, if it still exists |
+  | Scratch | Its text (as now) |
+  | Untitled query | Its text, kept as a draft file (decision 11, query-owner) |
+  | Table | The table, its filters and sort |
+  | History | The query it shows |
+  | Terminal, the user's or an agent's | Its blocks and title; an agent's also its session and handle (14j) |
+
+- **One store for both paths.** Launch restore and reopen use the same saved list and the same `restore_session` code, so they can't drift apart.
+- **Not affected:**
+  - Disconnect (the session ends, the tabs stay) behaves as now.
+  - Closing a single tab still closes it.
+  - Deleting a connection forgets its tabs.
+- **Open transactions:** closing still asks first (Commit, Roll back or Cancel), as now. A terminal that had one shows "Rolled back when the connection closed" when it comes back.
+- **A fresh start:** Preferences › General › "Reopen a connection's tabs" (on) turns it off. The connection's ⋯ menu gets "Close and forget tabs" (canvas first).
+
 ## Entry points
 
 There's no new shortcut or menu. Agents reach everything through MCP tools. The user sees:
@@ -265,6 +300,10 @@ There's no new shortcut or menu. Agents reach everything through MCP tools. The 
 - **14k:**
   - Preferences › Agents › "Terminals per agent per connection";
   - Agent page › "Close finished agent terminals".
+- **14l:**
+  - Every way of opening a connection reopens its tabs: the sidebar, ⌘K, ⌘N recent, and an agent's `open_terminal`.
+  - Preferences › General › "Reopen a connection's tabs";
+  - the connection's ⋯ menu › "Close and forget tabs".
 - **Unchanged:** Preferences › Agents, Edit connection › Agents, the agent strip in the terminal.
 - **Docs:** `docs/AGENTS.md` (tools table, error codes) and the bridge's `instructions` text (`bridge.rs`).
 
@@ -283,7 +322,13 @@ Unit and headless tests are written with the code. They run together in the QA p
   - sessions: issue, resume, a wrong client refused, expiry;
   - holds: a second session refused, released by close, user and expiry, the preference off;
   - `open_terminal` reuse and adopt, the cap, `close_terminal` refusals.
-- **app UI (headless):** agent terminals saved and restored with their session; "Rolled back when Jnana quit" shown after a restart.
+- **app UI (headless):**
+  - Close a connection with one tab of each kind, reopen it: the same tabs in the same order, the front tab in front, terminals with their blocks, an untitled tab's text.
+  - The same after a quit and relaunch.
+  - Agent terminals keep their session.
+  - "Rolled back when the connection closed" is shown.
+  - With the preference off, the connection reopens empty.
+  - "Close and forget tabs" forgets them.
 - **terminal:** savepoint wrap text per engine; the Commit bar waiting state.
 - **db, live:** savepoint dry run on Postgres, MariaDB and Oracle (`dev/` seeds); DDL refusal on Oracle and MySQL.
 - **Acceptance:** a fresh agent (`claude -p` with only the jnana tools, as on 7 Dec) runs a script on Local Postgres covering E1 to E10. It passes when:
