@@ -502,3 +502,71 @@ fn tab_after_moving_the_caret_takes_no_stale_grey_text(cx: &mut TestAppContext) 
     assert!(!text.contains("ect"), "no grey text went in: {text:?}");
     assert_eq!(text, "sel", "Tab after the caret moved changes nothing");
 }
+
+/// Phase 14e: a dry run inside the user's open transaction runs under the
+/// savepoint `jnana_dry`. When its statement fails and ON_ERROR_STOP stops
+/// the input there, Jnana still sends ROLLBACK TO SAVEPOINT (and RELEASE on
+/// PostgreSQL), so the user's transaction keeps nothing of the dry run and
+/// isn't left aborted. Simulated terminals count their transaction as open.
+#[gpui_kit::test]
+fn a_failed_dry_run_still_sends_the_savepoint_undo(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    let engine = tab.read_with(cx, |t, _| t.engine());
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql| {
+                log.borrow_mut().push(sql.trim().trim_end_matches(';').to_string());
+                let failed = sql.contains("no_such_table");
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: if failed { jnana_db::StatementKind::Write } else { jnana_db::StatementKind::Read },
+                    sql: sql.into(),
+                    outcome: if failed { jnana_db::Outcome::Error("relation \"no_such_table\" does not exist".into()) } else { jnana_db::Outcome::Affected(0) },
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                }))
+            }))
+        })
+    });
+    // Stop the input at the first error, as psql's ON_ERROR_STOP does.
+    let stop = match engine {
+        jnana_db::Engine::Oracle => "WHENEVER SQLERROR EXIT",
+        _ => "\\set ON_ERROR_STOP on",
+    };
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(stop, window, cx)));
+    cx.run_until_parked();
+
+    let (open, undo) = jnana_db::savepoint_wrap(engine, jnana_db::DRY_RUN_SAVEPOINT);
+    let release = jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT);
+    let statement = "UPDATE no_such_table SET a = 1 WHERE id = 1";
+    let mut lines = vec![format!("{open};"), format!("{statement};"), format!("{undo};")];
+    lines.extend(release.iter().map(|r| format!("{r};")));
+    let mut added = vec![format!("{open};"), format!("{undo};")];
+    added.extend(release.iter().map(|r| format!("{r};")));
+    sent.borrow_mut().clear();
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.mark_next_run(jnana_terminal::RunMark { dry_run: true, added, ..Default::default() });
+            assert!(t.run_as_agent(&lines.join("\n"), "Try the update", Some(1), Some("Claude Code"), window, cx), "the agent's dry run starts");
+        })
+    });
+    cx.run_until_parked();
+
+    let sent = sent.borrow().clone();
+    let at = |s: &str| sent.iter().position(|x| x.eq_ignore_ascii_case(s.trim_end_matches(';')));
+    let failed_at = at(statement).unwrap_or_else(|| panic!("the statement was sent: {sent:?}"));
+    let undo_at = at(&undo).unwrap_or_else(|| panic!("ROLLBACK TO SAVEPOINT is sent after the failure: {sent:?}"));
+    assert!(undo_at > failed_at, "{sent:?}");
+    assert!(at(&open).is_some_and(|o| o < failed_at), "the savepoint came first: {sent:?}");
+    match &release {
+        Some(r) => assert!(at(r).is_some_and(|x| x > undo_at), "RELEASE after the undo on PostgreSQL: {sent:?}"),
+        None => assert_eq!(engine, jnana_db::Engine::Oracle, "only Oracle has no RELEASE"),
+    }
+}

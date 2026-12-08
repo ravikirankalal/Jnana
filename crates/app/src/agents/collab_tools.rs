@@ -62,6 +62,14 @@ fn batch_steps(args: &Value) -> Result<Vec<Value>, AgentError> {
 async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let steps = batch_steps(args)?;
     let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
+    // 14h: check the run steps first and refuse up front, instead of
+    // stopping partway.
+    if stop_on_error {
+        let refused = super::check_tools::refused_steps(client, &steps, t, cx);
+        if !refused.is_empty() {
+            return Err(super::check_tools::batch_refusal(&refused));
+        }
+    }
     let mut results = Vec::with_capacity(steps.len());
     let mut failed = false;
     for (i, step) in steps.iter().enumerate() {
@@ -205,6 +213,19 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
     let resumable = args.get("resumable").and_then(Value::as_bool) == Some(true);
     let ws = cx.update(|cx| target.startup.read(cx).workspace());
     Ok(cx.update(|cx| {
+        // 14g: every tab listed gets its short handle (t1, f1…) first.
+        {
+            let terminals: Vec<u64> = Hub::global(cx).read(cx).terminals(client).iter().chain(ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default().iter()).map(|t| t.entity_id().as_u64()).collect();
+            let files: Vec<u64> = Hub::global(cx).read(cx).files(client).iter().chain(ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default().iter()).map(|f| f.entity_id().as_u64()).collect();
+            Hub::global(cx).update(cx, |h, _| {
+                for id in terminals {
+                    h.handle(client, super::handles::Kind::Terminal, id);
+                }
+                for id in files {
+                    h.handle(client, super::handles::Kind::File, id);
+                }
+            });
+        }
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         let mine = Hub::global(cx).read(cx).terminals(client);
         let users = ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
@@ -215,8 +236,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
             .map(|(tab, yours)| {
                 let t = tab.read(cx);
                 json!({
-                    // 14k: what you have, before opening more.
-                    "handle": t.title().to_string(),
+                    // 14k: what you have, before opening more; 14g: t1, t2…
+                    "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
                     "session": if yours { "yours" } else { "not yours" },
                     "idle_for": idle_for(t.is_running(), t.last_run().map(|(_, _, at)| at), chrono::Local::now()),
                     "opened_by": if yours { "you" } else { "the user" },
@@ -245,6 +266,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 .map(|(f, yours)| {
                     let q = f.read(cx);
                     json!({
+                        "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
                         "opened_by": if yours { "you" } else { "the user" },
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
@@ -564,11 +586,11 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
 
 /// Schemas of the phase 9 tools.
 pub fn tool_list() -> Vec<Value> {
-    let terminal = json!({ "type": ["integer", "string"], "description": "One of your terminals (id or title). Default: the latest you opened." });
+    let terminal = json!({ "type": ["integer", "string"], "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened." });
     vec![
         json!({
             "name": "batch",
-            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Every step that takes SQL needs its name in its args, as when called alone; a step without one refuses the whole batch before anything runs. Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Stops at the first error unless stop_on_error is false. Tip: preview_ms 0 on run steps skips the input preview.",
+            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Its run steps are checked first (as check does): a statement outside your access refuses the whole batch before anything runs, with each step's reason. Stops at the first error unless stop_on_error is false (which also skips that look ahead). Tip: preview_ms 0 on run steps skips the input preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -588,7 +610,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (its title, as terminal takes it), session (yours or not yours), idle_for (seconds since its last run ended, 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
@@ -666,7 +688,7 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "terminal": { "type": "string", "description": "One of your terminals: its id or title (list_tabs gives handle)." },
+                    "terminal": { "type": "string", "description": "One of your terminals: its handle (t1), id or title (list_tabs gives them)." },
                     "force": { "type": "boolean", "description": "Stop the run and roll the open transaction back, then close. Not on Production." },
                 },
                 "required": ["terminal"],

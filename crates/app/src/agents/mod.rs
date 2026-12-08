@@ -16,9 +16,12 @@ mod activity;
 mod approval;
 mod attention;
 pub mod bridge;
+mod check_tools;
+mod catalog_tools;
 mod collab_tools;
 pub mod errors;
 mod file_tools;
+mod handles;
 mod names;
 mod object_tools;
 mod result_tools;
@@ -90,6 +93,8 @@ struct Client {
 struct Live {
     terminals: Vec<WeakEntity<TerminalTab>>,
     files: Vec<WeakEntity<jnana_query::QueryTab>>,
+    /// 14g: its short handles (t1, f1…).
+    book: handles::HandleBook,
 }
 
 /// The agents connected now, and their sessions (14j): terminals, files
@@ -166,6 +171,28 @@ impl Hub {
         self.live_of(id).map(|l| l.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
     }
 
+    /// 14g: tab `id`'s handle for client `client`, numbered now when it has
+    /// none (a user's tab the agent is shown gets one too).
+    pub(crate) fn handle(&mut self, client: ClientId, kind: handles::Kind, id: u64) -> Option<String> {
+        let token = self.session_token(client)?;
+        Some(self.live.entry(token).or_default().book.assign(kind, id))
+    }
+
+    /// The handle tab `id` has for client `client`, if any.
+    pub(crate) fn handle_of(&self, client: ClientId, kind: handles::Kind, id: u64) -> Option<String> {
+        self.live_of(client)?.book.get(kind, id)
+    }
+
+    /// The handle tab `id` has in session `token`, if any.
+    pub(crate) fn handle_in(&self, token: &str, kind: handles::Kind, id: u64) -> Option<String> {
+        self.live.get(token)?.book.get(kind, id)
+    }
+
+    /// The tab id handle `key` names for client `client`.
+    pub(crate) fn resolve_handle(&self, client: ClientId, kind: handles::Kind, key: &str) -> Option<u64> {
+        self.live_of(client)?.book.resolve(kind, key)
+    }
+
     /// Whether terminal `tab` is one of session `token`'s open ones.
     pub(crate) fn session_has_terminal(&self, token: &str, tab: &Entity<TerminalTab>) -> bool {
         self.live.get(token).is_some_and(|l| l.terminals.iter().any(|t| t.entity_id() == tab.entity_id()))
@@ -177,6 +204,7 @@ impl Hub {
         if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {
             live.files.push(tab.downgrade());
         }
+        live.book.assign(handles::Kind::File, tab.entity_id().as_u64());
         if let Some(path) = tab.read(cx).file_path().map(std::path::Path::to_path_buf)
             && let Some(rec) = self.sessions.get_mut(&token)
             && !rec.files.contains(&path)
@@ -195,6 +223,7 @@ impl Hub {
         if !live.terminals.iter().any(|t| t.entity_id() == tab.entity_id()) {
             live.terminals.push(tab.downgrade());
         }
+        live.book.assign(handles::Kind::Terminal, tab.entity_id().as_u64());
         let terminal = tab.read(cx).id();
         if let Some(rec) = self.sessions.get_mut(&token)
             && !rec.terminals.contains(&terminal)
@@ -248,6 +277,7 @@ impl Hub {
             let live = self.live.entry(token.to_string()).or_default();
             live.terminals.extend(moved.terminals);
             live.files.extend(moved.files);
+            live.book.absorb(&moved.book);
         }
         sessions::save(&self.sessions);
         Ok(())
@@ -259,6 +289,7 @@ impl Hub {
         if !live.terminals.iter().any(|t| t.entity_id() == tab.entity_id()) {
             live.terminals.push(tab.downgrade());
         }
+        live.book.assign(handles::Kind::Terminal, tab.entity_id().as_u64());
         if let Some(rec) = self.sessions.get_mut(token)
             && !rec.terminals.contains(&terminal)
         {
@@ -272,6 +303,7 @@ impl Hub {
         if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {
             live.files.push(tab.downgrade());
         }
+        live.book.assign(handles::Kind::File, tab.entity_id().as_u64());
     }
 
     // -----------------------------------------------------------------------
@@ -595,7 +627,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
             Ok(v) => {
                 let id = v.get("id").cloned().unwrap_or(Value::Null);
                 match v.get("tool").and_then(Value::as_str) {
-                    Some(tool) if tools::is_tool(tool) => {
+                    Some(tool) if tools::is_tool(tool) || catalog_tools::RESOURCE_CALLS.contains(&tool) => {
                         let args = v.get("args").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
                         let (reply, answer) = std::sync::mpsc::channel();
                         let job = Job::Call { client, id: id.clone(), tool: tool.to_string(), args, reply };

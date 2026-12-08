@@ -283,7 +283,7 @@ fn calm_strip_table(client: ClientId, tab: &Entity<QueryTab>, step: u32, cx: &mu
 
 /// The schemas `tools/list` gives.
 pub fn tool_list() -> Vec<Value> {
-    let file = json!({ "type": ["integer", "string"], "description": "The table tab: its id or title (list_tabs shows the user's tabs)." });
+    let file = json!({ "type": ["integer", "string"], "description": "The table tab: its handle (f1), id or title (list_tabs shows the user's tabs)." });
     let reason = json!({ "type": "string", "description": "One sentence the user reads in Activity." });
     vec![
         json!({

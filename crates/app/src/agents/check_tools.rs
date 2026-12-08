@@ -1,0 +1,278 @@
+//! Phase 14h: `check { sql, connection | terminal }`. What each statement
+//! would need before it runs, by the agent's access there, Production and
+//! Confirm commits, without running anything (E10: agents learned it only
+//! by running, and batches stopped partway). `batch` checks its run steps
+//! the same way before the first one runs.
+
+use jnana_db::{AgentAccess, CheckKind, Engine, Environment};
+use serde_json::{Value, json};
+
+use super::errors::{AgentError, Code, bad_args, err};
+use super::tools::{Res, readable_terminal, resolve_connection, str_arg};
+use super::{ClientId, Target};
+
+pub const TOOLS: [&str; 1] = ["check"];
+
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Option<Res> {
+    Some(match tool {
+        "check" => check(client, args, t, cx),
+        _ => return None,
+    })
+}
+
+/// What a connection's rules are, for [`verdict`].
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub engine: Engine,
+    pub access: AgentAccess,
+    pub production: bool,
+    pub confirms_commits: bool,
+}
+
+/// One statement's verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    pub kind: CheckKind,
+    pub allowed: bool,
+    /// nothing | approval | typed_name | ask_to_run
+    pub needs: &'static str,
+    pub why: Option<String>,
+    /// The refusal's code when not allowed.
+    pub code: Option<Code>,
+}
+
+/// What `sql` (one statement) needs under `rules`.
+pub fn verdict(sql: &str, rules: Rules) -> Verdict {
+    let kind = jnana_db::check_kind(sql, rules.engine);
+    let ok = |needs: &'static str, why: Option<String>| Verdict { kind, allowed: true, needs, why, code: None };
+    let refuse = |code: Code, why: String| Verdict { kind, allowed: false, needs: "ask_to_run", why: Some(why), code: Some(code) };
+    if rules.access == AgentAccess::None {
+        return refuse(Code::NoAccess, "agents have no access to this connection".into());
+    }
+    // PostgreSQL statements that can't run inside a transaction: refused on
+    // a Confirm commits connection, where every run is in one.
+    if rules.confirms_commits
+        && let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, rules.engine)
+    {
+        return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and Confirm commits keeps one open here"));
+    }
+    match kind {
+        CheckKind::Read | CheckKind::Command => ok("nothing", None),
+        CheckKind::Transaction => ok(
+            "nothing",
+            rules.confirms_commits.then(|| "Confirm commits is on: the user commits or rolls back in Jnana; after a write, call wait_transaction instead".to_string()),
+        ),
+        CheckKind::Write | CheckKind::Ddl => {
+            let implicit = (kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine))
+                .then(|| format!("{} commits at once on {}; it can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.engine)));
+            match rules.access {
+                AgentAccess::ReadOnly => refuse(Code::ReadOnly, "your access here is read only: ask_to_run it so the user runs it".into()),
+                AgentAccess::AskWrites if rules.production => Verdict {
+                    needs: "typed_name",
+                    why: Some(join("On Production the user dry-runs it with a click, then types the connection's name to run it", implicit)),
+                    ..ok("", None)
+                },
+                AgentAccess::AskWrites => Verdict { needs: "approval", why: Some(join("It is dry-run first and waits for the user's Run it", implicit)), ..ok("", None) },
+                _ => ok("nothing", Some(join("It is dry-run first and runs only if the dry run works", implicit))),
+            }
+        }
+    }
+}
+
+fn join(first: &str, then: Option<String>) -> String {
+    match then {
+        Some(t) => format!("{first}. {t}."),
+        None => format!("{first}."),
+    }
+}
+
+fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "PostgreSQL",
+        Engine::MySql => "MySQL",
+        Engine::Oracle => "Oracle",
+    }
+}
+
+/// The verdicts of every statement of `sql`, with 14c's names (null for a
+/// statement that takes none, like SET).
+pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, AgentError> {
+    let named = super::names::fill(args, sql, rules.engine)?;
+    let nameable = super::names::nameable(sql, rules.engine);
+    Ok(jnana_db::sql::split_with_ranges(sql, rules.engine)
+        .into_iter()
+        .map(|r| {
+            let stmt = sql.get(r.clone()).unwrap_or_default().trim();
+            let v = verdict(stmt, rules);
+            let name = nameable.iter().position(|n| *n == r).and_then(|i| named.get(i));
+            let mut out = json!({
+                "sql": stmt,
+                "kind": v.kind.as_str(),
+                "allowed": v.allowed,
+                "needs": v.needs,
+                "name": name.map(|(n, _)| n.clone()),
+                "named_by": name.map(|(_, by)| by.word()),
+            });
+            if let Some(why) = v.why {
+                out["why"] = json!(why);
+            }
+            if let Some(code) = v.code {
+                out["code"] = json!(code.word());
+            }
+            out
+        })
+        .collect())
+}
+
+/// The rules of the connection `args` names (`connection`), or of the
+/// terminal it names (`terminal`, default: the latest one).
+pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Result<Rules, AgentError> {
+    let profile = match str_arg(args, "connection") {
+        Some(arg) => {
+            let arg = arg.to_string();
+            cx.update(|cx| resolve_connection(&arg, cx))?.0
+        }
+        None => {
+            let tab = readable_terminal(client, args, t, cx)?;
+            cx.update(|cx| {
+                let connection = tab.read(cx).connection();
+                jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()
+            })
+            .ok_or_else(|| err(Code::NoAccess, "that terminal's connection is gone"))?
+        }
+    };
+    let access = cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.access_to(&profile));
+    Ok(Rules { engine: profile.engine, access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits() })
+}
+
+fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
+    let rules = rules_of(client, args, t, cx)?;
+    let statements = check_sql(args, &sql, rules)?;
+    Ok(json!({ "statements": statements, "access": rules.access.word(), "production": rules.production, "confirms_commits": rules.confirms_commits }))
+}
+
+/// `batch`'s look ahead (14h): the run steps' statements that would be
+/// refused, as `{step, sql, why}`. A step whose own arguments are wrong is
+/// left to fail when it runs.
+pub(super) fn refused_steps(client: ClientId, steps: &[Value], t: &Target, cx: &mut gpui_kit::AsyncApp) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        if step.get("tool").and_then(Value::as_str) != Some("run") {
+            continue;
+        }
+        let args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+        let Some(sql) = args.get("sql").and_then(Value::as_str) else { continue };
+        let Ok(rules) = rules_of(client, &args, t, cx) else { continue };
+        let Ok(statements) = check_sql(&args, sql, rules) else { continue };
+        for s in statements.into_iter().filter(|s| s["allowed"] == json!(false)) {
+            out.push(json!({ "step": i, "sql": s["sql"], "code": s["code"], "why": s["why"] }));
+        }
+    }
+    out
+}
+
+/// The refusal of a whole batch, before anything ran.
+pub(super) fn batch_refusal(refused: &[Value]) -> AgentError {
+    let first_code = refused.first().and_then(|r| r["code"].as_str()).and_then(Code::from_word).unwrap_or(Code::ReadOnly);
+    let lines: Vec<String> = refused
+        .iter()
+        .map(|r| format!("step {}: {} ({})", r["step"], r["sql"].as_str().unwrap_or(""), r["why"].as_str().unwrap_or("not allowed")))
+        .collect();
+    err(first_code, format!("Nothing ran: {} would be refused. {}", if refused.len() == 1 { "1 statement" } else { "some statements" }, lines.join("; ")))
+        .hint("fix or drop those steps (ask_to_run for writes outside your access), or pass stop_on_error: false to run the rest")
+}
+
+/// The schema `tools/list` gives.
+pub fn tool_list() -> Vec<Value> {
+    vec![json!({
+        "name": "check",
+        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing, approval: the user's Run it, typed_name: Production, where the user types the connection's name, or ask_to_run: outside your access, so the user runs it), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest).",
+        "inputSchema": { "type": "object", "properties": {
+            "sql": { "type": "string" },
+            "connection": { "type": "string", "description": "A connection's name or id from list_connections." },
+            "terminal": { "type": ["integer", "string"], "description": "A terminal (its handle like t1, id or title); its connection's rules apply. Default: your latest." },
+            "name": super::names::schema(),
+        }, "required": ["sql"] },
+    })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
+        Rules { engine: Engine::Postgres, access, production, confirms_commits }
+    }
+
+    #[test]
+    fn reads_need_nothing_anywhere() {
+        for access in [AgentAccess::ReadOnly, AgentAccess::AskWrites, AgentAccess::ReadWrite] {
+            for production in [false, true] {
+                let v = verdict("select * from orders", rules(access, production, false));
+                assert_eq!((v.kind, v.allowed, v.needs), (CheckKind::Read, true, "nothing"), "{access:?} {production}");
+            }
+        }
+    }
+
+    #[test]
+    fn writes_follow_access_and_environment() {
+        let update = "update orders set status = 'x' where id = 1";
+        let ro = verdict(update, rules(AgentAccess::ReadOnly, false, false));
+        assert_eq!((ro.allowed, ro.needs, ro.code), (false, "ask_to_run", Some(Code::ReadOnly)));
+        let ask = verdict(update, rules(AgentAccess::AskWrites, false, false));
+        assert_eq!((ask.allowed, ask.needs), (true, "approval"));
+        let ask_prod = verdict(update, rules(AgentAccess::AskWrites, true, false));
+        assert_eq!((ask_prod.allowed, ask_prod.needs), (true, "typed_name"));
+        let rw = verdict(update, rules(AgentAccess::ReadWrite, true, false));
+        assert_eq!((rw.allowed, rw.needs), (true, "nothing"));
+        assert!(rw.why.unwrap().contains("dry-run first"));
+        let none = verdict("select 1", rules(AgentAccess::None, false, false));
+        assert_eq!((none.allowed, none.code), (false, Some(Code::NoAccess)));
+    }
+
+    #[test]
+    fn unknown_statements_count_as_writes() {
+        let v = verdict("frobnicate the orders", rules(AgentAccess::ReadOnly, false, false));
+        assert_eq!((v.kind, v.allowed), (CheckKind::Write, false));
+    }
+
+    #[test]
+    fn ddl_that_commits_says_so() {
+        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false });
+        assert_eq!(v.kind, CheckKind::Ddl);
+        assert!(v.why.unwrap().contains("commits at once on Oracle"));
+    }
+
+    #[test]
+    fn confirm_commits_shapes_transactions() {
+        let commit = verdict("commit", rules(AgentAccess::ReadWrite, false, true));
+        assert_eq!((commit.kind, commit.allowed), (CheckKind::Transaction, true));
+        assert!(commit.why.unwrap().contains("wait_transaction"));
+        let vacuum = verdict("vacuum orders", rules(AgentAccess::ReadWrite, false, true));
+        assert_eq!((vacuum.allowed, vacuum.code), (false, Some(Code::TransactionOpen)));
+        assert!(verdict("vacuum orders", rules(AgentAccess::ReadWrite, false, false)).allowed);
+    }
+
+    #[test]
+    fn every_statement_gets_its_verdict_and_name() {
+        let sql = "set search_path to shop; select * from orders; update orders set status = 'x' where id = 1";
+        let out = check_sql(&json!({ "name": ["Open orders"] }), sql, rules(AgentAccess::AskWrites, false, false)).unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0]["kind"], "command");
+        assert_eq!(out[0]["name"], Value::Null, "SET takes no name");
+        assert_eq!((out[1]["name"].as_str(), out[1]["named_by"].as_str()), (Some("Open orders"), Some("agent")));
+        assert_eq!(out[2]["needs"], "approval");
+        assert_eq!(out[2]["named_by"], "jnana");
+        let extra = check_sql(&json!({ "name": ["a", "b", "c"] }), "select 1", rules(AgentAccess::ReadWrite, false, false)).unwrap_err();
+        assert_eq!(extra.code, Code::NamesExtra);
+    }
+
+    #[test]
+    fn a_batch_refusal_lists_the_steps() {
+        let e = batch_refusal(&[json!({ "step": 1, "sql": "delete from t", "code": "read_only", "why": "read only" })]);
+        assert_eq!(e.code, Code::ReadOnly);
+        assert!(e.message.contains("step 1: delete from t (read only)"), "{}", e.message);
+        assert!(e.hint.unwrap().contains("stop_on_error: false"));
+    }
+}

@@ -143,7 +143,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
 
 /// The schemas `tools/list` gives.
 pub fn tool_list() -> Vec<Value> {
-    let terminal = json!({ "type": ["integer", "string"], "description": "A terminal (id or title). Default: the latest you opened." });
+    let terminal = json!({ "type": ["integer", "string"], "description": "A terminal (its handle like t1, id or title). Default: the latest you opened." });
     vec![
         json!({
             "name": "show_as",

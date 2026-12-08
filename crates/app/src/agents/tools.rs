@@ -26,7 +26,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -57,7 +57,12 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "read_terminal" => {
             let tab = readable_terminal(client, args, t, cx)?;
             let since = args.get("since_block").and_then(Value::as_u64);
-            Ok(cx.update(|cx| read(&tab, since, cx)))
+            Ok(cx.update(|cx| {
+                let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()));
+                let mut out = read(&tab, since, cx);
+                out["handle"] = json!(handle);
+                out
+            }))
         }
         "stop" => {
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -84,7 +89,13 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
                             Some(res) => res,
                             None => match Box::pin(super::wait_tools::run(client, other, args, t, cx)).await {
                                 Some(res) => res,
-                                None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                None => match Box::pin(super::check_tools::run(client, other, args, t, cx)).await {
+                                    Some(res) => res,
+                                    None => match Box::pin(super::catalog_tools::run(client, other, args, t, cx)).await {
+                                        Some(res) => res,
+                                        None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                    },
+                                },
                             },
                         },
                     },
@@ -121,7 +132,9 @@ fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
 fn list_connections(client: ClientId, cx: &mut App) -> Value {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let hub = Hub::global(cx).read(cx);
-    let rows: Vec<Value> = visible(cx)
+    let shown = visible(cx);
+    let names: Vec<String> = shown.iter().map(|(p, _)| agent_name(p)).collect();
+    let rows: Vec<Value> = shown
         .into_iter()
         .map(|(p, access)| {
             let status = match registry.status(p.id) {
@@ -132,7 +145,7 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
             };
             let mut row = json!({
                 "id": p.id.to_string(),
-                "name": p.name,
+                "name": agent_name(&p),
                 "engine": engine_word(p.engine),
                 "database": p.database,
                 "environment": p.environment.map(|e| e.label()),
@@ -140,6 +153,14 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
                 "status": status,
                 "agent_mode": crate::agent_mode::AgentMode::is_on(p.id, cx),
             });
+            // 14g: pass the id when the name can't tell it apart.
+            let name = agent_name(&p);
+            if names.iter().filter(|n| n.eq_ignore_ascii_case(&name)).count() > 1 {
+                row["duplicate_name"] = json!(true);
+            }
+            if p.name.trim().is_empty() {
+                row["name_empty"] = json!(true);
+            }
             // 14i: who works on it now (one agent per connection).
             let holder = hub.holder(Some(client), p.id);
             row["held_by_you"] = json!(holder.as_ref().is_some_and(|(_, _, mine)| *mine));
@@ -154,13 +175,37 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
 }
 
 /// A connection the agent may use, by id or name.
-fn resolve_connection(arg: &str, cx: &App) -> Result<(ConnectionProfile, AgentAccess), AgentError> {
+pub(super) fn resolve_connection(arg: &str, cx: &App) -> Result<(ConnectionProfile, AgentAccess), AgentError> {
     let shown = visible(cx);
-    let found = Uuid::parse_str(arg)
-        .ok()
-        .and_then(|id| shown.iter().find(|(p, _)| p.id == id))
-        .or_else(|| shown.iter().find(|(p, _)| p.name.eq_ignore_ascii_case(arg)));
-    found.cloned().ok_or_else(|| err(Code::NoAccess, format!("no connection {arg} that agents may use; list_connections shows them")))
+    let named: Vec<(Uuid, String)> = shown.iter().map(|(p, _)| (p.id, agent_name(p))).collect();
+    let id = pick_connection(arg, &named)?;
+    Ok(shown.into_iter().find(|(p, _)| p.id == id).expect("picked from shown"))
+}
+
+/// The name agents see for a connection: its name, or (14g) `user@host/db`
+/// when it has none.
+pub(super) fn agent_name(p: &ConnectionProfile) -> String {
+    if !p.name.trim().is_empty() {
+        return p.name.clone();
+    }
+    if p.database.trim().is_empty() { format!("{}@{}", p.user, p.host) } else { format!("{}@{}/{}", p.user, p.host, p.database) }
+}
+
+/// The connection `arg` names among `shown` (id, name): by id, or by a name
+/// only one has (14g: an ambiguous name is refused, listing the ids).
+fn pick_connection(arg: &str, shown: &[(Uuid, String)]) -> Result<Uuid, AgentError> {
+    if let Ok(id) = Uuid::parse_str(arg)
+        && shown.iter().any(|(i, _)| *i == id)
+    {
+        return Ok(id);
+    }
+    let hits: Vec<&Uuid> = shown.iter().filter(|(_, n)| n.trim().eq_ignore_ascii_case(arg.trim())).map(|(i, _)| i).collect();
+    match hits.as_slice() {
+        [one] => Ok(**one),
+        [] => Err(err(Code::NoAccess, format!("no connection {arg} that agents may use; list_connections shows them"))),
+        many => Err(bad_args("connection", format!("{} connections are named {arg}; pass the id", many.len()))
+            .hint(format!("argument: connection; one of {}", many.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")))),
+    }
 }
 
 fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, AgentError> {
@@ -202,7 +247,10 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     let adopt = if !new && mine.is_empty() { cx.update(|cx| adoptable(client, profile.id, &ws, cx)) } else { None };
     let pick = pick_terminal(new, mine.len(), cap, adopt.is_some());
     if pick == Pick::TooMany {
-        let handles: Vec<String> = cx.update(|cx| mine.iter().map(|t| t.read(cx).title().to_string()).collect());
+        let handles: Vec<String> = cx.update(|cx| {
+            let hub = Hub::global(cx).read(cx);
+            mine.iter().map(|t| hub.handle_of(client, super::handles::Kind::Terminal, t.entity_id().as_u64()).unwrap_or_else(|| t.read(cx).title().to_string())).collect()
+        });
         return Err(too_many_terminals(&profile.name, cap, &handles));
     } else if pick == Pick::Reuse
         && let Some(tab) = mine.last().cloned()
@@ -269,8 +317,11 @@ const ADOPTED_BLOCKS: usize = 5;
 /// `open_terminal`'s answer.
 fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &ConnectionProfile, access: AgentAccess, cx: &App) -> Value {
     let session = Hub::global(cx).read(cx).session_token(client);
+    let handle = Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64());
     let t = tab.read(cx);
     json!({
+        // 14g: pass it as terminal (the id stays for one release).
+        "handle": handle,
         "terminal": t.title().to_string(),
         "id": tab.entity_id().as_u64(),
         // 14j: keep it; resume { session } takes your tabs back after a
@@ -361,7 +412,7 @@ fn adoptable(client: ClientId, connection: Uuid, ws: &Entity<Workspace>, cx: &Ap
     })
 }
 
-/// One of the client's own terminals, by `terminal` (id or title); the
+/// One of the client's own terminals, by `terminal` (id or title, or 14g handle); the
 /// latest it opened when absent.
 pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<Entity<TerminalTab>, AgentError> {
     let mine = Hub::global(cx).read(cx).terminals(client);
@@ -372,8 +423,9 @@ pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<E
         None | Some(Value::Null) => Ok(mine.last().cloned().expect("not empty")),
         Some(v) => {
             let key = terminal_key(v)?;
+            let by_handle = Hub::global(cx).read(cx).resolve_handle(client, super::handles::Kind::Terminal, &key);
             mine.into_iter()
-                .find(|t| t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
+                .find(|t| by_handle == Some(t.entity_id().as_u64()) || t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
                 .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} of yours (the user may have closed it)")))
         }
     }
@@ -403,7 +455,8 @@ pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
     let ws = workspace(t, cx)?;
     cx.update(|cx| {
         let shared = ws.read(cx).shared_terminals(cx);
-        shared.into_iter().find(|tab| tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
+        let by_handle = Hub::global(cx).read(cx).resolve_handle(client, super::handles::Kind::Terminal, &key);
+        shared.into_iter().find(|tab| by_handle == Some(tab.entity_id().as_u64()) || tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
     })
     .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)")))
 }
@@ -756,12 +809,12 @@ fn recent_runs(args: &Value, cx: &mut AsyncApp) -> Res {
 pub fn tool_list() -> Vec<Value> {
     let terminal = json!({
         "type": ["integer", "string"],
-        "description": "One of your terminals: the id or title open_terminal returned. Default: the latest you opened.",
+        "description": "One of your terminals: the handle (t1), id or title open_terminal returned. Default: the latest you opened.",
     });
     vec![
         json!({
             "name": "list_connections",
-            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write) and whether they are connected.",
+            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -828,6 +881,8 @@ pub fn tool_list() -> Vec<Value> {
     .chain(super::result_tools::tool_list())
     .chain(super::table_tools::tool_list())
     .chain(super::wait_tools::tool_list())
+    .chain(super::check_tools::tool_list())
+    .chain(super::catalog_tools::tool_list())
     .collect()
 }
 
@@ -862,6 +917,32 @@ mod tests {
         assert_eq!(e.code, Code::TooManyTerminals);
         assert_eq!(e.hint.as_deref(), Some("reuse t1 or t2, or close_terminal one"));
         assert_eq!(too_many_terminals("x", 3, &["a".into(), "b".into(), "c".into()]).hint.as_deref(), Some("reuse a, b or c, or close_terminal one"));
+    }
+
+    /// 14g: a name two connections share is refused, listing the ids.
+    #[test]
+    fn an_ambiguous_connection_name_is_refused() {
+        let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let shown = vec![(a, "shop".to_string()), (b, "Shop".to_string()), (c, "jnana@localhost/shop".to_string())];
+        let e = pick_connection("shop", &shown).unwrap_err();
+        assert_eq!(e.code, Code::BadArgs);
+        let hint = e.hint.unwrap();
+        assert!(hint.contains(&a.to_string()) && hint.contains(&b.to_string()), "{hint}");
+        assert_eq!(pick_connection(&a.to_string(), &shown).unwrap(), a, "the id always works");
+        assert_eq!(pick_connection("jnana@localhost/shop", &shown).unwrap(), c, "an unnamed one by its user@host/db");
+        assert_eq!(pick_connection("nope", &shown).unwrap_err().code, Code::NoAccess);
+    }
+
+    #[test]
+    fn an_unnamed_connection_reads_user_at_host_db() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.user = "jnana".into();
+        p.database = "shop".into();
+        assert_eq!(agent_name(&p), "jnana@localhost/shop");
+        p.database = String::new();
+        assert_eq!(agent_name(&p), "jnana@localhost");
+        p.name = "Local".into();
+        assert_eq!(agent_name(&p), "Local");
     }
 
     #[test]
@@ -919,7 +1000,7 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));

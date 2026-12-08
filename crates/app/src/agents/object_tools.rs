@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{AsyncApp, Entity};
-use jnana_connections::ConnectionRegistry;
+use jnana_connections::{ConnectionRegistry, MetaSource};
 use jnana_db::{DbObject, DetailsPart, Engine, MetaRequest, ObjectKind, TableDetails};
 use jnana_terminal::{RunBy, TerminalTab};
 use serde_json::{Value, json};
@@ -34,24 +34,24 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 /// The catalog of the connection the agent works on (its terminal's).
-async fn objects(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Result<Arc<Vec<DbObject>>, AgentError> {
+pub(super) async fn objects(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Result<Arc<Vec<DbObject>>, AgentError> {
     let connection = cx.update(|cx| tab.read(cx).connection());
     let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
     source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)
 }
 
 /// The terminal's connection has no live catalog.
-fn not_connected() -> AgentError {
+pub(super) fn not_connected() -> AgentError {
     err(Code::Disconnected, "the connection isn't connected")
 }
 
 /// The server refused a catalog read: `db_error`, in the server's words.
-fn catalog_error(e: impl std::fmt::Display) -> AgentError {
+pub(super) fn catalog_error(e: impl std::fmt::Display) -> AgentError {
     err(Code::DbError, e.to_string())
 }
 
 /// `schema.name` or `name` (case-insensitive), among `objects`.
-fn find<'a>(objects: &'a [DbObject], name: &str) -> Option<&'a DbObject> {
+pub(super) fn find<'a>(objects: &'a [DbObject], name: &str) -> Option<&'a DbObject> {
     let (schema, name) = match name.rsplit_once('.') {
         Some((s, n)) => (Some(s.trim_matches('"')), n.trim_matches('"')),
         None => (None, name.trim_matches('"')),
@@ -63,14 +63,61 @@ fn kind_word(kind: ObjectKind) -> &'static str {
     kind.label()
 }
 
-/// Columns, keys, indexes and constraints of one table or view.
+/// How many objects one `describe` takes (14f).
+const MAX_DESCRIBE: usize = 20;
+
+/// Columns, keys, indexes and constraints of tables and views: `object`,
+/// or (14f) up to 20 `objects` in one answer.
 async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
-    let name = str_arg(args, "object").ok_or_else(|| bad_args("object", "\"object\" is required: a table or view, as name or schema.name"))?.to_string();
+    let names = describe_names(args)?;
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let all = objects(&tab, cx).await?;
-    let object = find(&all, &name).cloned().ok_or_else(|| bad_args("object", format!("no table or view {name}; search_objects finds names")))?;
     let connection = cx.update(|cx| tab.read(cx).connection());
     let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    if args.get("objects").is_none_or(Value::is_null) {
+        let mut out = describe_one(&source, &all, &names[0]).await?;
+        let title = format!("Described {}.{}", out["schema"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""));
+        let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
+        outcome(&tab, ix, format!("{} columns", out["columns"].as_array().map_or(0, Vec::len)), cx);
+        out["step"] = json!(step);
+        return Ok(out);
+    }
+    let mut found = Vec::with_capacity(names.len());
+    let mut missing = 0;
+    for name in &names {
+        match describe_one(&source, &all, name).await {
+            Ok(v) => found.push(v),
+            Err(e) => {
+                missing += 1;
+                found.push(json!({ "object": name, "error": e.to_json() }));
+            }
+        }
+    }
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Described {} objects", names.len()), &reason, AgentState::Idle, cx);
+    outcome(&tab, ix, if missing == 0 { format!("{} described", names.len()) } else { format!("{} described, {missing} not found", names.len() - missing) }, cx);
+    Ok(json!({ "step": step, "objects": found }))
+}
+
+/// `object`, or the `objects` list (at most 20).
+fn describe_names(args: &Value) -> Result<Vec<String>, AgentError> {
+    if let Some(list) = args.get("objects").filter(|v| !v.is_null()) {
+        let names: Vec<String> = list.as_array().ok_or_else(|| bad_args("objects", "\"objects\" must be a list of names"))?.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if names.is_empty() {
+            return Err(bad_args("objects", "\"objects\" lists no names"));
+        }
+        if names.len() > MAX_DESCRIBE {
+            return Err(bad_args("objects", format!("at most {MAX_DESCRIBE} objects in one describe, not {}", names.len())));
+        }
+        return Ok(names);
+    }
+    Ok(vec![str_arg(args, "object").ok_or_else(|| bad_args("object", "\"object\" (or \"objects\") is required: a table or view, as name or schema.name"))?.to_string()])
+}
+
+/// One object's description (no step): the answer of `describe` and of
+/// the `jnana://<connection>/table/<schema.name>` resource.
+pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &str) -> Res {
+    let object = find(all, name).cloned().ok_or_else(|| bad_args("object", format!("no table or view {name}; search_objects finds names")))?;
     // Parts as the engine gives them: all at once, or one by one (Oracle).
     let mut details: Option<TableDetails> = None;
     let mut read: Vec<DetailsPart> = Vec::new();
@@ -91,12 +138,7 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         }
     }
     let d = details.ok_or_else(|| err(Code::DbError, "the server gave no details"))?;
-    let title = format!("Described {}.{}", object.schema, object.name);
-    let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
-    outcome(&tab, ix, format!("{} columns", d.columns.len()), cx);
     Ok(json!({
-        "step": step,
         "schema": d.schema,
         "name": d.name,
         "kind": kind_word(d.kind),
@@ -256,16 +298,18 @@ pub(super) fn dry_run_input(engine: Engine, sql: &str, in_transaction: bool) -> 
 pub fn tool_list() -> Vec<Value> {
     let terminal = json!({
         "type": ["integer", "string"],
-        "description": "One of your terminals (id or title); its connection is the one looked at. Default: the latest you opened.",
+        "description": "One of your terminals (its handle like t1, id or title); its connection is the one looked at. Default: the latest you opened.",
     });
     let reason = json!({ "type": "string", "description": "One sentence the user reads in Activity." });
     vec![
         json!({
             "name": "describe",
-            "description": "Columns (type, nullable, primary key, default), indexes and constraints (keys, foreign keys with what they reference) of one table or view, from the connection's catalog. Fast; no SQL is run in your terminal.",
+            "description": "Columns (type, nullable, primary key, default), indexes and constraints (keys, foreign keys with what they reference) of one table or view (object), or of up to 20 at once (objects: one answer, with objects listed in order and an error for any not found), from the connection's catalog. Fast; no SQL is run in your terminal.",
             "inputSchema": { "type": "object", "properties": {
-                "object": { "type": "string", "description": "name or schema.name" }, "terminal": terminal, "reason": reason,
-            }, "required": ["object"] },
+                "object": { "type": "string", "description": "name or schema.name" },
+                "objects": { "type": "array", "items": { "type": "string" }, "description": "Up to 20 names (name or schema.name), described in one call." },
+                "terminal": terminal, "reason": reason,
+            } },
         }),
         json!({
             "name": "search_objects",
@@ -309,7 +353,7 @@ fn with(args: &Value, sql: &str, reason: &str) -> Value {
 }
 
 /// Sets Activity entry `ix`'s outcome ("3 found").
-fn outcome(tab: &Entity<TerminalTab>, ix: usize, text: String, cx: &mut AsyncApp) {
+pub(super) fn outcome(tab: &Entity<TerminalTab>, ix: usize, text: String, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let connection = tab.read(cx).connection();
         AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(text), cx));

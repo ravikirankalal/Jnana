@@ -65,16 +65,19 @@ fn file_in(folder: &Path, name: &str) -> Result<PathBuf, AgentError> {
 
 /// `args["file"]` as an id, a path or a title, among `tabs`; the last of
 /// `tabs` when absent.
-fn pick(tabs: Vec<Entity<QueryTab>>, args: &Value, cx: &gpui_kit::App) -> Option<Entity<QueryTab>> {
+fn pick(client: ClientId, tabs: Vec<Entity<QueryTab>>, args: &Value, cx: &gpui_kit::App) -> Option<Entity<QueryTab>> {
     let key = match args.get("file") {
         None | Some(Value::Null) => return tabs.last().cloned(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.trim().to_string(),
         Some(_) => return None,
     };
+    // 14g: f1, f2… as well.
+    let by_handle = Hub::global(cx).read(cx).resolve_handle(client, super::handles::Kind::File, &key);
     tabs.into_iter().find(|q| {
         let tab = q.read(cx);
-        q.entity_id().as_u64().to_string() == key
+        by_handle == Some(q.entity_id().as_u64())
+            || q.entity_id().as_u64().to_string() == key
             || tab.file_path().is_some_and(|p| p.to_string_lossy() == key || p.file_name().is_some_and(|n| n.to_string_lossy() == key))
             || tab.title().as_ref() == key
     })
@@ -87,7 +90,7 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
         if mine.is_empty() {
             return Err(err(Code::NoFile, "you have no file open; call open_file first"));
         }
-        pick(mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
+        pick(client, mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
     })
 }
 
@@ -100,7 +103,7 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         let mine = Hub::global(cx).read(cx).files(client);
         tabs.retain(|q| !mine.contains(q));
         tabs.extend(mine);
-        pick(tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no file you may read by that id, path or title: yours, or one open on a connection in agent mode"))
+        pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no file you may read by that id, path or title: yours, or one open on a connection in agent mode"))
     })
 }
 
@@ -211,9 +214,12 @@ pub(super) fn name_of(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> String {
     tab.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title().to_string())
 }
 
-fn file_json(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Value {
+fn file_json(client: ClientId, file: &Entity<QueryTab>, cx: &mut gpui_kit::App) -> Value {
+    // 14g: its short handle (f1…); "file" stays the numeric id for one release.
+    let handle = Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::File, file.entity_id().as_u64()));
     let tab = file.read(cx);
     json!({
+        "handle": handle,
         "file": file.entity_id().as_u64(),
         "path": tab.file_path().map(|p| p.display().to_string()),
         "title": tab.title().to_string(),
@@ -227,8 +233,8 @@ fn file_json(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Value {
 /// [`file_json`] with each statement's name (Phase 12): `queries` holds
 /// its number, line, name (`null` without a `-- jnana:` comment) and label
 /// ("Query N" for one without a name, as the Scripts tree shows it).
-fn file_json_named(file: &Entity<QueryTab>, engine: Option<jnana_db::Engine>, cx: &gpui_kit::App) -> Value {
-    let mut out = file_json(file, cx);
+fn file_json_named(client: ClientId, file: &Entity<QueryTab>, engine: Option<jnana_db::Engine>, cx: &mut gpui_kit::App) -> Value {
+    let mut out = file_json(client, file, cx);
     if let Some(engine) = engine {
         out["queries"] = json!(super::names::file_queries(&file.read(cx).sql(cx), engine));
     }
@@ -288,7 +294,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let (step, ix) = begin_step(client, &file, &title, &reason, strip, AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
     // The file reads in a moment; its text is in the tab once loaded.
-    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
+    let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["step"] = json!(step);
     out["created"] = json!(created);
     if !answers.is_empty() {
@@ -309,7 +315,7 @@ fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> 
     let name = cx.update(|cx| name_of(&file, cx));
     let (step, ix) = begin_step(client, &file, &format!("Opened {name}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
     finish(&file, ix, None, cx);
-    let mut out = cx.update(|cx| file_json(&file, cx));
+    let mut out = cx.update(|cx| file_json(client, &file, cx));
     out["step"] = json!(step);
     Ok(out)
 }
@@ -318,7 +324,7 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let file = readable_file(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
     let engine = engine_of(&file, cx);
-    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
+    let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["yours"] = json!(mine);
     Ok(out)
 }
@@ -396,7 +402,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     }
     finish(&file, ix, Some(format!("−{} +{}", edit.removed, edit.added)), cx);
     calm_strip(client, &file, step, cx);
-    let mut out = cx.update(|cx| file_json_named(&file, engine, cx));
+    let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["step"] = json!(step);
     out["removed"] = json!(edit.removed);
     out["added"] = json!(edit.added);
@@ -630,7 +636,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
 pub fn tool_list() -> Vec<Value> {
     let file = json!({
         "type": ["integer", "string"],
-        "description": "A file: its id (from open_file or list_tabs), path, file name or tab title. Default: the latest you opened.",
+        "description": "A file: its handle (f1) or id (from open_file or list_tabs), path, file name or tab title. Default: the latest you opened.",
     });
     let reason = json!({ "type": "string", "description": "One sentence the user reads in Activity." });
     vec![

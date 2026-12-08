@@ -126,6 +126,26 @@ impl MetaSource {
             MetaSource::Fake(f) => f.list_columns(schema, table, r),
         }
     }
+
+    /// Every column of `schema` (all schemas with `None`), in one query
+    /// (phase 14f).
+    pub fn all_columns(&self, schema: Option<&str>, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::CatalogColumn>>> {
+        match self {
+            MetaSource::Live(c) => c.all_columns(schema, r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.all_columns(schema, r),
+        }
+    }
+
+    /// The foreign keys whose referencing table is in `schema` (all with
+    /// `None`), in one query (phase 14f).
+    pub fn foreign_keys(&self, schema: Option<&str>, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::ForeignKey>>> {
+        match self {
+            MetaSource::Live(c) => c.foreign_keys(schema, r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.foreign_keys(schema, r),
+        }
+    }
 }
 
 /// One open query connection, for the Connections popover.

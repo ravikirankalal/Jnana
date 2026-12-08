@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use super::Target;
 use super::errors::{AgentError, Code, err, window_gone};
 use crate::agent_mode::AgentMode;
+use crate::agent_steps::{AgentSteps, Entry};
+use jnana_terminal::RunBy;
 
 /// How soon the agent should call again, in a `needs_user` answer.
 pub const RETRY_AFTER_MS: u64 = 3_000;
@@ -175,6 +177,28 @@ fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAcc
     };
     cx.update(|cx| cx.default_global::<Asks>().start(key));
     let key = key.to_string();
+    // 14b: Activity shows what the agent waits for.
+    let ix = cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(id, &name, cx);
+            let step = s.next_step(id);
+            let entry = Entry {
+                step: Some(step),
+                by: RunBy::Agent,
+                title: "Waiting for you to turn on agent mode".into(),
+                reason: reason.clone(),
+                tab: None,
+                block: None,
+                file: None,
+                outcome: None,
+                name: None,
+                sql: None,
+                tag: Some("waiting".into()),
+                queries: Vec::new(),
+            };
+            s.push(id, entry, cx)
+        })
+    });
     let shown = cx.update_window(t.window, |_, window, cx| {
         window.activate_window();
         let width = rems(30.).to_pixels(window.rem_size());
@@ -193,6 +217,17 @@ fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAcc
                         AgentMode::set(id, true, cx);
                     }
                     cx.default_global::<Asks>().answered(&key, yes);
+                    AgentSteps::global(cx).update(cx, |s, cx| {
+                        s.update(
+                            id,
+                            ix,
+                            |e| {
+                                e.outcome = Some(if yes { "turned on" } else { "not now" }.into());
+                                e.tag = None;
+                            },
+                            cx,
+                        )
+                    });
                 }
             };
             let theme = cx.theme();

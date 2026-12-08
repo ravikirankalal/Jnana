@@ -129,7 +129,8 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
         super::sync_holds(&tab, cx);
         let t = tab.read(cx);
         let lost = lost_of(t);
-        let handle = t.title().to_string();
+        // 14g: its short handle (the title when it has none).
+        let handle = hub.read(cx).handle_in(token, super::handles::Kind::Terminal, tab.entity_id().as_u64()).unwrap_or_else(|| t.title().to_string());
         let connection_name = profile.as_ref().map(|p| p.display_name()).unwrap_or_default();
         if let Some(lost) = &lost {
             notes.push(lost_note(lost, &handle, &connection_name));
@@ -159,7 +160,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
                     hub.update(cx, |h, _| h.adopt_file(token, &q));
                     let f = q.read(cx);
                     let connection = f.connection(cx).and_then(|c| ConnectionRegistry::global(cx).read(cx).profile(c).map(|p| p.display_name()));
-                    files.push(json!({ "handle": q.entity_id().as_u64(), "path": path.display().to_string(), "connection": connection, "unsaved": f.is_unsaved(cx) }));
+                    files.push(json!({ "handle": hub.read(cx).handle_in(token, super::handles::Kind::File, q.entity_id().as_u64()), "id": q.entity_id().as_u64(), "path": path.display().to_string(), "connection": connection, "unsaved": f.is_unsaved(cx) }));
                 }
                 None => files.push(json!({ "handle": null, "path": path.display().to_string(), "open": false })),
             }
@@ -191,7 +192,7 @@ pub(crate) fn resumable(client: ClientId, t: &Target, cx: &App) -> Value {
                     Some(tab) => {
                         let t = tab.read(cx);
                         let connection = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).map(|p| p.display_name());
-                        json!({ "handle": t.title().to_string(), "title": t.title().to_string(), "connection": connection, "blocks": t.blocks().len(), "open": true })
+                        json!({ "handle": hub.handle_in(&s.token, super::handles::Kind::Terminal, tab.entity_id().as_u64()), "id": tab.entity_id().as_u64(), "title": t.title().to_string(), "connection": connection, "blocks": t.blocks().len(), "open": true })
                     }
                     // Closed with its connection: it comes back on resume.
                     None => json!({ "handle": null, "terminal": id.to_string(), "open": false }),

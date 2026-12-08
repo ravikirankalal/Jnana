@@ -173,20 +173,19 @@ fn wants(dry: &DryRun, title: &str) -> String {
     }
 }
 
-/// The terminal's word on whether `sql` can be dry-run, made 14e-aware:
-/// inside an open transaction a savepoint undoes it, so the terminal's
-/// "a transaction is open here" no longer stops the dry run; only what a
-/// savepoint can't undo does.
+/// Why `sql` goes without a dry run, if it does: inside an open
+/// transaction (14e) what a savepoint can't undo, else the terminal's word.
 fn savepoint_aware(no_dry_run: Option<String>, txn_open: bool, sql: &str, engine: jnana_db::Engine) -> Option<String> {
-    const TXN_OPEN: &str = "a transaction is open here";
-    match no_dry_run {
-        Some(why) if txn_open && why.starts_with(TXN_OPEN) => jnana_db::sql::split_with_ranges(sql, engine)
-            .into_iter()
-            .filter_map(|r| sql.get(r))
-            .find_map(|stmt| super::object_tools::in_transaction_refusal(stmt, engine))
-            .map(|e| e.message),
-        other => other,
-    }
+    let in_txn = txn_open
+        .then(|| {
+            jnana_db::sql::split_with_ranges(sql, engine)
+                .into_iter()
+                .filter_map(|r| sql.get(r))
+                .find_map(|stmt| super::object_tools::in_transaction_refusal(stmt, engine))
+                .map(|e| e.message)
+        })
+        .flatten();
+    in_txn.or(no_dry_run)
 }
 
 /// The `run` arguments of `sql`'s dry run: inside BEGIN / ROLLBACK, after
@@ -317,12 +316,12 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_s_open_transaction_word_gives_way_to_the_savepoint() {
-        let open = Some("a transaction is open here, and a dry run would end it".to_string());
-        assert_eq!(savepoint_aware(open.clone(), true, "UPDATE t SET a = 1", Postgres), None, "a savepoint undoes it");
-        assert!(savepoint_aware(open.clone(), true, "CREATE TABLE x (a int)", Oracle).is_some(), "DDL commits on Oracle");
-        assert!(savepoint_aware(open, true, "VACUUM t", Postgres).is_some(), "VACUUM can't run in a transaction");
-        let file = Some("it runs a file, which Jnana can't look into".to_string());
-        assert_eq!(savepoint_aware(file.clone(), true, "@x.sql", Oracle), file, "other reasons stay");
+    fn inside_a_transaction_only_what_a_savepoint_can_t_undo_skips_the_dry_run() {
+        assert_eq!(savepoint_aware(None, true, "UPDATE t SET a = 1", Postgres), None, "a savepoint undoes it");
+        assert!(savepoint_aware(None, true, "VACUUM t", Postgres).is_some(), "VACUUM can't run in a transaction");
+        assert_eq!(savepoint_aware(None, false, "VACUUM t", Postgres), None, "outside one the terminal decides");
+        let ddl = Some("CREATE commits as it runs on Oracle".to_string());
+        assert!(savepoint_aware(ddl.clone(), true, "CREATE TABLE x (a int)", Oracle).unwrap().contains("commits it on Oracle"));
+        assert_eq!(savepoint_aware(ddl.clone(), false, "CREATE TABLE x (a int)", Oracle), ddl);
     }
 }

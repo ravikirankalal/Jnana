@@ -198,14 +198,18 @@ async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> 
             found
         }
     };
-    // The Commit bar's "{agent} is waiting for your Commit or Roll back"
-    // line is terminal-owner's (it follows the agent state for now).
+    // The Commit bar says "{agent} is waiting for your Commit or Roll back"
+    // while this call waits.
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
+    set_waiter(&tab, Some(agent), cx);
     let begun = Instant::now();
     let answer = loop {
         let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed)));
         match now {
             Some((id, writes, rows)) if id == txn => {
-                if begun.elapsed() > wait {
+                // Timed out, or the agent went: the line goes.
+                let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
+                if begun.elapsed() > wait || gone {
                     break still_open(writes, rows);
                 }
             }
@@ -221,6 +225,7 @@ async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> 
         }
         sleep(cx, POLL).await;
     };
+    set_waiter(&tab, None, cx);
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {
             Some("committed") => "committed",
@@ -240,6 +245,13 @@ async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> 
     let mut out = answer;
     out["step"] = json!(step);
     Ok(out)
+}
+
+/// The Commit bar's waiting line (14a): the agent's name while
+/// `wait_transaction` waits, none once it ends (committed, rolled back,
+/// timed out, or the agent went).
+fn set_waiter(tab: &Entity<TerminalTab>, agent: Option<String>, cx: &mut AsyncApp) {
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_commit_waiter(agent.map(Into::into), cx)));
 }
 
 /// No transaction open there: and how the last one ended, if Jnana saw it.
@@ -313,7 +325,7 @@ fn requests(client: ClientId, cx: &mut AsyncApp) -> Res {
 pub fn tool_list() -> Vec<Value> {
     let terminal = json!({
         "type": ["integer", "string"],
-        "description": "One of your terminals (id or title). Default: the latest you opened.",
+        "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened.",
     });
     vec![
         json!({

@@ -30,7 +30,7 @@ What you may do on each connection is set by the user (access: read_only, ask_wr
 With ask_writes, your reads run at once; each write you run is first dry-run (rolled back) and waits for the user's Run it or Don't run: run answers with status approved, declined or no_answer. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
-Before writing SQL, describe and search_objects read the catalog; explain shows a plan and dry_run what a write would change. \
+Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (approval, a typed name, or ask_to_run) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
 For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
 Name your queries: give name on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
@@ -120,7 +120,7 @@ pub fn handle(message: &Value, call: &mut dyn FnMut(&str, &Value) -> Result<Valu
             let version = if KNOWN_PROTOCOLS.contains(&asked) { asked } else { PROTOCOL };
             json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": { "name": "jnana", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
             })
@@ -141,6 +141,26 @@ pub fn handle(message: &Value, call: &mut dyn FnMut(&str, &Value) -> Result<Valu
                     "isError": false,
                 }),
                 Err(error) => json!({ "content": [{ "type": "text", "text": error.text() }], "isError": true }),
+            }
+        }
+        // 14f: the catalog as read-only resources.
+        "resources/list" => match call("resources_list", &json!({})) {
+            Ok(result) => result,
+            Err(error) => return Some(error_response(id, -32603, &error.text())),
+        },
+        "resources/templates/list" => json!({ "resourceTemplates": [{
+            "uriTemplate": "jnana://{connection}/table/{object}",
+            "name": "Table",
+            "description": "One table or view of a connection (as describe): object is schema.name.",
+            "mimeType": "application/json",
+        }] }),
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                return Some(error_response(id, -32602, "resources/read needs a uri"));
+            };
+            match call("resource_read", &json!({ "uri": uri })) {
+                Ok(result) => result,
+                Err(error) => return Some(error_response(id, -32002, &error.text())),
             }
         }
         other => return Some(error_response(id, -32601, &format!("method not found: {other}"))),
@@ -196,7 +216,21 @@ fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, 
 
 /// The tools the bridge sends again after a broken link (14b): reads that
 /// change nothing. Never a statement, a dialog or a write.
-const RETRIED: [&str; 9] = ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal", "recent_runs", "history_search", "read_file", "requests"];
+const RETRIED: [&str; 13] = [
+    "list_connections",
+    "list_tabs",
+    "describe",
+    "search_objects",
+    "search_columns",
+    "relations",
+    "check",
+    "read_terminal",
+    "recent_runs",
+    "history_search",
+    "read_file",
+    "requests",
+    "resource_read",
+];
 
 fn retries(tool: &str) -> bool {
     RETRIED.contains(&tool)
@@ -317,12 +351,30 @@ mod tests {
         assert_eq!(held_session("run", &json!({ "session": "as_w" })), None, "only tools that name the held session");
     }
 
+    /// 14f: resources/list and resources/read go to Jnana as reads.
+    #[test]
+    fn the_bridge_serves_resources() {
+        let mut asked: Vec<(String, Value)> = Vec::new();
+        let mut call = |tool: &str, args: &Value| {
+            asked.push((tool.to_string(), args.clone()));
+            Ok(json!({ "resources": [] }))
+        };
+        let init = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }), &mut call).unwrap();
+        assert!(init["result"]["capabilities"]["resources"].is_object());
+        let list = handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" }), &mut call).unwrap();
+        assert_eq!(list["result"]["resources"], json!([]));
+        handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "jnana://shop/schema" } }), &mut call).unwrap();
+        let no_uri = handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {} }), &mut call).unwrap();
+        assert_eq!(no_uri["error"]["code"], json!(-32602));
+        assert_eq!(asked, vec![("resources_list".to_string(), json!({})), ("resource_read".to_string(), json!({ "uri": "jnana://shop/schema" }))]);
+    }
+
     /// 14b: after a broken link only reads are sent again, and every one of
     /// them is a real tool.
     #[test]
     fn only_reads_are_retried() {
         for tool in RETRIED {
-            assert!(is_tool(tool), "{tool}");
+            assert!(is_tool(tool) || super::super::catalog_tools::RESOURCE_CALLS.contains(&tool), "{tool}");
         }
         for read in ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal"] {
             assert!(retries(read), "{read}");
