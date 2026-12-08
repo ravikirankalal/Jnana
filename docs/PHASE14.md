@@ -380,7 +380,8 @@ Unit and headless tests are written with the code. They run together in the QA p
   - `check` per access and environment;
   - sessions: issue, resume, a wrong client refused, expiry;
   - holds: a second session refused, released by close, user and expiry, the preference off;
-  - `open_terminal` reuse and adopt, the cap, `close_terminal` refusals.
+  - `open_terminal` reuse and adopt, the cap, `close_terminal` refusals;
+  - the write path end to end (RuPay session, 8 Dec): an ask_writes DML `run` with one and with two statements reaches the approval card with one name per statement, and the preview SELECT is never named. Today's test checks `dry_run_args` alone; the bug was fixed in #108.
 - **app UI (headless):**
   - Close a connection with one tab of each kind, reopen it: the same tabs in the same order, the front tab in front, terminals with their blocks, an untitled tab's text.
   - The same after a quit and relaunch.
