@@ -1,0 +1,26 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-08T12:00:00Z"},
+  "title": "Jnana phase 14: agent control",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "CommitWait (14a): the agent waits for your Commit or Roll back (light)"},
+    "CommitWaitDark.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "CommitWait (14a), dark"},
+    "AgentStrip.dc.html": {"x": 0, "y": 1120, "w": 1280, "h": 800, "title": "AgentStrip (14i, 14j): connected today, not connected, with Release (light)"},
+    "Busy.dc.html": {"x": 1360, "y": 1120, "w": 1280, "h": 800, "title": "Busy (14i): a second agent refused, in Activity (light)"},
+    "EntryPoints.dc.html": {"x": 0, "y": 2240, "w": 1280, "h": 800, "title": "Every place these are reached: what is new, what changes (light)"},
+    "Term.dc.html": {"x": 1360, "y": 2240, "w": 1280, "h": 800, "title": "Component: an agent's terminal tab"}
+  },
+  "order": ["Main.dc.html", "CommitWaitDark.dc.html", "AgentStrip.dc.html", "Busy.dc.html", "EntryPoints.dc.html", "Term.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "plan", "bold", "open"],
+  "notes": {
+    "t1": {"kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "The Commit hand-off"},
+    "t2": {"kind": "title1", "x": 0, "y": 820, "w": 240, "maxW": 2640, "text": "One agent per connection"},
+    "t3": {"kind": "title1", "x": 0, "y": 1940, "w": 240, "maxW": 2640, "text": "Entry points and the component"},
+    "plan": {"x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Phase 14: agent control. Only the three new visual states are drawn; preference rows and menu items are on the entry-points board.\n\nCommitWait: the terminal's Commit bar gains one line, \"Claude Code is waiting for your Commit or Roll back\", while the agent is in wait_transaction. Title, note, Roll back and Commit are unchanged. The status bar pill keeps phase 10's waiting text.\n\nAgentStrip: today's strip; the same strip when the terminal comes back with its connection and its agent is gone (\"Claude Code · not connected\"); and Release, which frees the connection for another agent. The prompt works as usual in every state.\n\nBusy: one Activity line on the holding agent's page when a second agent is refused. It names the refused agent, who holds the connection and since when. No buttons: Release is in the page header.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the transcript."},
+    "bold": {"x": 2720, "y": 820, "w": 560, "fill": "blue", "text": "One idea: the agent is the accent colour\n\nWhere an agent is present, it is drawn in primary: the strip's faint tint, its glyph, its name. The transaction is drawn in ochre. The new waiting line is the one place both meet: a primary line inside the ochre Commit bar, so it reads as the agent's wait on your transaction.\n\nWhen the agent is gone, its colour goes with it: the \"not connected\" strip drops to the chrome grey with a hollow ring, the name stays so you know whose blocks these are.\n\nEverything else stays as it is: same strip height, same buttons (outline, extra small), no new icons, no badges."},
+    "open": {"x": 2720, "y": 1640, "w": 560, "fill": "orange", "text": "To confirm\n\n1. Release on a \"not connected\" strip: drawn while the agent is within its 15-minute grace (it still holds the connection). After the grace the strip keeps the name and Release goes.\n2. What Release does to the agent's terminals: drawn as the strip turning into the \"not connected\" one, the terminal staying open. The plan doesn't say.\n3. The status bar keeps phase 10's words, \"waiting for your OK\". \"waiting for your Commit\" would match the bar better.\n4. \"The connection's ⋯ menu\": there is no ⋯ on a connection today. Close connection lives in the connection tab's menu (right-click) and Disconnect in the Connections page row menu. Drawn there."}
+  },
+  "designSystems": []
+}

@@ -1,0 +1,358 @@
+# Phase 14: agents that don't get stuck
+
+Agents drive Jnana over MCP (docs/AGENTS.md, phases 8 to 12). Fresh agents tested every tool on 7 Dec 2026, against Local Postgres and podimpl reads, and kept losing turns in the same places:
+- asking the user whether they committed;
+- waiting on a dialog with no word back;
+- refusals over query names;
+- errors they couldn't act on;
+- several calls just to learn the schema.
+
+Agents also crowd Jnana: several can share one connection, they lose their terminals on any disconnect or restart, and every new session opens another terminal tab.
+
+This phase removes those dead ends. Agents should be able to do the same work in fewer calls, with no guessing, and never stall without saying why. Each connection should have one agent at a time, which can pick up where it left off in the terminal it already has.
+
+Status: **approved** by the project owner on 8 Dec 2026, decisions 1 to 11 as written. Decision 7 (one agent per connection) and decision 10 (tabs come back with their connection) are the owner's own.
+
+Most of this phase is backend. The canvas covers only the three new visual states: 14a's Commit bar line, 14i/14j's agent strip ("not connected", Release), and 14i's busy line. Preference switches and menu items follow existing patterns and are listed on its entry-points board. These UI changes are drawn first:
+- 14a's Commit bar line;
+- 14b's waiting line;
+- 14i's Release and preference;
+- 14j's "not connected" line on a terminal whose agent left;
+- 14k's preference and cleanup action;
+- 14l's preference and "Close and forget tabs".
+
+The canvas is "Jnana phase 14: agent control", with an entry-points board, per the standing rule. They are built only after approval. Everything else is server-side, in the MCP tools and the bridge.
+
+## What the tests showed (evidence)
+
+| # | What happened | Cost |
+|---|---|---|
+| E1 | With Confirm commits on, each write ended with `ask_user` "Committed / Rolled back?". Once the user rolled back in the Commit bar but answered "Committed" | An extra round trip per write, and the agent can be told the wrong thing |
+| E2 | `open_terminal` sat silent while Jnana waited for the user (agent mode turn-on / allow-client dialog) | The agent can't tell a stall from a slow connect |
+| E3 | Restarting Jnana cut off every client. The bridge reconnects on the next call, but the agent isn't told its terminals are gone | Calls fail on stale terminal ids |
+| E4 | "name is required" and "2 statements and 1 names" refusals were the commonest errors | A retry per refusal |
+| E5 | Only `read_only` (and `transaction_open`) errors carry a code; 34 other refusals are plain sentences | Agents parse English to decide what to do |
+| E6 | `dry_run` is refused while a transaction is open, which is exactly when an agent wants a check | The agent must ask the user to end the transaction first |
+| E7 | 3 to 6 calls (`search_objects`, `describe` per table) to orient in `shop`, with no way to find a column or follow foreign keys | Slow starts |
+| E8 | Terminal ids like `4294967589`; connections with duplicate names (pod2, ORCLPDB1) and one with an empty name | Easy to address the wrong thing |
+| E9 | `ask_user` / `ask_to_run` / approvals block for up to 10 minutes; some MCP clients time out sooner | The agent can do nothing else meanwhile (#109 made re-asking resume) |
+| E10 | Agents only learn that a statement needs approval or is out of their access by running it | Batches stop partway |
+| E11 | Several agents can work on one connection at once: two Claude Code sessions, or this session's test agents next to the NFS session's reader on podimpl | Their transactions, locks and approvals mix on the same database and in the same Activity |
+| E12 | After an MCP disconnect or a Jnana restart, an agent can't find its terminals. The Hub keys terminals by the socket's `ClientId`, which is new on every connection, and agents' terminals aren't restored at launch (`restore_ui.rs` skips them) | The agent starts over in a new terminal and loses its context (blocks, names, open transaction) |
+| E13 | Each run opened one terminal, but every new session or reconnect opens another, and the old ones stay open "for the user to read" (`Hub::remove`). There is no way for an agent to close one | Agent tabs pile up in Jnana |
+
+## Decisions (approved by the project owner, 8 Dec)
+
+1. **Names are filled in, not required (14c).** A statement sent without a name gets Jnana's generated one (`named_by: jnana`). A name the agent gives still wins. *Alternative:* keep `name` required.
+2. **`wait_transaction` waits 10 minutes by default (14a),** like approvals. It returns `still_open` after that, and the same call resumes.
+3. **Long waits stay blocking by default (14b).** `async: true` on `ask_user`, `ask_to_run`, `run` (approval) and `wait_transaction` returns a `request` id at once, and `wait` collects it. *Alternative:* make async the default.
+4. **Short terminal handles (14g):** `t1`, `t2`… per client, accepted alongside today's numeric ids and titles. The numeric `id` stays in answers for one release.
+5. **MCP resources (14f) are in scope:** the catalog, read only, under `jnana://<connection>/…`.
+6. **No new access levels.** Everything here works within the access the user already gives (none, read, ask before writes, read and write).
+7. **One agent per connection, by default (14i).** The project owner asked for this on 8 Dec. A preference allows more; it is off by default.
+8. **Resume grace of 15 minutes (14i, 14j).** A disconnected agent keeps its hold on the connection and its terminals for 15 minutes, so it can resume. After that, the connection is free for another agent.
+9. **Agents reuse terminals (14k).** `open_terminal` returns the agent's existing terminal on that connection. A second terminal needs `new: true`, and at most 2 per agent per connection (a preference).
+10. **A connection's tabs come back whenever the connection is reopened (14l), not only at launch.** This applies to every kind of tab: query, file, table, history and terminal tabs, agents' terminals included. The project owner set this on 8 Dec. It reverses phase 8's "agents' terminals are not restored". An agent's terminal comes back as an ordinary tab that only remembers which agent was connected to it. Open transactions still end when a connection closes or Jnana quits, and an agent is told (14j).
+11. **Untitled query tabs are kept as drafts (14l).** Their text comes back with the connection, like the scratch tab's. *Alternative:* only saved files come back.
+
+## Parts and owners
+
+Build order:
+1. 14d, the error shape the others use.
+2. 14l (tabs come back with the connection), then 14j, the agent session that 14i and 14k key on. 14j's restored terminals use 14l.
+3. 14i and 14k.
+4. 14a, 14b and 14c.
+5. 14e and 14h.
+6. 14f and 14g.
+
+| Part | Owner | What |
+|---|---|---|
+| 14a | shell-owner (+ terminal-owner for the Commit bar line) | `wait_transaction` tool; the Commit bar line "{agent} is waiting for your Commit" (canvas first) |
+| 14b | shell-owner | Never silent: `needs_user` answers, `async` requests plus `wait`, restart detection in the bridge |
+| 14c | shell-owner | Names filled in from `jnana_db::names::generate` |
+| 14d | shell-owner | One error shape `{code, message, hint}` across all tools and the bridge |
+| 14e | terminal-owner + db-owner | `dry_run` inside an open transaction with a savepoint |
+| 14f | shell-owner + db-owner (catalog reads) | `describe` of many objects, `search_columns`, `relations`, MCP resources |
+| 14g | shell-owner | Short terminal handles; duplicate and empty connection names flagged |
+| 14h | shell-owner + db-owner (`safety::classify`) | `check`: what each statement would need, without running it |
+| 14i | shell-owner + db-owner (`AgentPrefs`) | One agent per connection: hold, `connection_busy`, release, the preference |
+| 14j | shell-owner + terminal-owner (restore) | Agent sessions that survive MCP disconnects and Jnana restarts: `resume`, restored agent terminals |
+| 14k | shell-owner | Fewer terminals: reuse, adopt, a cap, `close_terminal` |
+| 14l | shell-owner + query-owner (drafts) + terminal-owner (blocks) | A connection's tabs come back when it is reopened, in the same run or at launch, all kinds of tab |
+
+## 14a: the Commit hand-off (E1)
+
+```
+wait_transaction { terminal?, wait_ms? = 600000, reason }
+→ { status: "committed" | "rolled_back" | "still_open" | "no_transaction",
+    writes, rows_changed, ended_by: "user" | "agent" | "jnana" | null,
+    hint? }
+```
+
+- It reads the terminal session's transaction (`ConnectionRegistry::txn`, as phase 12's `transaction` field does) and waits until it ends.
+- Jnana knows how it ended: from the Commit bar, a typed COMMIT/ROLLBACK, the agent's own statement, or a disconnect (`ended_by: jnana`, `rolled_back`).
+- `still_open` after `wait_ms`: calling again resumes, with no second step in Activity.
+- The `transaction` field that `run` and `run_file` return (phase 12 fix) gains `"next": "wait_transaction"` when `waits_for_user` is true. Its message says to call `wait_transaction` rather than `ask_user`.
+- **UI (canvas first):** while an agent waits, the Commit bar shows one line, "{agent} is waiting for your Commit or Roll back", and the status bar reuses phase 10's waiting text. Nothing else changes.
+
+## 14b: never silent (E2, E3, E9)
+
+- **`needs_user`.** Any tool that would wait on a Jnana dialog answers at once:
+  ```
+  { status: "needs_user", needs: "allow_client" | "agent_mode" | "approval" | "dialog_open", message, retry_after_ms }
+  ```
+  - This covers agent-mode turn-on in `open_terminal` (`turn_on::ensure`), the allow-client dialog, and a modal dialog in front.
+  - The dialog stays up for the user. Calling again picks it up.
+  - It returns at once by default. `wait_ms` lets the agent choose to block instead.
+- **Requests.** With `async: true`, a waiting tool returns `{ request: "r7", status: "pending" }` at once.
+  ```
+  wait { request, wait_ms? }   → the tool's normal answer, or { status: "pending" }
+  requests {}                  → this client's open requests
+  ```
+  - Requests live in the agents hub. They end when the client disconnects.
+- **Restarts.**
+  - When the bridge's socket breaks, it reconnects and resumes the agent's session (14j).
+  - The first answer after that carries `"resumed": {…}` with what survived.
+  - The bridge retries the call once after reconnecting, only for reads (`list_connections`, `list_tabs`, catalog tools). It never retries a statement.
+
+## 14c: names filled in (E4)
+
+- `run`, `batch` steps, `ask_to_run`, `explain`, `dry_run`, `open_file`, `edit_file` and `run_file` accept a missing or short `name` list.
+- Each unnamed statement gets `jnana_db::names::generate(sql, engine)`, written as the usual `-- jnana:` line.
+  - Commands stay unnamed, as today.
+  - A statement `generate` can't name gets "Query N".
+- Answers list each block's `name` and `named_by` (`agent` or `jnana`), so the agent can rename later with the existing rename path.
+- The schema keeps `name` in `properties`, but no longer in `required`. The `tools.rs` schema test changes accordingly.
+- **Count mismatch:** given names apply in order; the rest are generated. Extra names are an error (`code: names_extra`).
+
+## 14d: one error shape (E5)
+
+Every refusal is `{ "code", "message", "hint"? }`, as the JSON text of the MCP error result. `code` comes from one enum in `agents/errors.rs`. The list:
+
+| Code | When |
+|---|---|
+| `no_access` | Connection hidden or no access |
+| `read_only` | Write with read access (existing) |
+| `needs_user` | 14b |
+| `transaction_open` | A tool that can't run inside an open transaction (existing) |
+| `no_terminal` | No terminal open, or the handle is unknown |
+| `not_yours` | Someone else's terminal or file where yours is needed |
+| `bad_args` | Missing or invalid argument; `hint` names it |
+| `names_extra` | More names than statements |
+| `declined` | The user said Don't run |
+| `timeout` | A run passed its wait |
+| `disconnected` | The connection or session is gone |
+| `jnana_gone` | The window or app is gone |
+| `internal` | A bug; `message` says what |
+
+- A test walks every tool's refusal paths, through its unit helpers, and checks that each has a code.
+- The bridge's own errors (`NOT_RUNNING`, a broken link) use the same shape.
+
+## 14e: dry run inside a transaction (E6)
+
+- With a transaction open, `dry_run` wraps the statement in `SAVEPOINT jnana_dry … ROLLBACK TO SAVEPOINT jnana_dry` instead of `BEGIN … ROLLBACK`. The lines are drawn faint ("added by Jnana"), as now.
+- **DDL inside an open transaction:**
+  - **Oracle and MySQL/MariaDB:** refused, because these commit implicitly (`code: transaction_open`, hint: "DDL would commit your open transaction").
+  - **PostgreSQL:** runs under the savepoint, because its DDL is transactional.
+- The preview SELECT (phase 10) runs inside the same savepoint.
+- Tests: live tests per engine prove that rows changed under the savepoint are back and the outer transaction's earlier writes are untouched.
+
+## 14f: knowing the schema in one call (E7)
+
+- `describe { objects: [..] }` takes up to 20 objects (the single `object` still works) and returns them in one answer.
+- `search_columns { query, types? }` returns columns whose name has every word, with their table and type, at most 100. Examples: "customer id", or `types: ["jsonb"]`.
+- `relations { object, depth? = 1 }` returns what the object references and what references it (foreign keys), as `{from, columns, to, columns, on_delete}` edges.
+- **MCP resources:**
+  - `jnana://<connection>/schema` lists tables and views.
+  - `jnana://<connection>/table/<schema.name>` is the same as `describe`.
+
+  They are read only, follow the agent's access, and the bridge answers `resources/list` and `resources/read`.
+- Catalog reads reuse the explorer's cache (`DbObject` lists) and `jnana_db` catalog queries. No SQL shows in the agent's terminal, as with `describe` today.
+
+## 14g: handles and names (E8)
+
+- Terminals and files get per-client handles, `t1`, `t2`… and `f1`, `f2`…, in the order the client opened them.
+  - Every tool that takes `terminal` or `file` accepts a handle, an id or a title.
+  - Answers carry `handle`.
+- `list_connections` adds:
+  - `duplicate_name: true` when another visible connection has the same display name;
+  - `name_empty: true`, with the display name falling back to `user@host/db`.
+
+  The description tells agents to pass `id` when either is set. Resolving by an ambiguous name is refused (`code: bad_args`, hint lists the ids).
+
+## 14h: `check` (E10)
+
+```
+check { sql, connection | terminal }
+→ { statements: [ { sql, kind: "read" | "write" | "ddl" | "command" | "transaction",
+                    allowed: bool, needs: "nothing" | "approval" | "typed_name" | "ask_to_run",
+                    name, named_by, why? } ] }
+```
+
+- Nothing runs. It uses `jnana_db::safety::classify`, the agent's access (`AgentPrefs::access_to`), Confirm commits and Production rules, and 14c's naming.
+- `batch` runs `check` over its steps first and refuses up front (with the per-step reasons) instead of stopping partway, unless `stop_on_error` is false.
+
+## 14j: agent sessions that survive (E12)
+
+**The agent session.** Today an agent is its socket (`ClientId`), which is new on every connection. 14j gives each agent a session that outlives the socket.
+- **Issue.** Jnana issues `session` (a random token, like `as_7f3k…`) on the first call. It is returned in the `hello` answer and in `open_terminal`. It is bound to the client's name and program path, as allowed clients are.
+- **Ownership.** The Hub keys terminals, files, requests and holds (14i) by session, not by socket.
+- **State.** Sessions are kept in Jnana's state (`agents/sessions.json`) with their terminals and files, so they survive a restart. They expire after the grace (decision 8) once no socket is attached. An expired session's terminals become the user's, as today.
+
+**Resuming.**
+
+| Case | How the agent gets back |
+|---|---|
+| Socket breaks or Jnana restarts; the bridge process lives | The bridge keeps the token and sends it with its `hello` on reconnect. The session resumes with no call from the agent. The next answer carries `resumed` |
+| MCP disconnect (new bridge, the agent kept the token in its context) | `resume { session }`. A wrong client name or program, or an expired token, is refused (`code: no_session`) |
+| The agent lost the token | `list_tabs { resumable: true }` lists sessions of the same client name and program that no socket holds, with their terminals and files. Then `resume { session }`. A session another connected agent holds is never offered |
+
+`resume` (and `resumed`) answers:
+```
+{ session,
+  terminals: [ { handle, title, connection, blocks, last_block: {name, sql, status},
+                 running, transaction: {open, writes} | null, transaction_lost?: {writes} } ],
+  files: [ { handle, path, connection, unsaved } ],
+  requests: [ … open 14b requests … ],
+  notes: [ "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back" ] }
+```
+
+**Agent terminals come back as ordinary tabs (14l).** There is no separate restore path for agents.
+- A terminal is saved and reopened with its connection like any other tab. The one agent-specific thing it remembers is which agent was connected to it: the agent's name and session.
+- When that agent resumes (by token, or through `list_tabs { resumable: true }`), it gets the terminal back as its own.
+- Until then, the terminal shows who last worked in it ("Claude Code · not connected") and the user can use it as usual. After the grace (decision 8), it simply stays the user's.
+- The database session opens on first use. Open transactions can't survive a close or a restart: the terminal shows "Rolled back when the connection closed" (or "when Jnana quit"), and the agent's next answer reports `transaction_lost`.
+
+## 14i: one agent per connection (E11)
+
+- **The hold.** An agent session holds a connection from its first `open_terminal` or `open_file` on it. With the preference on (default), another agent session is refused there:
+  ```
+  { code: "connection_busy", message: "Claude Code (another session) is working on Local Postgres since 16:52 IST", hint: "ask the user to release it, or wait" }
+  ```
+  `list_connections` shows `busy_by: {agent, since}` and `held_by_you`.
+- **What counts as an agent** is a session (14j), not a client name: two Claude Code sessions are two agents.
+- **Not affected:**
+  - the user's own work;
+  - agent mode on the user's terminals, where an agent runs there only if it holds the connection;
+  - other connections.
+- **Release.** The hold ends when any of these happens:
+  - the agent closes its last terminal and file on the connection (`close_terminal`, 14k);
+  - the user clicks Release on the agent strip or the Agent page;
+  - the session expires (decision 8);
+  - the user turns agents off.
+
+  A disconnected agent within its grace still holds the connection, so it can resume (14j).
+- **Preference.** Preferences › Agents › "One agent per connection" (on) is stored as `AgentPrefs.one_per_connection` (default true, db-owner). There's no per-connection setting for now; the field leaves room for one later.
+- **UI (canvas first):** the Release action, the "busy" line in Activity when an agent is refused, and the Preferences switch.
+
+## 14k: fewer terminals (E13)
+
+- **Reuse first.** `open_terminal { connection }` returns the agent session's existing terminal on that connection (`reused: true`), brought to the front, instead of opening another.
+- **Adopt, don't add.** With no terminal of its own there, the agent can adopt one instead of opening a new tab. It can adopt a terminal its expired or resumable session left on that connection (same client name and program, not held by a connected agent). The answer says `adopted: true` and gives the terminal's last blocks.
+- **More only on purpose.** `open_terminal { new: true }` opens a second terminal, for example to run something long while reading in the other. It is capped by `AgentPrefs.max_terminals_per_connection` (default 2). Past the cap the answer is:
+  ```
+  { code: "too_many_terminals", hint: "reuse t1 or t2, or close_terminal one" }
+  ```
+- **`close_terminal { terminal }`** closes one of the agent's terminals. It is refused while that terminal has a running statement or an open transaction (`code: transaction_open`), unless `force` is true. On a user's Production connection, `force` is never honoured.
+- **The bridge instructions** tell agents: reuse your terminal, open a second only for parallel work, and close what you no longer need when done.
+- **The user's side:** the Agent page gets "Close finished agent terminals". It closes terminals whose session has expired and that have no running statement (canvas first).
+- **Counting:** `list_tabs` shows each terminal's `handle`, `session` (yours or not) and `idle_for`, so an agent can see what it has before opening more.
+
+## 14l: tabs come back with their connection
+
+**Today:**
+- At launch, Jnana brings back each open connection's file, table, terminal (with its blocks) and history tabs (`restore_ui.rs`, `SavedTab`).
+- Closing a connection drops all its tabs (`Workspace::close_connection`), so reopening it in the same run starts with an empty scratch tab.
+- Agents' terminals and untitled query tabs are never saved.
+
+**From this phase, a connection's tabs belong to the connection:**
+- **Closing remembers.** Closing a connection saves its tab list (the same `SavedConnection` as at launch) into a per-connection store, `restore::remembered`. It is kept in the session file, so it also survives a quit.
+- **Reopening restores.** Opening the connection again brings its tabs back in their order, with the front tab in front, exactly as launch restore does. This applies however it's opened: the sidebar, ⌘K, ⌘N recent, or an agent's `open_terminal`.
+  - Tables read the server when shown.
+  - Terminals bring back their blocks.
+  - The connection connects on first use, and a Production connection waits for its Connect click.
+- **Every kind of tab:**
+
+  | Tab | What comes back |
+  |---|---|
+  | File | The file, if it still exists |
+  | Scratch | Its text (as now) |
+  | Untitled query | Its text, kept as a draft file (decision 11, query-owner) |
+  | Table | The table, its filters and sort |
+  | History | The query it shows |
+  | Terminal, the user's or an agent's | Its blocks and title, and which agent was connected to it (name and session), so that agent can take it back (14j) |
+
+- **One store for both paths.** Launch restore and reopen use the same saved list and the same `restore_session` code, so they can't drift apart.
+- **Not affected:**
+  - Disconnect (the session ends, the tabs stay) behaves as now.
+  - Closing a single tab still closes it.
+  - Deleting a connection forgets its tabs.
+- **Open transactions:** closing still asks first (Commit, Roll back or Cancel), as now. A terminal that had one shows "Rolled back when the connection closed" when it comes back.
+- **A fresh start:** Preferences › General › "Reopen a connection's tabs" (on) turns it off. The connection tab's right-click menu gets "Close and forget tabs" under Close connection (`connection_tab_menu`; canvas board EntryPoints).
+
+## Entry points
+
+There's no new shortcut or menu. Agents reach everything through MCP tools. The user sees:
+- **14a:** the Commit bar line and the status bar text (canvas board CommitWait).
+- **14b:** the existing dialogs (unchanged), and Activity steps for `needs_user` answers ("Waiting for you to turn on agent mode").
+- **14i:**
+  - Preferences › Agents › "One agent per connection";
+  - Release on the agent strip and on the Agent page;
+  - the busy line in Activity.
+- **14j:** a reopened terminal names the agent that was connected to it ("Claude Code · not connected") until that agent takes it back.
+- **14k:**
+  - Preferences › Agents › "Terminals per agent per connection";
+  - Agent page › "Close finished agent terminals".
+- **14l:**
+  - Every way of opening a connection reopens its tabs: the sidebar, ⌘K, ⌘N recent, and an agent's `open_terminal`.
+  - Preferences › General › "Reopen a connection's tabs";
+  - the connection tab's right-click menu › "Close and forget tabs".
+- **Unchanged:** Preferences › Agents, Edit connection › Agents, the agent strip in the terminal.
+- **Docs:** `docs/AGENTS.md` (tools table, error codes) and the bridge's `instructions` text (`bridge.rs`).
+
+The entry-points board on the canvas lists these and confirms no shortcut clashes.
+
+## Tests
+
+Unit and headless tests are written with the code. They run together in the QA phase.
+- **app:**
+  - error codes per refusal path;
+  - `needs_user` mapping;
+  - request lifecycle (`wait`, disconnect);
+  - name filling and mismatch;
+  - handle resolution;
+  - `check` per access and environment;
+  - sessions: issue, resume, a wrong client refused, expiry;
+  - holds: a second session refused, released by close, user and expiry, the preference off;
+  - `open_terminal` reuse and adopt, the cap, `close_terminal` refusals.
+- **app UI (headless):**
+  - Close a connection with one tab of each kind, reopen it: the same tabs in the same order, the front tab in front, terminals with their blocks, an untitled tab's text.
+  - The same after a quit and relaunch.
+  - Agent terminals keep their session.
+  - "Rolled back when the connection closed" is shown.
+  - With the preference off, the connection reopens empty.
+  - "Close and forget tabs" forgets them.
+- **terminal:** savepoint wrap text per engine; the Commit bar waiting state.
+- **db, live:** savepoint dry run on Postgres, MariaDB and Oracle (`dev/` seeds); DDL refusal on Oracle and MySQL.
+- **Acceptance:** a fresh agent (`claude -p` with only the jnana tools, as on 7 Dec) runs a script on Local Postgres covering E1 to E10. It passes when:
+- there's no `ask_user` for commits, no silent wait and no name refusal;
+- every error has a code, and orientation takes one call;
+- a second agent on the same connection is refused;
+- after killing the bridge and restarting Jnana, the agent resumes into the same terminal;
+- calling `open_terminal` twice leaves one terminal.
+
+## Docs
+
+`docs/AGENTS.md`: tools, codes, async requests and handles. `docs/HLD.html`: the agents section (requests, error contract, savepoint dry run). Both are updated in the same branch as the code.
+
+## Status
+
+The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Every part can start.
+
+### Canvas decisions (approved with the canvas, 8 Dec)
+
+1. **Release while the agent is disconnected.** The not-connected strip shows Release during the grace. After the grace, the strip keeps the agent's name and Release goes.
+2. **What Release does.** The agent session loses its hold on the connection. Its terminals stay open as the user's. If the agent comes back, it can take a terminal back only if the connection is free.
+3. **Status bar while an agent waits on a transaction:** "{agent} is waiting for your Commit on {connection}". Phase 10's "waiting for your OK" stays for approvals.
+4. **Release vs Disconnect.** Release's tooltip is "Frees {connection} for another agent". Disconnect in the status bar pill still cuts the client off.
+5. **"Close finished agent terminals"** sits in the Agent page header, under the status, and only when such terminals exist ("2 agent terminals are finished").
