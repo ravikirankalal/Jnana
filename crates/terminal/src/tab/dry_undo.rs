@@ -114,6 +114,23 @@ mod tests {
         assert!(!u.is_undo("ROLLBACK TO SAVEPOINT jnana_dry;"));
     }
 
+    /// The agent's one-line script inside the savepoint wrap runs as one
+    /// statement each on Oracle (the console's splitter, db-owner).
+    #[test]
+    fn the_savepoint_wrap_around_a_one_line_script_splits_on_oracle() {
+        use jnana_db::console::{Console, Step};
+        let wrapped = "SAVEPOINT jnana_dry;\nUPDATE t SET a = 1 WHERE id = 1; UPDATE t SET a = 2 WHERE id = 2;\nROLLBACK TO SAVEPOINT jnana_dry;";
+        let sql: Vec<String> = Console::new(Engine::Oracle)
+            .parse(wrapped)
+            .into_iter()
+            .filter_map(|s| match s {
+                Step::Sql { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sql, ["SAVEPOINT jnana_dry", "UPDATE t SET a = 1 WHERE id = 1", "UPDATE t SET a = 2 WHERE id = 2", "ROLLBACK TO SAVEPOINT jnana_dry"]);
+    }
+
     #[test]
     fn the_savepoint_lines_are_jnanas() {
         for line in ["SAVEPOINT jnana_dry;", "ROLLBACK TO SAVEPOINT jnana_dry;", "release savepoint jnana_dry", "  RELEASE SAVEPOINT jnana_dry ;"] {

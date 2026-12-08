@@ -104,6 +104,24 @@ fn now() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
+/// A failed block's message for the agent: the database's own error line
+/// ("ORA-03405: …"), not SQL*Plus's "ERROR at line 1:" header, the echoed
+/// statement or its `*` marker. Among `lines` (the block's error lines),
+/// the first with an error code (`ORA-`, `PLS-`, `SP2-`, …), else the first
+/// that isn't a header, a marker or blank.
+pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    fn header(t: &str) -> bool {
+        t.strip_prefix("ERROR at line ").and_then(|r| r.strip_suffix(':')).is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()))
+    }
+    fn coded(t: &str) -> bool {
+        let Some((code, _)) = t.split_once(':') else { return false };
+        let Some((prefix, digits)) = code.split_once('-') else { return false };
+        (2..=4).contains(&prefix.len()) && prefix.chars().all(|c| c.is_ascii_uppercase()) && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    }
+    let kept: Vec<&str> = lines.map(str::trim).filter(|t| !t.is_empty() && !header(t) && !t.chars().all(|c| c == '*' || c.is_whitespace())).collect();
+    kept.iter().find(|t| coded(t)).or(kept.first()).map(|t| t.to_string())
+}
+
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgres => "PostgreSQL",
@@ -196,10 +214,8 @@ impl TerminalTab {
         match b.mark {
             crate::Mark::Ok => DryRun::RolledBack(crate::WriteReport::of_block(b, sql, self.engine())),
             _ => DryRun::Failed(
-                b.lines
-                    .iter()
-                    .find(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused))
-                    .map_or_else(|| "It failed.".into(), |l| l.text.clone()),
+                failure_line(b.lines.iter().filter(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused)).map(|l| l.text.as_str()))
+                    .unwrap_or_else(|| "It failed.".into()),
             ),
         }
     }
@@ -539,11 +555,24 @@ impl TerminalTab {
 
 #[cfg(test)]
 mod tests {
-    use super::engine_name;
+    use super::{engine_name, failure_line};
     use jnana_db::Engine;
 
     #[test]
     fn engine_names() {
         assert_eq!(engine_name(Engine::MySql), "MySQL");
+    }
+
+    #[test]
+    fn a_failed_dry_run_says_the_database_s_own_error_line() {
+        let ora = ["", "ERROR at line 1:", "ORA-03405: End of query reached; no additional text should follow."];
+        assert_eq!(failure_line(ora.into_iter()).as_deref(), Some("ORA-03405: End of query reached; no additional text should follow."));
+        let marked = ["insert into nope values (1)", "            *", "ERROR at line 1:", "ORA-00942: table or view does not exist"];
+        assert_eq!(failure_line(marked.into_iter()).as_deref(), Some("ORA-00942: table or view does not exist"));
+        let pg = ["ERROR:  relation \"nope\" does not exist", "LINE 1: insert into nope values (1)"];
+        assert_eq!(failure_line(pg.into_iter()).as_deref(), Some("ERROR:  relation \"nope\" does not exist"));
+        let my = ["ERROR 1146 (42S02): Table 'shop.nope' doesn't exist"];
+        assert_eq!(failure_line(my.into_iter()).as_deref(), Some("ERROR 1146 (42S02): Table 'shop.nope' doesn't exist"));
+        assert_eq!(failure_line(["", "ERROR at line 3:"].into_iter()), None, "nothing but the header: the caller says it failed");
     }
 }
