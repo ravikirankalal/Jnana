@@ -869,3 +869,73 @@ mod suggestions {
         assert_ne!(after, WHERE, "the row was inserted");
     }
 }
+
+// ---------------------------------------------------------------------------
+// #111: the Commit bar under an agent's strip
+// ---------------------------------------------------------------------------
+
+/// A connection that confirms commits, simulated, with its first session
+/// holding transaction 1: one counted UPDATE, or (14n) writes the server
+/// holds that the parser could not count.
+fn confirming_connection_with_txn(cx: &mut TestAppContext, uncounted: bool) -> Uuid {
+    use jnana_db::{ConnectionProfile, Epoch, Link, SessionEvent, SessionSnapshot, TxnId, TxnInfo, TxnOrigin, Writes};
+    setup(cx);
+    let mut profile = ConnectionProfile::new(Engine::Postgres);
+    profile.name = "shop".into();
+    profile.confirm_commits = true;
+    let id = profile.id;
+    cx.update(|cx| {
+        crate::txn::Transactions::ensure(cx);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(profile, cx));
+    });
+    cx.run_until_parked();
+    let now = std::time::Instant::now();
+    let writes = if uncounted { Writes::for_test(Vec::new()).with_uncounted() } else { Writes::for_test(vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()]) };
+    let info = TxnInfo {
+        id: TxnId::for_test(1),
+        epoch: Epoch::FIRST,
+        opened_by: if uncounted { TxnOrigin::Implicit } else { TxnOrigin::Confirming },
+        opened_at: now,
+        last_activity: now,
+        deadline: Some(now + Duration::from_secs(300)),
+        writes,
+        rows_changed: if uncounted { 0 } else { 1 },
+    };
+    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] };
+    cx.update(|cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.push_session_events(id, vec![SessionEvent::TxnOpened(TxnId::for_test(1)), SessionEvent::State(state)], cx);
+        })
+    });
+    cx.run_until_parked();
+    id
+}
+
+/// A query tab with an agent's strip above its editor still shows the
+/// Commit bar after a write, counted or not.
+fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool) {
+    let id = confirming_connection_with_txn(cx, uncounted);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "UPDATE orders SET status = 'paid' WHERE id = 7;".into(), false, window, cx));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("Claude", Some(3), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("query-agent-strip").is_some(), "the agent's strip shows");
+        let strip = window.try_find("commit-strip").expect("the Commit bar shows under the agent's strip");
+        let label = strip.label().unwrap_or_default().to_string();
+        let expected = if uncounted { "writes not counted" } else { "UPDATE changed 1 row" };
+        assert!(label.starts_with("Not committed yet.") && label.contains(expected), "{label}");
+        assert!(window.try_find("commit-strip-commit").is_some() && window.try_find("commit-strip-rollback").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn the_commit_bar_shows_under_an_agent_strip_after_a_counted_write(cx: &mut TestAppContext) {
+    commit_bar_shows_with_an_agent_strip(cx, false);
+}
+
+#[gpui_kit::test]
+fn the_commit_bar_shows_under_an_agent_strip_after_an_uncounted_write(cx: &mut TestAppContext) {
+    commit_bar_shows_with_an_agent_strip(cx, true);
+}

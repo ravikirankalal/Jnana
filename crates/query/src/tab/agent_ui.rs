@@ -3,6 +3,7 @@
 //! the editor, so ⌘Z undoes them and the user's cursor stays where it was;
 //! a strip above the editor says the agent is here and on which step.
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
@@ -148,6 +149,7 @@ impl QueryTab {
         Some(
             h_flex()
                 .id("query-agent-strip")
+                .test_support()
                 .flex_none()
                 .w_full()
                 .h(rems(2.2667))

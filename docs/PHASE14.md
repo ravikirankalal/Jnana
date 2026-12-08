@@ -427,3 +427,5 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
 - **For 14i and 14j:** an agent terminal's database session is tagged for the agent when it opens (`open_terminal_for`).
   - After Release, the tag stays. That's harmless: it only governs the agent's own runs.
   - When an agent takes back a reopened terminal whose session the user already opened, the session must be re-tagged: 14j reopens it, or db-owner adds a re-tag.
+  - Done in 84431ab: the terminal reopens the session for the agent before its run, or refuses the run while the user's transaction is open.
+- **Issue #111 is in Phase 14 (8 Dec, the project owner):** after an UPDATE in a query tab, the Commit / Rollback bar doesn't show, mostly while an agent's banner is in the tab. Fixed by query-owner, with a test for counted and uncounted writes.

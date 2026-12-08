@@ -37,6 +37,10 @@ use gpui_kit::{
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
+/// What a transaction's writes are called when the server holds some the
+/// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
+pub const NOT_COUNTED: &str = "writes not counted";
+
 /// Whether runs on `profile` wait for Commit: Production always does, and
 /// any connection with "Confirm commits" on.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
@@ -61,6 +65,11 @@ pub trait TxnView: Clone + PartialEq + std::fmt::Debug {
     fn first_write(&self) -> Option<String>;
     fn rows_changed(&self) -> u64;
     fn deadline(&self) -> Option<Instant>;
+    /// The server holds writes the parser could not count (phase 14n):
+    /// dynamic SQL, a function behind a SELECT.
+    fn uncounted(&self) -> bool {
+        false
+    }
 }
 
 impl TxnView for TxnInfo {
@@ -82,6 +91,9 @@ impl TxnView for TxnInfo {
     }
     fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+    fn uncounted(&self) -> bool {
+        TxnInfo::uncounted(self)
     }
 }
 
@@ -143,15 +155,27 @@ impl<T: TxnView> OpenTxn<T> {
     }
 
     /// Whether it is shown as waiting for Commit: writes on a connection
-    /// that confirms commits.
+    /// that confirms commits, counted or not (14n: the server says it
+    /// wrote though the parser counted nothing; the terminal's Commit bar
+    /// shows those too).
     pub fn waits_for_commit(&self) -> bool {
-        self.confirms && self.info.write_count() > 0
+        self.confirms && (self.info.write_count() > 0 || self.info.uncounted())
+    }
+
+    /// The server holds writes that were not counted (14n).
+    pub fn uncounted(&self) -> bool {
+        self.info.uncounted()
     }
 
     /// The strip's sentence after "Not committed yet.":
-    /// "UPDATE changed 42 rows in nfs-prod (Production)." or
-    /// "2 statements changed 57 rows in nfs-prod (Production)."
+    /// "UPDATE changed 42 rows in nfs-prod (Production).",
+    /// "2 statements changed 57 rows in nfs-prod (Production)." or, with
+    /// writes the parser could not count (14n, the terminal's copy),
+    /// "1 transaction open in nfs-prod (Production) · writes not counted."
     pub fn summary(&self, connection: &str) -> String {
+        if self.info.uncounted() {
+            return format!("1 transaction open in {connection} · {NOT_COUNTED}.");
+        }
         let rows = self.rows();
         let rows = format!("{} row{}", jnana_db::fmt::count(rows), if rows == 1 { "" } else { "s" });
         let verb = match self.statements() {
@@ -334,7 +358,7 @@ impl<T: TxnView> Book<T> {
             return notes;
         }
         if let Some(p) = ended
-            && p.info.write_count() > 0
+            && (p.info.write_count() > 0 || p.info.uncounted())
         {
             notes.push(Note::Ended { txn, how, tab: p.tab });
         }
@@ -1024,6 +1048,7 @@ mod tests {
         id: u64,
         writes: Vec<(String, u64)>,
         deadline: Option<Instant>,
+        uncounted: bool,
     }
 
     impl TxnView for Txn {
@@ -1046,6 +1071,9 @@ mod tests {
         fn deadline(&self) -> Option<Instant> {
             self.deadline
         }
+        fn uncounted(&self) -> bool {
+            self.uncounted
+        }
     }
 
     fn txn(id: u64, writes: &[(&str, u64)]) -> Txn {
@@ -1053,6 +1081,7 @@ mod tests {
             id,
             writes: writes.iter().map(|(s, n)| (s.to_string(), *n)).collect(),
             deadline: Some(Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK),
+            uncounted: false,
         }
     }
 
@@ -1061,6 +1090,34 @@ mod tests {
     }
 
     const CONN: SessionKey = SessionKey { connection: uuid::Uuid::from_u128(1), session: jnana_db::SessionId::FIRST };
+
+    /// #111: writes the server holds but the parser didn't count (14n) wait
+    /// for Commit like counted ones, and the strip says so.
+    #[test]
+    fn uncounted_writes_wait_for_commit() {
+        let mut book: Book<Txn> = Book::default();
+        let uncounted = Txn { uncounted: true, ..txn(7, &[]) };
+        book.set(CONN, Some(&uncounted), true);
+        let p = book.pending(CONN).expect("an uncounted transaction waits for Commit");
+        assert!(p.uncounted());
+        assert_eq!(p.summary("shop"), "1 transaction open in shop · writes not counted.");
+        // Counted writes as before.
+        book.set(CONN, Some(&txn(8, &[("UPDATE t SET a = 1", 3)])), true);
+        assert_eq!(book.pending(CONN).map(|p| p.summary("shop")).as_deref(), Some("UPDATE changed 3 rows in shop."));
+        // No writes at all, or a connection that doesn't confirm commits: no strip.
+        book.set(CONN, Some(&txn(9, &[])), true);
+        assert!(book.pending(CONN).is_none());
+        book.set(CONN, Some(&uncounted), false);
+        assert!(book.pending(CONN).is_none());
+    }
+
+    #[test]
+    fn an_uncounted_transaction_s_rollback_is_reported() {
+        let mut book: Book<Txn> = Book::default();
+        book.set(CONN, Some(&Txn { uncounted: true, ..txn(7, &[]) }), true);
+        let notes = book.end(CONN, 7, Ended::RolledBack(RollbackCause::Timeout));
+        assert!(notes.iter().any(|n| matches!(n, Note::Ended { .. })), "{notes:?}");
+    }
 
     #[test]
     fn the_strip_names_the_connection_by_pid() {
