@@ -171,6 +171,22 @@ When `ask_user` or `ask_to_run` stops waiting (`status: waiting`), the question 
 
 The agent can only use terminals it opened, or adopted (see Terminals).
 
+### Run answers
+
+What `run`, `dry_run` and `read_terminal` send back, beyond the basics:
+- **Database errors.** An answer from a database error has `code: "db_error"`, and gains `sqlstate`, `db_code`, `detail` and `db_hint`, each only when the database gave it.
+- **`dry_run_failed`.** The status when a write's dry run fails. It carries `statement`, `statements`, `name` and `detail`, plus `sqlstate`, `db_code` and `db_hint` when known.
+- **`transaction`.**
+  - `aborted: true` (PostgreSQL, after an error inside a transaction) means only ROLLBACK works; a COMMIT would roll back. `wait_transaction`'s `still_open` carries it too.
+  - `ended` (`"committed"` or `"rolled_back"`) is left out when nothing ended. It is never guessed from the SQL text.
+- **`dry_run_undone: true`**, with a note, on `run` and `dry_run` answers when a dry run left something waiting or open and Jnana undid it.
+- **`busy`.** While one of Jnana's questions is waiting for the user, `run` and `dry_run` refuse with code `busy` and the hint "call again once the user has answered".
+- **Long output.** A block's `output_note` says what was cut and how to get the rest (LIMIT or OFFSET). A long result keeps its footer. Values over 500 characters are cut and marked "…(N chars)".
+- **Dry runs.**
+  - They never write for real: they run past Jnana's questions, then roll back.
+  - They refuse statements that commit by themselves (DDL on MySQL and Oracle).
+  - On PostgreSQL, DDL in a dry run runs and is rolled back.
+
 ### Names and handles
 
 - **Names filled in (14c).** A statement's `name` is optional now. When the agent gives none, Jnana generates one and the answer says `named_by: "jnana"` (otherwise `"agent"`). More names than statements gives `names_extra`. Commands (SET, `\d`) take no name. Generated names are unique within one call: a repeat becomes "… (2)", "… (3)".
@@ -209,7 +225,7 @@ The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal
 | `still_open` | Time ran out; call `wait_transaction` again |
 | `no_transaction` | None is open; `last` says how the last one ended |
 
-Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or `jnana`). The answers to `run` and `run_file` that leave a transaction open say `next: "wait_transaction"`. The Commit bar shows "{agent} is waiting for your Commit or Roll back" while the agent waits, so the user knows why it is there.
+Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or `jnana`). `still_open` also carries `aborted: true` when the transaction is aborted (see Run answers). The answers to `run` and `run_file` that leave a transaction open say `next: "wait_transaction"`. The Commit bar shows "{agent} is waiting for your Commit or Roll back" while the agent waits, so the user knows why it is there.
 
 ### Check, then run
 
@@ -220,7 +236,7 @@ Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or 
 ```
 
 - `kind` is `read`, `write`, `ddl`, `command` or `transaction`.
-- `needs` is `nothing`, `approval`, `typed_name` or `ask_to_run`. Ask before writes gives `approval` (`typed_name` on Production); Read and write gives `nothing`. SET, SHOW and transaction control give `nothing`.
+- `needs` is `nothing`, `approval`, `typed_name`, `confirm` or `ask_to_run`. `confirm` is for an UPDATE or DELETE with no WHERE, or a statement that commits by itself, when those preferences are on. Ask before writes gives `approval` (`typed_name` on Production); Read and write gives `nothing`. SET, SHOW and transaction control give `nothing`.
 - A refused statement has `allowed: false`, a `code` (`no_access`, `read_only`, or `transaction_open` for a PostgreSQL statement that can't run in a transaction while Confirm commits is on) and `needs: "ask_to_run"`.
 
 `batch` runs `check` over its `run` steps before it starts. If a step would be refused, nothing runs and the answer says so with that step's code (`Nothing ran: …`), unless `stop_on_error` is false.
