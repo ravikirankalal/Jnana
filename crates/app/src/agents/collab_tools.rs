@@ -371,8 +371,30 @@ fn resume(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res 
         .to_string();
     cx.update(|cx| {
         Hub::global(cx).update(cx, |h, _| h.resume(client, &token))?;
+        always_allow_resumed(client, cx);
         Ok(super::resume::answer(client, &token, t, cx))
     })
+}
+
+/// Phase 14, Always allow after a restart: the connections of the
+/// terminals `resume` gave back come back in agent mode for an
+/// always-allowed client (never Production, nor where the user turned it
+/// off), as `open_terminal` would; `list_tabs` then says so.
+fn always_allow_resumed(client: ClientId, cx: &mut gpui_kit::App) {
+    let Some((name, program)) = Hub::global(cx).read(cx).client_of(client) else { return };
+    let always = AppPrefs::global(cx).prefs().agents.always_allows(&name, &program);
+    if !always {
+        return;
+    }
+    let mut connections: Vec<uuid::Uuid> = Hub::global(cx).read(cx).terminals(client).iter().map(|t| t.read(cx).connection()).collect();
+    connections.sort();
+    connections.dedup();
+    for id in connections {
+        let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned();
+        if let Some(profile) = profile {
+            super::turn_on::turn_on_if_always(always, &name, &profile, cx);
+        }
+    }
 }
 
 /// Puts a statement in the user's prompt with the agent's request; waits

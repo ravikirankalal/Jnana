@@ -135,12 +135,8 @@ pub(crate) async fn ensure(
     // Phase 14, Always allow: the user's standing yes turns it on here,
     // never on Production, nor where the user turned it off this run.
     let production = profile.environment == Some(Environment::Production);
-    let (always, user_off) = cx.update(|cx| (AppPrefs::global(cx).prefs().agents.always_allows(agent, program), AgentMode::turned_off_by_user(profile.id, cx)));
-    if turns_on_without_asking(always, production, user_off) {
-        cx.update(|cx| {
-            AgentMode::set(profile.id, true, cx);
-            note_always_allowed(agent, profile.id, cx);
-        });
+    let always = cx.update(|cx| AppPrefs::global(cx).prefs().agents.always_allows(agent, program));
+    if cx.update(|cx| turn_on_if_always(always, agent, profile, cx)) {
         return Ok(Turned::On);
     }
     let key = format!("agent_mode:{}", profile.id);
@@ -187,6 +183,23 @@ pub(crate) async fn ensure(
 /// covered), and the user hasn't turned agent mode off there this run.
 pub(crate) fn turns_on_without_asking(always: bool, production: bool, user_off: bool) -> bool {
     always && !production && !user_off
+}
+
+/// Turns agent mode on for an always-allowed agent (`always`) where Always
+/// allow covers `profile` ([`turns_on_without_asking`]), with Activity's
+/// line; true when agent mode is on. `open_terminal` and `resume` use it,
+/// so a resumed terminal's connection comes back on after a restart.
+pub(crate) fn turn_on_if_always(always: bool, agent: &str, profile: &ConnectionProfile, cx: &mut gpui_kit::App) -> bool {
+    if AgentMode::is_on(profile.id, cx) {
+        return true;
+    }
+    let production = profile.environment == Some(Environment::Production);
+    if !turns_on_without_asking(always, production, AgentMode::turned_off_by_user(profile.id, cx)) {
+        return false;
+    }
+    AgentMode::set(profile.id, true, cx);
+    note_always_allowed(agent, profile.id, cx);
+    true
 }
 
 /// Sets or clears Always allow for the allowed client `name` with
@@ -558,6 +571,29 @@ mod tests {
         assert!(!turns_on_without_asking(true, true, false), "Production always asks");
         assert!(!turns_on_without_asking(true, false, true), "the user turned it off there");
         assert!(!turns_on_without_asking(false, false, false), "not always allowed");
+    }
+
+    /// After a restart, resume (or open_terminal) turns agent mode back on
+    /// for an always-allowed agent, so list_tabs, which reads the mode live,
+    /// says agent_mode: true; never on Production or after the user's off.
+    #[gpui_kit::test]
+    fn resume_turns_agent_mode_back_on_for_an_always_allowed_agent(cx: &mut gpui_kit::TestAppContext) {
+        let mut local = ConnectionProfile::new(jnana_db::Engine::Oracle);
+        local.name = "Local Oracle".into();
+        let mut prod = ConnectionProfile::new(jnana_db::Engine::Oracle);
+        prod.environment = Some(Environment::Production);
+        let off = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        cx.update(|cx| {
+            assert!(!turn_on_if_always(false, "Claude Code", &local, cx), "not always allowed: the dialog asks");
+            assert!(!AgentMode::is_on(local.id, cx));
+            assert!(turn_on_if_always(true, "Claude Code", &local, cx));
+            assert!(AgentMode::is_on(local.id, cx), "what list_tabs reads for t1");
+            assert!(!turn_on_if_always(true, "Claude Code", &prod, cx), "Production asks every time");
+            AgentMode::turn_off_by_user(off.id, cx);
+            assert!(!turn_on_if_always(true, "Claude Code", &off, cx), "the user turned it off this run");
+            let steps = AgentSteps::global(cx);
+            assert_eq!(steps.read(cx).entries(local.id).len(), 1, "one Activity line");
+        });
     }
 
     /// The dialog's box saves the flag for that client (name and program).
