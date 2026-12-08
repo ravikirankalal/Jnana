@@ -622,6 +622,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
     // The transaction open before the run, to say when the run ends it.
     let txn_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| ConnectionRegistry::global(cx).read(cx).txn(k).map(|t| (k, t.id))));
+    // And the last one that ended, to tell one the run both began and
+    // ended (INSERT …; COMMIT;) from an older one.
+    let ended_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| super::wait_tools::last_ended_of(k, cx)).map(|(id, _)| id));
     if !preview.is_zero() {
         sleep(cx, preview).await;
     }
@@ -670,9 +673,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             // The run ended the one open before (COMMIT, ROLLBACK, DDL
             // that commits): say how, so the agent knows.
             None => {
-                if let Some((key, id)) = txn_before {
-                    let ended = cx.update(|cx| super::wait_tools::ended_of(key, id, cx));
-                    out["transaction"] = ended_transaction(ended.as_deref());
+                let after = cx.update(|cx| tab.read(cx).session_key().and_then(|k| super::wait_tools::last_ended_of(k, cx)));
+                if let Some(txn) = ended_in_run(txn_before.map(|(_, id)| id), ended_before, after.as_ref().map(|(id, s)| (*id, *s)), &sql) {
+                    out["transaction"] = txn;
                 }
             }
         }
@@ -719,6 +722,32 @@ pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confir
 /// ended "committed" or "rolled_back" (null when Jnana didn't see how).
 pub(super) fn ended_transaction(ended: Option<&str>) -> Value {
     json!({ "open": false, "ended": ended })
+}
+
+/// What a run that left no transaction open says about one it ended:
+/// the one open before it (`open_before`), or one it both began and ended
+/// (a last ended transaction other than `ended_before`). Without an end
+/// Jnana saw, a run whose last statement is COMMIT or ROLLBACK says so.
+pub(super) fn ended_in_run(open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, after: Option<(jnana_db::TxnId, &str)>, sql: &str) -> Option<Value> {
+    if let Some(open) = open_before {
+        return Some(ended_transaction(after.filter(|(id, _)| *id == open).map(|(_, s)| s).or_else(|| last_ending(sql))));
+    }
+    match after {
+        Some((id, status)) if Some(id) != ended_before => Some(ended_transaction(Some(status))),
+        _ => last_ending(sql).map(|s| ended_transaction(Some(s))),
+    }
+}
+
+/// "committed" or "rolled_back" when the last statement of `sql` is a
+/// bare COMMIT or ROLLBACK (`;` or `/` ends it; WORK and comments aside).
+fn last_ending(sql: &str) -> Option<&'static str> {
+    let text: String = sql.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+    let last = text.split([';', '/']).map(str::trim).filter(|s| !s.is_empty()).last()?.to_ascii_lowercase();
+    match last.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["commit"] | ["commit", "work"] => Some("committed"),
+        ["rollback"] | ["rollback", "work"] => Some("rolled_back"),
+        _ => None,
+    }
 }
 
 /// The open transaction on `key`'s session, for a tool's answer.
@@ -1108,5 +1137,24 @@ mod tests {
         let e = no_terminal("no terminal t9; you may use your own terminals");
         assert_eq!(e.code, Code::NoTerminal);
         assert_eq!(e.hint.as_deref(), Some("see list_tabs for your terminals (t1, t2…)"));
+    }
+
+    /// A run that both began and ended a transaction (INSERT …; COMMIT;)
+    /// says how it ended, as one that ended an older one does.
+    #[test]
+    fn a_run_that_began_and_committed_a_transaction_says_so() {
+        let id = jnana_db::TxnId::for_test;
+        let sql = "INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\nINSERT INTO t VALUES (3);\nCOMMIT;";
+        let committed = Some(json!({"open": false, "ended": "committed"}));
+        assert_eq!(ended_in_run(None, None, Some((id(4), "committed")), sql), committed, "the first transaction it saw end");
+        assert_eq!(ended_in_run(None, Some(id(3)), Some((id(4), "committed")), "UPDATE t SET x = 1; COMMIT").map(|_| ()), Some(()), "a newer one than before");
+        assert_eq!(ended_in_run(None, Some(id(4)), Some((id(4), "committed")), "SELECT 1 FROM dual"), None, "the old end isn't this run's");
+        assert_eq!(ended_in_run(None, Some(id(4)), Some((id(4), "committed")), sql), committed, "no end seen yet: the COMMIT says it");
+        assert_eq!(ended_in_run(None, None, Some((id(5), "rolled_back")), "INSERT INTO t VALUES (1); ROLLBACK"), Some(json!({"open": false, "ended": "rolled_back"})));
+        assert_eq!(ended_in_run(Some(id(6)), Some(id(4)), Some((id(6), "rolled_back")), "ROLLBACK"), Some(json!({"open": false, "ended": "rolled_back"})), "the one open before");
+        assert_eq!(ended_in_run(Some(id(6)), None, None, "TRUNCATE TABLE t"), Some(json!({"open": false, "ended": null})));
+        assert_eq!(ended_in_run(None, None, None, "SELECT 1 FROM dual"), None);
+        assert_eq!(last_ending("insert into t values (1);\ncommit work;\n-- done\n"), Some("committed"));
+        assert_eq!(last_ending("begin null; end;\n/"), None);
     }
 }
