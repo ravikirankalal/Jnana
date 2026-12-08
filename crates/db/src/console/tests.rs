@@ -1,4 +1,5 @@
 use super::*;
+use super::scan::{End, Unit};
 
 fn pg() -> Console {
     Console::new(Engine::Postgres)
@@ -344,6 +345,79 @@ fn sqlplus_buffer_slash_and_plsql() {
     assert!(c.parse("SELECT 2 FROM dual\n").is_empty());
     assert_eq!(c.parse("/"), vec![sql("SELECT 2 FROM dual")]);
     assert_eq!(ora().parse("/"), vec![Step::Error("SP2-0103: Nothing in SQL buffer to run.".into())]);
+}
+
+/// The SQL steps of `input` on a fresh SQL*Plus console.
+fn ora_sql(input: &str) -> Vec<String> {
+    ora()
+        .parse(input)
+        .into_iter()
+        .filter_map(|s| match s {
+            Step::Sql { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn sqlplus_splits_statements_on_one_line() {
+    // The acceptance repro: one line, four statements, each sent alone.
+    let line = "INSERT INTO jnana_accept VALUES (1, 'one'); INSERT INTO jnana_accept VALUES (2, 'two'); INSERT INTO jnana_accept VALUES (3, 'three'); COMMIT;";
+    assert_eq!(
+        ora_sql(line),
+        [
+            "INSERT INTO jnana_accept VALUES (1, 'one')",
+            "INSERT INTO jnana_accept VALUES (2, 'two')",
+            "INSERT INTO jnana_accept VALUES (3, 'three')",
+            "COMMIT"
+        ]
+    );
+    assert_eq!(ora().completeness(line), Completeness::Complete);
+    // Unterminated SQL after the last `;` waits for more; a comment does not.
+    assert_eq!(ora().completeness("SELECT 1 FROM dual; SELECT 2"), Completeness::NeedMore);
+    assert_eq!(ora().completeness("SELECT 1 FROM dual; SELECT 2 FROM dual; -- x; y"), Completeness::Complete);
+    let s = ora::scan("SELECT 1 FROM dual; SELECT 2\nFROM dual;");
+    assert_eq!(
+        s.units,
+        [
+            Unit::Sql { text: "SELECT 1 FROM dual".into(), end: End::Semicolon },
+            Unit::Sql { text: "SELECT 2\nFROM dual".into(), end: End::Semicolon }
+        ]
+    );
+    // An empty statement between two `;` is nothing.
+    assert_eq!(ora_sql("SELECT 1 FROM dual;; SELECT 2 FROM dual;"), ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]);
+}
+
+#[test]
+fn sqlplus_dry_run_wrap_around_a_one_line_script() {
+    let (open, undo) = crate::savepoint_wrap(Engine::Oracle, crate::DRY_RUN_SAVEPOINT);
+    let wrapped = format!("{open};\nUPDATE t SET a = 1 WHERE id = 1; UPDATE t SET a = 2 WHERE id = 2;\n{undo};");
+    assert_eq!(ora_sql(&wrapped), [open.as_str(), "UPDATE t SET a = 1 WHERE id = 1", "UPDATE t SET a = 2 WHERE id = 2", undo.as_str()]);
+}
+
+#[test]
+fn sqlplus_keeps_semicolons_of_blocks_strings_comments_and_commands() {
+    // PL/SQL: one block, its inner `;` kept, run at `/`.
+    assert_eq!(ora_sql("BEGIN x := 1; y := 2; END;\n/"), ["BEGIN x := 1; y := 2; END;"]);
+    assert_eq!(
+        ora_sql("DECLARE n NUMBER; BEGIN n := 1; dbms_output.put_line('a;b'); END;\n/"),
+        ["DECLARE n NUMBER; BEGIN n := 1; dbms_output.put_line('a;b'); END;"]
+    );
+    assert_eq!(ora_sql("CREATE OR REPLACE PROCEDURE p AS BEGIN NULL; END;\n/"), ["CREATE OR REPLACE PROCEDURE p AS BEGIN NULL; END;"]);
+    // A statement, then a block on the same line: the block waits for `/`.
+    let s = ora::scan("SELECT 1 FROM dual; BEGIN NULL; END;");
+    assert_eq!(s.units, [Unit::Sql { text: "SELECT 1 FROM dual".into(), end: End::Semicolon }]);
+    assert_eq!((s.rest.as_str(), s.open), ("BEGIN NULL; END;", scan::Open::Block));
+    // Strings, q-quotes, quoted identifiers and comments.
+    assert_eq!(ora_sql("SELECT 'a; b' FROM dual; SELECT 2 FROM dual;"), ["SELECT 'a; b' FROM dual", "SELECT 2 FROM dual"]);
+    assert_eq!(ora_sql("SELECT q'[a; b]' FROM dual; SELECT q'{c;}' FROM dual;"), ["SELECT q'[a; b]' FROM dual", "SELECT q'{c;}' FROM dual"]);
+    assert_eq!(ora_sql("SELECT 1 AS \"a;b\" FROM dual;"), ["SELECT 1 AS \"a;b\" FROM dual"]);
+    assert_eq!(ora_sql("SELECT 1 FROM dual; -- then; more"), ["SELECT 1 FROM dual"]);
+    assert_eq!(ora_sql("SELECT 1 /* a; b */ FROM dual;"), ["SELECT 1 /* a; b */ FROM dual"]);
+    assert_eq!(ora_sql("SELECT 1 FROM dual;\nSELECT 2 FROM dual;"), ["SELECT 1 FROM dual", "SELECT 2 FROM dual"]);
+    // SQL*Plus command lines own their `;`.
+    assert_eq!(ora().parse("PROMPT one; two"), vec![Step::Output("one; two".into())]);
+    assert_eq!(ora_sql("EXEC p1; p2"), ["BEGIN p1; p2; END;"]);
 }
 
 #[test]

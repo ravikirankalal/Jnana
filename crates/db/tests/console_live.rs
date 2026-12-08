@@ -398,3 +398,33 @@ fn live_console() {
         }
     });
 }
+
+/// Phase 14 acceptance: several statements on one line each go to Oracle
+/// alone (they went as one statement and failed with ORA-03405).
+async fn oracle_one_line_statements() {
+    let (conn, t, mut c) = open(Engine::Oracle).await;
+    exec(&t, &mut c, "BEGIN EXECUTE IMMEDIATE 'DROP TABLE jnana_accept_line'; EXCEPTION WHEN OTHERS THEN NULL; END;\n/", None).await;
+    let out = exec(&t, &mut c, "CREATE TABLE jnana_accept_line (id NUMBER(10) PRIMARY KEY, name VARCHAR2(20));", None).await;
+    has(&out, "Table created.");
+    let line = "INSERT INTO jnana_accept_line VALUES (1, 'one'); INSERT INTO jnana_accept_line VALUES (2, 'two'); INSERT INTO jnana_accept_line VALUES (3, 'three'); COMMIT;";
+    let steps: Vec<Step> = Console::new(Engine::Oracle).parse(line);
+    assert_eq!(steps.len(), 4, "{steps:?}");
+    let out = exec(&t, &mut c, line, None).await;
+    assert_eq!(out.matches("1 row created.").count(), 3, "{out}");
+    has(&out, "Commit complete.");
+    assert!(!out.contains("ORA-"), "{out}");
+    assert!(t.snapshot().txn.is_none(), "the COMMIT on the line ended the transaction");
+    let out = exec(&t, &mut c, "SELECT COUNT(*) AS n FROM jnana_accept_line;", None).await;
+    has(&out, "         3");
+    exec(&t, &mut c, "DROP TABLE jnana_accept_line PURGE;", None).await;
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+#[test]
+fn live_console_oracle_one_line() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    jnana_db::runtime().block_on(oracle_one_line_statements());
+}

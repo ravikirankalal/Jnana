@@ -64,10 +64,12 @@ enum St {
     Block,
 }
 
-/// Reads one line from state `st`: the state after it, and the byte index
-/// of its last character of code (outside strings and comments).
-fn lex_line(line: &str, mut st: St) -> (St, Option<usize>) {
+/// Reads one line from state `st`: the state after it, the byte index of
+/// its last character of code (outside strings and comments), and the byte
+/// indexes of its `;` in code, in order.
+fn lex_line(line: &str, mut st: St) -> (St, Option<usize>, Vec<usize>) {
     let mut last = None;
+    let mut semis = Vec::new();
     let b: Vec<(usize, char)> = line.char_indices().collect();
     let mut k = 0;
     while k < b.len() {
@@ -100,6 +102,10 @@ fn lex_line(line: &str, mut st: St) -> (St, Option<usize>) {
                 }
                 '"' => {
                     st = St::Double;
+                    last = Some(i);
+                }
+                ';' => {
+                    semis.push(i);
                     last = Some(i);
                 }
                 c if !c.is_whitespace() => last = Some(i),
@@ -139,7 +145,7 @@ fn lex_line(line: &str, mut st: St) -> (St, Option<usize>) {
         }
         k += 1;
     }
-    (st, last)
+    (st, last, semis)
 }
 
 /// `sql` without the comments before its first word.
@@ -230,22 +236,38 @@ pub(crate) fn scan(input: &str) -> Scan {
                 continue;
             }
         }
-        let (next, last) = lex_line(line, st);
-        if !buf.is_empty() {
-            buf.push('\n');
-        }
-        let start = buf.len();
-        buf.push_str(line);
+        let (next, _, semis) = lex_line(line, st);
         st = next;
-        if st == St::Normal
-            && !is_plsql(&buf)
-            && let Some(p) = last
-            && line[p..].starts_with(';')
-        {
-            let text = buf[..start + p].trim().to_string();
-            out.units.push(Unit::Sql { text, end: End::Semicolon });
-            buf.clear();
+        let mut head = std::mem::take(&mut buf);
+        if !head.is_empty() {
+            head.push('\n');
         }
+        // Every `;` in code ends a statement, also with more SQL after it on
+        // the same line (issue: one line of INSERTs went to Oracle as one
+        // statement), except in a PL/SQL block, which only `/` ends.
+        let mut cut = 0;
+        for p in semis {
+            let stmt = format!("{head}{}", &line[cut..p]);
+            if is_plsql(&stmt) {
+                break;
+            }
+            if !stmt.trim().is_empty() {
+                out.units.push(Unit::Sql { text: stmt.trim().to_string(), end: End::Semicolon });
+            }
+            head.clear();
+            cut = p + 1;
+        }
+        let rest = &line[cut..];
+        buf = if cut == 0 {
+            head + rest
+        } else {
+            // What follows the last `;`: the next statement's start, or
+            // only a comment (dropped, as after a final `;`).
+            match lex_line(rest, St::Normal) {
+                (St::Normal, None, _) => String::new(),
+                _ => rest.trim_start().to_string(),
+            }
+        };
     }
     out.open = match st {
         St::Normal if is_plsql(&buf) => Open::Block,
