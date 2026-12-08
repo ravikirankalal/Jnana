@@ -302,7 +302,8 @@ mod tests {
     #[test]
     fn sql_filters_one_schema_or_none() {
         let all = pg_all_columns_sql(None);
-        assert!(all.contains("NOT LIKE 'pg_temp%'") && !all.contains("n.nspname = '"), "{all}");
+        // No schema filter (the type CASE's `tn.nspname = 'pg_catalog'` is not one).
+        assert!(all.contains("NOT LIKE 'pg_temp%'") && !all.contains("AND n.nspname = '"), "{all}");
         assert!(all.trim_end().ends_with("ORDER BY n.nspname, c.relname, a.attnum"));
         let one = pg_all_columns_sql(Some("sh'op"));
         assert!(one.contains("AND n.nspname = 'sh''op'"), "{one}");
