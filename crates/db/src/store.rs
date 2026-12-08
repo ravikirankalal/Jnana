@@ -377,7 +377,9 @@ impl PasswordStorage {
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
-    passwords: std::sync::Arc<std::sync::OnceLock<PasswordStorage>>,
+    /// Where passwords go, once decided ([`Store::password_storage`]);
+    /// shared by the store's clones.
+    passwords: std::sync::Arc<parking_lot::Mutex<Option<Resolved>>>,
     /// The single keychain item; the OS one is shared by every `Store` of the
     /// process, so it is read at most once.
     vault: std::sync::Arc<Vault>,
@@ -385,8 +387,17 @@ pub struct Store {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("dir", &self.dir).field("passwords", &self.passwords.get()).finish()
+        f.debug_struct("Store").field("dir", &self.dir).field("passwords", &*self.passwords.lock()).finish()
     }
+}
+
+/// Where a store's passwords go, and whether the keychain was asked to
+/// decide it (false when File was chosen on purpose: `JNANA_NO_KEYCHAIN`,
+/// [`Store::with_password_storage`]).
+#[derive(Debug, Clone, Copy)]
+struct Resolved {
+    storage: PasswordStorage,
+    asked: bool,
 }
 
 impl Store {
@@ -411,9 +422,8 @@ impl Store {
     /// Forces where passwords go instead of probing the keychain (tests, or a
     /// user preference). `JNANA_NO_KEYCHAIN=1` forces [`PasswordStorage::File`].
     pub fn with_password_storage(self, storage: PasswordStorage) -> Self {
-        let passwords = std::sync::OnceLock::new();
-        let _ = passwords.set(storage);
-        Self { passwords: std::sync::Arc::new(passwords), ..self }
+        let passwords = Some(Resolved { storage, asked: false });
+        Self { passwords: std::sync::Arc::new(parking_lot::Mutex::new(passwords)), ..self }
     }
 
     /// Uses `secrets` instead of the OS keychain (tests).
@@ -425,15 +435,45 @@ impl Store {
     /// only keychain read of the process); a keychain that does not answer
     /// means [`PasswordStorage::File`].
     pub fn password_storage(&self) -> PasswordStorage {
-        *self.passwords.get_or_init(|| {
-            if std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1") {
-                PasswordStorage::File
-            } else if self.vault.load() {
-                PasswordStorage::Keychain
-            } else {
-                PasswordStorage::File
-            }
-        })
+        let mut passwords = self.passwords.lock();
+        if let Some(r) = *passwords {
+            return r.storage;
+        }
+        let r = if std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1") {
+            Resolved { storage: PasswordStorage::File, asked: false }
+        } else if self.vault.load() {
+            Resolved { storage: PasswordStorage::Keychain, asked: true }
+        } else {
+            Resolved { storage: PasswordStorage::File, asked: true }
+        };
+        *passwords = Some(r);
+        r.storage
+    }
+
+    /// Why passwords fell back to File: the keychain was asked and did not
+    /// answer (access denied, the item unreadable), with its error. `None`
+    /// when the keychain answered, was not asked yet, or File was chosen on
+    /// purpose (`JNANA_NO_KEYCHAIN`, [`Store::with_password_storage`]).
+    pub fn keychain_error(&self) -> Option<String> {
+        match *self.passwords.lock() {
+            Some(Resolved { storage: PasswordStorage::File, asked: true }) => self.vault.error(),
+            _ => None,
+        }
+    }
+
+    /// After [`Store::keychain_error`]: forgets the failure so the next
+    /// [`Store::password_storage`] (or profile load) asks the keychain
+    /// again. False when there was no failure to forget.
+    pub fn retry_keychain(&self) -> bool {
+        let mut passwords = self.passwords.lock();
+        if !matches!(*passwords, Some(Resolved { storage: PasswordStorage::File, asked: true })) {
+            return false;
+        }
+        if !self.vault.reset_unavailable() {
+            return false;
+        }
+        *passwords = None;
+        true
     }
 
     /// The saved password of profile `id`, from the cached keychain item.
@@ -795,9 +835,14 @@ pub mod vault {
         /// Read (or found missing); `migrate` is set when there was no item,
         /// so the old per-connection items may still exist.
         Loaded { secrets: BTreeMap<String, String>, migrate: bool },
-        /// The store did not answer: nothing is read or written again.
-        Unavailable,
+        /// The store did not answer (its error), or its item could not be
+        /// read: nothing is read or written again until
+        /// [`Vault::reset_unavailable`].
+        Unavailable(String),
     }
+
+    /// The error kept for a vault item that is there but cannot be parsed.
+    pub const UNREADABLE_ITEM: &str = "the keychain item couldn't be read";
 
     /// The cached keychain item. Read once, on first use; every later read is
     /// served from memory, and writes replace the whole item.
@@ -825,13 +870,36 @@ pub mod vault {
                     Ok(Some(json)) => match serde_json::from_str::<Contents>(&json) {
                         Ok(c) => State::Loaded { secrets: c.secrets, migrate: false },
                         // An item we cannot read is never overwritten.
-                        Err(_) => State::Unavailable,
+                        Err(_) => State::Unavailable(UNREADABLE_ITEM.to_string()),
                     },
                     Ok(None) => State::Loaded { secrets: BTreeMap::new(), migrate: true },
-                    Err(_) => State::Unavailable,
+                    Err(e) => State::Unavailable(e),
                 };
             }
             matches!(*state, State::Loaded { .. })
+        }
+
+        /// Why the store did not answer when it was read (the store's own
+        /// error, or [`UNREADABLE_ITEM`]); `None` when it answered or was
+        /// not read yet.
+        pub fn error(&self) -> Option<String> {
+            match &*self.state.lock() {
+                State::Unavailable(e) => Some(e.clone()),
+                _ => None,
+            }
+        }
+
+        /// Back to unread after a failure, so the next use asks the store
+        /// again (a retry after the user allowed access). True when it was
+        /// unavailable.
+        pub fn reset_unavailable(&self) -> bool {
+            let mut state = self.state.lock();
+            if matches!(*state, State::Unavailable(_)) {
+                *state = State::Unread;
+                true
+            } else {
+                false
+            }
         }
 
         pub fn get(&self, key: &str) -> Option<String> {
@@ -1468,6 +1536,102 @@ mod tests {
         store.note_recent_host(&a).unwrap();
         assert_eq!(store.load_recent_hosts().unwrap().hosts()[0].host, "localhost");
         fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    /// A keychain that refuses with Security's error until it is allowed.
+    struct DenyingKeychain {
+        denied: std::sync::atomic::AtomicBool,
+        items: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+    }
+
+    const DENIED: &str = "User interaction is not allowed. (errSecInteractionNotAllowed -25308)";
+
+    impl DenyingKeychain {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self { denied: true.into(), items: Default::default() })
+        }
+        fn allow(&self) {
+            self.denied.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn is_denied(&self) -> bool {
+            self.denied.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl SecretStore for DenyingKeychain {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            if self.is_denied() {
+                return Err(DENIED.into());
+            }
+            Ok(self.items.lock().get(account).cloned())
+        }
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            if self.is_denied() {
+                return Err(DENIED.into());
+            }
+            self.items.lock().insert(account.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.items.lock().remove(account);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_denied_keychain_keeps_its_error_and_can_be_retried() {
+        let kc = DenyingKeychain::new();
+        let dir = std::env::temp_dir().join(format!("jnana-store-test-{}", uuid::Uuid::new_v4().simple()));
+        let store = Store::at(&dir).with_secret_store(kc.clone());
+        assert_eq!(store.keychain_error(), None, "not asked yet");
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        assert_eq!(store.keychain_error().as_deref(), Some(DENIED));
+        assert_eq!(store.clone().keychain_error().as_deref(), Some(DENIED), "clones share it");
+
+        // Vault level: the error kept, reset to unread.
+        let vault = Vault::new(kc.clone());
+        assert_eq!(vault.error(), None);
+        assert!(!vault.load());
+        assert_eq!(vault.error().as_deref(), Some(DENIED));
+        assert!(vault.reset_unavailable());
+        assert_eq!(vault.error(), None, "unread again");
+        assert!(!vault.reset_unavailable(), "nothing to reset");
+
+        // Still denied: the retry asks again and fails again.
+        assert!(store.retry_keychain());
+        assert_eq!(store.keychain_error(), None, "not asked since the reset");
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        assert_eq!(store.keychain_error().as_deref(), Some(DENIED));
+
+        // Allowed: the retry reaches the keychain.
+        kc.allow();
+        assert!(store.retry_keychain());
+        assert_eq!(store.password_storage(), PasswordStorage::Keychain);
+        assert_eq!(store.keychain_error(), None);
+        assert!(!store.retry_keychain(), "nothing failed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_vault_item_says_so() {
+        let kc = DenyingKeychain::new();
+        kc.allow();
+        kc.items.lock().insert(vault::VAULT_ACCOUNT.into(), "{not json".into());
+        let vault = Vault::new(kc.clone());
+        assert!(!vault.load());
+        assert_eq!(vault.error().as_deref(), Some(vault::UNREADABLE_ITEM));
+        let store = Store::at(std::env::temp_dir()).with_secret_store(kc);
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        assert_eq!(store.keychain_error().as_deref(), Some("the keychain item couldn't be read"));
+    }
+
+    #[test]
+    fn file_storage_chosen_on_purpose_has_no_keychain_error() {
+        let kc = DenyingKeychain::new();
+        let store = Store::at(std::env::temp_dir()).with_secret_store(kc).with_password_storage(PasswordStorage::File);
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        assert_eq!(store.keychain_error(), None, "the keychain was never asked");
+        assert!(!store.retry_keychain());
     }
 
     #[test]
