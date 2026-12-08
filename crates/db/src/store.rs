@@ -77,6 +77,9 @@ pub struct Preferences {
     pub names: NamePrefs,
     /// Autocomplete (phase 13, Preferences › Editor › Suggestions).
     pub suggestions: SuggestPrefs,
+    /// Reopen a connection's tabs when it connects again (phase 14l,
+    /// Preferences › General). On by default; an older file loads with it on.
+    pub reopen_tabs: bool,
 }
 
 /// What the editors suggest while you type (phase 13). All on by default; a
@@ -207,6 +210,7 @@ impl Default for Preferences {
             agents: crate::agents::AgentPrefs::default(),
             names: NamePrefs::default(),
             suggestions: SuggestPrefs::default(),
+            reopen_tabs: true,
         }
     }
 }
@@ -1069,6 +1073,16 @@ mod tests {
     }
 
     #[test]
+    fn old_preferences_files_reopen_tabs() {
+        let p: Preferences = serde_json::from_str(r#"{"row_limit": 500, "theme": "dark"}"#).unwrap();
+        assert!(p.reopen_tabs, "a file from before phase 14l loads with it on");
+        assert_eq!(p.row_limit, 500);
+        assert!(Preferences::default().reopen_tabs);
+        let p: Preferences = serde_json::from_str(r#"{"reopen_tabs": false}"#).unwrap();
+        assert!(!p.reopen_tabs);
+    }
+
+    #[test]
     fn preferences_defaults_and_roundtrip() {
         let store = temp_store();
         assert_eq!(store.load_preferences().unwrap(), Preferences::default());
@@ -1088,6 +1102,7 @@ mod tests {
             agents: crate::agents::AgentPrefs { enabled: true, ..Default::default() },
             names: NamePrefs { in_files: false, ..Default::default() },
             suggestions: SuggestPrefs { words: false, ..Default::default() },
+            reopen_tabs: false,
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);

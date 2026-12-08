@@ -39,6 +39,8 @@ The canvas is "Jnana phase 14: agent control", with an entry-points board, per t
 | E10 | Agents only learn that a statement needs approval or is out of their access by running it | Batches stop partway |
 | E11 | Several agents can work on one connection at once: two Claude Code sessions, or this session's test agents next to the NFS session's reader on podimpl | Their transactions, locks and approvals mix on the same database and in the same Activity |
 | E12 | After an MCP disconnect or a Jnana restart, an agent can't find its terminals. The Hub keys terminals by the socket's `ClientId`, which is new on every connection, and agents' terminals aren't restored at launch (`restore_ui.rs` skips them) | The agent starts over in a new terminal and loses its context (blocks, names, open transaction) |
+| E14 | (RuPay session on pod2, 8 Dec) With Jnana in the background, agent calls took 5 to 22 s for queries History timed at 43 to 63 ms, and the first `open_file` took over 2 minutes. In front, the same calls took under 1 s. Jnana has nothing that keeps macOS App Nap from throttling its timers (no `NSAppSleepDisabled`, no process activity), and the tools poll with `background_executor().timer` | Agents crawl whenever the user works in another app, which is the normal case |
+| E15 | (same session) An approved PL/SQL block wrote 15 rows through `execute immediate`. Jnana's open/closed state is guessed from statement text: a raw `commit;` afterwards left the terminal showing "1 write open", and writes inside dynamic SQL aren't counted | The `transaction` field and the Commit bar can be wrong in both directions |
 | E13 | Each run opened one terminal, but every new session or reconnect opens another, and the old ones stay open "for the user to read" (`Hub::remove`). There is no way for an agent to close one | Agent tabs pile up in Jnana |
 
 ## Decisions (approved by the project owner, 8 Dec)
@@ -59,7 +61,7 @@ The canvas is "Jnana phase 14: agent control", with an entry-points board, per t
 
 Build order:
 1. 14d, the error shape the others use.
-2. 14l (tabs come back with the connection), then 14j, the agent session that 14i and 14k key on. 14j's restored terminals use 14l.
+2. 14m and 14n, which fix bugs agents hit today; 14n also feeds 14a's `wait_transaction`. Then 14l (tabs come back with the connection), then 14j, the agent session that 14i and 14k key on. 14j's restored terminals use 14l.
 3. 14i and 14k.
 4. 14a, 14b and 14c.
 5. 14e and 14h.
@@ -78,6 +80,8 @@ Build order:
 | 14i | shell-owner + db-owner (`AgentPrefs`) | One agent per connection: hold, `connection_busy`, release, the preference |
 | 14j | shell-owner + terminal-owner (restore) | Agent sessions that survive MCP disconnects and Jnana restarts: `resume`, restored agent terminals |
 | 14k | shell-owner | Fewer terminals: reuse, adopt, a cap, `close_terminal` |
+| 14m | shell-owner | Agents at full speed in the background: hold a macOS activity while agents are connected (App Nap) |
+| 14n | db-owner (+ terminal-owner for the display) | The transaction state comes from the server, not from statement text |
 | 14l | shell-owner + query-owner (drafts) + terminal-owner (blocks) | A connection's tabs come back when it is reopened, in the same run or at launch, all kinds of tab |
 
 ## 14a: the Commit hand-off (E1)
@@ -271,6 +275,45 @@ check { sql, connection | terminal }
 - **The user's side:** the Agent page gets "Close finished agent terminals". It closes terminals whose session has expired and that have no running statement (canvas first).
 - **Counting:** `list_tabs` shows each terminal's `handle`, `session` (yours or not) and `idle_for`, so an agent can see what it has before opening more.
 
+## 14m: agents at full speed in the background (E14)
+
+- While at least one agent client is connected, or a tool call is running, Jnana holds a macOS activity:
+  - `NSProcessInfo.beginActivityWithOptions` with `NSActivityUserInitiatedAllowingIdleSystemSleep` and reason "Agents are working in Jnana";
+  - ended with `endActivity` when the last client leaves.
+
+  This stops App Nap from throttling the agents' timers and sockets, while the Mac can still sleep when idle. It is `cfg(target_os = "macos")`; other platforms do nothing.
+- Every connect and disconnect in the hub (`agents/mod.rs`) recounts the clients, so the activity follows the hub. The bridge process is short-lived and needs nothing.
+- **Confirm the cause first:**
+  1. With the app in the background and the activity off, time `run` of `select 1` and see the slowness.
+  2. Turn it on and time it again.
+
+  Record both timings in this section.
+- Don't set `NSAppSleepDisabled` in `Info.plist`: that would keep Jnana awake always, not only while agents work.
+- **Tests:** a unit test that the activity guard follows the client count (begin at 1, end at 0) through a fake.
+
+## 14n: the transaction state comes from the server (E15)
+
+**Today** "is a transaction open, and how many writes" is inferred from each statement's class (`session.rs`). It is wrong when:
+- PL/SQL or a procedure writes through dynamic SQL;
+- a raw COMMIT or ROLLBACK is sent in a form the parser doesn't read;
+- a statement fails partway.
+
+**From now on**, after every statement in a session (user, agent or file), the session asks the server whether a transaction is open, with one cheap query per engine on the same connection:
+- **Oracle:** `SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID FROM dual` (null means none);
+- **PostgreSQL:** `SELECT pg_current_xact_id_if_assigned()` (13+; `txid_current_if_assigned()` before that);
+- **MySQL/MariaDB:** `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()`.
+
+**How the answer is used:**
+- **The server's answer wins** for open versus closed:
+  - Open with no writes counted means writes the parser couldn't see (dynamic SQL). The count shows "writes not counted" instead of 0, and `transaction.writes` is null with `uncounted: true`.
+  - Closed with writes counted means the transaction ended on the server (a raw COMMIT), so the counts clear.
+- **Cost:** it is skipped when the statement was a plain read outside a transaction and the state was already closed, so ordinary SELECTs pay nothing. It runs as an internal statement and never shows in History or Activity.
+- **Approvals:** a PL/SQL block that isn't provably read-only stays a write, as today. Its approval card and the `transaction` answer then use the server's state, so a block that wrote through `execute immediate` shows as an open transaction waiting for Commit.
+- **The terminal** (terminal-owner) shows "1 transaction open · writes not counted" when `uncounted`.
+- **Tests:**
+  - unit tests on the merge rules (server open or closed against counted writes);
+  - live tests per engine: dynamic-SQL writes in a block show as open, and a raw `commit;` shows as closed.
+
 ## 14l: tabs come back with their connection
 
 **Today:**
@@ -369,3 +412,17 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
 3. **Status bar while an agent waits on a transaction:** "{agent} is waiting for your Commit on {connection}". Phase 10's "waiting for your OK" stays for approvals.
 4. **Release vs Disconnect.** Release's tooltip is "Frees {connection} for another agent". Disconnect in the status bar pill still cuts the client off.
 5. **"Close finished agent terminals"** sits in the Agent page header, under the status, and only when such terminals exist ("2 agent terminals are finished").
+
+### Decided while building
+
+- **14d (8 Dec).** The code list grew to 19 (`busy`, `db_error` and `no_file` were added). `Res` is typed, with no conversion from plain strings.
+- **14e (8 Dec).** The refusals are per engine (`commits_implicitly`, transaction control, PostgreSQL's outside-transaction statements). The session rewinds its counts on `ROLLBACK TO SAVEPOINT`, and `ROLLBACK WORK/TRANSACTION TO` no longer ends the transaction.
+- **14l, terminal (8 Dec).**
+  - `jnana_terminal::{LastAgent, RolledBackWhen}`, `TerminalEvent::AgentReleased`, `TerminalTab::{last_agent, set_last_agent, release_agent, note_rolled_back, open_writes, set_agent_holds}`.
+  - The agent-left and reopened states are the same "not connected" strip.
+  - Agent terminals' blocks are saved now.
+  - The rolled-back line adds "(N writes)".
+- **For 14i:** the app calls `set_agent_holds(false)` after the grace, or when "One agent per connection" is off, so Release only shows while there is a hold.
+- **For 14i and 14j:** an agent terminal's database session is tagged for the agent when it opens (`open_terminal_for`).
+  - After Release, the tag stays. That's harmless: it only governs the agent's own runs.
+  - When an agent takes back a reopened terminal whose session the user already opened, the session must be re-tagged: 14j reopens it, or db-owner adds a re-tag.

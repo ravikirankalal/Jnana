@@ -2776,3 +2776,124 @@ fn live_savepoint_dry_run() {
         }
     });
 }
+
+/// The open transaction as the session shows it: (writes counted, uncounted).
+fn txn_shown(conn: &Connection) -> Option<(usize, bool)> {
+    conn.snapshot().txn.map(|t| (t.writes.len(), t.uncounted()))
+}
+
+/// Phase 14n (E15): the transaction state comes from the server. Writes
+/// made through dynamic SQL show an open transaction; a raw `commit;` shows
+/// it closed.
+async fn server_txn_state(engine: Engine) {
+    let what = engine.label();
+    let admin = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    scratch(&admin, engine, "jnana_srv").await;
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let rows_of = |id: u32| format!("SELECT count(*) FROM jnana_srv WHERE id = {id}");
+
+    match engine {
+        Engine::Postgres => {
+            one(&admin, "CREATE OR REPLACE FUNCTION jnana_srv_f() RETURNS int LANGUAGE plpgsql AS 'BEGIN EXECUTE ''INSERT INTO jnana_srv (id, v) VALUES (20, 20)''; RETURN 1; END'", 0).await;
+            // A function behind a SELECT wrote: open, writes not counted.
+            one(&conn, "BEGIN", 0).await;
+            assert_eq!(txn_shown(&conn), Some((0, false)), "{what}: BEGIN, nothing written");
+            one(&conn, "SELECT jnana_srv_f()", 0).await;
+            assert_eq!(txn_shown(&conn), Some((0, true)), "{what}: the function's write is not counted");
+            // A DO block with EXECUTE: counted as itself.
+            one(&conn, "DO 'BEGIN EXECUTE ''INSERT INTO jnana_srv (id, v) VALUES (21, 21)''; END'", 0).await;
+            assert!(txn_shown(&conn).is_some_and(|(_, uncounted)| uncounted), "{what}: still open, still not counted");
+            assert_eq!(count(&admin, &rows_of(20)).await, "0", "{what}: not committed yet");
+            one(&conn, "commit;", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: a raw commit; closes it");
+            assert_eq!(count(&admin, &rows_of(21)).await, "1", "{what}: committed");
+            // Outside BEGIN, the same SELECT commits by itself: nothing open.
+            one(&admin, "DELETE FROM jnana_srv WHERE id = 20", 0).await;
+            one(&conn, "SELECT jnana_srv_f()", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: autocommit");
+            one(&admin, "DROP FUNCTION jnana_srv_f()", 0).await;
+        }
+        Engine::MySql => {
+            // A prepared statement's write, in a transaction.
+            one(&conn, "START TRANSACTION", 0).await;
+            one(&conn, "PREPARE jnana_srv_s FROM 'INSERT INTO jnana_srv (id, v) VALUES (20, 20)'", 0).await;
+            one(&conn, "EXECUTE jnana_srv_s", 0).await;
+            assert!(txn_shown(&conn).is_some(), "{what}: the prepared write is open");
+            assert_eq!(count(&admin, &rows_of(20)).await, "0", "{what}: not committed yet");
+            one(&conn, "commit;", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: a raw commit; closes it");
+            assert_eq!(count(&admin, &rows_of(20)).await, "1", "{what}: committed");
+            one(&conn, "DEALLOCATE PREPARE jnana_srv_s", 0).await;
+            // A function behind a SELECT wrote: open, not counted. Creating a
+            // writing function may need log_bin_trust_function_creators.
+            let _ = step("drop old", admin.run_script("DROP FUNCTION IF EXISTS jnana_srv_f", 0, RunRequest::default())).await;
+            let made = step("function", admin.run_script(
+                "CREATE FUNCTION jnana_srv_f() RETURNS int MODIFIES SQL DATA NOT DETERMINISTIC BEGIN INSERT INTO jnana_srv (id, v) VALUES (22, 22); RETURN 1; END",
+                0,
+                RunRequest::default(),
+            ))
+            .await;
+            let made = matches!(&made, Gated::Ran(r) if r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))));
+            // The server check reads information_schema.innodb_trx, which
+            // needs the PROCESS privilege; without it the counted state
+            // stands and this part cannot pass.
+            let readable = gated(&admin, "SELECT COUNT(*) FROM information_schema.innodb_trx").await;
+            let readable = matches!(&readable, Gated::Ran(r) if r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))));
+            if !readable {
+                eprintln!("{what}: the test user lacks PROCESS: the server transaction check is off on this server");
+            }
+            if made && readable {
+                one(&conn, "START TRANSACTION", 0).await;
+                one(&conn, "SELECT jnana_srv_f()", 0).await;
+                assert_eq!(txn_shown(&conn), Some((0, true)), "{what}: the function's write is not counted");
+                one(&conn, "commit;", 0).await;
+                assert_eq!(txn_shown(&conn), None, "{what}: closed");
+            } else {
+                eprintln!("{what}: skipped the writing-function part");
+            }
+            if made {
+                one(&admin, "DROP FUNCTION IF EXISTS jnana_srv_f", 0).await;
+            }
+        }
+        Engine::Oracle => {
+            // E15: a block writes through EXECUTE IMMEDIATE.
+            one(&conn, "BEGIN EXECUTE IMMEDIATE 'INSERT INTO jnana_srv (id, v) VALUES (20, 20)'; END;", 0).await;
+            assert!(txn_shown(&conn).is_some(), "{what}: the block's dynamic write is open");
+            assert_eq!(count(&admin, &rows_of(20)).await, "0", "{what}: not committed yet");
+            one(&conn, "commit;", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: a raw commit; closes it");
+            assert_eq!(count(&admin, &rows_of(20)).await, "1", "{what}: committed");
+            // A COMMIT the parser cannot read (inside a block): the server
+            // says closed.
+            one(&conn, "BEGIN EXECUTE IMMEDIATE 'INSERT INTO jnana_srv (id, v) VALUES (21, 21)'; END;", 0).await;
+            assert!(txn_shown(&conn).is_some(), "{what}: open again");
+            one(&conn, "BEGIN COMMIT; END;", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: committed inside a block");
+            assert_eq!(count(&admin, &rows_of(21)).await, "1", "{what}: committed");
+            // A block that writes nothing opens nothing.
+            one(&conn, "BEGIN NULL; END;", 0).await;
+            assert_eq!(txn_shown(&conn), None, "{what}: a read-only block");
+        }
+    }
+
+    if let Some(t) = conn.snapshot().txn {
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+    }
+    step("close", conn.close()).await;
+    one(&admin, "DROP TABLE jnana_srv", 0).await;
+    step("close", admin.close()).await;
+}
+
+#[test]
+fn live_server_txn_state() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        server_txn_state(Engine::Postgres).await;
+        server_txn_state(Engine::MySql).await;
+        if oracle_up() {
+            server_txn_state(Engine::Oracle).await;
+        }
+    });
+}

@@ -75,6 +75,9 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// The server transaction check (phase 14n) failed on MySQL (no PROCESS
+    /// privilege): not asked again on this session.
+    txn_check_off: AtomicBool,
     /// A terminal's Oracle NLS formats (parameter, value): set when it
     /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
     terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
@@ -191,6 +194,7 @@ impl UserSession {
             runs: Mutex::new(Vec::new()),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
             more_results: parking_lot::Mutex::new(Vec::new()),
@@ -693,6 +697,35 @@ impl UserSession {
         let status = result.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone);
         self.tracer.record(Origin::Internal, sql, started, status);
         result.map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Asks the server whether a transaction is open on this session, and
+    /// whether it wrote (phase 14n), with [`session::ServerTxn::query`] on
+    /// the same connection. Sent straight to the backend: it is never
+    /// logged, so it shows in neither History nor Activity. `None` when it
+    /// could not tell; on MySQL a failure (no PROCESS privilege for
+    /// `information_schema.innodb_trx`) turns the check off for this
+    /// session.
+    async fn server_txn(&self) -> Option<session::ServerTxn> {
+        if self.txn_check_off.load(Ordering::Relaxed) || !self.actor.usable() {
+            return None;
+        }
+        let engine = self.engine();
+        let mut sink = stream::Sink::collect(1);
+        match self.backend().execute(session::ServerTxn::query(engine), &[], &mut sink, None).await {
+            Ok(Exec::Rows) => {
+                let rs = sink.into_result_set();
+                Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
+            }
+            _ => {
+                // PostgreSQL in an aborted transaction refuses it: unknown
+                // this time. MySQL without PROCESS never answers.
+                if engine == Engine::MySql {
+                    self.txn_check_off.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
     }
 
     /// What the server said about the statement that just ran on this
@@ -1311,6 +1344,12 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // Phase 14n: what the server says about the transaction now.
+        let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+            None
+        } else {
+            self.server_txn().await
+        };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
             Some(b) => b.logged(engine, self.literal_style()),
@@ -1334,6 +1373,7 @@ impl UserSession {
             server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
                 if !lost && (sql::server_rolled_back(engine, e)
                     || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),
+            server,
         });
         *end_gone = applied.gone;
         match outcome {

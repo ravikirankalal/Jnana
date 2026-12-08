@@ -155,11 +155,22 @@ pub enum TxnOrigin {
 pub struct Writes {
     list: Arc<Mutex<Vec<String>>>,
     len: usize,
+    /// The server has writes in this transaction that the parser could not
+    /// see (dynamic SQL, a function behind a SELECT; phase 14n).
+    uncounted: bool,
 }
 
 impl Writes {
+    /// The statements counted. With [`Writes::uncounted`], the server holds
+    /// more than these.
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// The server says this transaction has writes that were not counted
+    /// (phase 14n): show "writes not counted" instead of a number.
+    pub fn uncounted(&self) -> bool {
+        self.uncounted
     }
 
     pub fn is_empty(&self) -> bool {
@@ -255,13 +266,19 @@ impl Writes {
     /// Test-only: writes holding `stmts`, for tests that stand in for a session.
     pub fn for_test(stmts: Vec<String>) -> Self {
         let len = stmts.len();
-        Self { list: Arc::new(Mutex::new(stmts)), len }
+        Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false }
+    }
+
+    /// Test-only: the same writes, with the server's uncounted writes.
+    pub fn with_uncounted(mut self) -> Self {
+        self.uncounted = true;
+        self
     }
 }
 
 impl PartialEq for Writes {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
+        self.len == other.len && self.uncounted == other.uncounted && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
     }
 }
 
@@ -293,6 +310,12 @@ pub struct TxnInfo {
 }
 
 impl TxnInfo {
+    /// The server holds writes the parser could not count (phase 14n); see
+    /// [`Writes::uncounted`].
+    pub fn uncounted(&self) -> bool {
+        self.writes.uncounted()
+    }
+
     /// Time left before the automatic rollback, from `now`.
     pub fn remaining(&self, now: Instant) -> Option<Duration> {
         self.deadline.map(|d| d.saturating_duration_since(now))
@@ -570,6 +593,54 @@ pub enum Purpose {
     End { txn: TxnId, end: TxnEnd },
 }
 
+/// What the server said about the session's transaction right after a
+/// statement (phase 14n), read with [`ServerTxn::query`] on the same
+/// connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerTxn {
+    /// No transaction on the server (or, on PostgreSQL and Oracle, none that
+    /// has written: they assign a transaction id on the first write).
+    None,
+    /// A transaction is open; `wrote` when it has changed rows.
+    Open { wrote: bool },
+}
+
+impl ServerTxn {
+    /// The statement that asks, per engine. One row, one column:
+    /// - PostgreSQL: the transaction id, null until the transaction writes
+    ///   (`txid_current_if_assigned()`, 10+; still there in 13+, where
+    ///   `pg_current_xact_id_if_assigned()` is its new name);
+    /// - MySQL/MariaDB: the open InnoDB transaction's modified rows, no row
+    ///   when none is open (needs the PROCESS privilege);
+    /// - Oracle: the local transaction id, null when none is open.
+    pub fn query(engine: Engine) -> &'static str {
+        match engine {
+            Engine::Postgres => "SELECT txid_current_if_assigned()",
+            Engine::MySql => {
+                "SELECT trx_rows_modified FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
+            }
+            Engine::Oracle => "SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID FROM dual",
+        }
+    }
+
+    /// The answer to [`ServerTxn::query`]: `first` is the first row's first
+    /// cell, `None` when there was no row or it was null.
+    pub fn read(engine: Engine, first: Option<&str>) -> Self {
+        match (engine, first.map(str::trim)) {
+            (_, None) | (_, Some("")) => ServerTxn::None,
+            (Engine::MySql, Some(modified)) => ServerTxn::Open { wrote: modified.parse::<u64>().map_or(true, |n| n > 0) },
+            (Engine::Postgres | Engine::Oracle, Some(_)) => ServerTxn::Open { wrote: true },
+        }
+    }
+
+    /// Whether to ask after a statement: not after a plain read that ran
+    /// outside a transaction (so ordinary SELECTs pay nothing), and only for
+    /// the user's statements ([`Purpose::Statement`]).
+    pub fn worth_asking(class: StatementClass, step: TxnStep, purpose: Purpose, txn_open: bool) -> bool {
+        purpose == Purpose::Statement && !(class == StatementClass::Read && step == TxnStep::None && !txn_open)
+    }
+}
+
 /// What happened, as reported to the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
@@ -587,6 +658,9 @@ pub enum Input {
         rows_changed: u64,
         /// It failed, and the server rolled the whole transaction back.
         server_rolled_back: bool,
+        /// What the server said about the transaction right after it
+        /// (phase 14n); `None` when it was not asked or did not answer.
+        server: Option<ServerTxn>,
     },
     /// A ping's result; `rtt` when it measured the round trip. `epoch`: the
     /// session ([`SessionCore::epoch`]) the ping went to; a ping of a
@@ -661,6 +735,10 @@ pub struct SessionCore {
     /// each was set (see [`SavepointMark`]). Entries of an ended
     /// transaction are ignored and dropped.
     savepoints: Vec<SavepointMark>,
+    /// A `ROLLBACK TO SAVEPOINT` took the open transaction's counts back to
+    /// none: the server keeps its transaction id, which then says nothing
+    /// about uncounted writes (phase 14n).
+    rewound_empty: Option<TxnId>,
     latency: Option<Duration>,
     /// The connection's id counters (shared by its sessions).
     ids: Arc<IdSource>,
@@ -701,6 +779,7 @@ impl SessionCore {
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
             savepoints: Vec::new(),
+            rewound_empty: None,
             latency,
             ids,
             ending: None,
@@ -781,6 +860,7 @@ impl SessionCore {
                 ok,
                 rows_changed,
                 server_rolled_back,
+                server,
             } => {
                 let at = self.in_flight.iter().position(|(r, _)| *r == run);
                 let epoch = at.map_or(self.epoch, |at| self.in_flight.remove(at).1);
@@ -788,7 +868,13 @@ impl SessionCore {
                 // It ran on a session a reconnect has since replaced: what it
                 // did to that session's transaction is not this one's.
                 if epoch == self.epoch {
+                    let before = self.txn.as_ref().map(|t| t.id);
                     self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
+                    if let Some(server) = server
+                        && purpose == Purpose::Statement
+                    {
+                        self.merge_server(server, before, now, policy, &mut out);
+                    }
                 }
             }
             Input::Ping { epoch, .. } if epoch != self.epoch => {}
@@ -1023,6 +1109,9 @@ impl SessionCore {
                     txn.writes.rewind(m.writes);
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
+                    if m.writes == 0 && !txn.writes.uncounted {
+                        self.rewound_empty = Some(id);
+                    }
                 }
             }
             SavepointOp::Release(name) => {
@@ -1033,8 +1122,64 @@ impl SessionCore {
         }
     }
 
+    /// Merges the server's answer after a statement (phase 14n). The server
+    /// wins for open versus closed:
+    /// - **open, wrote, nothing counted:** writes the parser could not see
+    ///   (dynamic SQL, a function behind a SELECT). The transaction opens
+    ///   if it was not (`Implicit`) and its writes are
+    ///   [`Writes::uncounted`]. Not right after a rollback to a savepoint
+    ///   took the counts back to none: the server keeps the transaction id;
+    /// - **open, wrote, writes counted:** as counted;
+    /// - **open without writes** (MySQL: a read in an open transaction): as
+    ///   counted;
+    /// - **none, with writes counted or uncounted:** it ended on the server
+    ///   (a raw COMMIT the parser did not read; a read-only PL/SQL block
+    ///   counted as a write). The counts clear: a transaction this
+    ///   statement opened goes quietly (its `TxnOpened` is withdrawn), an
+    ///   older one is reported committed, the likely end;
+    /// - **none, nothing counted** (a BEGIN with no write yet; the server
+    ///   assigns no id before one): as counted.
+    fn merge_server(&mut self, server: ServerTxn, before: Option<TxnId>, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
+        match server {
+            ServerTxn::Open { wrote: true } => {
+                if self.txn.is_none() {
+                    self.open_txn(TxnOrigin::Implicit, now, policy, out);
+                }
+                let rewound = self.rewound_empty;
+                if let Some(t) = &mut self.txn
+                    && t.writes.is_empty()
+                    && rewound != Some(t.id)
+                {
+                    t.writes.uncounted = true;
+                }
+            }
+            ServerTxn::Open { wrote: false } => {}
+            ServerTxn::None => {
+                let Some(t) = &self.txn else { return };
+                if t.writes.is_empty() && !t.writes.uncounted {
+                    return;
+                }
+                let id = t.id;
+                if before == Some(id) {
+                    self.end_txn(TxnEnd::Commit, out);
+                } else {
+                    out.retain(|o| !matches!(o, Output::Event(SessionEvent::TxnOpened(x)) if *x == id));
+                    self.savepoints.clear();
+                    self.rewound_empty = None;
+                    self.txn = None;
+                    if self.ending == Some(id) {
+                        self.ending = None;
+                    }
+                    let ddl = std::mem::take(&mut self.pending_ddl);
+                    out.extend(ddl.into_iter().map(|statement| Output::Event(SessionEvent::DdlExecuted { statement })));
+                }
+            }
+        }
+    }
+
     fn open_txn(&mut self, opened_by: TxnOrigin, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
         self.savepoints.clear();
+        self.rewound_empty = None;
         let id = self.ids.next_txn();
         self.txn = Some(TxnInfo {
             id,
@@ -1059,6 +1204,7 @@ impl SessionCore {
     /// Ends the open transaction, if any, and says how; returns its id.
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
         self.savepoints.clear();
+        self.rewound_empty = None;
         let txn = self.txn.take()?;
         if self.ending == Some(txn.id) {
             self.ending = None;
@@ -1500,6 +1646,7 @@ impl Drop for RunGuard<'_> {
                 ok: false,
                 rows_changed: 0,
                 server_rolled_back: false,
+                server: None,
             });
         }
     }
@@ -1605,6 +1752,7 @@ mod tests {
                 ok,
                 rows_changed: rows,
                 server_rolled_back: false,
+                server: None,
             }));
             assert_eq!(self.core.snapshot().running, None);
             typed(out)
@@ -1612,6 +1760,27 @@ mod tests {
 
         fn user(&mut self, sql: &str, engine: Engine, rows: u64) -> Vec<SessionEvent> {
             self.run(sql, engine, Origin::User, true, rows)
+        }
+
+        /// A user statement that ran with `ok`, and the server's answer
+        /// after it (phase 14n).
+        fn checked(&mut self, sql: &str, engine: Engine, ok: bool, rows: u64, server: ServerTxn) -> Vec<SessionEvent> {
+            self.run += 1;
+            let run = RunId(self.run);
+            let mut out = self.apply(Input::StatementStarted { run });
+            out.extend(self.apply(Input::StatementFinished {
+                run,
+                statement: sql.to_string(),
+                class: crate::safety::classify(sql, engine),
+                step: TxnStep::of(sql, engine),
+                origin: Origin::User,
+                purpose: Purpose::Statement,
+                ok,
+                rows_changed: rows,
+                server_rolled_back: false,
+                server: Some(server),
+            }));
+            typed(out)
         }
 
         fn txn(&self) -> TxnInfo {
@@ -1737,6 +1906,116 @@ mod tests {
             h.user("DROP TABLE x", Engine::Postgres, 0),
             [SessionEvent::DdlExecuted { statement: "DROP TABLE x".into() }]
         );
+    }
+
+    #[test]
+    fn the_server_says_a_block_committed() {
+        // E15: a PL/SQL block wrote through EXECUTE IMMEDIATE, then a
+        // COMMIT the parser cannot read (here, inside another block).
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        let opened = h.checked("BEGIN EXECUTE IMMEDIATE 'UPDATE t SET a = 1'; END;", engine, true, 1, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        assert!(matches!(opened.as_slice(), [SessionEvent::TxnOpened(id)] if *id == t.id), "{opened:?}");
+        assert_eq!((t.writes.len(), t.uncounted()), (1, false), "the block itself is counted");
+        let e = h.checked("BEGIN COMMIT; END;", engine, true, 0, ServerTxn::None);
+        assert_eq!(e, [SessionEvent::TxnCommitted(t.id)]);
+        assert!(h.core.snapshot().txn.is_none(), "the server's closed wins over 2 counted writes");
+    }
+
+    #[test]
+    fn the_server_says_a_read_wrote() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        // A function behind a SELECT wrote: open, writes not counted.
+        let e = h.checked("SELECT log_visit()", engine, true, 0, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        assert_eq!(e, [SessionEvent::TxnOpened(t.id)]);
+        assert_eq!(t.opened_by, TxnOrigin::Implicit);
+        assert!(t.uncounted() && t.writes.is_empty());
+        // A counted write after it keeps "not counted".
+        h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
+        assert!(h.txn().uncounted() && h.txn().writes.len() == 1);
+        // COMMIT ends it as usual; the next transaction starts counted.
+        assert_eq!(h.checked("COMMIT", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        h.checked("BEGIN", engine, true, 0, ServerTxn::None);
+        assert!(!h.txn().uncounted(), "a BEGIN with no write yet stays open, counted");
+        // Uncounted, then the server says closed: the counts clear.
+        let t = h.txn();
+        h.checked("SELECT log_visit()", engine, true, 0, ServerTxn::Open { wrote: true });
+        assert!(h.txn().uncounted());
+        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+    }
+
+    #[test]
+    fn a_read_only_block_opens_nothing() {
+        let engine = Engine::Oracle;
+        let mut h = Harness::new();
+        // Counted as a write (not provably read-only), but the server has no
+        // transaction: the opening is withdrawn, no event at all.
+        let e = h.checked("BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;", engine, true, 1, ServerTxn::None);
+        assert!(e.is_empty(), "{e:?}");
+        assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
+    fn the_server_without_writes_leaves_the_counts() {
+        let engine = Engine::MySql;
+        let mut h = Harness::new();
+        // A read in an open InnoDB transaction: nothing opens.
+        h.checked("SELECT * FROM t FOR UPDATE", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert!(h.core.snapshot().txn.is_none());
+        h.checked("START TRANSACTION", engine, true, 0, ServerTxn::None);
+        h.checked("DELETE FROM t WHERE 1 = 0", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert_eq!((h.txn().writes.len(), h.txn().uncounted()), (1, false), "as counted");
+    }
+
+    #[test]
+    fn a_failed_statement_that_wrote_opens_uncounted() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::None);
+        let t = h.txn();
+        h.checked("SELECT f_that_writes_then_fails()", engine, false, 0, ServerTxn::Open { wrote: true });
+        assert_eq!(h.txn().id, t.id);
+        assert!(h.txn().uncounted());
+    }
+
+    #[test]
+    fn a_dry_run_rewound_to_nothing_is_not_uncounted() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::None);
+        h.checked("SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::None);
+        h.checked("INSERT INTO t VALUES (1)", engine, true, 1, ServerTxn::Open { wrote: true });
+        h.checked("ROLLBACK TO SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::Open { wrote: true });
+        h.checked("RELEASE SAVEPOINT jnana_dry", engine, true, 0, ServerTxn::Open { wrote: true });
+        h.checked("SELECT 1", engine, true, 0, ServerTxn::Open { wrote: true });
+        let t = h.txn();
+        assert_eq!((t.writes.len(), t.uncounted()), (0, false), "the server's id comes from the undone write");
+    }
+
+    #[test]
+    fn server_answers_are_read_per_engine() {
+        assert_eq!(ServerTxn::read(Engine::Postgres, None), ServerTxn::None);
+        assert_eq!(ServerTxn::read(Engine::Postgres, Some("7421")), ServerTxn::Open { wrote: true });
+        assert_eq!(ServerTxn::read(Engine::Oracle, Some("10.3.4521")), ServerTxn::Open { wrote: true });
+        assert_eq!(ServerTxn::read(Engine::Oracle, None), ServerTxn::None);
+        assert_eq!(ServerTxn::read(Engine::MySql, None), ServerTxn::None);
+        assert_eq!(ServerTxn::read(Engine::MySql, Some("0")), ServerTxn::Open { wrote: false });
+        assert_eq!(ServerTxn::read(Engine::MySql, Some("15")), ServerTxn::Open { wrote: true });
+        for engine in Engine::ALL {
+            assert!(ServerTxn::query(engine).starts_with("SELECT"));
+        }
+        let read = |sql: &str| (crate::safety::classify(sql, Engine::Postgres), TxnStep::of(sql, Engine::Postgres));
+        let (c, s) = read("SELECT * FROM t");
+        assert!(!ServerTxn::worth_asking(c, s, Purpose::Statement, false), "a plain read outside a transaction");
+        assert!(ServerTxn::worth_asking(c, s, Purpose::Statement, true), "a read inside one");
+        let (c, s) = read("UPDATE t SET a = 1");
+        assert!(ServerTxn::worth_asking(c, s, Purpose::Statement, false));
+        let (c, s) = read("COMMIT");
+        assert!(ServerTxn::worth_asking(c, s, Purpose::Statement, true));
+        assert!(!ServerTxn::worth_asking(c, s, Purpose::Guard, true), "never Jnana's own guard");
     }
 
     #[test]
@@ -2084,6 +2363,7 @@ mod tests {
             ok: false,
             rows_changed: 0,
             server_rolled_back: true,
+            server: None,
         }));
         assert_eq!(e, [rolled_back(id, RollbackCause::Server, 1, 1)]);
         assert!(h.core.snapshot().txn.is_none(), "the next write is not taken as inside it");
@@ -2108,6 +2388,7 @@ mod tests {
             ok: false,
             rows_changed: 0,
             server_rolled_back: true,
+            server: None,
         });
         let out = {
             h.apply(Input::StatementStarted { run: RunId(51) });
@@ -2121,6 +2402,7 @@ mod tests {
                 ok: true,
                 rows_changed: 0,
                 server_rolled_back: false,
+                server: None,
             })
         };
         assert!(out.contains(&Output::TxnGone));
@@ -2149,6 +2431,7 @@ mod tests {
             ok: true,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         });
         let s = h.core.snapshot();
         assert_eq!((s.txn, s.running), (None, None));
@@ -2274,6 +2557,7 @@ mod tests {
             ok: false,
             rows_changed: 0,
             server_rolled_back: true,
+            server: None,
         }));
         assert_eq!(e, [rolled_back(id, RollbackCause::Server, 0, 0)]);
     }
@@ -2310,6 +2594,7 @@ mod tests {
             ok: true,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         });
         h.apply(Input::Ping { alive: false, rtt: None, epoch: Epoch::FIRST });
         assert_eq!(h.core.snapshot().link, Link::Lost);
@@ -2334,6 +2619,7 @@ mod tests {
             ok: true,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         });
         assert!(matches!(&out[0], Output::Event(SessionEvent::TxnOpened(_))));
         assert!(matches!(&out[1], Output::Event(SessionEvent::State(s)) if s.rev == 2 && s.txn.is_some() && s.running.is_none()));
@@ -2412,6 +2698,7 @@ mod tests {
             ok,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         }));
         typed(out)
     }
@@ -2470,6 +2757,7 @@ mod tests {
             ok: true,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         }));
         let t = h.txn();
         assert_eq!(e, [SessionEvent::TxnOpened(t.id)]);
@@ -2489,6 +2777,7 @@ mod tests {
             ok: true,
             rows_changed: 0,
             server_rolled_back: false,
+            server: None,
         });
         assert!(h.core.snapshot().txn.is_none(), "committed by SET autocommit = 1");
     }
