@@ -347,4 +347,12 @@ Unit and headless tests are written with the code. They run together in the QA p
 
 ## Status
 
-The plan and decisions 1 to 11 were approved on 8 Dec. The backend parts can start: 14d, 14l (store and restore), 14j, 14i, 14k, 14c, 14e, 14h, 14f and 14g. The UI pieces of 14a, 14i, 14j, 14k and 14l wait for the canvas "Jnana phase 14: agent control".
+The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Every part can start.
+
+### Canvas decisions (approved with the canvas, 8 Dec)
+
+1. **Release while the agent is disconnected.** The not-connected strip shows Release during the grace. After the grace, the strip keeps the agent's name and Release goes.
+2. **What Release does.** The agent session loses its hold on the connection. Its terminals stay open as the user's. If the agent comes back, it can take a terminal back only if the connection is free.
+3. **Status bar while an agent waits on a transaction:** "{agent} is waiting for your Commit on {connection}". Phase 10's "waiting for your OK" stays for approvals.
+4. **Release vs Disconnect.** Release's tooltip is "Frees {connection} for another agent". Disconnect in the status bar pill still cuts the client off.
+5. **"Close finished agent terminals"** sits in the Agent page header, under the status, and only when such terminals exist ("2 agent terminals are finished").
