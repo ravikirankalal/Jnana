@@ -353,6 +353,11 @@ pub struct Block {
     /// and blocks saved before names. `read_terminal` returns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<BlockName>,
+    /// The database's error, parsed (SQLSTATE, code, DETAIL, HINT), when a
+    /// statement of the block failed: agents read the SQLSTATE the
+    /// psql-style lines leave out. Not saved (`DbError` has no Deserialize).
+    #[serde(skip)]
+    pub db_error: Option<jnana_db::DbError>,
 }
 
 /// A block's query name and who gave it.
@@ -644,6 +649,15 @@ impl Block {
             show_as: ShowAs::Table,
             affected: Vec::new(),
             name: None,
+            db_error: None,
+        }
+    }
+
+    /// Keeps the database's error when the statement failed; a statement
+    /// that ran leaves the block's last error as it was.
+    pub fn record_error(&mut self, r: &jnana_db::StatementResult, engine: jnana_db::Engine) {
+        if let Some(e) = r.db_error(engine) {
+            self.db_error = Some(e);
         }
     }
 
@@ -799,6 +813,39 @@ mod millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn result(sql: &str, outcome: jnana_db::Outcome) -> jnana_db::StatementResult {
+        jnana_db::StatementResult {
+            sql: sql.into(),
+            outcome,
+            elapsed: Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: jnana_db::StatementKind::Read,
+            warnings: 0,
+        }
+    }
+
+    #[test]
+    fn a_failed_postgres_statement_keeps_its_sqlstate() {
+        let pg = jnana_db::Engine::Postgres;
+        let mut b = Block::new(1, "shop=>".into(), "SELECT * FROM nope;".into());
+        let failed = result(
+            "SELECT * FROM nope",
+            jnana_db::Outcome::Error("ERROR 42P01: relation \"nope\" does not exist\nHINT: Check the schema.".into()),
+        );
+        b.record_error(&failed, pg);
+        let e = b.db_error.as_ref().expect("the error is kept");
+        assert_eq!(e.sqlstate.as_deref(), Some("42P01"));
+        assert_eq!(e.hint.as_deref(), Some("Check the schema."));
+        // A later statement that ran keeps the error; nothing is saved.
+        b.record_error(&result("SELECT 1", jnana_db::Outcome::Affected(0)), pg);
+        assert_eq!(b.db_error.as_ref().and_then(|e| e.sqlstate.as_deref()), Some("42P01"));
+        let saved = serde_json::to_string(&b).unwrap();
+        assert!(!saved.contains("42P01"));
+        let back: Block = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.db_error, None);
+    }
 
     #[test]
     fn a_write_s_returned_rows_are_the_rows_it_changed() {

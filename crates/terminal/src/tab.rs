@@ -1630,6 +1630,9 @@ impl TerminalTab {
         let engine = self.engine;
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
+            if failed {
+                b.record_error(r, engine);
+            }
             if let Outcome::Rows(rows) = &r.outcome {
                 b.table = Some(Table::from_result(rows));
             }
