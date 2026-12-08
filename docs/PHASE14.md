@@ -404,7 +404,7 @@ Unit and headless tests are written with the code. They run together in the QA p
 
 ## Status
 
-The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Every part can start.
+The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Built; QA pending.
 
 ### Canvas decisions (approved with the canvas, 8 Dec)
 
@@ -434,3 +434,20 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
   - `transaction_lost` comes again on a later resume while the rolled-back note is still on the tab.
   - Holds are saved with the session, so they survive a disconnect within the grace, and a restart.
 - **Issue #111 is in Phase 14 (8 Dec, the project owner):** after an UPDATE in a query tab, the Commit / Rollback bar doesn't show, mostly while an agent's banner is in the tab. Fixed by query-owner, with a test for counted and uncounted writes.
+- **Handles (14g, as built).**
+  - Handles (`t1`, `f1`) are per agent session. They are not saved across a Jnana restart, and `resume` renumbers tabs that moved after the session's own.
+  - A user's tab gets a handle the first time the agent is shown it (`list_tabs`).
+  - The numeric `id` stays in answers for one release.
+- **`check` (14h, as built).**
+  - A refusal gives `code` (`no_access`, `read_only`, `transaction_open`) and `needs: ask_to_run`.
+  - SET, SHOW and transaction control are allowed and give `nothing`.
+  - On Production, `needs` is `nothing` for Read and write and `typed_name` for Ask before writes.
+  - The batch look-ahead covers `run` steps only.
+- **Catalog tools (14f, as built).**
+  - `search_columns` takes `schema`: the terminal's current schema by default, `"*"` for all. `relations` reads every schema.
+  - MCP resources list only connected connections, and refuse a disconnected one with `disconnected`.
+  - An unnamed connection shows as `user@host/db` (`name_empty: true`).
+  - The bulk catalog reads (`all_columns`, `foreign_keys`) go through MetaTicket, so they queue behind the user's own metadata reads. Oracle before 23ai gives no column defaults in bulk.
+- **Known gaps (14j, 14e).**
+  - A resumed file doesn't get its agent strip set again.
+  - A dismissed Run anyway leaves the dry-run savepoint set, with nothing run inside it. It's released with the transaction.

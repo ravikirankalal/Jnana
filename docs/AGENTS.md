@@ -39,7 +39,8 @@ What each level means:
 - **Always allow (not on Production):** the Real run card off Production offers Always allow. It runs the write and sets that connection to Read and write (`agents.per_connection` in preferences; Preferences › Agents lists these with Reset). Production ignores per-connection overrides.
 - **What the user sees before a write (phase 10):** for single-table UPDATE and DELETE the dry run also runs a preview SELECT (up to 50 rows, faint, "added by Jnana") on a hatched block, and the card says "Would update N rows in T: ids…", with Show the rows, Changes ("status paid → on_hold"), Runs as and Commits. Outcome lines give counts ("Changed 4 rows in shop-pg and committed."). The tool results carry `rows_changed`. While a write waits, the Agent page lists it with Don't run / Run it (or Dry run, or "Type its name in the terminal" on Production), the status bar says "{agent} is waiting for your OK on {connection}", and Jnana asks for attention with a system notification. Edit connection has an Agents field to set one connection's level (not on Production); see `docs/PHASE10.md`.
 - **Read and write:** writes pass the same gate as the user's own. Production commit confirmations come to the user, never to the agent.
-- **Writes that wait for Commit:** off Production, an approved or allowed write on a connection with Confirm commits on stays in an open transaction for the user's Commit bar. `run` and `run_file` then answer with `transaction` (`open`, `writes`, `rows_changed`, `waits_for_user`, and a message), so the agent knows it isn't saved yet and waits rather than sending COMMIT itself. Without Confirm commits, the message tells it to COMMIT or ROLLBACK.
+- **Writes that wait for Commit:** off Production, an approved or allowed write on a connection with Confirm commits on stays in an open transaction for the user's Commit bar. `run` and `run_file` then answer with `transaction` (`open`, `writes`, `rows_changed`, `waits_for_user`, and a message), so the agent knows it isn't saved yet and waits rather than sending COMMIT itself. Without Confirm commits, the message tells it to COMMIT or ROLLBACK. With the transaction open, the answer also carries `next: "wait_transaction"` (see Waiting for the user). If the write's count is not known, `writes` is null and `uncounted` is true ("writes not counted").
+- **Dry runs inside a transaction (14e):** when a transaction is already open, a dry run uses a savepoint instead of a second transaction. The terminal shows faint `SAVEPOINT jnana_dry` and `ROLLBACK TO SAVEPOINT jnana_dry` lines ("added by Jnana"), then `RELEASE SAVEPOINT jnana_dry`. Jnana always sends the undo, even if the statement fails or is stopped with Esc. The session takes its write counts back at the rollback, so a dry run never counts as a write. PostgreSQL and MySQL only; Oracle has no savepoint dry run. Statements that commit by themselves (DDL on Oracle and MySQL, `LOCK TABLES`, `ANALYZE`, `VACUUM` and so on) or end the transaction cannot be dry-run inside one: the `dry_run` tool refuses them with `transaction_open`, and the approval card runs them without a dry run and says why.
 
 ### What the user sees
 
@@ -49,8 +50,21 @@ What each level means:
 - **The reason.** Every input comes with the agent's reason, which is required. It is shown above the input in the tab, and in Activity next to the SQL.
 - **Activity.** The agent's statements are tagged with its name.
 - **Refused writes.** A write outside the agent's access is not sent. The block says why; the agent can use `ask_to_run` so the user runs it themselves.
-- **Status bar.** It shows "Claude Code connected" with a Disconnect button.
-- **After a restart.** Agents' terminals are not restored at the next launch.
+- **Status bar.** It shows "Claude Code connected" with a Disconnect button. While an agent waits for a Commit, it says "{agent} is waiting for your Commit on {connection}".
+- **The Commit bar.** When the agent waits with `wait_transaction`, the Commit bar says "{agent} is waiting for your Commit or Roll back" (only "Roll back" once the transaction has failed). The Agent page says "{agent} is waiting for your Commit".
+- **Writes not counted.** If Jnana knows a transaction has writes but not how many, the header, prompt marker, Commit bar, status bar, connections popover and ⌘K details say "writes not counted".
+- **Not connected.** When an agent's socket drops, its terminal keeps the strip "Claude Code · not connected" for 15 minutes (see Sessions and resume). The strip shows Release while the agent holds the connection.
+- **Release.** Release on the strip (or on the Agent page) frees the connection for another agent. The terminal stays open as the user's. Its tooltip says "Frees {connection} for another agent". Disconnect in the status bar still cuts the client off.
+- **Agent page.** "Close finished agent terminals" closes the idle ones in one go; it shows only when there are such terminals.
+- **Tabs come back (14l).** Closing a connection saves its tabs. Reopening it by any way (sidebar, ⌘K, ⌘N recent connections, an agent's `open_terminal`) brings them back, and so does launch. It covers every kind of tab:
+  - files, scratch files and untitled queries (kept as drafts);
+  - table tabs, with their filters, sorts, limit and view;
+  - history tabs;
+  - terminals, with their blocks, title, last agent and open writes.
+
+  An open transaction can't come back. The terminal says "Rolled back when the connection closed" or "when Jnana quit", with "(N writes)" if there were any. Production connections wait for their Connect click first. Turn this off in **Preferences › General › Reopen a connection's tabs**. **Close and forget tabs** in a connection tab's right-click menu closes it without saving them; deleting a connection forgets its tabs too.
+- **Agents' terminals after a restart.** They come back with the rest (14l) as the user's terminals, with their blocks and "Claude Code · not connected" until the agent resumes or adopts them (see Sessions and resume).
+- **Activity while agents work (14m).** While a client is connected or a tool call runs, Jnana holds a macOS activity (App Nap off, "Agents are working in Jnana"), so a background Jnana keeps its speed. It lets the Mac sleep when idle. Nothing to set.
 
 ## How it works
 
@@ -61,10 +75,46 @@ agent ──stdio MCP──> jnana --mcp ──one Unix socket connection, JSON 
 ### The bridge
 
 `jnana --mcp` is in `crates/app/src/agents/bridge.rs`.
-- It speaks MCP protocol `2025-06-18` and answers `initialize`, `ping`, `tools/list` and `tools/call`.
+- It speaks MCP protocol `2025-06-18` and answers `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` and `resources/read`. Its capabilities are `tools` and `resources`.
 - It keeps one connection to `<config dir>/agent.sock` for the session.
 - On the first call it sends `{"hello": {"client": "<clientInfo.name>"}}`. The name is shown as a name: "claude-code" reads "Claude Code".
-- If Jnana isn't running or agents are off, each tool call answers with how to turn them on.
+- If Jnana isn't running or agents are off, each tool call answers with how to turn them on, in the error shape below (`not_running`).
+- While the user has the first-connection dialog open, the hello is answered with `needs_user` and the bridge passes that on (see Answers that need the user).
+- If the link breaks (Jnana restarted), the next call reconnects and sends the agent's session token with the hello (see Sessions and resume). Only the read tools are retried once automatically (`list_connections`, `list_tabs`, `describe`, `search_objects`, `search_columns`, `relations`, `check`, `read_terminal`, `recent_runs`, `history_search`, `read_file`, `requests`); a statement is never sent twice. A failed call answers `disconnected` with the hint "call again to reconnect".
+
+### The error shape
+
+Every error is one shape, the JSON text of the MCP error result (`isError: true`):
+
+```
+{"code": "read_only", "message": "…", "hint": "…"}
+```
+
+`hint` is optional. `bad_args` names the argument in it (`argument: name`). A plain-text error from an older Jnana reads as `internal`. The codes (`agents/errors.rs`):
+
+| Code | Means |
+|---|---|
+| `no_access` | The connection is hidden from agents, or the agent has no access |
+| `read_only` | The access is read only and the statement writes |
+| `needs_user` | The user must act first (an approval card still waiting). Dialogs and settings come as a `needs_user` answer instead |
+| `transaction_open` | A tool that can't run inside an open transaction (a dry run that would commit, `close_terminal`) |
+| `no_terminal` | No terminal open, or the handle is unknown |
+| `not_yours` | Someone else's terminal or file where the agent's own is needed |
+| `bad_args` | A missing or wrong argument, or a name that matches two connections (the hint lists the ids) |
+| `names_extra` | More names than statements |
+| `declined` | The user said no (Don't run, Not now, Don't allow) |
+| `timeout` | A run or a wait passed its time |
+| `disconnected` | The connection, the link or the agent's session is gone; the hint says what to do |
+| `jnana_gone` | Jnana's window or the app is gone |
+| `internal` | A Jnana fault |
+| `connection_busy` | Another agent holds the connection (see One agent per connection) |
+| `too_many_terminals` | The cap of terminals on that connection is reached (see Terminals) |
+| `no_session` | `resume` with a token that expired or belongs to another client |
+| `busy` | The agent's own terminal or file is still running |
+| `db_error` | The server refused a catalog read; the message is its words |
+| `no_file` | No file open, or the file handle is unknown |
+
+Outcomes are not errors. A refused write is a block whose `error` has `code: "refused"` (or `"error"`), and each step of a `batch` that failed holds an error object in the same shape.
 
 ### The service
 
@@ -86,11 +136,126 @@ The tools are in `agents/tools.rs`:
 | `stop` | Cancels what the agent's terminal runs |
 | `recent_runs` | The latest Result history runs on connections the agent may use |
 
-Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`).
+Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`). Phase 14 adds the tools below (contracts in `docs/PHASE14.md`):
+
+| Tool | Does |
+|---|---|
+| `wait_transaction` | Waits for the user to Commit or Roll back (see Waiting for the user) |
+| `wait`, `requests` | Collect or list async requests (see Answers that need the user) |
+| `resume` | Takes an earlier agent session back (see Sessions and resume) |
+| `check` | Says what each statement would need, without running anything |
+| `search_columns`, `relations` | Find columns by name and type; follow foreign keys |
+| `close_terminal` | Closes one of the agent's terminals |
+
+`describe` takes `objects` (up to 20) as well as `object`, and the catalog tools are described under Catalog tools.
 
 When `ask_user` or `ask_to_run` stops waiting (`status: waiting`), the question or statement stays with the user. Calling the tool again with the same question or SQL waits on that one, or returns what the user did meanwhile, instead of being refused. A different question replaces the unanswered one.
 
-The agent can only use terminals it opened.
+The agent can only use terminals it opened, or adopted (see Terminals).
+
+### Names and handles
+
+- **Names filled in (14c).** A statement's `name` is optional now. When the agent gives none, Jnana generates one and the answer says `named_by: "jnana"` (otherwise `"agent"`). More names than statements gives `names_extra`. Commands (SET, `\d`) take no name.
+- **Handles (14g).** Terminals and files have short handles, `t1`, `f1`, numbered per agent session and never reused in it. They are accepted wherever a terminal or file is asked for, along with the numeric id and the title. Answers carry `handle`; the numeric `id` stays for one release. A handle is given when the agent opens, adopts or resumes a tab, or when it is first shown a tab of the user's (`list_tabs`). Handles are not saved across a Jnana restart; `resume` numbers the tabs again.
+- **Connection names (14g).** `list_connections` flags `duplicate_name: true` when two connections share a name and `name_empty: true` when one has none (it then shows as `user@host/db`). Using a name that matches two connections gives `bad_args`, with the ids in the hint.
+
+### Answers that need the user
+
+When something only the user can do blocks a call, the tool answers instead of hanging:
+
+```
+{"status": "needs_user", "needs": "allow_client" | "agent_mode" | "dialog_open", "message": "…", "retry_after_ms": 3000}
+```
+
+| `needs` | Means |
+|---|---|
+| `allow_client` | The first-connection dialog is waiting for the user |
+| `agent_mode` | Preferences › Agents › Let agents connect is off |
+| `dialog_open` | Another dialog is in the way |
+
+The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal` takes `wait_ms` to block for that time instead (default 0).
+
+**Async requests.** The tools that can wait on the user (`ask_user`, `ask_to_run`, `run`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
+- `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once.
+- `requests {}` lists the open ones, with the tool and since when (IST).
+- Requests belong to the agent session, not the socket: they survive a dropped connection for the grace, and `resume` lists them. They go when the session expires, and are not saved across a Jnana restart.
+
+### Waiting for the user
+
+**`wait_transaction { terminal?, wait_ms?, reason, async? }`** (14a) waits while the transaction the agent left open waits for the user's Commit bar. `reason` is required; `wait_ms` defaults to 10 minutes. It answers:
+
+| Answer | Means |
+|---|---|
+| `committed` | The user committed |
+| `rolled_back` | The transaction was rolled back |
+| `still_open` | Time ran out; call `wait_transaction` again |
+| `no_transaction` | None is open; `last` says how the last one ended |
+
+Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or `jnana`). The answers to `run` and `run_file` that leave a transaction open say `next: "wait_transaction"`. The Commit bar shows "{agent} is waiting for your Commit or Roll back" while the agent waits, so the user knows why it is there.
+
+### Check, then run
+
+**`check { sql, connection | terminal, name? }`** (14h) says what Jnana would do with each statement and runs nothing:
+
+```
+{statements: [{sql, kind, allowed, needs, name, named_by, why?, code?}], access, production, confirms_commits}
+```
+
+- `kind` is `read`, `write`, `ddl`, `command` or `transaction`.
+- `needs` is `nothing`, `approval`, `typed_name` or `ask_to_run`. Ask before writes gives `approval` (`typed_name` on Production); Read and write gives `nothing`. SET, SHOW and transaction control give `nothing`.
+- A refused statement has `allowed: false`, a `code` (`no_access`, `read_only`, or `transaction_open` for a PostgreSQL statement that can't run in a transaction while Confirm commits is on) and `needs: "ask_to_run"`.
+
+`batch` runs `check` over its `run` steps before it starts. If a step would be refused, nothing runs and the answer says so with that step's code (`Nothing ran: …`), unless `stop_on_error` is false.
+
+### Catalog tools (14f)
+
+They read the database's catalog, show as a step in Activity, and send no SQL to the terminal.
+
+| Tool | Does |
+|---|---|
+| `describe { object \| objects }` | Columns (type, nullable, key, default), indexes and constraints of one table or view, or up to 20 at once |
+| `search_columns { query, types?, schema?, terminal?, reason? }` | Finds columns. The words match the column name (so "customer id" finds `customer_id`); `types` is a list of type-name parts. `schema` defaults to the terminal's current schema; `"*"` means all. At most 100 columns come back, with `partial` set when there were more |
+| `relations { object, depth? }` | Foreign keys out of and into an object, `depth` 1 by default and 3 at most, across all schemas: `{references, referenced_by}` with edges `{from, columns, to, to_columns, on_delete}` |
+
+**MCP resources.** The same catalog is offered as resources. `resources/list` gives `jnana://<connection>/schema` for each connected connection the agent may use, and `resources/templates/list` gives `jnana://{connection}/table/{object}`. `resources/read` returns JSON. A connection that is not connected is refused with `disconnected`; `open_terminal` connects it.
+
+### One agent per connection (14i)
+
+- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message says who and since when, in IST), and Activity shows a "busy" line.
+- `list_connections` shows `busy_by {agent, since}` and `held_by_you`.
+- The hold ends when:
+  - the last terminal or file the session has there closes;
+  - the user clicks **Release** (on the strip or on the Agent page);
+  - the session expires;
+  - agents, or the preference, are turned off.
+- Holds are saved with the session, so they outlast a dropped connection within the grace, and a Jnana restart.
+- **Preferences › Agents › One agent per connection** (on by default) turns the rule off.
+
+### Sessions and resume (14j)
+
+- Jnana gives each client a session token (`as_…`) on its first call, bound to the client and its program. `open_terminal` returns it, and `list_tabs` shows it as `held_session`. The bridge keeps it and sends it again with its hello after a reconnect; the first answer then carries `resumed`.
+- Sessions are saved in `<config dir>/agents/sessions.json`. After a disconnect, a session stays for 15 minutes (the grace). Its terminals show "not connected".
+- **`resume { session }`** takes a session back: `{session, terminals, files, requests, notes}`. Each terminal has its handle, title, connection, blocks, the last block, whether it is running, its transaction, and `transaction_lost: {writes}` if the transaction did not survive. A wrong client or an expired token gives `no_session`.
+- **`list_tabs { resumable: true }`** lists sessions of the same client that no socket holds.
+- `notes` explain what changed, in IST: "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back", or that a connection was closed and reopened.
+- Resume reopens the connections that hold the session's terminals. The tabs that moved are numbered again after the session's own handles.
+- A transaction never survives a restart. `transaction_lost` says so, and keeps saying so on a later resume while the terminal still shows the rolled-back line.
+
+### Terminals (14k)
+
+- `open_terminal` reuses the agent's terminal on that connection (`reused: true`). If a terminal of the same client expired or is resumable, it adopts it (`adopted: true`, with the last blocks). `new: true` opens another one instead, up to the cap.
+- The cap is **Preferences › Agents › Terminals per agent per connection**: 1 to 5, 2 by default. Past it, `too_many_terminals`.
+- `close_terminal { terminal, force? }` closes one. It refuses with `transaction_open` while the terminal runs or has a transaction open. `force` stops it, rolls back and closes; it is never allowed on Production.
+- `list_tabs` adds `handle`, `session` and `idle_for` (seconds; 0 while it runs).
+
+### Transaction state from the server (14n)
+
+After each statement the user runs, Jnana asks the server on the same session whether a transaction is open and whether it wrote. This is not recorded in History or Activity. A plain read outside a transaction is not asked about.
+- PostgreSQL: `txid_current_if_assigned()`, and a check whether the transaction has started, so `BEGIN` followed by an `UPDATE` that changed 0 rows stays open (issue #111).
+- MySQL: `information_schema.innodb_trx` for the session. It needs the PROCESS privilege; without it the check turns itself off.
+- Oracle: `DBMS_TRANSACTION.LOCAL_TRANSACTION_ID`.
+
+The server wins when the two disagree. A transaction the server says is open, with writes Jnana did not count, shows as "writes not counted" (`transaction.writes` is null and `uncounted` is true). A transaction the server says has ended clears the counts.
 
 ### Database layer
 
@@ -99,8 +264,10 @@ The agent can only use terminals it opened.
   - Read-only access applies per run (phase 9): `UserSession::set_runner(Runner::Agent)` before the agent's runs. Then `mode()` adds the agent's read-only flag, and the session switches the server to read only (Postgres, MySQL). The user's runs in the same terminal keep their own access.
   - A refusal that is due to the agent's access gets its own message.
 - The session's tracer tags Activity entries with an `AgentNote` (name, reason). The reason is set per run with `UserSession::set_agent_reason`.
+- Catalog reads (14f): `Connection::all_columns(schema?)` and `foreign_keys(schema?)` read every column or foreign key in one query per engine, through the metadata scheduler (`MetaTicket`), with system schemas left out (`jnana_db::catalog::{CatalogColumn, ForeignKey}`). Oracle before 23ai gives no column defaults in bulk.
+- Savepoints (14e) and the server's transaction state (14n) are in `crates/db/src/savepoint.rs` and `session.rs` (`ServerTxn`).
 
 ## Not in this phase
 
-- Per-connection overrides of access.
+- Handles and async requests are not saved across a Jnana restart (sessions, holds and terminals are; see Sessions and resume).
 - Windows (no Unix socket; the module is `cfg(unix)`).
