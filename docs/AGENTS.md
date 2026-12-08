@@ -24,6 +24,11 @@ Agent mode is per connection, and by default Jnana asks the user to turn it on t
 - **Who:** the client is matched by its name and program, as allowed clients are. Another program with the same name is not covered.
 - **Where:** agent mode turns on for it without the dialog on every connection except Production. A connection with no environment set counts as covered. Production always asks: in the dialog the Always allow box is off there, with a line that says so.
 - **Access is unchanged.** Each connection keeps its own access level (No access, Read only, Ask before writes, Read and write). Always allow only answers "may this agent work here at all"; it grants no write rights.
+- **Which tools need agent mode.** Every tool that runs SQL or writes needs agent mode on its connection: `run`, `explain`, `batch`, `dry_run`, `run_file`, `table_query`, `table_edit` and `export`. When it is off (after a restart, or after the user turned it off), the tool asks the way `open_terminal` does:
+  - an always-allowed client gets agent mode back silently, except on Production or where the user turned it off;
+  - anyone else gets the dialog: the tool answers `needs_user` at once, or `declined` on a no, and the agent calls again.
+
+  These tools don't need agent mode, because they only read what is on screen or hand the action to the user: `read_terminal`, `read_file`, `table_read`, `list_tabs`, `ask_to_run`, `table_review` and `ask_user`. Catalog reads don't need it either: `describe`, `search_objects`, `relations` and `search_columns`. `resume` returns the session; its terminals show `agent_mode: false` until the gate passes.
 - **Keys in the dialog:** Esc is Not now, and ↵ turns agent mode on (and always allows the client while the box is ticked). Either way the answer is recorded for the agent.
 - **Turning it on:** tick Always allow in the dialog and turn agent mode on; Jnana saves it. In **Preferences › Agents**, each allowed client has an **Always allow** switch. Turning it off does not end agent mode where it is already on. Remove deletes the client's entry altogether.
 - **The user can still say no.** If the user turns agent mode off on a connection with the terminal header's switch, it stays off there until Jnana quits. The agent gets the dialog there, and a yes clears the block. A turn-off by Jnana or by an agent does not count.
