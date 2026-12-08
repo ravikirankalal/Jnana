@@ -15,7 +15,7 @@ Status: **proposed**. The decisions below are open until the project owner appro
 - 14a's Commit bar line;
 - 14b's waiting line;
 - 14i's Release and preference;
-- 14j's restored agent terminal;
+- 14j's "not connected" line on a terminal whose agent left;
 - 14k's preference and cleanup action;
 - 14l's preference and "Close and forget tabs".
 
@@ -50,7 +50,7 @@ The canvas is "Jnana phase 14: agent control", with an entry-points board, per t
 7. **One agent per connection, by default (14i).** The project owner asked for this on 8 Dec. A preference allows more; it is off by default.
 8. **Resume grace of 15 minutes (14i, 14j).** A disconnected agent keeps its hold on the connection and its terminals for 15 minutes, so it can resume. After that, the connection is free for another agent.
 9. **Agents reuse terminals (14k).** `open_terminal` returns the agent's existing terminal on that connection. A second terminal needs `new: true`, and at most 2 per agent per connection (a preference).
-10. **A connection's tabs come back whenever the connection is reopened (14l), not only at launch.** This applies to every kind of tab: query, file, table, history and terminal tabs, agents' terminals included. The project owner set this on 8 Dec. It reverses phase 8's "agents' terminals are not restored". Open transactions still end when a connection closes or Jnana quits, and an agent is told (14j).
+10. **A connection's tabs come back whenever the connection is reopened (14l), not only at launch.** This applies to every kind of tab: query, file, table, history and terminal tabs, agents' terminals included. The project owner set this on 8 Dec. It reverses phase 8's "agents' terminals are not restored". An agent's terminal comes back as an ordinary tab that only remembers which agent was connected to it. Open transactions still end when a connection closes or Jnana quits, and an agent is told (14j).
 11. **Untitled query tabs are kept as drafts (14l).** Their text comes back with the connection, like the scratch tab's. *Alternative:* only saved files come back.
 
 ## Parts and owners
@@ -215,10 +215,11 @@ check { sql, connection | terminal }
   notes: [ "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back" ] }
 ```
 
-**Agent terminals come back (via 14l).**
-- Agents' terminals are saved with their connection's tabs like any terminal, plus their session, handle and the agent's name. They come back whenever the connection is reopened: at launch, or when the user closes and reopens the connection.
-- The database session opens on first use. Open transactions can't survive a close or a restart: the terminal shows "Rolled back when the connection closed" (or "when Jnana quit"), and the session's next answer reports `transaction_lost`.
-- While no agent is attached, the agent strip says "{agent} · disconnected · can resume for 15 min". After the grace, the terminal is the user's like any other (canvas board AgentResume).
+**Agent terminals come back as ordinary tabs (14l).** There is no separate restore path for agents.
+- A terminal is saved and reopened with its connection like any other tab. The one agent-specific thing it remembers is which agent was connected to it: the agent's name and session.
+- When that agent resumes (by token, or through `list_tabs { resumable: true }`), it gets the terminal back as its own.
+- Until then, the terminal shows who last worked in it ("Claude Code · not connected") and the user can use it as usual. After the grace (decision 8), it simply stays the user's.
+- The database session opens on first use. Open transactions can't survive a close or a restart: the terminal shows "Rolled back when the connection closed" (or "when Jnana quit"), and the agent's next answer reports `transaction_lost`.
 
 ## 14i: one agent per connection (E11)
 
@@ -277,7 +278,7 @@ check { sql, connection | terminal }
   | Untitled query | Its text, kept as a draft file (decision 11, query-owner) |
   | Table | The table, its filters and sort |
   | History | The query it shows |
-  | Terminal, the user's or an agent's | Its blocks and title; an agent's also its session and handle (14j) |
+  | Terminal, the user's or an agent's | Its blocks and title, and which agent was connected to it (name and session), so that agent can take it back (14j) |
 
 - **One store for both paths.** Launch restore and reopen use the same saved list and the same `restore_session` code, so they can't drift apart.
 - **Not affected:**
@@ -296,7 +297,7 @@ There's no new shortcut or menu. Agents reach everything through MCP tools. The 
   - Preferences › Agents › "One agent per connection";
   - Release on the agent strip and on the Agent page;
   - the busy line in Activity.
-- **14j:** restored agent terminals, with the strip's "disconnected · can resume" state.
+- **14j:** a reopened terminal names the agent that was connected to it ("Claude Code · not connected") until that agent takes it back.
 - **14k:**
   - Preferences › Agents › "Terminals per agent per connection";
   - Agent page › "Close finished agent terminals".
