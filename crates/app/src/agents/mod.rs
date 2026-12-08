@@ -12,6 +12,7 @@
 //!   whose sessions carry its name (Activity) and are read-only where its
 //!   access is.
 
+mod activity;
 mod approval;
 mod attention;
 pub mod bridge;
@@ -23,6 +24,8 @@ mod object_tools;
 mod result_tools;
 mod table_tools;
 mod peer;
+mod resume;
+pub mod sessions;
 pub mod tools;
 mod turn_on;
 
@@ -73,20 +76,37 @@ pub(crate) struct Target {
 struct Client {
     id: ClientId,
     name: String,
+    /// The program on the other end (its session is bound to it, 14j).
+    path: String,
     /// A handle on its socket, to disconnect it.
     stream: UnixStream,
+}
+
+/// A session's open tabs (14j): its terminals, and the files it opened
+/// (phase 9b: the tabs carry its strip).
+#[derive(Default)]
+struct Live {
     terminals: Vec<WeakEntity<TerminalTab>>,
-    /// Files it opened (phase 9b): the tabs carry its strip.
     files: Vec<WeakEntity<jnana_query::QueryTab>>,
 }
 
-/// The agents connected now.
+/// The agents connected now, and their sessions (14j): terminals, files
+/// and requests are the session's, not the socket's.
 #[derive(Default)]
 pub struct Hub {
     clients: Vec<Client>,
     next: ClientId,
     /// Set while Jnana listens; setting it to true stops the listener.
     stop: Option<Arc<AtomicBool>>,
+    sessions: sessions::Sessions,
+    /// Each session's tabs open now, by token.
+    live: std::collections::HashMap<String, Live>,
+    /// Tool calls running now (14m counts them with the clients).
+    running: usize,
+    /// 14m: the macOS activity while agents work.
+    activity: Option<activity::ActivityGuard<Box<dyn activity::Activity>>>,
+    /// A resumed session's answer, for the client's next tool answer.
+    resumed: std::collections::HashMap<ClientId, Value>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -114,53 +134,203 @@ impl Hub {
         self.clients.iter().any(|c| c.name == name)
     }
 
-    /// The client's terminals still open, oldest first.
+    /// The session token `id` is attached to (14j).
+    pub fn session_token(&self, id: ClientId) -> Option<String> {
+        self.sessions.of_client(id).map(|s| s.token.clone())
+    }
+
+    pub(crate) fn sessions(&self) -> &sessions::Sessions {
+        &self.sessions
+    }
+
+    /// The client's name and program.
+    pub(crate) fn client_of(&self, id: ClientId) -> Option<(String, String)> {
+        self.clients.iter().find(|c| c.id == id).map(|c| (c.name.clone(), c.path.clone()))
+    }
+
+    fn live_of(&self, id: ClientId) -> Option<&Live> {
+        self.live.get(&self.session_token(id)?)
+    }
+
+    /// The client's session's terminals still open, oldest first.
     pub fn terminals(&self, id: ClientId) -> Vec<Entity<TerminalTab>> {
-        self.clients.iter().find(|c| c.id == id).map(|c| c.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
+        self.live_of(id).map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
     }
 
-    /// The client's files still open, oldest first.
+    /// The client's session's files still open, oldest first.
     pub fn files(&self, id: ClientId) -> Vec<Entity<jnana_query::QueryTab>> {
-        self.clients.iter().find(|c| c.id == id).map(|c| c.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
+        self.live_of(id).map(|l| l.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
     }
 
-    pub(crate) fn add_file(&mut self, id: ClientId, tab: &Entity<jnana_query::QueryTab>) {
-        if let Some(c) = self.clients.iter_mut().find(|c| c.id == id)
-            && !c.files.iter().any(|f| f.entity_id() == tab.entity_id())
+    /// Whether terminal `tab` is one of session `token`'s open ones.
+    pub(crate) fn session_has_terminal(&self, token: &str, tab: &Entity<TerminalTab>) -> bool {
+        self.live.get(token).is_some_and(|l| l.terminals.iter().any(|t| t.entity_id() == tab.entity_id()))
+    }
+
+    pub(crate) fn add_file(&mut self, id: ClientId, tab: &Entity<jnana_query::QueryTab>, cx: &App) {
+        let Some(token) = self.session_token(id) else { return };
+        let live = self.live.entry(token.clone()).or_default();
+        if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {
+            live.files.push(tab.downgrade());
+        }
+        if let Some(path) = tab.read(cx).file_path().map(std::path::Path::to_path_buf)
+            && let Some(rec) = self.sessions.get_mut(&token)
+            && !rec.files.contains(&path)
         {
-            c.files.push(tab.downgrade());
+            rec.files.push(path);
         }
+        sessions::save(&self.sessions);
     }
 
+    /// The agent's terminal: its session's, and it remembers the session
+    /// (14j: `set_last_agent` records the token).
     pub(crate) fn add_terminal(&mut self, id: ClientId, tab: &Entity<TerminalTab>, cx: &mut Context<Self>) {
-        if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
-            c.terminals.push(tab.downgrade());
+        let Some(token) = self.session_token(id) else { return };
+        let name = self.client_name(id).unwrap_or_default();
+        let live = self.live.entry(token.clone()).or_default();
+        if !live.terminals.iter().any(|t| t.entity_id() == tab.entity_id()) {
+            live.terminals.push(tab.downgrade());
         }
-        tab.update(cx, |t, cx| t.set_agent_connected(true, cx));
+        let terminal = tab.read(cx).id();
+        if let Some(rec) = self.sessions.get_mut(&token)
+            && !rec.terminals.contains(&terminal)
+        {
+            rec.terminals.push(terminal);
+        }
+        tab.update(cx, |t, cx| {
+            t.set_agent_connected(true, cx);
+            t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx);
+        });
+        sessions::save(&self.sessions);
         cx.notify();
     }
 
-    fn add(&mut self, name: String, stream: UnixStream, cx: &mut Context<Self>) -> ClientId {
+    /// A client in: it resumes `session` when that is its own and free
+    /// (14j), else it gets a new one. Its id, its token, and whether it
+    /// resumed.
+    fn add(&mut self, name: String, path: String, stream: UnixStream, session: Option<String>, cx: &mut Context<Self>) -> (ClientId, String, bool) {
         self.next += 1;
         let id = self.next;
-        self.clients.push(Client { id, name, stream, terminals: Vec::new(), files: Vec::new() });
+        let now = chrono::Utc::now();
+        self.clients.push(Client { id, name: name.clone(), path: path.clone(), stream });
+        let resumed = session.as_deref().is_some_and(|token| self.sessions.attach(token, &name, &path, id, now).is_ok());
+        let token = if resumed { session.expect("resumed") } else { self.sessions.issue(&name, &path, id, now) };
+        sessions::save(&self.sessions);
+        self.recount();
         cx.notify();
-        id
+        (id, token, resumed)
     }
 
-    /// The client left (or was disconnected): its terminals stay open for
-    /// the user to read, and say it is gone.
+    /// `resume { session }` (14j): `id` takes `token` over; the session it
+    /// had moves into it. Refused with `no_session` (14d).
+    pub(crate) fn resume(&mut self, id: ClientId, token: &str) -> Result<(), AgentError> {
+        let (name, path) = self.client_of(id).ok_or_else(errors::client_gone)?;
+        let old = self.session_token(id).filter(|t| t != token);
+        self.sessions.attach(token, &name, &path, id, chrono::Utc::now())?;
+        if let Some(old) = old
+            && let Some(moved) = self.live.remove(&old)
+        {
+            let live = self.live.entry(token.to_string()).or_default();
+            live.terminals.extend(moved.terminals);
+            live.files.extend(moved.files);
+        }
+        sessions::save(&self.sessions);
+        Ok(())
+    }
+
+    /// Re-tags a reopened terminal as session `token`'s (14j).
+    pub(crate) fn adopt_terminal(&mut self, token: &str, tab: &Entity<TerminalTab>, terminal: uuid::Uuid) {
+        let live = self.live.entry(token.to_string()).or_default();
+        if !live.terminals.iter().any(|t| t.entity_id() == tab.entity_id()) {
+            live.terminals.push(tab.downgrade());
+        }
+        if let Some(rec) = self.sessions.get_mut(token)
+            && !rec.terminals.contains(&terminal)
+        {
+            rec.terminals.push(terminal);
+            sessions::save(&self.sessions);
+        }
+    }
+
+    pub(crate) fn adopt_file(&mut self, token: &str, tab: &Entity<jnana_query::QueryTab>) {
+        let live = self.live.entry(token.to_string()).or_default();
+        if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {
+            live.files.push(tab.downgrade());
+        }
+    }
+
+    /// The answer a resumed session gives on its client's next tool call.
+    pub(crate) fn set_resumed(&mut self, id: ClientId, answer: Value) {
+        self.resumed.insert(id, answer);
+    }
+
+    fn take_resumed(&mut self, id: ClientId) -> Option<Value> {
+        self.resumed.remove(&id)
+    }
+
+    /// 14m: the activity follows the clients and the calls running.
+    fn recount(&mut self) {
+        let count = self.clients.len() + self.running;
+        if count == 0 && self.activity.is_none() {
+            return;
+        }
+        self.activity.get_or_insert_with(|| activity::ActivityGuard::new(activity::system())).follow(count);
+    }
+
+    fn call_started(&mut self) {
+        self.running += 1;
+        self.recount();
+    }
+
+    fn call_ended(&mut self, id: ClientId) {
+        self.running = self.running.saturating_sub(1);
+        self.sessions.seen(id, chrono::Utc::now());
+        self.recount();
+    }
+
+    /// The client left (or was disconnected): its session waits for the
+    /// grace (decision 8); its terminals stay open for the user to read,
+    /// and say it is gone.
     fn remove(&mut self, id: ClientId, cx: &mut Context<Self>) {
         let Some(at) = self.clients.iter().position(|c| c.id == id) else { return };
         let client = self.clients.remove(at);
         let _ = client.stream.shutdown(std::net::Shutdown::Both);
-        for tab in client.terminals.iter().filter_map(WeakEntity::upgrade) {
-            tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+        if let Some(live) = self.live_of(id) {
+            let (terminals, files): (Vec<_>, Vec<_>) =
+                (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
+            for tab in terminals {
+                tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+            }
+            for file in files {
+                file.update(cx, |f, cx| f.set_agent_strip(None, cx));
+            }
         }
-        for file in client.files.iter().filter_map(WeakEntity::upgrade) {
-            file.update(cx, |f, cx| f.set_agent_strip(None, cx));
-        }
+        self.resumed.remove(&id);
+        self.sessions.detach(id, chrono::Utc::now());
+        sessions::save(&self.sessions);
+        self.recount();
         cx.notify();
+    }
+
+    /// Sessions past the grace go: their terminals stay the user's, and
+    /// no longer offer Release (14i).
+    /// The tokens that expired.
+    fn expire(&mut self, cx: &mut Context<Self>) -> Vec<String> {
+        let gone = self.sessions.expire(chrono::Utc::now());
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        for s in &gone {
+            if let Some(live) = self.live.remove(&s.token) {
+                for tab in live.terminals.iter().filter_map(WeakEntity::upgrade) {
+                    tab.update(cx, |t, cx| t.set_agent_holds(false, cx));
+                }
+            }
+            log::info!("agents: session of {} expired", s.name);
+        }
+        sessions::save(&self.sessions);
+        cx.notify();
+        gone.into_iter().map(|s| s.token).collect()
     }
 
     /// Disconnect, from the status bar or Preferences: every client of
@@ -185,10 +355,26 @@ impl Hub {
 // ---------------------------------------------------------------------------
 
 enum Job {
-    /// A client introduced itself; the reply is its id, or why not.
-    Hello { name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>> },
+    /// A client introduced itself, with the session it had (14j); the
+    /// reply is its id and session, or why not.
+    Hello { name: String, path: String, session: Option<String>, stream: UnixStream, reply: HelloReply },
     Call { client: ClientId, id: Value, tool: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
     Bye { client: ClientId },
+}
+
+/// A client let in: its id, its session token, whether it resumed it.
+pub(crate) struct Welcome {
+    pub client: ClientId,
+    pub session: String,
+    pub resumed: bool,
+}
+
+type HelloReply = std::sync::mpsc::Sender<Result<Welcome, AgentError>>;
+
+/// The hello's answer (14j): the session, for the bridge to keep and send
+/// again when it reconnects.
+fn welcome_line(w: &Welcome) -> Value {
+    json!({ "ok": true, "result": { "connected": true, "session": w.session, "resumed": w.resumed } })
 }
 
 /// One reply on the socket. A refusal goes as its JSON text (phase 14d),
@@ -226,12 +412,15 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
     let mut lines = BufReader::new(stream).lines();
     let write = |w: &mut UnixStream, v: &Value| writeln!(w, "{v}").and_then(|_| w.flush()).is_ok();
 
-    // The hello: {"hello": {"client": "Claude Code"}}.
+    // The hello: {"hello": {"client": "Claude Code", "session": "as_…"}}
+    // (the session when the bridge reconnects, 14j).
     let Some(Ok(first)) = lines.next() else { return };
-    let name = serde_json::from_str::<Value>(&first)
-        .ok()
+    let hello = serde_json::from_str::<Value>(&first).ok();
+    let name = hello
+        .as_ref()
         .and_then(|v| v.pointer("/hello/client").and_then(Value::as_str).map(bridge::client_name))
         .filter(|n| !n.is_empty());
+    let session = hello.as_ref().and_then(|v| v.pointer("/hello/session").and_then(Value::as_str)).map(str::to_string);
     let Some(name) = name else {
         let error = err(Code::Internal, "say hello first: {\"hello\": {\"client\": \"<name>\"}}");
         write(&mut writer, &json!({ "ok": false, "error": error.text() }));
@@ -239,12 +428,13 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
     };
     let path = peer::program(&writer);
     let (reply, answer) = std::sync::mpsc::channel();
-    if tx.unbounded_send(Job::Hello { name, path, stream: handle, reply }).is_err() {
+    if tx.unbounded_send(Job::Hello { name, path, session, stream: handle, reply }).is_err() {
         return;
     }
     let client = match answer.recv() {
-        Ok(Ok(client)) => {
-            if !write(&mut writer, &json!({ "ok": true, "result": { "connected": true } })) {
+        Ok(Ok(welcome)) => {
+            let client = welcome.client;
+            if !write(&mut writer, &welcome_line(&welcome)) {
                 let _ = tx.unbounded_send(Job::Bye { client });
                 return;
             }
@@ -323,8 +513,11 @@ fn unbind() {
 /// Agents › Let agents connect is on, and stops (disconnecting every
 /// client) when it is turned off.
 pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
-    let hub = cx.new(|_| Hub::default());
+    // 14j: the sessions kept across a restart, waiting for their agents.
+    let hub = cx.new(|_| Hub { sessions: sessions::load(), ..Hub::default() });
     cx.set_global(GlobalHub(hub.clone()));
+    started_at();
+    let (target_window, target_startup) = (window, startup.clone());
     let (tx, mut rx) = mpsc::unbounded::<Job>();
 
     let follow = {
@@ -363,20 +556,31 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(job) = rx.next().await {
             match job {
-                Job::Hello { name, path, stream, reply } => {
+                Job::Hello { name, path, session, stream, reply } => {
                     let target = target.clone();
-                    _ = cx.update(|cx| hello(name, path, stream, reply, &target, cx));
+                    _ = cx.update(|cx| hello(name, path, session, stream, reply, &target, cx));
                 }
                 Job::Call { client, id, tool, args, reply } => {
                     let target = target.clone();
                     cx.spawn(async move |cx| {
                         let known = cx.update(|cx| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some()));
-                        let result = if known {
+                        let mut result = if known {
                             log::info!("agents: client {client} {tool}");
-                            tools::run(client, &tool, &args, &target, cx).await
+                            // 14m: a call running keeps the activity.
+                            cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.call_started()));
+                            let result = tools::run(client, &tool, &args, &target, cx).await;
+                            cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.call_ended(client)));
+                            result
                         } else {
                             Err(errors::client_gone())
                         };
+                        // 14j: the first answer after the bridge resumed its
+                        // session says what came back.
+                        if let Ok(Value::Object(out)) = &mut result
+                            && let Some(resumed) = cx.update(|cx| Hub::try_global(cx).and_then(|h| h.update(cx, |h, _| h.take_resumed(client))))
+                        {
+                            out.insert("resumed".into(), resumed);
+                        }
                         let _ = reply.send(reply_line(&id, result));
                     })
                     .detach();
@@ -393,6 +597,23 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     })
     .detach();
 
+    // 14j: sessions past the grace go; their terminals stay the user's.
+    {
+        let hub = hub.clone();
+        let window = target_window;
+        let startup = target_startup;
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let gone = cx.update(|cx| hub.update(cx, |h, cx| h.expire(cx)));
+                if !gone.is_empty() {
+                    _ = cx.update(|cx| resume::let_go(&gone, &Target { window, startup: startup.clone() }, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
     cx.on_app_quit(|_| {
         unbind();
         async {}
@@ -400,9 +621,30 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     .detach();
 }
 
+pub(crate) use resume::note_lost;
+pub use resume::retag;
+
+/// When this run of Jnana started (14j's "Jnana restarted at 16:49 IST").
+pub(crate) fn started_at() -> chrono::DateTime<chrono::Utc> {
+    static START: std::sync::OnceLock<chrono::DateTime<chrono::Utc>> = std::sync::OnceLock::new();
+    *START.get_or_init(chrono::Utc::now)
+}
+
+/// Lets `name` in on `stream` (14j): it resumes `session` when it may,
+/// else gets a new one; a resumed session's tabs come back as its own and
+/// its next answer says so.
+fn admit(name: String, path: String, session: Option<String>, stream: UnixStream, t: &Target, cx: &mut App) -> Welcome {
+    let (client, session, resumed) = Hub::global(cx).update(cx, |h, cx| h.add(name, path, stream, session, cx));
+    if resumed {
+        let answer = resume::answer(client, &session, t, cx);
+        Hub::global(cx).update(cx, |h, _| h.set_resumed(client, answer));
+    }
+    Welcome { client, session, resumed }
+}
+
 /// A client introduced itself: let it in when the user allowed it before
 /// (same name, same program), else ask.
-fn hello(name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>>, t: &Target, cx: &mut App) {
+fn hello(name: String, path: String, session: Option<String>, stream: UnixStream, reply: HelloReply, t: &Target, cx: &mut App) {
     let prefs = AppPrefs::global(cx).prefs().agents.clone();
     if !prefs.enabled {
         let _ = reply.send(Err(bridge::not_running()));
@@ -416,11 +658,12 @@ fn hello(name: String, path: String, stream: UnixStream, reply: std::sync::mpsc:
                 c.last_seen = Some(now);
             }
         });
-        let id = Hub::global(cx).update(cx, |h, cx| h.add(name, stream, cx));
-        let _ = reply.send(Ok(id));
+        let welcome = admit(name, path, session, stream, t, cx);
+        let _ = reply.send(Ok(welcome));
         return;
     }
-    let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path.clone(), stream, reply.clone(), window, cx));
+    let target = t.clone();
+    let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path.clone(), session, stream, reply.clone(), target, window, cx));
     if shown.is_err() {
         let _ = reply.send(Err(err(Code::JnanaGone, "Jnana's window is closed")));
     }
@@ -470,22 +713,24 @@ pub fn environment_label(env: Option<Environment>, label: &'static str, cx: &App
 fn approval_dialog(
     name: String,
     path: String,
+    session: Option<String>,
     stream: UnixStream,
-    reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>>,
+    reply: HelloReply,
+    target: Target,
     window: &mut Window,
     cx: &mut App,
 ) {
     let width = rems(31.).to_pixels(window.rem_size());
-    let pending = Arc::new(parking_lot_free::Once::new((stream, reply)));
+    let pending = Arc::new(parking_lot_free::Once::new((stream, reply, session)));
     let title: SharedString = format!("Allow {name} to use Jnana?").into();
     let allow_label: SharedString = format!("Allow {name}").into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
     window.open_dialog(cx, move |dialog, _, cx| {
         let answer = |allow: bool| {
-            let (pending, name, path) = (pending.clone(), name.clone(), path.clone());
+            let (pending, name, path, target) = (pending.clone(), name.clone(), path.clone(), target.clone());
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                let Some((stream, reply)) = pending.take() else { return };
+                let Some((stream, reply, session)) = pending.take() else { return };
                 if !allow {
                     let _ = reply.send(Err(err(Code::Declined, format!("The user didn't allow {name} to use Jnana."))));
                     return;
@@ -500,8 +745,13 @@ fn approval_dialog(
                     p.agents.clients.retain(|c| !(c.name == client.name && c.path == client.path));
                     p.agents.clients.push(client);
                 });
-                let id = Hub::global(cx).update(cx, |h, cx| h.add(name.clone(), stream, cx));
-                let _ = reply.send(Ok(id));
+                // Resuming opens tabs in the window: after this dialog's turn.
+                let (name, path) = (name.clone(), path.clone());
+                let target = target.clone();
+                cx.defer(move |cx| {
+                    let welcome = admit(name, path, session, stream, &target, cx);
+                    let _ = reply.send(Ok(welcome));
+                });
             }
         };
         let theme = cx.theme();

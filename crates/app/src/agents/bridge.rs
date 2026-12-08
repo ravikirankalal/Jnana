@@ -35,7 +35,8 @@ For longer scripts, open_file makes a .sql file the user edits with you: edit_fi
 Name every query: name is required on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
 so the user finds your queries by name. A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
-read_file and read_terminal return each query's name.";
+read_file and read_terminal return each query's name. \
+open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token).";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {
@@ -49,6 +50,8 @@ pub fn run() -> i32 {
     let mut out = std::io::stdout();
     let mut client = String::from("An MCP client");
     let mut link: Option<Link> = None;
+    // 14j: the session Jnana gave, sent again with the hello on reconnect.
+    let mut session: Option<String> = None;
     let mut next_id = 1u64;
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -67,7 +70,7 @@ pub fn run() -> i32 {
                 let mut call = |tool: &str, args: &Value| {
                     let id = next_id;
                     next_id += 1;
-                    forward(&mut link, &client, id, tool, args)
+                    forward(&mut link, &client, &mut session, id, tool, args)
                 };
                 handle(&message, &mut call)
             }
@@ -149,16 +152,32 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 /// Sends one call to Jnana, connecting (and introducing the client) first
 /// when there is no connection; a broken connection is dropped, so the
 /// next call connects again.
-fn forward(link: &mut Option<Link>, client: &str, id: u64, tool: &str, args: &Value) -> Result<Value, AgentError> {
+fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, id: u64, tool: &str, args: &Value) -> Result<Value, AgentError> {
     if link.is_none() {
-        *link = Some(connect(client)?);
+        let (connected, given) = connect(client, session.as_deref())?;
+        *link = Some(connected);
+        if given.is_some() {
+            *session = given;
+        }
     }
     let result = exchange(link.as_mut().expect("connected"), &json!({ "id": id, "tool": tool, "args": args }));
     if let Err(Broken(e)) = &result {
         *link = None;
         return Err(e.clone());
     }
-    result.map_err(|Broken(e)| e).and_then(|reply| answer(&reply))
+    let result = result.map_err(|Broken(e)| e).and_then(|reply| answer(&reply));
+    // `resume` (and open_terminal) name the session now held: keep it.
+    if let Ok(value) = &result
+        && let Some(token) = held_session(tool, value)
+    {
+        *session = Some(token);
+    }
+    result
+}
+
+/// The session a tool's answer says the client holds now (14j).
+fn held_session(tool: &str, value: &Value) -> Option<String> {
+    matches!(tool, "resume" | "open_terminal" | "list_tabs").then(|| value.get("session").and_then(Value::as_str).map(str::to_string)).flatten()
 }
 
 /// The link broke: the next call connects again.
@@ -169,15 +188,26 @@ fn link_broken(message: &str) -> Broken {
     Broken(err(Code::Disconnected, message).hint("call again to reconnect"))
 }
 
-fn connect(client: &str) -> Result<Link, AgentError> {
+/// Connects and says hello, with the session it had (14j): Jnana resumes
+/// it when it may, and the next answer carries `resumed`. The link and the
+/// session Jnana gave.
+fn connect(client: &str, session: Option<&str>) -> Result<(Link, Option<String>), AgentError> {
     let path = super::socket_path().map_err(|_| not_running())?;
     let stream = UnixStream::connect(&path).map_err(|_| not_running())?;
     let reader = BufReader::new(stream.try_clone().map_err(|e| err(Code::JnanaGone, format!("couldn't reach Jnana: {e}")))?);
     let mut link = Link { stream, reader };
     // The user may take a while to answer the approval dialog.
-    let hello = exchange(&mut link, &json!({ "hello": { "client": client } })).map_err(|Broken(e)| e)?;
-    answer(&hello)?;
-    Ok(link)
+    let hello = exchange(&mut link, &hello_line(client, session)).map_err(|Broken(e)| e)?;
+    let welcome = answer(&hello)?;
+    Ok((link, welcome.get("session").and_then(Value::as_str).map(str::to_string)))
+}
+
+/// `{"hello": {"client": …, "session": …}}`; no session the first time.
+fn hello_line(client: &str, session: Option<&str>) -> Value {
+    match session {
+        Some(s) => json!({ "hello": { "client": client, "session": s } }),
+        None => json!({ "hello": { "client": client } }),
+    }
 }
 
 /// Writes one line and reads the reply line. Statements may run long; the
@@ -249,6 +279,15 @@ mod tests {
         assert_eq!(back, sent);
         assert_eq!(answer(&json!({ "ok": false })).unwrap_err().code, Code::Internal);
         assert_eq!(answer(&json!({ "ok": true, "result": { "a": 1 } })).unwrap(), json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn the_bridge_keeps_its_session_for_the_next_hello() {
+        assert_eq!(hello_line("Claude Code", None), json!({ "hello": { "client": "Claude Code" } }));
+        assert_eq!(hello_line("Claude Code", Some("as_x")), json!({ "hello": { "client": "Claude Code", "session": "as_x" } }));
+        assert_eq!(held_session("resume", &json!({ "session": "as_y", "terminals": [] })).as_deref(), Some("as_y"));
+        assert_eq!(held_session("open_terminal", &json!({ "session": "as_z" })).as_deref(), Some("as_z"));
+        assert_eq!(held_session("run", &json!({ "session": "as_w" })), None, "only tools that name the held session");
     }
 
     #[test]

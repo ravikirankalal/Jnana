@@ -259,3 +259,28 @@ fn quitting_keeps_untitled_text_of_open_connections_as_drafts(cx: &mut TestAppCo
     reopen(&ui, cx, id);
     assert!(read_drafts(&ui, cx).into_iter().all(|(_, t)| t != text), "consumed when it came back");
 }
+
+#[gpui_kit::test]
+fn resuming_re_tags_a_reopened_agent_terminal_as_the_agent_s(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    // The agent may read here, so its access comes back with the terminal.
+    cx.update(|cx| AppPrefs::update(cx, |p| p.agents.access.set(None, jnana_db::AgentAccess::ReadOnly)));
+    every_kind(&ui, cx);
+    let terminal = terminals(&ui, cx).into_iter().next().unwrap();
+    let token = "as_resumetest0000000000000000";
+    ui.act(cx, |_, cx| {
+        terminal.update(cx, |t, cx| t.set_last_agent(Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()) }), cx))
+    });
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    let back = terminals(&ui, cx).into_iter().next().expect("the terminal is back");
+    assert!(back.read_with(cx, |t, _| t.agent().is_none()), "the user's terminal until the agent returns");
+    assert_eq!(back.read_with(cx, |t, _| t.last_agent().and_then(|a| a.session)).as_deref(), Some(token), "it remembers the session");
+    ui.act(cx, |_, cx| jnana::agents::retag(&back, "Claude Code", token, cx));
+    back.read_with(cx, |t, _| {
+        assert_eq!(t.agent().map(|a| a.name.to_string()).as_deref(), Some("Claude Code"), "the agent's again");
+        assert!(t.agent().is_some_and(|a| a.read_only), "with its access there");
+        assert_eq!(t.last_agent(), Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()) }));
+    });
+}

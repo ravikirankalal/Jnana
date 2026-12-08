@@ -24,7 +24,7 @@ const USER_WAIT_MS: u64 = 300_000;
 const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
-pub const TOOLS: [&str; 7] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front"];
+pub const TOOLS: [&str; 8] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front", "resume"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -32,12 +32,13 @@ const MAX_BATCH: usize = 50;
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
         "batch" => batch(client, args, t, cx).await,
-        "list_tabs" => list_tabs(client, t, cx),
+        "list_tabs" => list_tabs(client, args, t, cx),
         "ask_to_run" => ask_to_run(client, args, t, cx).await,
         "annotate" => annotate(client, args, t, cx),
         "ask_user" => ask_user(client, args, t, cx).await,
         "history_search" => history_search(client, args, cx),
         "bring_to_front" => bring_to_front(args, t, cx),
+        "resume" => resume(client, args, t, cx),
         _ => return None,
     })
 }
@@ -197,7 +198,8 @@ pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut A
 }
 
 /// The agent's terminals, with their connection and state.
-fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
+fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp) -> Res {
+    let resumable = args.get("resumable").and_then(Value::as_bool) == Some(true);
     let ws = cx.update(|cx| target.startup.read(cx).workspace());
     Ok(cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
@@ -248,8 +250,30 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                 })
                 .collect()
         };
-        json!({ "terminals": tabs, "files": files })
+        let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
+        // 14j: sessions of yours that no socket holds, to resume.
+        if resumable {
+            out["resumable"] = super::resume::resumable(client, target, cx);
+        }
+        out
     }))
+}
+
+/// `resume { session }` (14j): takes a session of the same client (name
+/// and program) back, within the grace, when no connected agent holds it.
+/// Its terminals come back as yours.
+fn resume(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let token = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad_args("session", "\"session\" is required: the token hello or open_terminal gave you"))?
+        .to_string();
+    cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, _| h.resume(client, &token))?;
+        Ok(super::resume::answer(client, &token, t, cx))
+    })
 }
 
 /// Puts a statement in the user's prompt with the agent's request; waits
@@ -508,8 +532,8 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count).",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
+            "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
             "name": "ask_to_run",
@@ -572,6 +596,11 @@ pub fn tool_list() -> Vec<Value> {
             "name": "bring_to_front",
             "description": "Brings Jnana's window to the front, if the user's preference allows it. When it doesn't come, why_not says why.",
             "inputSchema": { "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] },
+        }),
+        json!({
+            "name": "resume",
+            "description": "Takes your earlier session back after a new connection (your terminals and files come back as yours). session is the token open_terminal or list_tabs gave you; if you lost it, list_tabs with resumable: true lists your sessions no one holds. Works within 15 minutes of your last disconnect, for the same client and program; otherwise refused with no_session. Returns the session's terminals (last block, transaction, transaction_lost when Jnana or the connection closed with one open), files and notes (times in IST).",
+            "inputSchema": { "type": "object", "properties": { "session": { "type": "string" } }, "required": ["session"] },
         }),
     ]
 }

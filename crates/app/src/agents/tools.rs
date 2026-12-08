@@ -192,10 +192,14 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
         sleep(cx, Duration::from_millis(100)).await;
     }
     Ok(cx.update(|cx| {
+        let session = Hub::global(cx).read(cx).session_token(client);
         let t = tab.read(cx);
         json!({
             "terminal": t.title().to_string(),
             "id": tab.entity_id().as_u64(),
+            // 14j: keep it; resume { session } takes your tabs back after a
+            // new connection.
+            "session": session,
             "connection": profile.name,
             "engine": engine_word(profile.engine),
             "access": access.word(),
@@ -571,7 +575,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_terminal",
-            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title.",
+            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

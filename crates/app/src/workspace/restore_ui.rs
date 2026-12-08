@@ -195,6 +195,10 @@ impl Workspace {
                             t.note_rolled_back(when, writes, cx);
                         }
                     });
+                    // 14j: the agent's next answer reports it (transaction_lost).
+                    if let Some(writes) = open_writes {
+                        crate::agents::note_lost(terminal, when, writes, cx);
+                    }
                     self.add_terminal(id, tab.clone(), false, window, cx);
                     Some(Made::Other(tab.entity_id().as_u64()))
                 }
@@ -442,6 +446,15 @@ impl Workspace {
             remembered: self.remembered.clone(),
         };
         restore::save_file(&file, cx);
+    }
+
+    /// The closed connection whose remembered tabs hold terminal `terminal`
+    /// (14j: resuming an agent's session reopens it).
+    pub(crate) fn remembered_connection_of_terminal(&self, terminal: Uuid) -> Option<Uuid> {
+        self.remembered
+            .iter()
+            .find(|r| r.saved.tabs.iter().any(|t| matches!(t, SavedTab::Terminal { id, .. } if *id == terminal)))
+            .map(|r| r.saved.id)
     }
 
     /// Whether the remembered tabs of `id` would come back (tests).
