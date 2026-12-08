@@ -4,6 +4,7 @@
 //! searches History; the clients' file commands read and write files, and
 //! nothing ever starts a program (decisions 1–11, docs/PHASE6.md).
 
+pub mod agent_text;
 pub mod block;
 mod complete;
 pub mod files;
@@ -34,6 +35,7 @@ pub use search::HistorySearch;
 pub use tab::ReplaceShown;
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};
+pub use agent_text::AgentOutput;
 pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBackWhen, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
