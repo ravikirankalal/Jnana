@@ -25,9 +25,11 @@ mod result_tools;
 mod table_tools;
 mod peer;
 mod resume;
+mod requests;
 pub mod sessions;
 pub mod tools;
 mod turn_on;
+mod wait_tools;
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -107,6 +109,8 @@ pub struct Hub {
     activity: Option<activity::ActivityGuard<Box<dyn activity::Activity>>>,
     /// A resumed session's answer, for the client's next tool answer.
     resumed: std::collections::HashMap<ClientId, Value>,
+    /// 14b: requests started with `async: true`, by session.
+    requests: requests::Requests,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -235,6 +239,9 @@ impl Hub {
         let (name, path) = self.client_of(id).ok_or_else(errors::client_gone)?;
         let old = self.session_token(id).filter(|t| t != token);
         self.sessions.attach(token, &name, &path, id, chrono::Utc::now())?;
+        if let Some(old) = old.as_deref() {
+            self.requests.move_session(old, token);
+        }
         if let Some(old) = old
             && let Some(moved) = self.live.remove(&old)
         {
@@ -448,6 +455,7 @@ impl Hub {
             return Vec::new();
         }
         for s in &gone {
+            self.requests.drop_session(&s.token);
             if let Some(live) = self.live.remove(&s.token) {
                 for tab in live.terminals.iter().filter_map(WeakEntity::upgrade) {
                     tab.update(cx, |t, cx| t.set_agent_holds(false, cx));
@@ -685,6 +693,12 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     cx.observe(&hub, |_, cx| cx.refresh_windows()).detach();
 
     let target = Target { window, startup };
+    // 14a: how each transaction ended, for wait_transaction.
+    {
+        let t = target.clone();
+        let registry = jnana_connections::ConnectionRegistry::global(cx);
+        cx.subscribe(&registry, move |_, event: &jnana_connections::RegistryEvent, cx| wait_tools::on_registry(event, &t, cx)).detach();
+    }
     cx.spawn(async move |cx| {
         while let Some(job) = rx.next().await {
             match job {
@@ -912,11 +926,38 @@ fn hello(name: String, path: String, session: Option<String>, stream: UnixStream
         let _ = reply.send(Ok(welcome));
         return;
     }
-    let target = t.clone();
-    let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path.clone(), session, stream, reply.clone(), target, window, cx));
-    if shown.is_err() {
-        let _ = reply.send(Err(err(Code::JnanaGone, "Jnana's window is closed")));
+    // 14b, never silent: the hello is answered at once (needs_user) while
+    // the dialog stays up; the next hello picks the answer up.
+    drop((session, stream));
+    let _ = reply.send(Err(ask_to_allow(name, path, t, cx)));
+}
+
+/// The refusal a hello hears while the user hasn't allowed the client:
+/// `needs_user` (the dialog is up, or another one is in front), or
+/// `declined` once when they said no.
+fn ask_to_allow(name: String, path: String, t: &Target, cx: &mut App) -> AgentError {
+    let key = format!("client:{name}\n{path}");
+    let state = cx.default_global::<turn_on::Asks>().check(&key);
+    let Ok(in_front) = t.window.update(cx, |_, window, cx| window.has_active_dialog(cx)) else {
+        return err(Code::JnanaGone, "Jnana's window is closed");
+    };
+    match state {
+        turn_on::Ask::Declined => return err(Code::Declined, format!("The user didn't allow {name} to use Jnana.")),
+        turn_on::Ask::Asking if in_front => {}
+        turn_on::Ask::Asking | turn_on::Ask::New => {
+            cx.default_global::<turn_on::Asks>().forget(&key);
+            if in_front {
+                return turn_on::needs_error("dialog_open", format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to allow {name}."));
+            }
+            cx.default_global::<turn_on::Asks>().start(&key);
+            let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path, key.clone(), window, cx));
+            if shown.is_err() {
+                cx.default_global::<turn_on::Asks>().forget(&key);
+                return err(Code::JnanaGone, "Jnana's window is closed");
+            }
+        }
     }
+    turn_on::needs_error("allow_client", format!("Jnana asks the user to allow {name} to use it. Call again (after retry_after_ms) once they have."))
 }
 
 // ---------------------------------------------------------------------------
@@ -960,29 +1001,21 @@ pub fn environment_label(env: Option<Environment>, label: &'static str, cx: &App
     }
 }
 
-fn approval_dialog(
-    name: String,
-    path: String,
-    session: Option<String>,
-    stream: UnixStream,
-    reply: HelloReply,
-    target: Target,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// The dialog only records the answer (14b): the client hears it at its
+/// next hello.
+fn approval_dialog(name: String, path: String, key: String, window: &mut Window, cx: &mut App) {
     let width = rems(31.).to_pixels(window.rem_size());
-    let pending = Arc::new(parking_lot_free::Once::new((stream, reply, session)));
+    window.activate_window();
     let title: SharedString = format!("Allow {name} to use Jnana?").into();
     let allow_label: SharedString = format!("Allow {name}").into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
     window.open_dialog(cx, move |dialog, _, cx| {
         let answer = |allow: bool| {
-            let (pending, name, path, target) = (pending.clone(), name.clone(), path.clone(), target.clone());
+            let (key, name, path) = (key.clone(), name.clone(), path.clone());
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
-                let Some((stream, reply, session)) = pending.take() else { return };
+                cx.default_global::<turn_on::Asks>().answered(&key, allow);
                 if !allow {
-                    let _ = reply.send(Err(err(Code::Declined, format!("The user didn't allow {name} to use Jnana."))));
                     return;
                 }
                 let client = AllowedClient {
@@ -994,13 +1027,6 @@ fn approval_dialog(
                 AppPrefs::update(cx, move |p| {
                     p.agents.clients.retain(|c| !(c.name == client.name && c.path == client.path));
                     p.agents.clients.push(client);
-                });
-                // Resuming opens tabs in the window: after this dialog's turn.
-                let (name, path) = (name.clone(), path.clone());
-                let target = target.clone();
-                cx.defer(move |cx| {
-                    let welcome = admit(name, path, session, stream, &target, cx);
-                    let _ = reply.send(Ok(welcome));
                 });
             }
         };
@@ -1059,23 +1085,6 @@ fn approval_dialog(
     });
 }
 
-/// A value taken once, by whichever button is pressed first.
-mod parking_lot_free {
-    use std::sync::Mutex;
-
-    pub struct Once<T>(Mutex<Option<T>>);
-
-    impl<T> Once<T> {
-        pub fn new(v: T) -> Self {
-            Self(Mutex::new(Some(v)))
-        }
-
-        pub fn take(&self) -> Option<T> {
-            self.0.lock().ok()?.take()
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The status bar's pill (mockup "The agent works in a terminal tab")
 // ---------------------------------------------------------------------------
@@ -1097,6 +1106,14 @@ pub fn status_pill(cx: &App) -> Option<AnyElement> {
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
         let agent = if agent.is_empty() { first.clone() } else { agent };
         format!("{agent} is waiting for your OK on {conn}")
+    });
+    // 14a (canvas decision 3): an agent waits on the user's Commit.
+    let waiting = waiting.or_else(|| {
+        crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_commit()).map(|(id, agent)| {
+            let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+            let agent = if agent.is_empty() { first.clone() } else { agent };
+            format!("{agent} is waiting for your Commit on {conn}")
+        })
     });
     let text: SharedString = match (&waiting, names.len()) {
         (Some(w), _) => w.clone().into(),

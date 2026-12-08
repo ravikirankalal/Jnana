@@ -184,8 +184,18 @@ fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &
     Ok(out)
 }
 
-fn names_json(answers: &[(String, &'static str)]) -> Value {
-    json!(answers.iter().map(|(name, result)| json!({ "name": name, "result": result })).collect::<Vec<_>>())
+/// The names Jnana generated among `named`.
+fn jnana_names(named: &[(String, super::names::NamedBy)]) -> Vec<String> {
+    named.iter().filter(|(_, by)| *by == super::names::NamedBy::Jnana).map(|(n, _)| n.clone()).collect()
+}
+
+/// What happened to each name; `jnana`: the names Jnana generated (14c),
+/// which say `named_by: jnana`.
+fn names_json(answers: &[(String, &'static str)], jnana: &[String]) -> Value {
+    json!(answers
+        .iter()
+        .map(|(name, result)| json!({ "name": name, "result": result, "named_by": if jnana.contains(name) { "jnana" } else { "agent" } }))
+        .collect::<Vec<_>>())
 }
 
 /// Back to the resting strip once the step is done.
@@ -241,12 +251,16 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let created = !path.exists();
     let engine = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine));
     let mut answers = Vec::new();
+    let mut jnana_named: Vec<String> = Vec::new();
     if created {
         let given = args.get("text").and_then(Value::as_str).unwrap_or("");
-        // Phase 12: the new file's queries carry the agent's names.
+        // Phase 12: the new file's queries carry the agent's names; 14c:
+        // Jnana's for those it left out.
         let named = match engine {
             Some(engine) if !given.trim().is_empty() => {
-                let names = super::names::require(args, given, engine)?;
+                let filled = super::names::fill(args, given, engine)?;
+                jnana_named = jnana_names(&filled);
+                let names = super::names::only_names(&filled);
                 let (named, report) = super::names::write_into(given, &names, engine);
                 answers = report;
                 named
@@ -278,7 +292,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     out["step"] = json!(step);
     out["created"] = json!(created);
     if !answers.is_empty() {
-        out["names"] = names_json(&answers);
+        out["names"] = names_json(&answers, &jnana_named);
         let listed: Vec<(String, String)> = engine.map(|e| super::names::listed(&cx.update(|cx| file.read(cx).sql(cx)), e, None)).unwrap_or_default();
         set_queries(&file, ix, listed, cx);
     }
@@ -324,12 +338,15 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let file = own_file(client, args, cx)?;
     let (start, end, text) = edit_args(args)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
-    // Phase 12: one name per statement in the new lines.
+    // Phase 12: one name per statement in the new lines; 14c: Jnana's for
+    // those the agent left out.
     let engine = engine_of(&file, cx);
-    let names = match engine {
-        Some(engine) => super::names::require(args, &text, engine)?,
+    let filled = match engine {
+        Some(engine) => super::names::fill(args, &text, engine)?,
         None => Vec::new(),
     };
+    let jnana_named = jnana_names(&filled);
+    let names = super::names::only_names(&filled);
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     // The `-- jnana:` lines go into the edit itself (one ⌘Z undoes both)
     // where nothing sits above a statement; the tab then records them.
@@ -384,7 +401,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     out["removed"] = json!(edit.removed);
     out["added"] = json!(edit.added);
     if !answers.is_empty() {
-        out["names"] = names_json(&answers);
+        out["names"] = names_json(&answers, &jnana_named);
     }
     Ok(out)
 }
@@ -500,20 +517,23 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         .filter(|r| text_now.get(r.clone()).is_some_and(|s| jnana_db::names::generate(s, engine).is_some()))
         .collect();
     let sent = super::names::sent(args);
+    if !nameable.is_empty() && sent.len() > nameable.len() {
+        return Err(super::names::extra(nameable.len(), sent.len()));
+    }
+    // 14c: the names sent, in order; a statement with its own `-- jnana:`
+    // name keeps it; the rest get Jnana's.
     let mut starts: Vec<(usize, String)> = Vec::new();
+    let mut jnana_named: Vec<String> = Vec::new();
     for (i, r) in nameable.iter().enumerate() {
-        let given = if nameable.len() == 1 { sent.first() } else { sent.get(i) }.filter(|s| !s.is_empty());
+        let given = sent.get(i).filter(|s| !s.is_empty());
         match (given, jnana_db::names::above(&text_now, r.start, engine).0) {
             (Some(n), _) => starts.push((r.start, n.clone())),
             (None, jnana_db::names::Above::Jnana(_)) => {}
-            (None, _) if nameable.len() > 1 => {
-                return Err(super::names::name_required(format!(
-                    "{} Running the file runs {} statements: give name as a list, one per statement in order (null for one that already has a -- jnana: name).",
-                    super::names::NAME_REQUIRED,
-                    nameable.len()
-                )));
+            (None, _) => {
+                let n = super::names::generated(text_now.get(r.clone()).unwrap_or_default(), engine, i);
+                jnana_named.push(n.clone());
+                starts.push((r.start, n));
             }
-            (None, _) => return Err(super::names::name_required(super::names::NAME_REQUIRED)),
         }
     }
     let answers = name_statements(&file, &starts, &agent, t, cx)?;
@@ -582,7 +602,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
         });
-        json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result, "names": names_json(&answers) })
+        json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result, "names": names_json(&answers, &jnana_named) })
     });
     let outcome = if timed_out {
         "still running".to_string()
@@ -616,7 +636,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "open_file",
-            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. With text, name is required: one per statement, written above each as its -- jnana: comment. Returns its id, numbered text and each query's name.",
+            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. With text, name: one per statement, written above each as its -- jnana: comment (Jnana names any you leave out). Returns its id, numbered text and each query's name.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "A name inside the connection's Jnana folder, like fixes/orders.sql" },
                 "file": file,
@@ -633,7 +653,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_file",
-            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name is required for each statement in text (a list for several): Jnana writes it above the query. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which.",
+            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["start_line", "text"] },
@@ -645,10 +665,10 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name is required: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name; transaction when its writes are not committed yet (with Confirm commits on, the user commits them).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name; transaction when its writes are not committed yet (with Confirm commits on, the user commits them).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
-            }, "required": ["name", "reason"] },
+            }, "required": ["reason"] },
         }),
     ]
 }

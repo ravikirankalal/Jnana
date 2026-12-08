@@ -32,10 +32,13 @@ The user shares the terminal with you: read_terminal shows their runs too. Use a
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe and search_objects read the catalog; explain shows a plan and dry_run what a write would change. \
 For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it. \
-Name every query: name is required on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
+Name your queries: give name on run, batch steps, ask_to_run, explain, dry_run, open_file, edit_file and run_file (one per statement, a list for several): \
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
-so the user finds your queries by name. A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
+so the user finds your queries by name. A statement you leave unnamed gets Jnana's own name (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
 read_file and read_terminal return each query's name. \
+When a write leaves a transaction open and the answer says waits_for_user (next: wait_transaction), the user commits or rolls back in Jnana: call wait_transaction to learn how it ended, never ask_user. \
+A status needs_user answer means the user must answer something in Jnana first (needs: allow_client, agent_mode or dialog_open): tell the user, then call again after retry_after_ms. \
+ask_user, ask_to_run, run (waiting for approval) and wait_transaction take async: true to return a request at once; wait { request } collects it, requests lists yours. \
 open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token). Reuse your terminal: open_terminal gives back the one you have on that connection. Open a second one (new: true) only for parallel work, and close_terminal what you no longer need when you are done. While you work on a connection another agent is refused there (connection_busy), and so are you where another agent works: ask the user to release it, or wait.";
 
 /// The connection to Jnana, opened at the first call.
@@ -153,18 +156,34 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 /// when there is no connection; a broken connection is dropped, so the
 /// next call connects again.
 fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, id: u64, tool: &str, args: &Value) -> Result<Value, AgentError> {
-    if link.is_none() {
-        let (connected, given) = connect(client, session.as_deref())?;
-        *link = Some(connected);
-        if given.is_some() {
-            *session = given;
+    let request = json!({ "id": id, "tool": tool, "args": args });
+    let mut retried = false;
+    let result = loop {
+        if link.is_none() {
+            let (connected, given) = match connect(client, session.as_deref()) {
+                Ok(c) => c,
+                // 14b: the user hasn't allowed this client yet; the dialog is
+                // up in Jnana and the next call picks the answer up.
+                Err(e) => return super::turn_on::needs_answer(&e).ok_or(e),
+            };
+            *link = Some(connected);
+            if given.is_some() {
+                *session = given;
+            }
         }
-    }
-    let result = exchange(link.as_mut().expect("connected"), &json!({ "id": id, "tool": tool, "args": args }));
-    if let Err(Broken(e)) = &result {
-        *link = None;
-        return Err(e.clone());
-    }
+        match exchange(link.as_mut().expect("connected"), &request) {
+            Err(Broken(e)) => {
+                *link = None;
+                // 14b: reconnect (resuming the session) and try once more,
+                // only for reads; a statement is never sent twice.
+                if retried || !retries(tool) {
+                    return Err(e);
+                }
+                retried = true;
+            }
+            done => break done,
+        }
+    };
     let result = result.map_err(|Broken(e)| e).and_then(|reply| answer(&reply));
     // `resume` (and open_terminal) name the session now held: keep it.
     if let Ok(value) = &result
@@ -173,6 +192,14 @@ fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, 
         *session = Some(token);
     }
     result
+}
+
+/// The tools the bridge sends again after a broken link (14b): reads that
+/// change nothing. Never a statement, a dialog or a write.
+const RETRIED: [&str; 9] = ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal", "recent_runs", "history_search", "read_file", "requests"];
+
+fn retries(tool: &str) -> bool {
+    RETRIED.contains(&tool)
 }
 
 /// The session a tool's answer says the client holds now (14j).
@@ -247,7 +274,7 @@ mod tests {
         let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &mut call).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "jnana");
         assert!(init["result"]["instructions"].as_str().unwrap().contains("reason"));
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("name is required"));
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("named_by: jnana"));
         assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut call).is_none());
         let list = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), &mut call).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -288,6 +315,33 @@ mod tests {
         assert_eq!(held_session("resume", &json!({ "session": "as_y", "terminals": [] })).as_deref(), Some("as_y"));
         assert_eq!(held_session("open_terminal", &json!({ "session": "as_z" })).as_deref(), Some("as_z"));
         assert_eq!(held_session("run", &json!({ "session": "as_w" })), None, "only tools that name the held session");
+    }
+
+    /// 14b: after a broken link only reads are sent again, and every one of
+    /// them is a real tool.
+    #[test]
+    fn only_reads_are_retried() {
+        for tool in RETRIED {
+            assert!(is_tool(tool), "{tool}");
+        }
+        for read in ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal"] {
+            assert!(retries(read), "{read}");
+        }
+        for never in ["run", "run_file", "ask_to_run", "ask_user", "batch", "dry_run", "explain", "open_terminal", "edit_file", "save_file", "table_edit", "wait_transaction", "wait", "resume", "stop"] {
+            assert!(!retries(never), "{never} is never sent twice");
+        }
+    }
+
+    /// With no Jnana listening, a call still answers (not_running), and no
+    /// retry loops on it.
+    #[test]
+    fn a_read_with_no_jnana_answers_once() {
+        let mut link = None;
+        let mut session = None;
+        if super::super::socket_path().is_ok_and(|p| !p.exists()) {
+            let e = forward(&mut link, "Test", &mut session, 1, "list_connections", &json!({})).unwrap_err();
+            assert_eq!(e.code, not_running().code);
+        }
     }
 
     #[test]

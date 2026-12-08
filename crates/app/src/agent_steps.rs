@@ -24,6 +24,9 @@ pub enum AgentState {
     /// Waiting for the user's OK to write (phase 10): what it wants ("It
     /// wants to update 3 rows in Terminal 2").
     WaitingOk(String),
+    /// 14a: waiting for the user to Commit or Roll back the transaction
+    /// its write left open (`wait_transaction`): in what ("Terminal 2").
+    WaitingCommit(String),
     Idle,
 }
 
@@ -158,6 +161,15 @@ impl AgentSteps {
     pub fn waiting_ok(&self) -> Option<(Uuid, String, String)> {
         self.by_connection.iter().find_map(|(id, c)| match &c.state {
             AgentState::WaitingOk(what) => Some((*id, c.agent.clone(), what.clone())),
+            _ => None,
+        })
+    }
+
+    /// 14a (canvas decision 3): the connection whose transaction an agent
+    /// waits on, and the agent.
+    pub fn waiting_commit(&self) -> Option<(Uuid, String)> {
+        self.by_connection.iter().find_map(|(id, c)| match &c.state {
+            AgentState::WaitingCommit(_) => Some((*id, c.agent.clone())),
             _ => None,
         })
     }

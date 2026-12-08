@@ -165,7 +165,10 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
             }
         }
     }
-    json!({ "session": token, "terminals": terminals, "files": files, "requests": [], "notes": notes })
+    // 14b: the session's requests still open (pending, or done and not
+    // collected).
+    let requests = hub.read(cx).requests.of_session(token);
+    json!({ "session": token, "terminals": terminals, "files": files, "requests": requests, "notes": notes })
 }
 
 /// `list_tabs { resumable: true }`: the sessions of the same client name

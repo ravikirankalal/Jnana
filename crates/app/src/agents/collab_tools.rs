@@ -48,24 +48,14 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 /// agent work to be as fast as possible): each step is `{tool, args}`, run
 /// in order exactly as if called alone, so the user sees every step as
 /// usual. Stops at the first error unless `stop_on_error` is false.
-/// A batch's steps, checked before any runs: 1 to [`MAX_BATCH`], and every
-/// step that takes SQL names its queries (phase 12), so a batch never stops
-/// halfway for a missing name.
+/// A batch's steps, checked before any runs: 1 to [`MAX_BATCH`]. Steps
+/// that leave names out get Jnana's (14c).
 fn batch_steps(args: &Value) -> Result<Vec<Value>, AgentError> {
     let steps = args.get("steps").and_then(Value::as_array).ok_or_else(|| bad_args("steps", "\"steps\" is required: a list of {tool, args}"))?.clone();
     if steps.is_empty() || steps.len() > MAX_BATCH {
         return Err(bad_args("steps", format!("\"steps\" holds 1 to {MAX_BATCH} steps")));
     }
-    for (i, step) in steps.iter().enumerate() {
-        let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
-        let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
-        if super::names::step_needs_name(tool, &step_args) && super::names::sent(&step_args).iter().all(|n| n.is_empty()) {
-            let inline = step_args.get("sql").or_else(|| step_args.get("text")).and_then(Value::as_str).is_some_and(|s| s.contains(jnana_db::names::PREFIX));
-            if !inline {
-                return Err(bad_args(&format!("steps[{i}].args.name"), format!("step {i} ({tool}): {}", super::names::NAME_REQUIRED)));
-            }
-        }
-    }
+    // 14c: a step without names gets Jnana's, so none is checked here.
     Ok(steps)
 }
 
@@ -534,7 +524,7 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             return Ok(json!({
                 "step": step,
                 "status": "waiting",
-                "hint": "The question stays in your terminal. Call ask_user again with the same question to keep waiting (or get the answer if the user gave it meanwhile); a different question replaces it.",
+                "hint": "The question stays in your terminal. Call ask_user again with the same question to keep waiting (or get the answer if the user gave it meanwhile); a different question replaces it. async: true returns a request at once; collect it with wait.",
             }));
         }
         sleep(cx, POLL).await;
@@ -603,7 +593,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask.",
+            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask. async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -612,8 +602,9 @@ pub fn tool_list() -> Vec<Value> {
                     "reason": { "type": "string", "description": "What it does and why, in one or two sentences." },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "Default 300000." },
+                    "async": super::requests::async_schema(),
                 },
-                "required": ["sql", "name", "reason"],
+                "required": ["sql", "reason"],
             },
         }),
         json!({
@@ -641,6 +632,7 @@ pub fn tool_list() -> Vec<Value> {
                     "allow_other": { "type": "boolean" },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "Default 300000." },
+                    "async": super::requests::async_schema(),
                 },
                 "required": ["question"],
             },
@@ -706,8 +698,9 @@ mod tests {
         };
         assert_eq!(hint(super::batch_steps(&json!({})).unwrap_err()), "argument: steps");
         assert_eq!(hint(super::batch_steps(&json!({ "steps": [] })).unwrap_err()), "argument: steps");
+        // 14c: a step without a name runs; Jnana names it.
         let unnamed = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r" } }] });
-        assert_eq!(hint(super::batch_steps(&unnamed).unwrap_err()), "argument: steps[0].args.name");
+        assert_eq!(super::batch_steps(&unnamed).unwrap().len(), 1);
         let named = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r", "name": "Orders" } }] });
         assert_eq!(super::batch_steps(&named).unwrap().len(), 1);
 

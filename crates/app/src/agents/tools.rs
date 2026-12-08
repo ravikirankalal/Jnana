@@ -26,7 +26,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -46,6 +46,10 @@ const MAX_LINES: usize = 200;
 pub(super) type Res = Result<Value, AgentError>;
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // 14b: async: true runs a waiting tool as a request of the session.
+    if super::requests::wants_request(tool, args) {
+        return super::wait_tools::start_request(client, tool, args, t, cx);
+    }
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
         "open_terminal" => open_terminal(client, args, t, cx).await,
@@ -78,7 +82,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
                         Some(res) => res,
                         None => match Box::pin(super::table_tools::run(client, other, args, t, cx)).await {
                             Some(res) => res,
-                            None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                            None => match Box::pin(super::wait_tools::run(client, other, args, t, cx)).await {
+                                Some(res) => res,
+                                None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                            },
                         },
                     },
                 },
@@ -183,7 +190,11 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // 14i: one agent per connection.
     cx.update(|cx| super::check_hold(client, profile.id, cx))?;
-    super::turn_on::ensure(&name, &reason, &profile, access, t, cx).await?;
+    // 14b: never silent; the dialog stays up and calling again picks it up.
+    let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
+    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &reason, &profile, access, wait_ms, t, cx).await? {
+        return Ok(answer);
+    }
     let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
     // 14k: reuse first, adopt before adding, more only on purpose.
     let mine = cx.update(|cx| Hub::global(cx).read(cx).session_terminals_on(client, profile.id, cx));
@@ -447,15 +458,25 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let (sql, reason) = sql_and_reason(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
-    // Phase 12: one name per statement (board AgentNames). explain and
-    // dry_run checked theirs on the statement itself and pass `_names`.
-    let names: Vec<String> = match args.get("_names").and_then(Value::as_array) {
-        Some(given) => given.iter().filter_map(|n| n.as_str().map(super::names::clean)).collect(),
+    // Phase 12: one name per statement (board AgentNames); 14c: Jnana's
+    // for those left out. explain and dry_run named theirs on the
+    // statement itself and pass `_names` (and `_named_by`).
+    let named: Vec<(String, super::names::NamedBy)> = match args.get("_names").and_then(Value::as_array) {
+        Some(given) => {
+            let by: Vec<&str> = args.get("_named_by").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            given
+                .iter()
+                .filter_map(|n| n.as_str().map(super::names::clean))
+                .enumerate()
+                .map(|(i, n)| (n, if by.get(i) == Some(&"jnana") { super::names::NamedBy::Jnana } else { super::names::NamedBy::Agent }))
+                .collect()
+        }
         None => {
             let engine = cx.update(|cx| tab.read(cx).engine());
-            super::names::require(args, &sql, engine)?
+            super::names::fill(args, &sql, engine)?
         }
     };
+    let names = super::names::only_names(&named);
     // The user's terminal may not be open yet (restored ones open when
     // shown): bring it forward and wait for its connection.
     if guest.is_some() && cx.update(|cx| tab.read(cx).session().is_none()) {
@@ -571,6 +592,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let mut out = cx.update(|cx| read(&tab, Some(last), cx));
     out["step"] = json!(step);
     out["names"] = json!(names);
+    out["named_by"] = super::names::named_by_json(&named);
+    mark_named_by(&mut out, &named);
     out["timed_out"] = json!(timed_out);
     if approved {
         out["status"] = json!("approved");
@@ -602,15 +625,20 @@ pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confir
         format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows))
     };
     let message = if confirms {
-        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks.")
+        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks. Call wait_transaction to learn how it ended; don't ask_user whether they committed.")
     } else {
         format!("{what}. Send COMMIT to save it or ROLLBACK to undo it.")
     };
-    if uncounted {
+    let mut out = if uncounted {
         json!({ "open": true, "writes": null, "uncounted": true, "rows_changed": rows, "waits_for_user": confirms, "message": message })
     } else {
         json!({ "open": true, "writes": writes, "rows_changed": rows, "waits_for_user": confirms, "message": message })
+    };
+    // 14a: the hand-off goes through wait_transaction, never ask_user.
+    if confirms {
+        out["next"] = json!("wait_transaction");
     }
+    out
 }
 
 /// The open transaction on `key`'s session, for a tool's answer.
@@ -619,6 +647,23 @@ pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connect
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
     Some(open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms))
+}
+
+/// 14c: the blocks of an answer whose name Jnana generated say
+/// `named_by: jnana` (the terminal records every name given with a run
+/// as the agent's).
+pub(super) fn mark_named_by(out: &mut Value, named: &[(String, super::names::NamedBy)]) {
+    let Some(blocks) = out.get_mut("blocks").and_then(Value::as_array_mut) else { return };
+    let mut left: Vec<&(String, super::names::NamedBy)> = named.iter().collect();
+    for b in blocks {
+        let Some(name) = b.get("name").and_then(Value::as_str).map(str::to_string) else { continue };
+        if let Some(at) = left.iter().position(|(n, _)| *n == name) {
+            let (_, by) = left.remove(at);
+            if *by == super::names::NamedBy::Jnana {
+                b["named_by"] = json!("jnana");
+            }
+        }
+    }
 }
 
 /// A step's header from its queries' names: the name, or the first and
@@ -721,20 +766,21 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "open_terminal",
-            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, the user is asked to turn it on. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection. It gives back your terminal on that connection when you have one (reused: true), or takes over one an earlier session of yours left there (adopted: true, with its last blocks). new: true opens another, for parallel work only (at most 2 per connection by default). Another agent working on the connection: connection_busy.",
+            "description": "Opens a terminal tab for you on a connection, in the user's Jnana window where they can watch it and type too. The connection must be in agent mode: if it isn't, Jnana asks the user to turn it on and answers at once with status needs_user (needs agent_mode, or dialog_open when another dialog is in front, and retry_after_ms): call again to pick up the answer, or pass wait_ms to wait for it. It speaks the engine's own client (psql, mysql, SQL*Plus). On a read_only connection your runs are read-only (the user's are not). Returns its id and title, and your session token: keep it, so resume can take your tabs back after a new connection. It gives back your terminal on that connection when you have one (reused: true), or takes over one an earlier session of yours left there (adopted: true, with its last blocks). new: true opens another, for parallel work only (at most 2 per connection by default). Another agent working on the connection: connection_busy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "connection": { "type": "string", "description": "The connection's name or id from list_connections." },
                     "reason": { "type": "string", "description": "Why you want to work there; the user reads it if they are asked to turn on agent mode." },
                     "new": { "type": "boolean", "description": "Open another terminal even though you have one there, to run something in parallel. Past the cap: too_many_terminals." },
+                    "wait_ms": { "type": "integer", "description": "How long to wait for the user to turn on agent mode (default 0: answer needs_user at once)." },
                 },
                 "required": ["connection"],
             },
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name is required: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -744,9 +790,10 @@ pub fn tool_list() -> Vec<Value> {
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "How long to wait for it (default 120000)." },
                     "preview_ms": { "type": "integer", "description": "How long your input shows on your line before it runs (default 150, at most 3000)." },
+                    "async": super::requests::async_schema(),
                     "from_history": { "type": "integer", "description": "The index of a history_search hit you recalled: your line shows it came from history." },
                 },
-                "required": ["sql", "name", "reason"],
+                "required": ["sql", "reason"],
             },
         }),
         json!({
@@ -780,6 +827,7 @@ pub fn tool_list() -> Vec<Value> {
     .chain(super::file_tools::tool_list())
     .chain(super::result_tools::tool_list())
     .chain(super::table_tools::tool_list())
+    .chain(super::wait_tools::tool_list())
     .collect()
 }
 
@@ -824,10 +872,13 @@ mod tests {
         let message = waits["message"].as_str().unwrap();
         assert!(message.starts_with("1 write is not committed yet (5 rows changed)"), "{message}");
         assert!(message.contains("Commit bar") && message.contains("don't send COMMIT yourself"), "{message}");
+        assert_eq!(waits["next"], json!("wait_transaction"), "14a");
+        assert!(message.contains("Call wait_transaction") && message.contains("don't ask_user"), "{message}");
 
         let own = open_transaction(2, false, 1, false);
         assert_eq!(own["waits_for_user"], json!(false));
         assert_eq!(own["writes"], json!(2));
+        assert!(own.get("next").is_none(), "the agent ends it itself");
         assert!(own.get("uncounted").is_none(), "only when uncounted");
         let message = own["message"].as_str().unwrap();
         assert!(message.starts_with("2 writes are not committed yet (1 row changed)"), "{message}");
@@ -868,14 +919,15 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
-        assert_eq!(run["inputSchema"]["required"], json!(["sql", "name", "reason"]));
-        // Phase 12: every tool that takes SQL requires a name.
+        assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
+        // 14c: every tool that takes SQL takes a name, but none requires it.
         for tool in ["run", "ask_to_run", "explain", "dry_run", "run_file"] {
             let t = list.iter().find(|t| t["name"] == tool).unwrap();
-            assert!(t["inputSchema"]["required"].as_array().unwrap().contains(&json!("name")), "{tool}");
+            assert!(t["inputSchema"]["properties"].get("name").is_some(), "{tool}");
+            assert!(!t["inputSchema"]["required"].as_array().unwrap().contains(&json!("name")), "{tool}");
         }
         for tool in ["batch", "open_file", "edit_file"] {
             let t = list.iter().find(|t| t["name"] == tool).unwrap();

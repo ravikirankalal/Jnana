@@ -169,11 +169,12 @@ impl Workspace {
             AgentState::Working(what) => (format!("{agent} is working"), what.clone(), true),
             AgentState::Waiting(what) => (format!("{agent} is waiting for you"), what.clone(), false),
             AgentState::WaitingOk(what) => (format!("{agent} is waiting for your OK"), what.clone(), false),
+            AgentState::WaitingCommit(what) => (format!("{agent} is waiting for your Commit"), format!("Commit or Roll back in {what}"), false),
             AgentState::Idle => (format!("{agent} is idle"), "Waiting for its next step".to_string(), false),
         };
         let mark: AnyElement = match state {
             AgentState::Working(_) => Spinner::new().xsmall().color(theme.primary).into_any_element(),
-            AgentState::Waiting(_) | AgentState::WaitingOk(_) => div().size(rems(0.5)).rounded_full().bg(theme.warning).into_any_element(),
+            AgentState::Waiting(_) | AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) => div().size(rems(0.5)).rounded_full().bg(theme.warning).into_any_element(),
             _ => div().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground).into_any_element(),
         };
         let stop = busy.then(|| {

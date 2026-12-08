@@ -36,7 +36,7 @@ fn section(title: &'static str, cx: &App) -> impl IntoElement {
     div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title)
 }
 
-pub fn render(cx: &App) -> AnyElement {
+pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::InputState>, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
     let prefs = AppPrefs::global(cx).prefs().agents.clone();
     let muted = theme.muted_foreground;
@@ -168,14 +168,9 @@ pub fn render(cx: &App) -> AnyElement {
 
     // 14i (canvas EntryPoints): while one agent works on a connection,
     // others are refused.
-    let one_per_connection = h_flex()
+    let one_switch = h_flex()
         .items_start()
         .gap_2p5()
-        .px_3()
-        .py_2p5()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius_lg)
         .child(
             v_flex()
                 .flex_1()
@@ -195,6 +190,30 @@ pub fn render(cx: &App) -> AnyElement {
                     }),
             ),
         );
+    // 14k: the most terminals one agent opens on one connection (1 to 5).
+    let terminals_row = h_flex()
+        .items_center()
+        .gap_2p5()
+        .pt_2p5()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().flex_1().min_w_0().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Terminals per agent per connection"))
+        .child(
+            div().flex_none().w(rems(6.)).child(
+                gpui_kit::component::input::NumberInput::new(agent_terminals)
+                    .small()
+                    .accessibility_label("Terminals per agent per connection"),
+            ),
+        );
+    let one_per_connection = v_flex()
+        .gap_2p5()
+        .px_3()
+        .py_2p5()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .child(one_switch)
+        .child(terminals_row);
 
     let can_do = v_flex()
         .gap_1p5()

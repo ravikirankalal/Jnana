@@ -88,14 +88,17 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     if !matches!(access, Some(AgentAccess::AskWrites | AgentAccess::ReadWrite)) {
         return Ok(Approval::NotNeeded);
     }
-    let (check, txn_open) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some()));
+    let (check, txn_open, engine) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some(), tab.read(cx).engine()));
     if !check.writes {
         return Ok(Approval::NotNeeded);
     }
+    // 14e: inside an open transaction the dry run uses a savepoint; only
+    // what a savepoint can't undo goes without one.
+    let no_dry_run = savepoint_aware(check.no_dry_run, txn_open, sql, engine);
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.
     if access == Some(AgentAccess::ReadWrite) {
-        if check.no_dry_run.is_some() {
+        if no_dry_run.is_some() {
             return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
         let dry = dry_run(client, args, tab, sql, reason, None, t, cx).await?;
@@ -109,7 +112,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     let agent = cx.update(|cx| tab.read(cx).agent_name().unwrap_or("The agent").to_string());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     // Production, step 1: may Jnana dry-run it? A click is enough.
-    if production && check.no_dry_run.is_none() {
+    if production && no_dry_run.is_none() {
         cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::DryRun, None, window, cx)))
             .map_err(window_gone)?
             .map_err(tab_refusal)?;
@@ -122,7 +125,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         }
     }
     // The dry run, as a block drawn as one: dashed, grey, "Rolled back".
-    let dry = match check.no_dry_run {
+    let dry = match no_dry_run {
         Some(why) => DryRun::NotPossible(why),
         // On Production the dry run's block says the user allowed it.
         None => dry_run(client, args, tab, sql, reason, production.then_some("you said Dry run"), t, cx).await?,
@@ -170,14 +173,33 @@ fn wants(dry: &DryRun, title: &str) -> String {
     }
 }
 
+/// The terminal's word on whether `sql` can be dry-run, made 14e-aware:
+/// inside an open transaction a savepoint undoes it, so the terminal's
+/// "a transaction is open here" no longer stops the dry run; only what a
+/// savepoint can't undo does.
+fn savepoint_aware(no_dry_run: Option<String>, txn_open: bool, sql: &str, engine: jnana_db::Engine) -> Option<String> {
+    const TXN_OPEN: &str = "a transaction is open here";
+    match no_dry_run {
+        Some(why) if txn_open && why.starts_with(TXN_OPEN) => jnana_db::sql::split_with_ranges(sql, engine)
+            .into_iter()
+            .filter_map(|r| sql.get(r))
+            .find_map(|stmt| super::object_tools::in_transaction_refusal(stmt, engine))
+            .map(|e| e.message),
+        other => other,
+    }
+}
+
 /// The `run` arguments of `sql`'s dry run: inside BEGIN / ROLLBACK, after
 /// the preview SELECT of an UPDATE or DELETE. The names are the agent's
 /// statements' (`_names`), never of the lines Jnana adds around them.
-fn dry_run_args(args: &Value, sql: &str, reason: &str, said: Option<&str>, engine: jnana_db::Engine) -> Result<Value, AgentError> {
+fn dry_run_args(args: &Value, sql: &str, reason: &str, said: Option<&str>, engine: jnana_db::Engine, in_transaction: bool) -> Result<Value, AgentError> {
     let body = sql.trim().trim_end_matches(';').trim();
     let mut a = args.clone();
-    let (input, added) = super::object_tools::dry_run_input(engine, body);
-    a["_names"] = json!(super::names::require(args, sql, engine)?);
+    let (input, added) = super::object_tools::dry_run_input(engine, body, in_transaction);
+    // 14c: the agent's names, Jnana's for those it left out.
+    let named = super::names::fill(args, sql, engine)?;
+    a["_names"] = json!(super::names::only_names(&named));
+    a["_named_by"] = super::names::named_by_json(&named);
     a["sql"] = json!(input);
     a["_added"] = json!(added);
     a["reason"] = json!(reason);
@@ -205,9 +227,9 @@ async fn dry_run(
     t: &Target,
     cx: &mut AsyncApp,
 ) -> Result<DryRun, AgentError> {
-    let engine = cx.update(|cx| tab.read(cx).engine());
+    let (engine, open) = cx.update(|cx| (tab.read(cx).engine(), tab.read(cx).txn(cx).is_some()));
     let body = sql.trim().trim_end_matches(';').trim();
-    let a = dry_run_args(args, sql, reason, said, engine)?;
+    let a = dry_run_args(args, sql, reason, said, engine, open)?;
     let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
     Ok(match out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64()) {
         Some(id) => cx.update(|cx| tab.read(cx).dry_run_outcome(id, body)),
@@ -219,23 +241,88 @@ async fn dry_run(
 mod tests {
     use super::*;
 
+    use jnana_db::Engine::{MySql, Oracle, Postgres};
+
     #[test]
     fn a_dry_run_names_only_the_agent_s_statement_not_its_preview() {
         let args = json!({ "name": "Mark two rows paid" });
         let sql = "UPDATE public.agent_test SET status = 'paid' WHERE id IN (2, 4);";
-        let a = dry_run_args(&args, sql, "Testing", None, jnana_db::Engine::Postgres).expect("one statement, one name");
+        let a = dry_run_args(&args, sql, "Testing", None, Postgres, false).expect("one statement, one name");
         assert_eq!(a["_names"], json!(["Mark two rows paid"]));
+        assert_eq!(a["_named_by"], json!(["agent"]));
         let input = a["sql"].as_str().unwrap();
         assert!(input.starts_with("BEGIN;") && input.ends_with("ROLLBACK;"), "{input}");
         assert!(input.matches("SELECT").count() == 1, "the preview SELECT is added: {input}");
-        // `run` takes `_names` as given, so the preview never needs a name.
-        assert!(super::super::names::require(&args, input, jnana_db::Engine::Postgres).is_err(), "named on the wrapped SQL, it would be refused");
+        // Named on the wrapped SQL, the preview would take a name: `run`
+        // takes `_names` as given instead.
+        let wrapped = super::super::names::require(&json!({}), input, Postgres).unwrap();
+        assert_eq!(wrapped.len(), 2, "the preview and the update are both nameable: {wrapped:?}");
+    }
+
+    /// 14c: Jnana names a write the agent left unnamed.
+    #[test]
+    fn a_dry_run_without_a_name_gets_jnana_s() {
+        let a = dry_run_args(&json!({}), "DELETE FROM t WHERE id = 1", "Testing", None, Postgres, false).unwrap();
+        assert_eq!(a["_names"].as_array().map(Vec::len), Some(1));
+        assert_eq!(a["_named_by"], json!(["jnana"]));
+        let extra = dry_run_args(&json!({ "name": ["A", "B"] }), "DELETE FROM t WHERE id = 1", "Testing", None, Postgres, false).unwrap_err();
+        assert_eq!(extra.code, super::super::errors::Code::NamesExtra);
+    }
+
+    /// The write path end to end (RuPay session, 8 Dec): an ask_writes DML
+    /// `run` with one and with two statements reaches the approval card with
+    /// one name per statement, and the preview SELECT is never named. The
+    /// dry run's block takes `_names` (the agent's statements only); the
+    /// real run, after the card, names the same statements from the same
+    /// arguments.
+    #[test]
+    fn the_write_path_names_each_statement_once_and_never_the_preview() {
+        for (sql, given) in [
+            ("UPDATE orders SET status = 'paid' WHERE id = 2;", json!({ "name": "Mark order paid" })),
+            ("UPDATE orders SET status = 'paid' WHERE id = 2;\nDELETE FROM refunds WHERE order_id = 2;", json!({ "name": ["Mark order paid", "Drop its refund"] })),
+            ("UPDATE orders SET status = 'paid' WHERE id = 2;\nDELETE FROM refunds WHERE order_id = 2;", json!({ "name": "Mark order paid" })),
+            ("UPDATE orders SET status = 'paid' WHERE id = 2;\nDELETE FROM refunds WHERE order_id = 2;", json!({})),
+        ] {
+            let statements = super::super::names::nameable(sql, Postgres).len();
+            let dry = dry_run_args(&given, sql, "Testing", None, Postgres, false).unwrap();
+            let dry_names = dry["_names"].as_array().unwrap().clone();
+            assert_eq!(dry_names.len(), statements, "one name per statement in the dry run: {sql}");
+            let input = dry["sql"].as_str().unwrap();
+            if statements == 1 {
+                assert!(input.contains("SELECT"), "the preview is part of the dry run: {input}");
+            }
+            for added in dry["_added"].as_array().unwrap() {
+                let line = added.as_str().unwrap();
+                assert!(!dry_names.iter().any(|n| line.contains(n.as_str().unwrap())), "a line Jnana added carries no name: {line}");
+            }
+            // The real run, once approved: the same names, in order.
+            let real = super::super::names::require(&given, sql, Postgres).unwrap();
+            assert_eq!(json!(real), json!(dry_names), "{sql}");
+        }
+    }
+
+    /// 14e: inside an open transaction the dry run uses the savepoint.
+    #[test]
+    fn inside_a_transaction_the_dry_run_uses_a_savepoint() {
+        let a = dry_run_args(&json!({ "name": "Mark paid" }), "UPDATE orders SET status = 'paid' WHERE id = 2", "Testing", None, Postgres, true).unwrap();
+        let input = a["sql"].as_str().unwrap();
+        assert!(input.starts_with("SAVEPOINT jnana_dry;"), "{input}");
+        assert!(input.ends_with("ROLLBACK TO SAVEPOINT jnana_dry;\nRELEASE SAVEPOINT jnana_dry;"), "{input}");
+        assert!(!input.contains("BEGIN"), "{input}");
+        let (oracle, added) = super::super::object_tools::dry_run_input(Oracle, "DELETE FROM t WHERE id = 1", true);
+        assert!(oracle.ends_with("ROLLBACK TO SAVEPOINT jnana_dry;"), "no RELEASE on Oracle: {oracle}");
+        assert!(added.contains(&"SAVEPOINT jnana_dry;".to_string()));
+        let (outside, _) = super::super::object_tools::dry_run_input(MySql, "DELETE FROM t WHERE id = 1", false);
+        assert!(outside.starts_with("START TRANSACTION;") && outside.ends_with("ROLLBACK;"), "{outside}");
     }
 
     #[test]
-    fn a_dry_run_without_a_name_is_refused_with_the_hint() {
-        let err = dry_run_args(&json!({}), "DELETE FROM t WHERE id = 1", "Testing", None, jnana_db::Engine::Postgres).unwrap_err();
-        assert!(err.message.starts_with("name is required"), "{err}");
-        assert_eq!(err.code, super::super::errors::Code::BadArgs);
+    fn the_terminal_s_open_transaction_word_gives_way_to_the_savepoint() {
+        let open = Some("a transaction is open here, and a dry run would end it".to_string());
+        assert_eq!(savepoint_aware(open.clone(), true, "UPDATE t SET a = 1", Postgres), None, "a savepoint undoes it");
+        assert!(savepoint_aware(open.clone(), true, "CREATE TABLE x (a int)", Oracle).is_some(), "DDL commits on Oracle");
+        assert!(savepoint_aware(open, true, "VACUUM t", Postgres).is_some(), "VACUUM can't run in a transaction");
+        let file = Some("it runs a file, which Jnana can't look into".to_string());
+        assert_eq!(savepoint_aware(file.clone(), true, "@x.sql", Oracle), file, "other reasons stay");
     }
 }

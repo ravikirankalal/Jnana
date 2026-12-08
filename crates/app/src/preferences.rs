@@ -59,6 +59,8 @@ struct PreferencesView {
     section: Section,
     row_limit: Entity<InputState>,
     font_size: Entity<InputState>,
+    /// Preferences › Agents › Terminals per agent per connection (14k).
+    agent_terminals: Entity<InputState>,
     /// Preferences › History (phase 7).
     history: Entity<history::HistoryPane>,
     /// Preferences › Terminal (phase 6, decision 14).
@@ -109,7 +111,23 @@ impl PreferencesView {
         let prefs = AppPrefs::global(cx).prefs().clone();
         let row_limit = cx.new(|cx| InputState::new(window, cx).default_value(prefs.row_limit.to_string()));
         let font_size = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", prefs.editor_font_size)));
+        let range = jnana_db::AgentPrefs::TERMINALS_PER_CONNECTION;
+        let agent_terminals = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(f64::from(*range.start()))
+                .max(f64::from(*range.end()))
+                .step(1.)
+                .default_value(prefs.agents.terminals_per_connection().to_string())
+        });
         let subscriptions = vec![
+            cx.subscribe(&agent_terminals, |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(n) = state.read(cx).value().trim().parse::<u8>()
+                    && jnana_db::AgentPrefs::TERMINALS_PER_CONNECTION.contains(&n)
+                {
+                    AppPrefs::update(cx, move |p| p.agents.max_terminals_per_connection = n);
+                }
+            }),
             cx.subscribe(&row_limit, |_, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(n) = state.read(cx).value().replace([',', '_', ' '], "").parse::<usize>()
@@ -129,7 +147,7 @@ impl PreferencesView {
         ];
         let history = cx.new(|cx| history::HistoryPane::new(window, cx));
         let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
-        Self { section: Section::Shortcuts, row_limit, font_size, history, terminal, _subscriptions: subscriptions }
+        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -495,7 +513,7 @@ impl Render for PreferencesView {
             Section::History => self.history.clone().into_any_element(),
             Section::Terminal => self.terminal.clone().into_any_element(),
             #[cfg(unix)]
-            Section::Agents => agents::render(cx),
+            Section::Agents => agents::render(&self.agent_terminals, cx),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
