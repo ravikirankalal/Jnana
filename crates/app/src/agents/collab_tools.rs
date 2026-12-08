@@ -590,7 +590,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "batch",
-            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Its run steps are checked first (as check does): a statement outside your access refuses the whole batch before anything runs, with each step's reason. Stops at the first error unless stop_on_error is false (which also skips that look ahead). Tip: preview_ms 0 on run steps skips the input preview.",
+            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). A step that takes SQL takes its name in its args, as when called alone (optional: Jnana names what you leave out). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Its run steps are checked first (as check does): a statement outside your access refuses the whole batch before anything runs, with each step's reason. Stops at the first error unless stop_on_error is false (which also skips that look ahead). Tip: preview_ms 0 on run steps skips the input preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

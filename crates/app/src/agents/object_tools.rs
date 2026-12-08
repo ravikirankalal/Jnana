@@ -320,14 +320,14 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "explain",
-            "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name (required) is the statement's name, as for run. Returns the block like run.",
+            "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name is the statement's name, as for run (optional: Jnana names it when you leave it out; the answer says named_by). Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
             }, "required": ["sql"] },
         }),
         json!({
             "name": "dry_run",
-            "description": "Runs one write inside a transaction and rolls it back, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. name (required) is the write's name, as for run; the real run takes the same name. Needs read and write access; refused while the terminal has a transaction open. Returns the block like run.",
+            "description": "Runs one write and undoes it, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. Outside a transaction it runs inside BEGIN and ROLLBACK; while the terminal has a transaction open, under the savepoint jnana_dry (ROLLBACK TO SAVEPOINT, and RELEASE where the engine has it), so the open transaction keeps its earlier writes and loses nothing of the dry run. A statement a savepoint can't undo is refused there with transaction_open: DDL that commits implicitly (Oracle, MySQL), COMMIT, ROLLBACK or SAVEPOINT, and on PostgreSQL VACUUM and the like. name is the write's name, as for run (optional: Jnana names it when you leave it out); the real run takes the same name. Needs read and write access. Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
             }, "required": ["sql"] },
