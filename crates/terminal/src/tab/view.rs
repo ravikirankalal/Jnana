@@ -294,9 +294,9 @@ impl TerminalTab {
         // The transaction, only while one is open.
         let txn = match self.txn_shown(cx) {
             TxnShown::Idle => None,
-            TxnShown::Open { writes } => {
+            TxnShown::Open { writes, uncounted } => {
                 let open = self.txn(cx).map(|t| t.opened_at.elapsed()).unwrap_or_default();
-                Some((prompt::txn_header(writes, open), theme.warning))
+                Some((prompt::txn_header(writes, uncounted, open), theme.warning))
             }
             TxnShown::Failed => Some(("Transaction aborted".to_string(), theme.danger)),
         };
@@ -863,11 +863,12 @@ impl TerminalTab {
             ));
         }
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
-        let txn = self.txn(cx).filter(|t| confirms && t.writes > 0)?;
+        // Writes the parser couldn't count wait for Commit too (phase 14n).
+        let txn = self.txn(cx).filter(|t| confirms && (t.writes > 0 || t.uncounted))?;
         let marked = if self.is_production(cx) { format!("{name} (Production)") } else { name };
         Some((
             under,
-            bar(false, format!("{} changed {} in {marked}.", verb(&txn), rows_word(txn.rows)), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
+            bar(false, prompt::commit_gate_text(&verb(&txn), txn.rows, txn.uncounted, &marked), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
                 .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                 .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                 .into_any_element(),
@@ -1469,36 +1470,48 @@ impl TerminalTab {
         )
     }
 
-    /// An agent's terminal: whose tab it is, and Stop while it runs
-    /// (mockup "The agent works in a terminal tab you can watch").
+    /// An agent's terminal: whose tab it is, Stop while it runs, and
+    /// Release while the agent holds the connection (canvas AgentStrip).
+    /// Connected: "{name} is working in this tab", tinted. Not connected
+    /// (it left, or the tab came back with its connection): a hollow ring,
+    /// "{name} · not connected", on the chrome; the terminal is the user's.
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let agent = self.agent.as_ref()?;
+        let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
+        let connected = self.agent.is_some() && self.agent_connected;
         let theme = cx.theme();
-        let text: SharedString = if self.agent_connected {
-            format!("{} is working in this tab. Watch it here, and type at your prompt too.", agent.name).into()
-        } else {
-            format!("{} disconnected. What it ran stays here and in Activity.", agent.name).into()
-        };
-        let access: SharedString = if agent.read_only {
-            "Read only".into()
-        } else if agent.ask_writes {
-            "Ask before writes".into()
-        } else {
-            "Read and write".into()
-        };
+        let copy = super::last_agent::strip_copy(&name, connected);
+        let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
+            if agent.read_only {
+                "Read only".into()
+            } else if agent.ask_writes {
+                "Ask before writes".into()
+            } else {
+                "Read and write".into()
+            }
+        });
+        let lead = copy.lead.len();
+        let text = format!("{}{}", copy.lead, copy.rest);
+        let len = text.len();
+        let highlights = vec![
+            (0..lead, HighlightStyle { color: Some(theme.foreground), font_weight: copy.gone.then_some(FontWeight::MEDIUM), ..Default::default() }),
+            (lead..len, HighlightStyle { color: Some(if copy.gone { theme.muted_foreground } else { theme.foreground }), ..Default::default() }),
+        ];
+        let tooltip = super::last_agent::release_tooltip(&self.connection_name(cx));
         Some(
             h_flex()
                 .flex_none()
+                .items_center()
                 .gap_2()
                 .px_4()
                 .py_1()
                 .border_b_1()
                 .border_color(theme.border)
-                .bg(theme.primary.opacity(0.07))
+                .bg(if copy.gone { theme.title_bar } else { theme.primary.opacity(0.07) })
                 .text_sm()
-                .child(div().flex_1().min_w_0().child(text))
-                .child(div().flex_none().text_color(theme.muted_foreground).child(access))
-                .when(self.running.is_some(), |d| {
+                .when(copy.gone, |d| d.child(div().flex_none().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground)))
+                .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
+                .when(self.running.is_some() && self.agent.is_some(), |d| {
                     d.child(
                         Button::new("agent-stop")
                             .outline()
@@ -1507,6 +1520,41 @@ impl TerminalTab {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     )
                 })
+                .when(self.memory.holds, |d| {
+                    d.child(
+                        Button::new("agent-release")
+                            .outline()
+                            .xsmall()
+                            .label("Release")
+                            .tooltip(tooltip)
+                            .on_click(cx.listener(|this, _, _, cx| this.release_agent(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// "Rolled back when the connection closed": one faint line after the
+    /// block it follows (14l), in the opening lines' font and indent.
+    fn render_rolled_back(&self, after: Option<u64>, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let note = self.memory.rolled_back.as_ref().filter(|n| n.after == after)?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .gap_2()
+                .px_4()
+                .child(gutter_cell(line_h))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(line_h)
+                        .line_height(line_h)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(theme.mono_font_size)
+                        .text_color(theme.muted_foreground)
+                        .child(note.text.clone()),
+                )
                 .into_any_element(),
         )
     }
@@ -1538,12 +1586,18 @@ impl Render for TerminalTab {
             None => (None, None),
         };
         let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 3);
-        transcript.push(self.render_empty(cx).into_any_element());
+        // A rolled-back note rides in its block's item (or the opening
+        // lines'), so the scroll handle's items stay one per block.
+        let with_note = |item: AnyElement, note: Option<AnyElement>| match note {
+            Some(note) => v_flex().child(item).child(note).into_any_element(),
+            None => item,
+        };
+        transcript.push(with_note(self.render_empty(cx).into_any_element(), self.render_rolled_back(None, line_h, cx)));
         let kinds = self.shows_run_kinds();
         transcript.extend(self.render_answers(None, line_h, cx));
         for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
-            transcript.push(self.render_block(ix, b, rail, level, line_h, here, kinds, cx));
+            transcript.push(with_note(self.render_block(ix, b, rail, level, line_h, here, kinds, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
         if let Some(gate) = gate {

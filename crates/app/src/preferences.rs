@@ -17,6 +17,7 @@ use gpui_kit::component::{
     kbd::Kbd,
     list::ListItem,
     radio::{Radio, RadioGroup},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
@@ -217,6 +218,21 @@ impl PreferencesView {
                                 .checked(confirm)
                                 .on_change(|v: &bool, _, cx| AppPrefs::update(cx, |p| p.confirm_unbounded_writes = *v)),
                         ),
+                    )
+                    // 14l: board EntryPoints, Preferences › General.
+                    .child(
+                        Field::new()
+                            .label("Reopen a connection\u{2019}s tabs")
+                            .description("Opening a connection brings back the tabs it had when it closed.")
+                            .child(
+                                Switch::new("reopen-tabs")
+                                    .checked(prefs.prefs().reopen_tabs)
+                                    .accessibility_label("Reopen a connection\u{2019}s tabs")
+                                    .on_change(|v: &bool, _, cx| {
+                                        let on = *v;
+                                        AppPrefs::update(cx, move |p| p.reopen_tabs = on)
+                                    }),
+                            ),
                     ),
             )
             .child(div().text_xs().text_color(muted).children(prefs.load_error().map(String::from)))

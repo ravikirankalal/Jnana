@@ -56,7 +56,7 @@ impl Workspace {
     /// (and the tab) when needed.
     pub fn show_scratch(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<QueryTab>> {
         ConnectionRegistry::global(cx).read(cx).profile(connection)?;
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         let tab = self.ensure_scratch_tab(connection, false, window, cx)?;
         self.conns.show_query(&tab);
         self.bring_forward(connection, cx);

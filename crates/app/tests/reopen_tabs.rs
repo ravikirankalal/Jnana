@@ -1,0 +1,213 @@
+//! Headless UI integration tests for 14l, tabs come back with their
+//! connection: closing a connection remembers its tabs (in order, with the
+//! one in front), and opening it again brings them back held, as launch
+//! restore does. Untitled text comes back from a draft, an agent terminal
+//! keeps who last worked in it, Preferences › General › Reopen a
+//! connection's tabs off opens it empty, and Close and forget tabs forgets.
+//! No display and no database: see `common` for the fixtures.
+//!
+//! Run: `cargo test -p jnana --test app reopen_tabs::`.
+
+use crate::common::*;
+use gpui_kit::{Entity, TestAppContext};
+#[allow(unused_imports)]
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use jnana_db::QueryKey;
+use jnana_query::QueryTab;
+use jnana_terminal::{LastAgent, TerminalTab};
+use jnana_ui::AppPrefs;
+use uuid::Uuid;
+
+const DRAFT: &str = "SELECT 'kept while closed';";
+const HISTORY: &str = "select count(*) from customers";
+
+fn close(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    cx.run_until_parked();
+}
+
+fn close_and_forget(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx)));
+    cx.run_until_parked();
+}
+
+fn reopen(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    cx.run_until_parked();
+}
+
+fn is_open(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> bool {
+    ui.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&id))
+}
+
+fn remembers(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> bool {
+    ui.workspace.read_with(cx, |ws, _| ws.remembers_tabs_of(id))
+}
+
+fn terminals(ui: &Ui, cx: &mut TestAppContext) -> Vec<Entity<TerminalTab>> {
+    ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs())
+}
+
+/// What each query tab is, in strip order: "scratch", "table <name>",
+/// "untitled <text>" or "file".
+fn kinds(ui: &Ui, cx: &mut TestAppContext) -> Vec<String> {
+    let tabs = ui.tabs(cx);
+    tabs.iter()
+        .map(|t| {
+            let scratch = ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(t));
+            t.read_with(cx, |q: &QueryTab, cx| {
+                if scratch {
+                    "scratch".to_string()
+                } else if let Some(target) = q.table_target() {
+                    format!("table {}", target.name())
+                } else if q.file_path().is_none() {
+                    format!("untitled {}", q.sql(cx))
+                } else {
+                    "file".to_string()
+                }
+            })
+        })
+        .collect()
+}
+
+/// The test connection with one tab of each kind: its scratch tab, a table
+/// tab, an untitled tab with text, a terminal an agent worked in, and a
+/// result history tab, with the table tab in front.
+fn every_kind(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
+    let id = profile().id;
+    let table = ui.open_table(cx, "public", "orders");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, DRAFT.into(), window, cx)));
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("⌃` opens a terminal");
+    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()) };
+    ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_last_agent(Some(agent), cx)));
+    let key = QueryKey::of(id, profile().engine, HISTORY);
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.show_history(id, key, Some(HISTORY.into()), window, cx)));
+    // The table tab back in front.
+    ui.act(cx, |window, cx| {
+        ui.workspace.update(cx, |ws, cx| ws.open_table_tab(id, "public".into(), "orders".into(), window, cx))
+    });
+    assert_eq!(ui.front(cx), table);
+    table
+}
+
+#[gpui_kit::test]
+fn closing_and_reopening_brings_back_every_tab_in_order_with_the_front_one_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    every_kind(&ui, cx);
+    let before = kinds(&ui, cx);
+    assert_eq!(before, vec!["scratch".to_string(), "table orders".into(), format!("untitled {DRAFT}")]);
+
+    close(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed");
+    assert!(remembers(&ui, cx, id), "its tabs are remembered");
+    assert!(terminals(&ui, cx).is_empty());
+
+    reopen(&ui, cx, id);
+    assert!(!remembers(&ui, cx, id), "brought back once");
+    assert_eq!(kinds(&ui, cx), before, "the same query tabs, in the same order");
+    let front = ui.front(cx);
+    assert_eq!(front.read_with(cx, |q, _| q.table_target().map(|t| t.name().to_string())), Some("orders".into()), "the front tab in front");
+    assert_eq!(terminals(&ui, cx).len(), 1, "its terminal");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.histories_of(id).len()), 1, "its history tab");
+}
+
+#[gpui_kit::test]
+fn a_terminal_in_front_comes_back_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "ctrl-`");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).is_some());
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    let terminals = terminals(&ui, cx);
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminals[0].clone()), "in front again");
+}
+
+#[gpui_kit::test]
+fn untitled_text_comes_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_sql_tab(id, DRAFT.into(), window, cx)));
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    let untitled: Vec<String> = kinds(&ui, cx).into_iter().filter(|k| k.starts_with("untitled")).collect();
+    assert_eq!(untitled, vec![format!("untitled {DRAFT}")], "in an untitled tab, not a file");
+    // The draft is gone once its text is back.
+    let drafts = ui.workspace.read_with(cx, |_, cx| jnana::restore::drafts::dir(id, cx));
+    let left = std::fs::read_dir(&drafts).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(left, 0, "no draft left behind in {}", drafts.display());
+}
+
+#[gpui_kit::test]
+fn an_agent_terminal_keeps_who_last_worked_in_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    every_kind(&ui, cx);
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    let terminal = terminals(&ui, cx).into_iter().next().expect("the terminal is back");
+    let last = terminal.read_with(cx, |t, _| t.last_agent());
+    assert_eq!(last, Some(LastAgent { name: "Claude Code".into(), session: Some("s-14l".into()) }));
+}
+
+#[gpui_kit::test]
+fn with_the_preference_off_a_connection_reopens_empty(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
+    every_kind(&ui, cx);
+    close(&ui, cx, id);
+    assert!(!remembers(&ui, cx, id), "nothing remembered");
+    reopen(&ui, cx, id);
+    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()], "only its scratch tab");
+    assert!(terminals(&ui, cx).is_empty());
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.histories_of(id).is_empty()));
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
+}
+
+#[gpui_kit::test]
+fn turning_the_preference_off_forgets_what_was_remembered(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    every_kind(&ui, cx);
+    close(&ui, cx, id);
+    assert!(remembers(&ui, cx, id));
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = false));
+    reopen(&ui, cx, id);
+    assert!(!remembers(&ui, cx, id), "let go");
+    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()]);
+    cx.update(|cx| AppPrefs::update(cx, |p| p.reopen_tabs = true));
+}
+
+#[gpui_kit::test]
+fn close_and_forget_tabs_forgets(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    every_kind(&ui, cx);
+    close(&ui, cx, id);
+    reopen(&ui, cx, id);
+    close_and_forget(&ui, cx, id);
+    assert!(!is_open(&ui, cx, id), "closed");
+    assert!(!remembers(&ui, cx, id), "forgotten");
+    reopen(&ui, cx, id);
+    assert_eq!(kinds(&ui, cx), vec!["scratch".to_string()], "opens empty");
+    assert!(terminals(&ui, cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_tab_menu_offers_close_and_forget_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |window, cx| {
+        window.right_click(gpui_kit::ElementId::Name(format!("connection-state-{id}").into()), cx)
+    });
+    ui.look(cx, |window, _| {
+        for label in ["Close connection", "Close and forget tabs"] {
+            assert!(has_visible_label(window, label), "{label}");
+        }
+    });
+}

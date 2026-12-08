@@ -18,6 +18,7 @@ mod history_tab;
 mod layout_memory;
 mod palette;
 mod palette_focus;
+mod reopen_tabs;
 mod scratch;
 mod session_events;
 mod sessions;

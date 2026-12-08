@@ -206,14 +206,15 @@ impl Workspace {
     }
 
     /// Closes the terminals of `connection` (its tab closed, or its profile
-    /// was deleted).
-    pub(super) fn drop_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+    /// was deleted). `keep`: their saved blocks stay, for when the
+    /// connection opens again (14l).
+    pub(super) fn drop_terminals(&mut self, connection: Uuid, keep: bool, cx: &mut Context<Self>) {
         let tabs = self.terminals_of(connection);
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
-            tab.update(cx, |t, cx| t.close(false, cx));
+            tab.update(cx, |t, cx| t.close(keep, cx));
         }
     }
 
@@ -266,6 +267,9 @@ impl Workspace {
                 self.set_agent_mode(connection, *on, cx);
             }
             TerminalEvent::RunningChanged => self.note_user_run(tab, cx),
+            // 14l: the agent let go of the terminal; session.txt follows
+            // (14i drops the agent's hold on the connection here).
+            TerminalEvent::AgentReleased => self.persist_session(cx),
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

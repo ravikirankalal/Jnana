@@ -14,6 +14,7 @@
 mod approval;
 mod write_rows;
 mod collab;
+mod last_agent;
 mod naming;
 mod suggest_ui;
 mod suggest_view;
@@ -24,6 +25,7 @@ mod view;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
+pub use last_agent::{LastAgent, RolledBackWhen};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
@@ -78,12 +80,18 @@ pub enum TerminalEvent {
     ShowStep(u32),
     /// The header's Agent mode switch was flipped (phase 9).
     SetAgentMode(bool),
+    /// The user released the agent on the strip (14i, 14l): the terminal
+    /// forgot it; the app drops the agent's hold on the connection.
+    AgentReleased,
 }
 
 /// An open transaction, for the close guard and the commit gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnSummary {
+    /// The writes counted (with `uncounted`, the server holds more).
     pub writes: usize,
+    /// The server holds writes the parser couldn't count (phase 14n).
+    pub uncounted: bool,
     pub rows: u64,
     /// The first statement that changed data.
     pub first_write: Option<String>,
@@ -259,6 +267,9 @@ pub struct TerminalTab {
     agent_mode: Option<bool>,
     /// Whether the agent is still connected (its strip says so).
     agent_connected: bool,
+    /// The agent connected now or last, whether it holds the connection,
+    /// and a rolled-back note (14l, 14j).
+    memory: last_agent::AgentMemory,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -369,6 +380,7 @@ impl TerminalTab {
             collab: collab::Collab::default(),
             agent_mode: None,
             agent_connected: false,
+            memory: last_agent::AgentMemory::default(),
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -652,17 +664,17 @@ impl TerminalTab {
     /// The open transaction on the terminal's session.
     pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
         let key = self.session_key()?;
-        let (writes, rows, first_write, opened_at) = {
+        let (writes, uncounted, rows, first_write, opened_at) = {
             let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
-            (txn.writes.len(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
+            (txn.writes.len(), txn.uncounted(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
         };
-        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx), opened_at })
+        Some(TxnSummary { writes, uncounted, rows, first_write, pid: self.pid(cx), opened_at })
     }
 
     pub fn txn_shown(&self, cx: &App) -> TxnShown {
         match self.txn(cx) {
             Some(_) if self.console.txn_failed() => TxnShown::Failed,
-            Some(t) => TxnShown::Open { writes: t.writes },
+            Some(t) => TxnShown::Open { writes: t.writes, uncounted: t.uncounted },
             None => TxnShown::Idle,
         }
     }
@@ -854,8 +866,69 @@ impl TerminalTab {
 
     /// Makes this an agent's terminal, before its session opens.
     pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
+        self.memory.connected(&agent.name);
         self.agent = Some(agent);
         cx.notify();
+    }
+
+    /// The agent connected now, or the one that last was (`None` for a
+    /// terminal no agent used, or once released). Saved with the tab.
+    pub fn last_agent(&self) -> Option<LastAgent> {
+        self.memory.last.clone()
+    }
+
+    /// On reopen: the terminal is the user's ordinary terminal, but
+    /// remembers `agent` and shows "{name} · not connected" with Release
+    /// (canvas AgentStrip). Called on an agent's live terminal, it only
+    /// updates what is remembered (14j's session token).
+    pub fn set_last_agent(&mut self, agent: Option<LastAgent>, cx: &mut Context<Self>) {
+        self.memory.remember(agent);
+        cx.notify();
+    }
+
+    /// Whether the agent holds the connection, so the strip offers Release
+    /// (14i). The shell clears it after the grace (canvas decision 1) or
+    /// with "One agent per connection" off; the strip keeps the name.
+    pub fn set_agent_holds(&mut self, holds: bool, cx: &mut Context<Self>) {
+        if self.memory.holds != holds {
+            self.memory.holds = holds;
+            cx.notify();
+        }
+    }
+
+    /// Release on the strip: forgets the agent. The strip goes,
+    /// [`Self::last_agent`] is `None`, the agent's pending line, ask,
+    /// question and approval go, and the terminal is the user's. Emits
+    /// [`TerminalEvent::AgentReleased`] so the app drops the agent's hold.
+    pub fn release_agent(&mut self, cx: &mut Context<Self>) {
+        let had_agent = self.agent.take().is_some();
+        let remembered = self.memory.release();
+        if !had_agent && !remembered {
+            return;
+        }
+        self.agent_connected = false;
+        self.collab.line = None;
+        self.collab.ask = None;
+        self.collab.question = None;
+        self.collab.approval = None;
+        self.collab.next = None;
+        self.collab.mark = RunMark::default();
+        cx.emit(TerminalEvent::AgentReleased);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// On reopen, when the connection closed (or Jnana quit) with this
+    /// terminal's transaction open: one faint line after the last block.
+    pub fn note_rolled_back(&mut self, when: RolledBackWhen, writes: usize, cx: &mut Context<Self>) {
+        self.memory.note_rolled_back(self.blocks.last().map(|b| b.id), when, writes);
+        cx.notify();
+    }
+
+    /// For saving: the writes of the transaction open on this terminal's
+    /// session now (`None`: none open).
+    pub fn open_writes(&self, cx: &App) -> Option<usize> {
+        self.txn(cx).map(|t| t.writes)
     }
 
     /// The agent connected, or left (the agents' hub says).
@@ -1406,10 +1479,7 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
-        // An agent's terminal is not restored at the next launch.
-        if self.agent.is_some() {
-            return;
-        }
+        // An agent's terminal comes back with its connection too (14l).
         store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 

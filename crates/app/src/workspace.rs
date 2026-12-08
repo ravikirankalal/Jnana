@@ -262,6 +262,9 @@ pub struct Workspace {
     restored: Vec<Uuid>,
     /// While restoring, nothing is written back.
     restoring: bool,
+    /// Closed connections and the tabs they had (14l): opening one again
+    /// brings them back. Kept in session.txt.
+    remembered: Vec<crate::restore::Remembered>,
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
@@ -399,6 +402,9 @@ impl Workspace {
                     if let Err(e) = crate::scratch::on_delete(id, &name, what, cx) {
                         log::warn!("couldn’t {} the scratch file of {name}: {e}", if keep_scratch { "keep" } else { "remove" });
                     }
+                    // 14l: a deleted connection's remembered tabs go too.
+                    this.forget_remembered(id, cx);
+                    this.persist_session(cx);
                     return;
                 }
                 this.check_applied(cx);
@@ -411,7 +417,7 @@ impl Workspace {
                 if !removed.is_empty() {
                     for tab in removed {
                         this.drop_queries(&tab.strip(), cx);
-                        this.drop_terminals(tab.id, cx);
+                        this.drop_terminals(tab.id, false, cx);
                         this.drop_histories(tab.id);
                     }
                     this.sync_active(window, cx);
@@ -493,6 +499,7 @@ impl Workspace {
             held: HashSet::new(),
             restored: Vec::new(),
             restoring: true,
+            remembered: Vec::new(),
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
@@ -655,7 +662,7 @@ impl Workspace {
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
-        if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
+        if self.open_conn_tab(id, window, cx) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
             // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);
         }
@@ -680,6 +687,16 @@ impl Workspace {
     /// Closes a connection tab, first asking when one of its query tabs is
     /// running or its session has a transaction open.
     pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(id, false, window, cx);
+    }
+
+    /// The connection tab menu's "Close and forget tabs" (14l): closes as
+    /// Close connection does, and its tabs don't come back next time.
+    pub fn request_close_and_forget(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(id, true, window, cx);
+    }
+
+    fn request_close(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.get(id) else { return };
         let running: Vec<SharedString> =
             tab.all().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
@@ -689,14 +706,14 @@ impl Workspace {
             // Once per session with a transaction, in id order.
             let keys = connection::sessions_with_transaction(id, cx);
             jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
-                _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+                _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
             });
             return;
         }
         let connections = ConnectionRegistry::global(cx).read(cx);
         let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
         let Some(description) = txn::closing_question(&running, false) else {
-            self.close_connection(id, window, cx);
+            self.close_connection(id, forget, window, cx);
             return;
         };
         let this = cx.entity().downgrade();
@@ -712,17 +729,23 @@ impl Workspace {
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .on_ok(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+                    _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
                     true
                 })
         });
     }
 
-    /// Closes the connection's tab and query tabs and ends its session.
-    fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the connection's tab and query tabs and ends its session. Its
+    /// tabs are remembered for the next time it opens (14l), unless
+    /// `forget` or Preferences › General › Reopen a connection's tabs is off.
+    fn close_connection(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Before anything closes: the terminals' open transactions count.
+        let remember = !forget && restore_ui::reopens_tabs(cx);
+        self.remember_tabs(id, remember, cx);
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_queries(&tab.strip(), cx);
-        self.drop_terminals(id, cx);
+        // A remembered terminal keeps its saved blocks.
+        self.drop_terminals(id, remember, cx);
         self.drop_histories(id);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -787,7 +810,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
         let tab = cx.new(|cx| QueryTab::new_table(connection, target, window, cx));
         self.add_tab(connection, tab, window, cx);
@@ -1491,7 +1514,7 @@ impl Workspace {
         } else {
             return;
         };
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
         self.add_query_tab(connection, sql, run, window, cx);
     }
@@ -3019,6 +3042,12 @@ fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity
     .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
         _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
     }))
+    .item({
+        let ws = workspace.clone();
+        PopupMenuItem::new("Close and forget tabs").on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx));
+        })
+    })
 }
 
 /// The small dot on a tab whose run finished while you were elsewhere.

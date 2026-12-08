@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn the_rail_runs_from_the_opening_statement_to_the_end() {
-        let open = TxnShown::Open { writes: 1 };
+        let open = TxnShown::Open { writes: 1, uncounted: false };
         let mk = |id: u64, txn: TxnShown| {
             let mut b = Block::new(id, String::new(), String::new());
             b.at = Some(BlockAt { txn, ..Default::default() });

@@ -52,6 +52,11 @@ pub enum TxnShown {
     Idle,
     Open {
         writes: usize,
+        /// The server holds writes the parser couldn't count (phase 14n):
+        /// "writes not counted" instead of the number. Saved blocks from
+        /// before 14n read as counted.
+        #[serde(default)]
+        uncounted: bool,
     },
     Failed,
 }
@@ -168,8 +173,9 @@ pub fn pills(w: &Where, level: u8) -> Vec<Pill> {
     }
     match w.txn {
         TxnShown::Idle => {}
-        TxnShown::Open { writes: 0 } => out.push(Pill { kind: PillKind::Txn, text: "txn".into(), tone: Tone::Txn, icon: true }),
-        TxnShown::Open { writes } => out.push(Pill { kind: PillKind::Txn, text: format!("txn {writes}"), tone: Tone::Txn, icon: true }),
+        TxnShown::Open { uncounted: true, .. } => out.push(Pill { kind: PillKind::Txn, text: format!("txn · {NOT_COUNTED}"), tone: Tone::Txn, icon: true }),
+        TxnShown::Open { writes: 0, .. } => out.push(Pill { kind: PillKind::Txn, text: "txn".into(), tone: Tone::Txn, icon: true }),
+        TxnShown::Open { writes, .. } => out.push(Pill { kind: PillKind::Txn, text: format!("txn {writes}"), tone: Tone::Txn, icon: true }),
         TxnShown::Failed => out.push(Pill { kind: PillKind::Txn, text: "aborted".into(), tone: Tone::Failed, icon: true }),
     }
     if w.production {
@@ -208,10 +214,35 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
-/// "In transaction · 3 writes · open 1 min 48 s" for the status header.
-pub fn txn_header(writes: usize, open: Duration) -> String {
+/// What a transaction's writes are called when the server holds some the
+/// parser couldn't count (phase 14n), in place of a number.
+pub const NOT_COUNTED: &str = "writes not counted";
+
+/// "3 writes", "1 write", or "writes not counted" (phase 14n).
+pub fn writes_text(writes: usize, uncounted: bool) -> String {
+    if uncounted {
+        NOT_COUNTED.to_string()
+    } else {
+        format!("{writes} {}", if writes == 1 { "write" } else { "writes" })
+    }
+}
+
+/// The Commit bar's line: "UPDATE changed 3 rows in Local Postgres.", or
+/// "1 transaction open in Local Postgres · writes not counted." when the
+/// server holds writes the parser couldn't count (phase 14n).
+pub fn commit_gate_text(verb: &str, rows: u64, uncounted: bool, at: &str) -> String {
+    if uncounted {
+        format!("1 transaction open in {at} · {NOT_COUNTED}.")
+    } else {
+        format!("{verb} changed {rows} {} in {at}.", if rows == 1 { "row" } else { "rows" })
+    }
+}
+
+/// "In transaction · 3 writes · open 1 min 48 s" for the status header;
+/// "In transaction · writes not counted · open 40 s" when uncounted.
+pub fn txn_header(writes: usize, uncounted: bool, open: Duration) -> String {
     let open = if open.as_secs() < 60 { format!("{} s", open.as_secs()) } else { format!("{} min {} s", open.as_secs() / 60, open.as_secs() % 60) };
-    format!("In transaction · {writes} {} · open {open}", if writes == 1 { "write" } else { "writes" })
+    format!("In transaction · {} · open {open}", writes_text(writes, uncounted))
 }
 
 /// "running 12.4 s" while a statement runs.
@@ -250,11 +281,13 @@ mod tests {
     fn pills_say_dialect_who_txn_and_production() {
         let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "postgres", "shop");
         assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop"]);
-        w.txn = TxnShown::Open { writes: 0 };
+        w.txn = TxnShown::Open { writes: 0, uncounted: false };
         assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop", "txn"]);
-        w.txn = TxnShown::Open { writes: 3 };
+        w.txn = TxnShown::Open { writes: 3, uncounted: false };
         w.production = true;
         assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop", "txn 3", "prod"]);
+        w.txn = TxnShown::Open { writes: 0, uncounted: true };
+        assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop", "txn · writes not counted", "prod"]);
         w.txn = TxnShown::Failed;
         assert_eq!(pills(&w, 0)[2].tone, Tone::Failed);
         let o = at(Engine::Oracle, "Oracle Database 23ai Free", "JNANA", "FREEPDB1");
@@ -277,7 +310,7 @@ mod tests {
     #[test]
     fn pills_collapse_user_then_to_an_icon_and_never_the_version_or_txn() {
         let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "postgres", "shop");
-        w.txn = TxnShown::Open { writes: 2 };
+        w.txn = TxnShown::Open { writes: 2, uncounted: false };
         w.production = true;
         assert_eq!(texts(&pills(&w, 1)), ["pg 16", "shop", "txn 2", "prod"]);
         let icons = pills(&w, 2);
@@ -295,7 +328,7 @@ mod tests {
     fn a_new_pill_never_brings_back_a_collapsed_one() {
         let o = at(Engine::Oracle, "Oracle 23.0.0.0.0", "JNANA", "FREEPDB1");
         let mut txn = o.clone();
-        txn.txn = TxnShown::Open { writes: 1 };
+        txn.txn = TxnShown::Open { writes: 1, uncounted: false };
         for columns in 0..200 {
             assert!(collapse_level(&txn, columns) >= collapse_level(&o, columns), "{columns} columns");
             assert_eq!(pills(&o, collapse_level(&o, columns))[0].text, "ora 23ai");
@@ -304,8 +337,15 @@ mod tests {
 
     #[test]
     fn header_and_running_text() {
-        assert_eq!(txn_header(3, Duration::from_secs(108)), "In transaction · 3 writes · open 1 min 48 s");
-        assert_eq!(txn_header(1, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
+        assert_eq!(txn_header(3, false, Duration::from_secs(108)), "In transaction · 3 writes · open 1 min 48 s");
+        assert_eq!(txn_header(1, false, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
+        assert_eq!(txn_header(0, true, Duration::from_secs(40)), "In transaction · writes not counted · open 40 s");
+        assert_eq!(writes_text(1, false), "1 write");
+        assert_eq!(writes_text(0, true), "writes not counted");
+        assert_eq!(commit_gate_text("UPDATE", 3, false, "Local Postgres"), "UPDATE changed 3 rows in Local Postgres.");
+        assert_eq!(commit_gate_text("UPDATE", 1, false, "Local Postgres"), "UPDATE changed 1 row in Local Postgres.");
+        assert_eq!(commit_gate_text("The transaction", 0, true, "Oracle Free"), "1 transaction open in Oracle Free · writes not counted.");
+        assert_eq!(txn_header(2, true, Duration::from_secs(40)), "In transaction · writes not counted · open 40 s", "the server holds more than the 2 counted");
         assert_eq!(running(Duration::from_millis(12_400)), "running 12.4 s");
     }
 

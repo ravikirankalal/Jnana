@@ -12,34 +12,96 @@
 //! ```text
 //! front <connection id>
 //! connection <id>
+//! remembered <id> <closed|quit>
+//! front_tab <connection id> <index into its tabs>
 //! file <connection id> <path>
+//! draft <connection id> <path>
 //! table <connection id> <schema>\t<name>
-//! terminal <connection id> <terminal id>
+//! terminal <connection id> <terminal id>[\t<open writes|->\t<agent name, escaped|->\t<agent session|->]
 //! history <connection id> <query key, hex>\t<statement, escaped>
 //! ```
 //!
 //! A history tab's statement is kept on one line: `\`, newlines and tabs
 //! are written `\\`, `\n`, `\r` and `\t`.
+//!
+//! Phase 14l: a connection's tabs belong to the connection. `connection`
+//! lists the ones open now; `remembered` the ones closed (or open when
+//! Jnana quit), whose tabs come back when they are opened again. A file
+//! from before 14l has neither `remembered` nor `front_tab` lines and
+//! terminals without the trailing columns, and loads as it did.
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
 use jnana_db::QueryKey;
+use jnana_terminal::LastAgent;
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
 pub const SESSION_FILE: &str = "session.txt";
 
-/// One restorable query tab.
+/// One restorable tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedTab {
     File(PathBuf),
     Table { schema: String, name: String },
-    /// A terminal tab, by its id (which names its saved blocks).
-    Terminal(Uuid),
+    /// A terminal tab, by its id (which names its saved blocks); which
+    /// agent last worked in it (14j), and the writes of a transaction it
+    /// had open when it closed (rolled back with it).
+    Terminal { id: Uuid, last_agent: Option<LastAgent>, open_writes: Option<usize> },
     /// A history tab (phase 7): its query, and the statement it shows while
     /// History has no run of it.
     History { key: QueryKey, sql: String },
+    /// An untitled query tab's text, kept as a draft file (14l).
+    Draft(PathBuf),
+}
+
+impl SavedTab {
+    /// A terminal with nothing more than its id.
+    pub fn terminal(id: Uuid) -> Self {
+        SavedTab::Terminal { id, last_agent: None, open_writes: None }
+    }
+}
+
+/// How a remembered connection's tabs were left: its tab closed, or Jnana
+/// quit with it open. An open transaction was rolled back either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Closed,
+    Quit,
+}
+
+impl Ended {
+    fn word(self) -> &'static str {
+        match self {
+            Ended::Closed => "closed",
+            Ended::Quit => "quit",
+        }
+    }
+}
+
+/// A connection that is not open, with the tabs it had (14l).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remembered {
+    pub saved: SavedConnection,
+    /// The tab that was in front, as an index into `saved.tabs`.
+    pub front: Option<usize>,
+    pub ended: Ended,
+}
+
+/// Everything `session.txt` keeps: the open connections, the tab in front
+/// of each, and the remembered ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionFile {
+    pub session: SavedSession,
+    /// The tab in front of each open connection (index into its tabs).
+    pub fronts: Vec<(Uuid, usize)>,
+    pub remembered: Vec<Remembered>,
+}
+
+/// A field of a terminal line: `-` for none.
+fn opt(field: Option<&str>) -> Option<&str> {
+    field.map(str::trim).filter(|f| !f.is_empty() && *f != "-")
 }
 
 /// `sql` on one line (see the module notes).
@@ -93,62 +155,149 @@ pub struct SavedSession {
 
 impl SavedSession {
     pub fn to_text(&self) -> String {
+        SessionFile { session: self.clone(), ..Default::default() }.to_text()
+    }
+
+    /// Reads [`Self::to_text`]; lines it does not understand are skipped.
+    pub fn parse(text: &str) -> Self {
+        SessionFile::parse(text).session
+    }
+}
+
+/// The lines of `c`'s tabs.
+fn tab_lines(out: &mut String, c: &SavedConnection) {
+    for tab in &c.tabs {
+        match tab {
+            SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
+            SavedTab::Draft(path) => out.push_str(&format!("draft {} {}\n", c.id, path.display())),
+            SavedTab::Table { schema, name } => out.push_str(&format!("table {} {schema}\t{name}\n", c.id)),
+            SavedTab::Terminal { id, last_agent, open_writes } => {
+                out.push_str(&format!("terminal {} {id}", c.id));
+                if last_agent.is_some() || open_writes.is_some() {
+                    let writes = open_writes.map_or("-".to_string(), |n| n.to_string());
+                    let name = last_agent.as_ref().map(|a| escape(&a.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "-".into());
+                    let session = last_agent.as_ref().and_then(|a| a.session.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into());
+                    out.push_str(&format!("\t{writes}\t{name}\t{session}"));
+                }
+                out.push('\n');
+            }
+            SavedTab::History { key, sql } => out.push_str(&format!("history {} {}\t{}\n", c.id, key.to_hex(), escape(sql))),
+        }
+    }
+}
+
+impl SessionFile {
+    pub fn to_text(&self) -> String {
         let mut out = String::new();
-        if let Some(front) = self.front {
+        if let Some(front) = self.session.front {
             out.push_str(&format!("front {front}\n"));
         }
-        for c in &self.connections {
+        let open: Vec<Uuid> = self.session.connections.iter().map(|c| c.id).collect();
+        for c in &self.session.connections {
             out.push_str(&format!("connection {}\n", c.id));
-            for tab in &c.tabs {
-                match tab {
-                    SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
-                    SavedTab::Table { schema, name } => out.push_str(&format!("table {} {schema}\t{name}\n", c.id)),
-                    SavedTab::Terminal(id) => out.push_str(&format!("terminal {} {id}\n", c.id)),
-                    SavedTab::History { key, sql } => {
-                        out.push_str(&format!("history {} {}\t{}\n", c.id, key.to_hex(), escape(sql)))
-                    }
-                }
+            if let Some((_, ix)) = self.fronts.iter().find(|(id, _)| *id == c.id) {
+                out.push_str(&format!("front_tab {} {ix}\n", c.id));
             }
+            tab_lines(&mut out, c);
+        }
+        // An open connection is never remembered as well: its tabs are the
+        // open ones.
+        for r in self.remembered.iter().filter(|r| !open.contains(&r.saved.id)) {
+            out.push_str(&format!("remembered {} {}\n", r.saved.id, r.ended.word()));
+            if let Some(ix) = r.front {
+                out.push_str(&format!("front_tab {} {ix}\n", r.saved.id));
+            }
+            tab_lines(&mut out, &r.saved);
         }
         out
     }
 
     /// Reads [`Self::to_text`]; lines it does not understand are skipped.
     pub fn parse(text: &str) -> Self {
-        let mut session = SavedSession::default();
+        let mut file = SessionFile::default();
         for line in text.lines() {
             let Some((kind, rest)) = line.split_once(' ') else { continue };
             match kind {
-                "front" => session.front = rest.trim().parse().ok(),
+                "front" => file.session.front = rest.trim().parse().ok(),
                 "connection" => {
                     if let Ok(id) = rest.trim().parse() {
-                        session.connections.push(SavedConnection { id, tabs: Vec::new() });
+                        file.session.connections.push(SavedConnection { id, tabs: Vec::new() });
                     }
                 }
-                "file" | "table" | "terminal" | "history" => {
+                "remembered" => {
+                    let (id, ended) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let Ok(id) = id.trim().parse::<Uuid>() else { continue };
+                    let ended = if ended.trim() == "quit" { Ended::Quit } else { Ended::Closed };
+                    file.remembered.push(Remembered { saved: SavedConnection { id, tabs: Vec::new() }, front: None, ended });
+                }
+                "front_tab" => {
+                    let Some((id, ix)) = rest.split_once(' ') else { continue };
+                    let (Ok(id), Ok(ix)) = (id.parse::<Uuid>(), ix.trim().parse::<usize>()) else { continue };
+                    if file.session.connections.iter().any(|c| c.id == id) {
+                        file.fronts.push((id, ix));
+                    } else if let Some(r) = file.remembered.iter_mut().find(|r| r.saved.id == id) {
+                        r.front = Some(ix);
+                    }
+                }
+                "file" | "draft" | "table" | "terminal" | "history" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
-                    let Some(conn) = session.connections.iter_mut().find(|c| c.id == id) else { continue };
-                    let tab = if kind == "file" {
-                        SavedTab::File(PathBuf::from(value))
-                    } else if kind == "terminal" {
-                        let Ok(terminal) = value.trim().parse::<Uuid>() else { continue };
-                        SavedTab::Terminal(terminal)
-                    } else if kind == "history" {
-                        let (key, sql) = value.split_once('\t').unwrap_or((value, ""));
-                        let Some(key) = QueryKey::from_hex(key.trim()) else { continue };
-                        SavedTab::History { key, sql: unescape(sql) }
-                    } else {
-                        let Some((schema, name)) = value.split_once('\t') else { continue };
-                        SavedTab::Table { schema: schema.into(), name: name.into() }
-                    };
-                    conn.tabs.push(tab);
+                    let Some(tab) = parse_tab(kind, value) else { continue };
+                    if let Some(conn) = file.session.connections.iter_mut().find(|c| c.id == id) {
+                        conn.tabs.push(tab);
+                    } else if let Some(r) = file.remembered.iter_mut().find(|r| r.saved.id == id) {
+                        r.saved.tabs.push(tab);
+                    }
                 }
                 _ => {}
             }
         }
-        session
+        file
     }
+
+    /// What is remembered once Jnana starts again: the connections it
+    /// remembered, and the ones open when it quit (14l; relaunch opens no
+    /// connection by itself, phase 11f).
+    pub fn remembered_at_launch(self) -> Vec<Remembered> {
+        let fronts = self.fronts;
+        let mut out: Vec<Remembered> = self
+            .session
+            .connections
+            .into_iter()
+            .map(|saved| {
+                let front = fronts.iter().find(|(id, _)| *id == saved.id).map(|(_, ix)| *ix);
+                Remembered { saved, front, ended: Ended::Quit }
+            })
+            .collect();
+        let open: Vec<Uuid> = out.iter().map(|o| o.saved.id).collect();
+        out.extend(self.remembered.into_iter().filter(|r| !open.contains(&r.saved.id)));
+        out
+    }
+}
+
+/// One tab line's value, by its kind.
+fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
+    Some(match kind {
+        "file" => SavedTab::File(PathBuf::from(value)),
+        "draft" => SavedTab::Draft(PathBuf::from(value)),
+        "terminal" => {
+            let mut fields = value.split('\t');
+            let id = fields.next()?.trim().parse::<Uuid>().ok()?;
+            let open_writes = opt(fields.next()).and_then(|w| w.parse().ok());
+            let name = opt(fields.next()).map(unescape);
+            let session = opt(fields.next()).map(str::to_string);
+            let last_agent = name.map(|name| LastAgent { name, session });
+            SavedTab::Terminal { id, last_agent, open_writes }
+        }
+        "history" => {
+            let (key, sql) = value.split_once('\t').unwrap_or((value, ""));
+            SavedTab::History { key: QueryKey::from_hex(key.trim())?, sql: unescape(sql) }
+        }
+        _ => {
+            let (schema, name) = value.split_once('\t')?;
+            SavedTab::Table { schema: schema.into(), name: name.into() }
+        }
+    })
 }
 
 /// Where the session is kept; `None` (nothing kept) with
@@ -163,16 +312,57 @@ fn path(cx: &App) -> Option<PathBuf> {
 
 /// The session the window last saved; `None` when it never saved one.
 pub fn load(cx: &App) -> Option<SavedSession> {
+    load_file(cx).map(|f| f.session)
+}
+
+/// Everything the window last saved, remembered connections included.
+pub fn load_file(cx: &App) -> Option<SessionFile> {
     let text = std::fs::read_to_string(path(cx)?).ok()?;
-    Some(SavedSession::parse(&text))
+    Some(SessionFile::parse(&text))
 }
 
 /// Saves `session`; written through a temporary file so a crash never
 /// leaves half a file.
 pub fn save(session: &SavedSession, cx: &App) {
+    save_file(&SessionFile { session: session.clone(), ..Default::default() }, cx);
+}
+
+/// Saves the open and the remembered connections.
+pub fn save_file(file: &SessionFile, cx: &App) {
     let Some(path) = path(cx) else { return };
-    if let Err(e) = write(&path, &session.to_text()) {
+    if let Err(e) = write(&path, &file.to_text()) {
         log::warn!("couldn't save the open connections: {e:#}");
+    }
+}
+
+/// Untitled query tabs' text, kept while their connection is closed (14l):
+/// `<data folder>/drafts/<connection id>/`, beside the scratch files.
+pub mod drafts {
+    use std::path::PathBuf;
+
+    use gpui_kit::App;
+    use uuid::Uuid;
+
+    pub fn dir(connection: Uuid, cx: &App) -> PathBuf {
+        crate::scratch::dir(cx).with_file_name("drafts").join(connection.to_string())
+    }
+
+    /// Writes `text` as a new draft of `connection`.
+    pub fn write(connection: Uuid, text: &str, cx: &App) -> std::io::Result<PathBuf> {
+        let dir = dir(connection, cx);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.sql", Uuid::new_v4()));
+        std::fs::write(&path, text)?;
+        Ok(path)
+    }
+
+    /// Removes a draft (it came back into a tab, or was forgotten). Only a
+    /// file inside the drafts folder is ever removed.
+    pub fn remove(path: &std::path::Path, cx: &App) {
+        let root = crate::scratch::dir(cx).with_file_name("drafts");
+        if path.starts_with(&root) && path.extension().is_some_and(|e| e == "sql") {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -197,7 +387,7 @@ mod tests {
                     tabs: vec![
                         SavedTab::File("/home/me/Jnana/nfs prod/Query 1.sql".into()),
                         SavedTab::Table { schema: "public".into(), name: "orders".into() },
-                        SavedTab::Terminal(Uuid::new_v4()),
+                        SavedTab::terminal(Uuid::new_v4()),
                         SavedTab::History {
                             key: QueryKey::of(a, jnana_db::Engine::Postgres, "select 1"),
                             sql: "select status,\n\tcount(*) -- a \\ b\r\n  from orders".into(),
@@ -225,5 +415,53 @@ mod tests {
         let text = format!("connection {id}\nhistory {id} nothex\tselect 1\n");
         assert_eq!(SavedSession::parse(&text).connections[0].tabs, vec![]);
         assert_eq!(unescape(&escape("a\\nb")), "a\\nb", "a literal backslash-n stays two characters");
+    }
+
+    /// 14l: remembered connections, the front tab, drafts and agent
+    /// terminals read back as written.
+    #[test]
+    fn remembered_connections_read_back_as_written() {
+        let (open, closed) = (Uuid::new_v4(), Uuid::new_v4());
+        let agent_terminal = SavedTab::Terminal {
+            id: Uuid::new_v4(),
+            last_agent: Some(LastAgent { name: "Claude\tCode".into(), session: Some("as_7f3k".into()) }),
+            open_writes: Some(2),
+        };
+        let file = SessionFile {
+            session: SavedSession { front: Some(open), connections: vec![SavedConnection { id: open, tabs: vec![SavedTab::terminal(Uuid::new_v4())] }] },
+            fronts: vec![(open, 0)],
+            remembered: vec![Remembered {
+                saved: SavedConnection {
+                    id: closed,
+                    tabs: vec![
+                        SavedTab::Draft("/data/drafts/x/1.sql".into()),
+                        agent_terminal.clone(),
+                        SavedTab::Terminal { id: Uuid::new_v4(), last_agent: None, open_writes: Some(1) },
+                        SavedTab::Table { schema: "public".into(), name: "orders".into() },
+                    ],
+                },
+                front: Some(1),
+                ended: Ended::Closed,
+            }],
+        };
+        assert_eq!(SessionFile::parse(&file.to_text()), file);
+
+        // At the next launch the open one is remembered too, as left at a quit.
+        let at_launch = file.clone().remembered_at_launch();
+        assert_eq!(at_launch.len(), 2);
+        assert_eq!((at_launch[0].saved.id, at_launch[0].front, at_launch[0].ended), (open, Some(0), Ended::Quit));
+        assert_eq!(at_launch[1], file.remembered[0]);
+    }
+
+    /// A session file from before 14l (no remembered or front_tab lines,
+    /// terminals with their id only) still loads.
+    #[test]
+    fn an_old_session_file_loads() {
+        let (id, terminal) = (Uuid::new_v4(), Uuid::new_v4());
+        let text = format!("front {id}\nconnection {id}\nterminal {id} {terminal}\ntable {id} public\torders\n");
+        let file = SessionFile::parse(&text);
+        assert_eq!(file.session.connections[0].tabs, vec![SavedTab::terminal(terminal), SavedTab::Table { schema: "public".into(), name: "orders".into() }]);
+        assert!(file.remembered.is_empty() && file.fronts.is_empty());
+        assert_eq!(SavedSession::parse(&text).front, Some(id));
     }
 }

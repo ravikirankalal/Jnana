@@ -8,17 +8,18 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_query::{QueryTab, TableTarget};
+use jnana_terminal::RolledBackWhen;
 use jnana_ui::status::{ConnState, StatusMark};
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, AppPrefs};
 use uuid::Uuid;
 
 use super::Workspace;
-use crate::restore::{self, SavedConnection, SavedSession, SavedTab};
+use crate::restore::{self, Ended, Remembered, SavedConnection, SavedSession, SavedTab};
 use crate::scripts;
 
 /// How the Restore card names a restored connection's state.
@@ -34,12 +35,39 @@ pub(super) fn is_production(id: Uuid, cx: &App) -> bool {
     ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment) == Some(jnana_db::Environment::Production)
 }
 
+/// Preferences › General › Reopen a connection's tabs (14l, on by default).
+pub(crate) fn reopens_tabs(cx: &App) -> bool {
+    AppPrefs::global(cx).prefs().reopen_tabs
+}
+
+/// A restored tab: a query tab, or another kind by its entity id.
+enum Made {
+    Query(Entity<QueryTab>),
+    Other(u64),
+}
+
+/// Lets go of a remembered connection's tabs: its terminals' saved blocks
+/// and its drafts.
+fn forget_entry(entry: &Remembered, cx: &App) {
+    for tab in &entry.saved.tabs {
+        match tab {
+            SavedTab::Terminal { id, .. } => jnana_terminal::store::forget(*id, cx),
+            SavedTab::Draft(path) => restore::drafts::remove(path, cx),
+            _ => {}
+        }
+    }
+}
+
 impl Workspace {
     /// At launch: brings back the connections that were open (without
     /// connecting them), or, when nothing was ever saved, opens the first
     /// saved connection as before. Either way a Production connection is
     /// never connected without a click.
     pub(super) fn restore_on_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What was open when Jnana quit, and what was closed before, is
+        // remembered: each connection's tabs come back when it is opened
+        // (14l).
+        self.remembered = restore::load_file(cx).map(restore::SessionFile::remembered_at_launch).unwrap_or_default();
         let connections = ConnectionRegistry::global(cx);
         // `Connections` opens its first profile as it loads; the window
         // decides instead. Dropping that attempt before it ran costs nothing.
@@ -55,8 +83,7 @@ impl Workspace {
             connections.update(cx, |c, cx| c.disconnect(id, cx));
         }
         // Relaunch always shows the start view (phase 11f): Jnana doesn't
-        // reopen connections by itself. `session.txt` is still written, for
-        // the scratch files and tabs a connection keeps.
+        // reopen connections by itself.
     }
 
     /// Opens `session`'s connections and tabs, held: nothing connects. The
@@ -64,59 +91,12 @@ impl Workspace {
     pub fn restore_session(&mut self, session: SavedSession, window: &mut Window, cx: &mut Context<Self>) {
         let known: Vec<Uuid> = ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
         for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
-            let id = saved.id;
-            if !self.conns.open(id) {
+            if !self.conns.open(saved.id) {
                 continue;
             }
-            self.held.insert(id);
-            self.restored.push(id);
-            // Its scratch tab first, always there.
-            let mut opened = usize::from(self.ensure_scratch_tab(id, true, window, cx).is_some());
-            for tab in &saved.tabs {
-                let query = match tab {
-                    // The scratch tab is already there.
-                    SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some() => continue,
-                    SavedTab::File(path) if path.is_file() => scripts::open_file_tab(path, id, window, cx),
-                    SavedTab::File(_) => continue,
-                    // Its blocks come back; its connection opens when it is
-                    // focused, a Production one after Connect (decision 8).
-                    SavedTab::Terminal(terminal) => {
-                        let terminal = *terminal;
-                        let tab = cx.new(|cx| jnana_terminal::TerminalTab::new(terminal, id, true, window, cx));
-                        self.add_terminal(id, tab, false, window, cx);
-                        continue;
-                    }
-                    // Read-only: it reads History, never the server.
-                    SavedTab::History { key, sql } => {
-                        self.restore_history(id, *key, sql.clone(), window, cx);
-                        continue;
-                    }
-                    SavedTab::Table { schema, name } => {
-                        let target = TableTarget::new(schema.clone(), name.clone());
-                        cx.new(|cx| {
-                            let mut tab = QueryTab::new_table(id, target, window, cx);
-                            tab.set_held(true, cx);
-                            tab
-                        })
-                    }
-                };
-                query.update(cx, |q, cx| {
-                    q.set_held(true, cx);
-                    // A table tab reads the server when it is first shown,
-                    // not all at once at launch.
-                    q.run_when_shown();
-                });
-                self.add_tab(id, query, window, cx);
-                opened += 1;
-            }
-            if opened == 0 {
-                let query = cx.new(|cx| {
-                    let mut tab = QueryTab::new(Some(id), String::new(), false, window, cx);
-                    tab.set_held(true, cx);
-                    tab
-                });
-                self.add_tab(id, query, window, cx);
-            }
+            // What this restores replaces what was remembered of it.
+            self.remembered.retain(|r| r.saved.id != saved.id);
+            self.restore_connection(saved, None, Ended::Quit, window, cx);
         }
         let front = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id());
         let Some(front) = front else { return };
@@ -138,32 +118,223 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes which connections and tabs are open, for the next launch.
+    /// Brings back one connection's saved tabs, held (nothing runs until
+    /// the connection is used; a Production one waits for Connect). Its tab
+    /// must be open. The one path for launch restore and for reopening a
+    /// connection (14l). `front`: the tab to put in front, an index into
+    /// `saved.tabs`. `ended`: how a transaction left open was rolled back.
+    pub(super) fn restore_connection(&mut self, saved: &SavedConnection, front: Option<usize>, ended: Ended, window: &mut Window, cx: &mut Context<Self>) {
+        let id = saved.id;
+        let was_restoring = std::mem::replace(&mut self.restoring, true);
+        self.held.insert(id);
+        if !self.restored.contains(&id) {
+            self.restored.push(id);
+        }
+        let when = match ended {
+            Ended::Closed => RolledBackWhen::ConnectionClosed,
+            Ended::Quit => RolledBackWhen::JnanaQuit,
+        };
+        // Its scratch tab first, always there.
+        let scratch = self.ensure_scratch_tab(id, true, window, cx);
+        let mut opened = usize::from(scratch.is_some());
+        let mut front_tab: Option<Made> = None;
+        for (ix, tab) in saved.tabs.iter().enumerate() {
+            let is_scratch = matches!(tab, SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some());
+            let made = match tab {
+                // The scratch tab is already there.
+                SavedTab::File(_) if is_scratch => scratch.clone().map(Made::Query),
+                SavedTab::File(path) if path.is_file() => Some(Made::Query(self.restore_query(id, scripts::open_file_tab(path, id, window, cx), window, cx))),
+                SavedTab::File(_) => None,
+                // An untitled tab's text comes back in an untitled tab.
+                SavedTab::Draft(path) => match std::fs::read_to_string(path) {
+                    Ok(text) => {
+                        restore::drafts::remove(path, cx);
+                        let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
+                        Some(Made::Query(self.restore_query(id, query, window, cx)))
+                    }
+                    Err(_) => None,
+                },
+                // Its blocks come back; its connection opens when it is
+                // focused, a Production one after Connect (decision 8).
+                SavedTab::Terminal { id: terminal, last_agent, open_writes } => {
+                    let terminal = *terminal;
+                    let tab = cx.new(|cx| jnana_terminal::TerminalTab::new(terminal, id, true, window, cx));
+                    let (last_agent, open_writes) = (last_agent.clone(), *open_writes);
+                    tab.update(cx, |t, cx| {
+                        // 14j: who last worked in it, so that agent can take it back.
+                        t.set_last_agent(last_agent, cx);
+                        if let Some(writes) = open_writes {
+                            t.note_rolled_back(when, writes, cx);
+                        }
+                    });
+                    self.add_terminal(id, tab.clone(), false, window, cx);
+                    Some(Made::Other(tab.entity_id().as_u64()))
+                }
+                // Read-only: it reads History, never the server.
+                SavedTab::History { key, sql } => {
+                    self.restore_history(id, *key, sql.clone(), window, cx);
+                    self.histories_of(id).last().map(|t| Made::Other(t.entity_id().as_u64()))
+                }
+                SavedTab::Table { schema, name } => {
+                    let target = TableTarget::new(schema.clone(), name.clone());
+                    let query = cx.new(|cx| QueryTab::new_table(id, target, window, cx));
+                    Some(Made::Query(self.restore_query(id, query, window, cx)))
+                }
+            };
+            // Terminals and history tabs don't count: a connection always
+            // shows a query tab.
+            if matches!(made, Some(Made::Query(_))) && !is_scratch {
+                opened += 1;
+            }
+            if front == Some(ix) {
+                front_tab = made;
+            }
+        }
+        if opened == 0 {
+            let query = cx.new(|cx| QueryTab::new(Some(id), String::new(), false, window, cx));
+            self.restore_query(id, query, window, cx);
+        }
+        match front_tab {
+            Some(Made::Query(q)) => {
+                self.conns.show_query(&q);
+            }
+            Some(Made::Other(other)) => {
+                self.conns.show_other(id, other);
+            }
+            None => {}
+        }
+        self.restoring = was_restoring;
+    }
+
+    /// Puts a restored query tab in `id`'s strip, held; a table tab reads
+    /// the server when it is first shown, not all at once.
+    fn restore_query(&mut self, id: Uuid, query: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) -> Entity<QueryTab> {
+        query.update(cx, |q, cx| {
+            q.set_held(true, cx);
+            q.run_when_shown();
+        });
+        self.add_tab(id, query.clone(), window, cx);
+        query
+    }
+
+    /// Opens `id`'s connection tab, bringing it to the front. When it
+    /// wasn't open, the tabs it had when it closed come back (14l), held as
+    /// at launch; a connection that isn't Production is released at once.
+    /// Every way of opening a connection comes here: the sidebar, ⌘K, ⌘N
+    /// recent, an agent's open_terminal, a file, a table, a history tab.
+    /// Whether a tab was added.
+    pub(super) fn open_conn_tab(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.conns.open(id) {
+            return false;
+        }
+        let Some(ix) = self.remembered.iter().position(|r| r.saved.id == id) else { return true };
+        let entry = self.remembered.remove(ix);
+        if !reopens_tabs(cx) {
+            // Off: it opens empty, as before 14l; what it had is let go.
+            forget_entry(&entry, cx);
+            return true;
+        }
+        self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
+        if !is_production(id, cx) {
+            self.release_held(id, cx);
+        }
+        self.persist_session(cx);
+        true
+    }
+
+    /// Remembers `id`'s tabs as they are now, before its tab closes (14l);
+    /// with `remember` false, forgets what was remembered of it instead.
+    pub(super) fn remember_tabs(&mut self, id: Uuid, remember: bool, cx: &App) {
+        self.forget_remembered(id, cx);
+        if !remember {
+            return;
+        }
+        if let Some((saved, front)) = self.saved_connection(id, true, cx) {
+            self.remembered.push(Remembered { saved, front, ended: Ended::Closed });
+        }
+    }
+
+    /// Forgets `id`'s remembered tabs: their saved blocks and drafts go.
+    pub(super) fn forget_remembered(&mut self, id: Uuid, cx: &App) {
+        let (gone, kept): (Vec<Remembered>, Vec<Remembered>) = std::mem::take(&mut self.remembered).into_iter().partition(|r| r.saved.id == id);
+        self.remembered = kept;
+        for entry in &gone {
+            forget_entry(entry, cx);
+        }
+    }
+
+    /// Open connection `id`'s tabs in strip order (the scratch and query
+    /// tabs, then terminals, then history tabs) and the one in front, as
+    /// session.txt keeps them. `drafts`: untitled query tabs with text are
+    /// written to draft files and kept (on close); else they are skipped.
+    fn saved_connection(&self, id: Uuid, drafts: bool, cx: &App) -> Option<(SavedConnection, Option<usize>)> {
+        let conn = self.conns.get(id)?;
+        let mut tabs = Vec::new();
+        let mut front = None;
+        let front_query = conn.front_query().cloned();
+        for q in conn.all() {
+            let saved = if let Some(t) = q.read(cx).table_target() {
+                Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string() })
+            } else if let Some(path) = scripts::tab_file(q, cx) {
+                Some(SavedTab::File(path))
+            } else if drafts {
+                let text = q.read(cx).sql(cx);
+                (!text.trim().is_empty())
+                    .then(|| restore::drafts::write(id, &text, cx).map_err(|e| log::warn!("couldn’t keep an untitled tab’s text: {e}")).ok())
+                    .flatten()
+                    .map(SavedTab::Draft)
+            } else {
+                None
+            };
+            if let Some(saved) = saved {
+                if front_query.as_ref() == Some(q) {
+                    front = Some(tabs.len());
+                }
+                tabs.push(saved);
+            }
+        }
+        for t in self.terminals_of(id) {
+            if conn.other_front == Some(t.entity_id().as_u64()) {
+                front = Some(tabs.len());
+            }
+            let terminal = t.read(cx);
+            tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes: terminal.open_writes(cx) });
+        }
+        for (h, saved) in self.histories_of(id).iter().zip(self.saved_histories_of(id, cx)) {
+            if conn.other_front == Some(h.entity_id().as_u64()) {
+                front = Some(tabs.len());
+            }
+            tabs.push(saved);
+        }
+        Some((SavedConnection { id, tabs }, front))
+    }
+
+    /// Writes which connections and tabs are open, and the remembered ones,
+    /// for the next launch.
     pub(super) fn persist_session(&self, cx: &App) {
         if self.restoring {
             return;
         }
-        let connections = self
-            .conns
-            .tabs()
-            .iter()
-            .map(|c| SavedConnection {
-                id: c.id,
-                tabs: c
-                    .queries
-                    .iter()
-                    .filter_map(|q| {
-                        if let Some(t) = q.read(cx).table_target() {
-                            return Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string() });
-                        }
-                        scripts::tab_file(q, cx).map(SavedTab::File)
-                    })
-                    .chain(self.terminals_of(c.id).iter().filter(|t| t.read(cx).agent().is_none()).map(|t| SavedTab::Terminal(t.read(cx).id())))
-                    .chain(self.saved_histories_of(c.id, cx))
-                    .collect(),
-            })
-            .collect();
-        restore::save(&SavedSession { connections, front: self.conns.active_id() }, cx);
+        let mut connections = Vec::new();
+        let mut fronts = Vec::new();
+        for c in self.conns.tabs() {
+            let Some((saved, front)) = self.saved_connection(c.id, false, cx) else { continue };
+            if let Some(front) = front {
+                fronts.push((c.id, front));
+            }
+            connections.push(saved);
+        }
+        let file = restore::SessionFile {
+            session: SavedSession { connections, front: self.conns.active_id() },
+            fronts,
+            remembered: self.remembered.clone(),
+        };
+        restore::save_file(&file, cx);
+    }
+
+    /// Whether the remembered tabs of `id` would come back (tests).
+    pub fn remembers_tabs_of(&self, id: Uuid) -> bool {
+        self.remembered.iter().any(|r| r.saved.id == id)
     }
 
     /// Connects every restored connection that is not Production.

@@ -66,7 +66,7 @@ impl Workspace {
         let existing = self.conns.get(connection).and_then(|c| {
             c.all().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         self.point_at(connection, cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
@@ -118,7 +118,7 @@ impl Workspace {
         };
         match found {
             Some((tab, range)) => {
-                self.conns.open(connection);
+                self.open_conn_tab(connection, window, cx);
                 self.conns.show_query(&tab);
                 self.sync_open_tables(cx);
                 tab.update(cx, |t, cx| {
