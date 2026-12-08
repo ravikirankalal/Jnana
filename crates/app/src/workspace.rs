@@ -1725,6 +1725,8 @@ impl Workspace {
                 let production = profile.environment == Some(jnana_db::Environment::Production);
                 let words = if production && state == ConnState::Idle {
                     "Production. Not connected; click to connect".to_string()
+                } else if connections.waits_for_keychain(t.id) {
+                    jnana_connections::KEYCHAIN_WAIT.to_string()
                 } else {
                     state.tooltip(crate::session::latency_of(connections, t.id))
                 };
@@ -2880,8 +2882,11 @@ impl Workspace {
         // The state's mark and words lead the bar, as on the tab and in the sidebar.
         let state_segment = |id: Uuid, state: ConnState, text: Option<String>, cx: &App| {
             let color = state.text_color(cx);
-            let tip: SharedString =
-                state.tooltip(crate::session::latency_of(connections, id)).into();
+            let tip: SharedString = if connections.waits_for_keychain(id) {
+                jnana_connections::KEYCHAIN_WAIT.into()
+            } else {
+                state.tooltip(crate::session::latency_of(connections, id)).into()
+            };
             h_flex()
                 .id("status-connection-state")
                 .test_support()
@@ -2921,7 +2926,11 @@ impl Workspace {
                 let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
-                let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
+                let words = if connections.waits_for_keychain(id) {
+                    Some(jnana_connections::KEYCHAIN_WAIT.to_string())
+                } else {
+                    (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)))
+                };
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
                 // A detail not known yet (server info still loading) takes no
@@ -3002,7 +3011,12 @@ impl Workspace {
             Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
-                let text = state.status_text(&name, self.sessions.since(id, now));
+                let text = if connections.waits_for_keychain(id) {
+                    // Why it doesn't connect: macOS's keychain prompt waits.
+                    jnana_connections::KEYCHAIN_WAIT.to_string()
+                } else {
+                    state.status_text(&name, self.sessions.since(id, now))
+                };
                 let lost = state == ConnState::Lost;
                 bar = bar.left(state_segment(id, state, Some(text), cx)).when(lost, |bar| bar.left(status_reconnect(id)));
             }

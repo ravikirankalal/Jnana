@@ -52,11 +52,14 @@ pub enum Code {
     DbError,
     /// No file open, or the file handle is unknown.
     NoFile,
+    /// The terminal is still connecting (waiting for the keychain, say);
+    /// the message says why, and `retry_after_ms` when to call again.
+    Connecting,
 }
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 19] = [
+    pub const ALL: [Code; 20] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,
@@ -76,6 +79,7 @@ impl Code {
         Code::Busy,
         Code::DbError,
         Code::NoFile,
+        Code::Connecting,
     ];
 
     /// The word an agent reads (snake_case).
@@ -100,6 +104,7 @@ impl Code {
             Code::Busy => "busy",
             Code::DbError => "db_error",
             Code::NoFile => "no_file",
+            Code::Connecting => "connecting",
         }
     }
 
@@ -120,11 +125,14 @@ pub struct AgentError {
     pub code: Code,
     pub message: String,
     pub hint: Option<String>,
+    /// When to call again, for a wait with no end Jnana can promise
+    /// (`connecting`).
+    pub retry_after_ms: Option<u64>,
 }
 
 /// A refusal with `code` and `message`; add a hint with [`AgentError::hint`].
 pub fn err(code: Code, message: impl Into<String>) -> AgentError {
-    AgentError { code, message: message.into(), hint: None }
+    AgentError { code, message: message.into(), hint: None, retry_after_ms: None }
 }
 
 /// A missing or invalid argument: `bad_args`, the hint naming `arg`.
@@ -173,11 +181,20 @@ impl AgentError {
         self
     }
 
+    /// Call again after `ms` (`retry_after_ms`).
+    pub fn retry_after(mut self, ms: u64) -> Self {
+        self.retry_after_ms = Some(ms);
+        self
+    }
+
     /// `{ "code", "message", "hint"? }`.
     pub fn to_json(&self) -> Value {
         let mut v = json!({ "code": self.code.word(), "message": self.message });
         if let Some(hint) = &self.hint {
             v["hint"] = json!(hint);
+        }
+        if let Some(ms) = self.retry_after_ms {
+            v["retry_after_ms"] = json!(ms);
         }
         v
     }
@@ -200,6 +217,7 @@ impl AgentError {
                         code,
                         message: message.to_string(),
                         hint: v.get("hint").and_then(Value::as_str).map(str::to_string),
+                        retry_after_ms: v.get("retry_after_ms").and_then(Value::as_u64),
                     },
                     _ => err(Code::Internal, v.to_string()),
                 }
@@ -267,6 +285,7 @@ mod tests {
                 "busy",
                 "db_error",
                 "no_file",
+                "connecting",
             ]
         );
         for code in Code::ALL {
@@ -309,5 +328,13 @@ mod tests {
         assert_eq!(tab_refusal("not an agent's terminal".into()).code, Code::NotYours);
         assert_eq!(tab_refusal("the user hasn't answered your last write yet".into()).code, Code::NeedsUser);
         assert_eq!(tab_refusal("no block 9 in this terminal".into()).code, Code::BadArgs);
+    }
+
+    #[test]
+    fn connecting_says_when_to_call_again() {
+        let e = err(Code::Connecting, "Waiting for the keychain").retry_after(3000);
+        assert_eq!(e.to_json(), json!({ "code": "connecting", "message": "Waiting for the keychain", "retry_after_ms": 3000 }));
+        assert_eq!(AgentError::from_value(&e.to_json()), e, "it reads back");
+        assert!(err(Code::Busy, "x").to_json().get("retry_after_ms").is_none());
     }
 }

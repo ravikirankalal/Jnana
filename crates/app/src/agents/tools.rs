@@ -301,9 +301,10 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
     let started = Instant::now();
     loop {
+        // Waiting on the keychain has no end Jnana can promise: answer now.
         let done = cx.update(|cx| {
             let t = tab.read(cx);
-            t.session().is_some() || t.open_error().is_some()
+            t.session().is_some() || t.open_error().is_some() || ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection())
         });
         if done || started.elapsed() > OPEN_TIMEOUT {
             break;
@@ -321,7 +322,8 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     let session = Hub::global(cx).read(cx).session_token(client);
     let handle = Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64());
     let t = tab.read(cx);
-    json!({
+    let waiting = t.session().is_none() && ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection());
+    let answer = json!({
         // 14g: pass it as terminal (the id stays for one release).
         "handle": handle,
         "terminal": t.title().to_string(),
@@ -338,7 +340,30 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         // Set to true by the reuse and adopt paths; false on a fresh open.
         "reused": false,
         "adopted": false,
-    })
+    });
+    with_keychain_wait(answer, waiting)
+}
+
+/// How long an agent waits before calling again while the keychain waits.
+pub(super) const KEYCHAIN_RETRY_MS: u64 = 3000;
+
+/// `run` while the connection waits for the keychain: `connecting`, why,
+/// and when to call again.
+pub(super) fn keychain_wait() -> AgentError {
+    err(Code::Connecting, jnana_connections::KEYCHAIN_WAIT)
+        .hint("the user answers macOS's keychain prompt; call again then (list_tabs says connected)")
+        .retry_after(KEYCHAIN_RETRY_MS)
+}
+
+/// `answer` (it says `connected: false`) with `waiting_for: "keychain"`,
+/// why, and when to call again, while the keychain waits.
+pub(super) fn with_keychain_wait(mut answer: Value, waiting: bool) -> Value {
+    if waiting {
+        answer["waiting_for"] = json!("keychain");
+        answer["message"] = json!(jnana_connections::KEYCHAIN_WAIT);
+        answer["retry_after_ms"] = json!(KEYCHAIN_RETRY_MS);
+    }
+    answer
 }
 
 /// What `open_terminal` does (14k).
@@ -643,7 +668,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         return Err(busy("the terminal waits for the user to answer Jnana's question about your last statement (Run anyway, or Esc); call again once they have"));
     }
     if !connected {
-        let message = cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into());
+        let (connection, open_error) = cx.update(|cx| (tab.read(cx).connection(), tab.read(cx).open_error().map(str::to_string)));
+        if cx.update(|cx| ConnectionRegistry::global(cx).read(cx).waits_for_keychain(connection)) {
+            return Err(keychain_wait());
+        }
+        let message = open_error.unwrap_or_else(|| "the terminal isn't connected yet".into());
         return Err(err(Code::Disconnected, message));
     }
     // Ask before writes (#85): a write shows its dry run and waits for the
@@ -1117,7 +1146,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1480,5 +1509,18 @@ mod tests {
         short.lines.push(jnana_terminal::Line::out("(1 row)"));
         let s = block_json(&short);
         assert_eq!((s["truncated"].as_bool(), s["output_note"].clone()), (Some(false), Value::Null));
+    }
+
+    #[test]
+    fn a_keychain_wait_says_why_and_when_to_call_again() {
+        let e = keychain_wait();
+        assert_eq!(e.code, super::super::errors::Code::Connecting);
+        assert_eq!(e.message, jnana_connections::KEYCHAIN_WAIT);
+        assert_eq!(e.retry_after_ms, Some(KEYCHAIN_RETRY_MS));
+        let open = with_keychain_wait(json!({ "connected": false, "error": null }), true);
+        assert_eq!(open["waiting_for"], "keychain");
+        assert_eq!(open["message"], jnana_connections::KEYCHAIN_WAIT);
+        assert_eq!(open["retry_after_ms"], KEYCHAIN_RETRY_MS);
+        assert!(with_keychain_wait(json!({ "connected": true }), false).get("waiting_for").is_none());
     }
 }

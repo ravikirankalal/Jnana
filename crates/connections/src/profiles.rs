@@ -66,6 +66,9 @@ pub struct ProfileStore {
     /// the keychain off the main thread (`None` once loaded). A keychain read
     /// can wait on a macOS prompt; the window and the agent socket never do.
     loading: Option<Loading>,
+    /// Why the saved passwords couldn't be read, once the load ended
+    /// without them; connects that need one fail with it.
+    load_error: Option<String>,
     /// Saves run off the main thread too (the keychain item is written);
     /// a save older than one already written is dropped.
     saves: std::sync::Arc<SaveOrder>,
@@ -149,7 +152,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
     let profiles = store.as_ref().map(read_plain).unwrap_or_default();
     let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
-    let mut this = ProfileStore { profiles, store: store.clone(), store_error: None, deleted: Vec::new(), groups, folded, loading, saves: Default::default() };
+    let mut this = ProfileStore { profiles, store: store.clone(), store_error: None, deleted: Vec::new(), groups, folded, loading, load_error: None, saves: Default::default() };
     this.sync_groups();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
@@ -530,11 +533,23 @@ impl ProfileStore {
             }
             // The file couldn't be read (the keychain never fails a load):
             // as before, the error shows and the list is what was read.
-            Err(e) => self.store_error = Some(format!("Couldn’t read saved connections: {e:#}").into()),
+            Err(e) => {
+                let why = format!("Couldn’t read saved connections: {e:#}");
+                self.load_error = Some(why.clone());
+                self.store_error = Some(why.into());
+            }
         }
         self.sync_groups();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// Why `profile` can't connect with its saved password: the load
+    /// failed and the password was to come from the keychain (saved, not
+    /// asked each time, and not in hand). `None` when it can try.
+    pub fn password_unavailable(&self, profile: &ConnectionProfile) -> Option<String> {
+        let why = self.load_error.as_ref()?;
+        (profile.password_source == jnana_db::PasswordSource::Keychain && profile.password.is_empty()).then(|| why.clone())
     }
 
     /// The saved passwords are still loading from the keychain.
@@ -814,5 +829,32 @@ mod tests {
         assert_eq!(order.write(first, || "first"), None, "skipped: the newer list is written");
         let third = order.ticket();
         assert_eq!(order.write(third, || "third"), Some("third"));
+    }
+
+    /// After a failed load, only a connection whose password was to come
+    /// from the keychain is stopped; one asked each time, or with its
+    /// password in hand, still tries.
+    #[gpui_kit::test]
+    fn a_failed_load_stops_only_connects_that_need_the_keychain(cx: &mut TestAppContext) {
+        let profiles = cx.update(|cx| install(cx, Some(temp_store())));
+        cx.run_until_parked();
+        let saved = named("shop", "db", 5432);
+        cx.update(|cx| assert_eq!(profiles.read(cx).password_unavailable(&saved), None, "loaded: nothing stops it"));
+        cx.update(|cx| {
+            profiles.update(cx, |s, cx| {
+                s.loading = Some(Loading::default());
+                s.loaded(Err(anyhow::anyhow!("the file is broken")), cx);
+            })
+        });
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert!(s.password_unavailable(&saved).is_some_and(|w| w.contains("the file is broken")));
+            let mut asked = saved.clone();
+            asked.password_source = jnana_db::PasswordSource::AskEachTime;
+            assert_eq!(s.password_unavailable(&asked), None);
+            let mut typed = saved.clone();
+            typed.password = "pw".into();
+            assert_eq!(s.password_unavailable(&typed), None);
+        });
     }
 }

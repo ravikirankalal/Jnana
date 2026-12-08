@@ -22,6 +22,13 @@ pub fn borrower(tab: EntityId) -> Borrower {
 /// How long the session-schema check waits to gather the log entries that
 /// follow: at most one check per frame, however fast a script runs.
 const SCHEMA_CHECK_FRAME: Duration = Duration::from_millis(16);
+/// Why a connect waits while the saved passwords load: the keychain may be
+/// asking the user (macOS shows its own prompt).
+#[cfg(target_os = "macos")]
+pub const KEYCHAIN_WAIT: &str = "Waiting for macOS keychain access (answer the keychain prompt)";
+#[cfg(not(target_os = "macos"))]
+pub const KEYCHAIN_WAIT: &str = "Waiting for the system keyring (answer its prompt)";
+
 /// How often a connect checks whether the saved passwords have loaded.
 const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 
@@ -192,6 +199,9 @@ pub struct ConnectionRegistry {
     /// Connections made active without connecting ("Save without
     /// connecting"): the next `set_active` leaves them idle.
     hold: std::collections::HashSet<Uuid>,
+    /// Connects waiting for the saved passwords to load from the keychain
+    /// ([`KEYCHAIN_WAIT`]).
+    keychain_waits: std::collections::HashSet<Uuid>,
     /// Schemas to switch to once the connection opens (the dialog's
     /// "Choose a database" step).
     pending_schema: HashMap<Uuid, SharedString>,
@@ -228,6 +238,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             #[cfg(any(test, feature = "test-support"))]
             fake_meta: HashMap::new(),
             hold: Default::default(),
+            keychain_waits: Default::default(),
             pending_schema: HashMap::new(),
             _profiles: cx.subscribe(&profiles, ConnectionRegistry::on_profiles),
         }
@@ -607,6 +618,12 @@ impl ConnectionRegistry {
     }
 
     /// Opens a session for the profile on the database runtime.
+    /// Whether connecting `id` waits for the saved passwords to load from
+    /// the keychain (say [`KEYCHAIN_WAIT`]).
+    pub fn waits_for_keychain(&self, id: Uuid) -> bool {
+        self.keychain_waits.contains(&id) && matches!(self.sessions.get(&id), Some(Session::Connecting))
+    }
+
     pub fn connect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
@@ -626,20 +643,38 @@ impl ConnectionRegistry {
         let task = cx.spawn(async move |this, cx| {
             // A connect right after launch (restored tabs, an agent) waits
             // for the saved password, which loads off the main thread.
+            // Meanwhile the status says why (KEYCHAIN_WAIT): macOS may be
+            // showing its keychain prompt.
             let mut profile = profile;
-            while cx.update(|cx| ProfileStore::global(cx).read(cx).is_loading()) {
-                cx.background_executor().timer(PASSWORDS_POLL).await;
+            if cx.update(|cx| ProfileStore::global(cx).read(cx).is_loading()) {
+                let _ = this.update(cx, |this, cx| {
+                    this.keychain_waits.insert(id);
+                    cx.emit(RegistryEvent::StatusChanged(id));
+                    cx.notify();
+                });
+                while cx.update(|cx| ProfileStore::global(cx).read(cx).is_loading()) {
+                    cx.background_executor().timer(PASSWORDS_POLL).await;
+                }
+                let _ = this.update(cx, |this, _| this.keychain_waits.remove(&id));
                 if let Some(p) = cx.update(|cx| ProfileStore::global(cx).read(cx).profile(id).cloned()) {
                     profile = p;
                 }
             }
-            let opened = on_tokio(cx, async move {
-                let conn = Connection::open(profile, log).await?;
-                // Every statement the user runs on this session is recorded.
-                conn.set_history(history);
-                anyhow::Ok(conn)
-            })
-            .await;
+            // The keychain couldn't be read (denied, or the list failed to
+            // load) and this connection's password lives there: fail with
+            // why instead of signing in without it.
+            let opened = match cx.update(|cx| ProfileStore::global(cx).read(cx).password_unavailable(&profile)) {
+                Some(why) => Err(anyhow::anyhow!(why)),
+                None => {
+                    on_tokio(cx, async move {
+                        let conn = Connection::open(profile, log).await?;
+                        // Every statement the user runs on this session is recorded.
+                        conn.set_history(history);
+                        anyhow::Ok(conn)
+                    })
+                    .await
+                }
+            };
             _ = this.update(cx, |this, cx| {
                 let status = match opened {
                     Ok(conn) => {
@@ -688,6 +723,7 @@ impl ConnectionRegistry {
 
     pub fn disconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.tasks.remove(&id);
+        self.keychain_waits.remove(&id);
         self.session_schemas.retain(|k, _| k.connection != id);
         let had_session = self.sessions.contains_key(&id);
         let with_txn = self.projection.remove(id);
@@ -1075,4 +1111,28 @@ mod tests {
         );
     }
 
+    /// A connect made while the saved passwords load waits for them, and
+    /// fails with why when the load fails, instead of signing in without
+    /// the password or waiting forever.
+    #[gpui_kit::test]
+    fn a_connect_fails_with_why_when_the_passwords_cant_load(cx: &mut TestAppContext) {
+        let registry = cx.update(|cx| install(cx, None, false));
+        let dir = std::env::temp_dir().join(format!("jnana-keychain-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let store = Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File);
+        std::fs::write(store.connections_path(), "not json").expect("a broken list");
+        let profiles = cx.update(|cx| crate::profiles::install(cx, Some(store)));
+        cx.update(|cx| assert!(profiles.read(cx).is_loading()));
+        let p = ConnectionProfile::new(jnana_db::Engine::Postgres);
+        let id = p.id;
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(p, cx)));
+        cx.update(|cx| registry.update(cx, |r, cx| r.connect(id, cx)));
+        cx.update(|cx| assert_eq!(registry.read(cx).status(id), ConnStatus::Connecting));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let r = registry.read(cx);
+            assert!(matches!(r.status(id), ConnStatus::Failed(ref e) if e.contains("Couldn’t read saved connections")), "{:?}", r.status(id));
+            assert!(!r.waits_for_keychain(id), "the wait ended");
+        });
+    }
 }
