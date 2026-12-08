@@ -27,6 +27,7 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, Search},
+    kbd::Kbd,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
@@ -169,6 +170,8 @@ impl SaveStatus {
 
 /// Connection tabs never get wider than this (room for a name, its role and
 /// the Uncommitted pill); a short name keeps its own width.
+/// The tab bar's terminal button and the empty state's: its name and tooltip.
+pub(crate) const NEW_TERMINAL: &str = "New terminal";
 const CONN_TAB_MAX_REMS: f32 = 20.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
@@ -1161,6 +1164,8 @@ impl Workspace {
                 }
             }
             ShellCommand::NewTab => self.new_tab(window, cx),
+            // No connection open: pick one in ⌘K first (terminal discovery, A).
+            ShellCommand::NewTerminal if self.conns.active_id().is_none() => self.open_connections_palette(window, cx),
             ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
             ShellCommand::CloseTab => {
                 if let Some(terminal) = self.front_terminal() {
@@ -2258,10 +2263,26 @@ impl Workspace {
                         .accessibility_label("New query tab")
                         .tooltip_with_action("New query tab", &NewTab, None)
                         .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                ),
+                )
+                // Terminal discovery, A: a terminal is a tab too. Its icon is the
+                // terminal tab's, and it stays beside + after the last tab.
+                .child(self.new_terminal_button(cx)),
             )
             .suffix(commands)
             .into_any_element()
+    }
+
+    /// The tab bar's New terminal button, beside + (terminal discovery,
+    /// option A): the terminal tab's icon, ghost and extra small like +, with
+    /// its key in the tooltip. It opens a terminal on the front connection.
+    fn new_terminal_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("new-terminal")
+            .ghost()
+            .xsmall()
+            .icon(AppIcon::Terminal)
+            .accessibility_label(NEW_TERMINAL)
+            .tooltip_with_action(NEW_TERMINAL, &jnana_terminal::OpenTerminal, None)
+            .on_click(self.listener_for(ShellCommand::NewTerminal, cx))
     }
 
     /// Each query tab's label: whole titles while they fit the row; else the
@@ -2496,9 +2517,22 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("No open query tabs.")
                 .child(
-                    Button::new("empty-new-tab")
-                        .label("New query tab")
-                        .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-new-tab")
+                                .small()
+                                .label("New query tab")
+                                .children(Kbd::binding_for_action(&NewTab, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                        )
+                        .child(
+                            Button::new("empty-new-terminal")
+                                .small()
+                                .label("New terminal")
+                                .children(Kbd::binding_for_action(&jnana_terminal::OpenTerminal, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTerminal, cx)),
+                        ),
                 )
                 .into_any_element(),
         };

@@ -794,7 +794,8 @@ mod shots {
     /// 9. The connection dialog: its start, each engine's form.
     fn dialog(shot: &mut Shot) {
         shot.connect();
-        shot.command(ShellCommand::NewConnection);
+        // ⌘N opens the palette at Connections since Phase 11; open the dialog itself.
+        shot.act(|window, cx| jnana_connections::open_connection_dialog(jnana_connections::Mode::New, window, cx));
         shot.look(|w, _| assert!(w.try_find("engine-tile-PG").is_some(), "the dialog's start"));
         shot.capture("dialog-start");
         for (tile, name) in [("engine-tile-PG", "dialog-postgres"), ("engine-tile-MY", "dialog-mysql"), ("engine-tile-OR", "dialog-oracle")] {

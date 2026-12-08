@@ -413,7 +413,7 @@ impl PreferencesView {
         v_flex()
             .gap_3()
             .child(Self::heading("Keyboard shortcuts"))
-            .child(v_flex().children(shortcut_reference().into_iter().map(|(label, action, context)| {
+            .child(v_flex().children(shortcuts().into_iter().map(|(label, action, context)| {
                 h_flex()
                     .py_1p5()
                     .border_b_1()
@@ -544,6 +544,16 @@ impl Render for PreferencesView {
 ///
 /// Resolved against `context` alone, not the dialog's own focus path, so a
 /// binding scoped to a query tab still shows while Preferences has focus.
+/// Keyboard shortcuts as Preferences lists them: [`shortcut_reference`],
+/// with New terminal (⌃`) after New query tab. Its action lives in the
+/// terminal crate, which `jnana_ui` can't name (terminal discovery, A).
+fn shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<&'static str>)> {
+    let mut all = shortcut_reference();
+    let at = all.iter().position(|(label, ..)| *label == "New query tab").map_or(all.len(), |i| i + 1);
+    all.insert(at, (crate::workspace::NEW_TERMINAL, Box::new(jnana_terminal::OpenTerminal), None));
+    all
+}
+
 fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Kbd> {
     let context = context.and_then(|c| gpui_kit::KeyContext::parse(c).ok()).unwrap_or_default();
     window
@@ -554,3 +564,19 @@ fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &W
         .collect()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Terminal discovery, A: Keyboard shortcuts lists New terminal (⌃`)
+    /// right after New query tab.
+    #[test]
+    fn shortcuts_list_new_terminal_after_new_query_tab() {
+        let all = shortcuts();
+        let at = all.iter().position(|(label, ..)| *label == "New query tab").expect("New query tab is listed");
+        assert_eq!(all[at + 1].0, "New terminal");
+        assert_eq!(all[at + 1].1.name(), gpui_kit::Action::name(&jnana_terminal::OpenTerminal));
+        assert_eq!(all.len(), shortcut_reference().len() + 1);
+    }
+}

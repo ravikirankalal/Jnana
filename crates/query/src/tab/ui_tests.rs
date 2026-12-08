@@ -886,7 +886,11 @@ fn confirming_connection_with_txn(cx: &mut TestAppContext, uncounted: bool) -> U
     let id = profile.id;
     cx.update(|cx| {
         crate::txn::Transactions::ensure(cx);
-        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(profile, cx));
+        // In memory only: every test of this process shares the config
+        // folder, and `jnana_connections::init` connects the first saved
+        // profile, which would put another test's connection work on the
+        // jnana-db thread (non-deterministic).
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
     });
     cx.run_until_parked();
     let now = std::time::Instant::now();

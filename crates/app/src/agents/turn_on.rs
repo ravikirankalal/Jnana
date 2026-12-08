@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, AppContext as _, AsyncApp, FontWeight, Global, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, rems};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{AnyElement, AppContext as _, AsyncApp, FontWeight, Global, IntoElement as _, ParentElement as _, Styled as _, div, rems};
 use jnana_db::{AgentAccess, AgentPrefs, ConnectionProfile, Environment};
 use jnana_ui::{AppIcon, AppPrefs};
 use serde_json::{Value, json};
@@ -227,8 +227,7 @@ fn note_always_allowed(agent: &str, connection: uuid::Uuid, cx: &mut gpui_kit::A
 /// What the dialog offers about Always allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Allow {
-    /// The connection is Production: the box is off (or, for an agent
-    /// already always allowed, a line instead).
+    /// The connection is Production: a line instead of the box.
     pub production: bool,
     /// The agent is always allowed already.
     pub always: bool,
@@ -237,52 +236,142 @@ pub(crate) struct Allow {
 /// The dialog's Always allow part, as copy (canvas AllowDialog).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AllowPart {
-    /// The box: its label, note, the "This client only" line (none for an
-    /// unknown program, or on Production) and whether it is off.
-    Box { label: String, note: &'static str, path: Option<String>, disabled: bool },
-    /// One line instead of the box.
+    /// The box: its label, note and the "This client only" line (none for
+    /// an unknown program).
+    Box { label: String, note: &'static str, path: Option<String> },
+    /// One muted line instead of the box (Production).
     Line(String),
 }
 
 pub(crate) fn allow_part(agent: &str, program: &str, allow: Allow) -> AllowPart {
-    if allow.production && allow.always {
-        return AllowPart::Line(format!("{agent} is always allowed on your other connections. Production asks every time."));
-    }
-    let label = format!("Always allow {agent}");
-    if allow.production {
-        return AllowPart::Box { label, note: "Production always asks, so Always allow never covers it.", path: None, disabled: true };
-    }
-    AllowPart::Box {
-        label,
-        note: "Agent mode turns on for it on every connection except Production, without asking, after restarts too. Each keeps its access. Undo in Preferences › Agents.",
-        path: (!program.is_empty()).then(|| format!("This client only: {program}")),
-        disabled: false,
+    match (allow.production, allow.always) {
+        (true, true) => AllowPart::Line(format!("{agent} is always allowed on your other connections. Production asks every time.")),
+        (true, false) => AllowPart::Line("Production asks every time. Always allow doesn’t cover it.".into()),
+        (false, _) => AllowPart::Box {
+            label: format!("Always allow {agent}"),
+            note: "Every connection except Production, after restarts too. Undo in Preferences › Agents.",
+            path: (!program.is_empty()).then(|| format!("This client only: {program}")),
+        },
     }
 }
 
-/// The dialog's Always allow part, drawn from its copy ([`allow_part`]):
-/// the box (tinted; muted and off on Production) or one line. `ticked`
-/// holds the box's state between renders.
-fn render_allow_part(part: &AllowPart, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::App) -> AnyElement {
+/// The agent mode dialog as copy (canvas AllowDialog), so its drawing
+/// ([`render_dialog`]) takes plain values.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DialogCopy {
+    pub title: String,
+    /// The connection's environment word after the title, and whether it
+    /// is Production (red; Staging is yellow), as the tab bar marks it.
+    pub env: Option<(&'static str, bool)>,
+    /// "{agent} says", above the reason (none without a reason).
+    pub says: String,
+    /// The reason in its quotes.
+    pub reason: Option<String>,
+    pub lead: String,
+    /// "Access here:", the level's name and what it means.
+    pub level: &'static str,
+    pub level_detail: &'static str,
+    pub allow: AllowPart,
+}
+
+pub(crate) const WATCH: (&str, &str) = ("You can watch it", "Every step is listed on the Agent page with its reason.");
+
+/// The third fact: how long agent mode lasts, with the box ticked or not.
+pub(crate) fn until(ticked: bool) -> &'static str {
+    if ticked { "Until you turn it off. Always allow brings it back after a restart." } else { "Until you turn it off or quit Jnana" }
+}
+
+/// The primary button: "Turn on and always allow" while the box is ticked.
+pub(crate) fn primary_label(ticked: bool) -> &'static str {
+    if ticked { "Turn on and always allow" } else { "Turn on agent mode" }
+}
+
+/// What the access level means here (the first fact's second line).
+pub(crate) fn level_detail(access: AgentAccess) -> &'static str {
+    match access {
+        AgentAccess::ReadOnly | AgentAccess::None => "It can only read here.",
+        AgentAccess::AskWrites => "Reads run; each write waits for your OK, with a dry run.",
+        AgentAccess::ReadWrite => "Each write is dry-run first and runs only if the dry run works.",
+    }
+}
+
+pub(crate) fn dialog_copy(agent: &str, program: &str, reason: &str, conn: &str, env: Option<Environment>, access: AgentAccess, allow: Allow) -> DialogCopy {
+    let reason = reason.trim();
+    DialogCopy {
+        title: format!("{agent} wants to work on {conn}"),
+        env: env.filter(|e| e.is_marked()).map(|e| (e.label(), e == Environment::Production)),
+        says: format!("{agent} says"),
+        reason: (!reason.is_empty()).then(|| format!("“{reason}”")),
+        lead: format!("Turn on agent mode for {conn}?"),
+        level: access.label(),
+        level_detail: level_detail(access),
+        allow: allow_part(agent, program, allow),
+    }
+}
+
+/// The dialog's title: the sentence, then the environment word in the tab
+/// bar's colours.
+fn render_title(copy: &DialogCopy, cx: &gpui_kit::App) -> AnyElement {
+    let theme = cx.theme();
+    h_flex()
+        .items_baseline()
+        .flex_wrap()
+        .child(copy.title.clone())
+        .children(copy.env.map(|(word, production)| {
+            div().ml_2().text_xs().font_weight(FontWeight::MEDIUM).whitespace_nowrap().text_color(if production { theme.danger } else { theme.warning }).child(word)
+        }))
+        .into_any_element()
+}
+
+/// The dialog's body from its copy: the reason, the lead and its three
+/// facts, and Always allow (the box, or one line). `ticked` holds the
+/// box between renders.
+fn render_dialog(copy: &DialogCopy, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::App) -> AnyElement {
     let (tint, line) = (jnana_ui::tokens::agent_tint(cx), jnana_ui::tokens::agent_line(cx));
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    match part {
-        AllowPart::Line(text) => h_flex()
+    let icon = |i: AppIcon| div().flex_none().pt_0p5().child(Icon::new(i).small().text_color(muted));
+    let fact = |i: AppIcon, head: AnyElement, detail: Option<&'static str>| {
+        h_flex()
             .items_start()
-            .gap_2()
-            .text_xs()
-            .text_color(muted)
-            .child(div().flex_none().pt_0p5().child(Icon::new(AppIcon::Agent).xsmall().text_color(muted)))
-            .child(text.clone())
-            .into_any_element(),
-        AllowPart::Box { label, note, path, disabled } => {
-            let off = *disabled;
+            .gap_2p5()
+            .child(icon(i))
+            .child(v_flex().min_w_0().child(head).children(detail.map(|d| div().text_xs().text_color(muted).child(d))))
+    };
+    let reason = copy.reason.clone().map(|r| {
+        h_flex()
+            .items_start()
+            .gap_2p5()
+            .child(div().flex_none().child(Icon::new(AppIcon::Agent).text_color(theme.primary)))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(copy.says.clone()))
+                    .child(div().text_sm().text_color(theme.foreground).child(r)),
+            )
+    });
+    let facts = v_flex()
+        .gap_2()
+        .text_sm()
+        .child(div().font_weight(FontWeight::MEDIUM).child(copy.lead.clone()))
+        .child(
+            v_flex()
+                .gap_2()
+                .child(fact(
+                    AppIcon::Access,
+                    h_flex().gap_1().child("Access here:").child(div().font_weight(FontWeight::MEDIUM).child(copy.level)).into_any_element(),
+                    Some(copy.level_detail),
+                ))
+                .child(fact(AppIcon::Watch, div().child(WATCH.0).into_any_element(), Some(WATCH.1)))
+                .child(fact(AppIcon::Lasts, div().child(until(ticked.get())).into_any_element(), None)),
+        );
+    let allow = match &copy.allow {
+        AllowPart::Line(text) => h_flex().items_start().gap_2p5().text_xs().text_color(muted).child(icon(AppIcon::Info)).child(text.clone()).into_any_element(),
+        AllowPart::Box { label, note, path } => {
             let check = Checkbox::new("agent-mode-always-allow")
-                .checked(ticked.get() && !off)
-                .disabled(off)
+                .checked(ticked.get())
                 .accessibility_label(label.clone())
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(if off { muted } else { theme.foreground }).child(label.clone()))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(label.clone()))
                 .child(div().text_xs().text_color(muted).child(*note))
                 .children(path.clone().map(|p| div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(p)))
                 .on_change({
@@ -292,22 +381,41 @@ fn render_allow_part(part: &AllowPart, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::A
                         window.refresh();
                     }
                 });
-            div()
-                .px_3()
-                .py_2p5()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(if off { theme.border } else { line })
-                .bg(if off { theme.title_bar } else { tint })
-                .child(check)
-                .into_any_element()
+            div().px_3().py_2p5().rounded(theme.radius_lg).border_1().border_color(line).bg(tint).child(check).into_any_element()
         }
-    }
+    };
+    v_flex().gap_4().children(reason).child(facts).child(allow).into_any_element()
 }
 
-/// Brings Jnana to the front and puts the question up; its buttons record
-/// the answer in [`Asks`] (and Turn on sets agent mode, and Always allow
-/// when its box is ticked).
+/// Records the user's answer: agent mode (and Always allow when the box is
+/// ticked) on a yes, the answer for the agent, and the Activity entry.
+#[allow(clippy::too_many_arguments)]
+fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &str, program: &str, cx: &mut gpui_kit::App) {
+    if yes {
+        AgentMode::set(id, true, cx);
+        if always {
+            let (name, program) = (name.to_string(), program.to_string());
+            AppPrefs::update(cx, move |p| {
+                set_always_allow(&mut p.agents, &name, &program, true);
+            });
+        }
+    }
+    cx.default_global::<Asks>().answered(key, yes);
+    AgentSteps::global(cx).update(cx, |s, cx| {
+        s.update(
+            id,
+            ix,
+            |e| {
+                e.outcome = Some(if yes { "turned on" } else { "not now" }.into());
+                e.tag = None;
+            },
+            cx,
+        )
+    });
+}
+
+/// Brings Jnana to the front and puts the question up; its buttons (and
+/// Esc for Not now, ↵ for the primary) record the answer in [`Asks`].
 #[allow(clippy::too_many_arguments)]
 fn show(
     agent: &str,
@@ -322,14 +430,9 @@ fn show(
 ) -> Result<(), AgentError> {
     let (name, conn, reason, id) = (agent.to_string(), profile.display_name(), reason.trim().to_string(), profile.id);
     let program = program.to_string();
-    let part = allow_part(&name, &program, allow);
-    // The box, ticked or not ("Not now" ignores it).
+    let copy = Rc::new(dialog_copy(&name, &program, &reason, &conn, profile.environment, access, allow));
+    // The box, ticked or not ("Not now" ignores it; Production has none).
     let ticked = Rc::new(Cell::new(false));
-    let access_words = match access {
-        AgentAccess::ReadOnly => "It can only read there.",
-        AgentAccess::AskWrites => "It reads freely there; each write waits for your OK, with a dry run.",
-        _ => "It can read and write there. Each write is dry-run first and runs only if the dry run works. Production confirmations still come to you.",
-    };
     cx.update(|cx| cx.default_global::<Asks>().start(key));
     let key = key.to_string();
     // 14b: Activity shows what the agent waits for.
@@ -357,66 +460,43 @@ fn show(
     let shown = cx.update_window(t.window, |_, window, cx| {
         window.activate_window();
         let width = rems(30.).to_pixels(window.rem_size());
-        let title: SharedString = format!("{name} wants to work on {conn}").into();
-        let body: SharedString = format!(
-            "Turn on agent mode for {conn}? {name} works in tabs you can watch, and every step it takes is listed on the Agent page with its reason. {access_words} Agent mode lasts until you turn it off or quit Jnana."
-        )
-        .into();
-        let reason: Option<SharedString> = (!reason.is_empty()).then(|| format!("Its reason: “{reason}”").into());
         window.open_dialog(cx, move |dialog, _, cx| {
+            // Each way of answering records once: a button, Esc or ↵.
             let answer = |yes: bool| {
                 let (key, ticked, name, program) = (key.clone(), ticked.clone(), name.clone(), program.clone());
-                move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                    window.close_dialog(cx);
-                    if yes {
-                        AgentMode::set(id, true, cx);
-                        if ticked.get() && !allow.production {
-                            let (name, program) = (name.clone(), program.clone());
-                            AppPrefs::update(cx, move |p| {
-                                set_always_allow(&mut p.agents, &name, &program, true);
-                            });
-                        }
-                    }
-                    cx.default_global::<Asks>().answered(&key, yes);
-                    AgentSteps::global(cx).update(cx, |s, cx| {
-                        s.update(
-                            id,
-                            ix,
-                            |e| {
-                                e.outcome = Some(if yes { "turned on" } else { "not now" }.into());
-                                e.tag = None;
-                            },
-                            cx,
-                        )
-                    });
+                move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                    let _ = window;
+                    record(yes, yes && ticked.get() && !allow.production, id, ix, &key, &name, &program, cx);
                 }
             };
-            let muted = cx.theme().muted_foreground;
-            // Phase 14: Always allow, between the reason and the buttons.
-            let always = render_allow_part(&part, &ticked, cx);
-            // Only its buttons close it: the agent picks the answer up.
+            let (no, yes) = (answer(false), answer(true));
+            let (no_key, yes_key) = (answer(false), answer(true));
+            let primary = primary_label(ticked.get() && !allow.production);
+            // Only its buttons and keys close it: the agent picks the answer up.
             dialog
-                .title(title.clone())
+                .title(render_title(&copy, cx))
                 .w(width)
                 .close_button(false)
-                .keyboard(false)
                 .overlay_closable(false)
-                .child(
-                    v_flex()
-                        .gap_3p5()
-                        .child(
-                            v_flex()
-                                .gap_2()
-                                .text_sm()
-                                .child(body.clone())
-                                .children(reason.clone().map(|r| div().text_color(muted).child(r))),
-                        )
-                        .child(always),
-                )
+                .on_cancel(move |_, window, cx| {
+                    no_key(window, cx);
+                    true
+                })
+                .on_ok(move |_, window, cx| {
+                    yes_key(window, cx);
+                    true
+                })
+                .child(render_dialog(&copy, &ticked, cx))
                 .footer(
                     DialogFooter::new()
-                        .child(Button::new("agent-mode-not-now").outline().label("Not now").on_click(answer(false)))
-                        .child(Button::new("agent-mode-turn-on").primary().label("Turn on agent mode").on_click(answer(true))),
+                        .child(Button::new("agent-mode-not-now").outline().label("Not now").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            no(window, cx);
+                        }))
+                        .child(Button::new("agent-mode-turn-on").primary().label(primary).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            yes(window, cx);
+                        })),
                 )
         });
     });
@@ -498,15 +578,14 @@ mod tests {
             ask,
             AllowPart::Box {
                 label: "Always allow Claude Code".into(),
-                note: "Agent mode turns on for it on every connection except Production, without asking, after restarts too. Each keeps its access. Undo in Preferences › Agents.",
+                note: "Every connection except Production, after restarts too. Undo in Preferences › Agents.",
                 path: Some("This client only: /usr/local/bin/claude".into()),
-                disabled: false,
             }
         );
-        let prod = allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: true, always: false });
         assert_eq!(
-            prod,
-            AllowPart::Box { label: "Always allow Claude Code".into(), note: "Production always asks, so Always allow never covers it.", path: None, disabled: true }
+            allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: true, always: false }),
+            AllowPart::Line("Production asks every time. Always allow doesn’t cover it.".into()),
+            "no checkbox on Production"
         );
         assert_eq!(
             allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: true, always: true }),
@@ -514,5 +593,31 @@ mod tests {
         );
         let unknown = allow_part("Claude Code", "", Allow { production: false, always: false });
         assert!(matches!(unknown, AllowPart::Box { path: None, .. }), "no program: no line");
+    }
+
+    /// The redrawn dialog's copy (canvas AllowDialog, approved).
+    #[test]
+    fn the_dialog_copy_matches_the_canvas() {
+        let ask = Allow { production: false, always: false };
+        let c = dialog_copy("Claude Code", "/usr/local/bin/claude", " To find the orders stuck in pending since Friday ", "Staging orders", Some(Environment::Staging), AgentAccess::AskWrites, ask);
+        assert_eq!(c.title, "Claude Code wants to work on Staging orders");
+        assert_eq!(c.env, Some(("Staging", false)));
+        assert_eq!(c.says, "Claude Code says");
+        assert_eq!(c.reason.as_deref(), Some("“To find the orders stuck in pending since Friday”"));
+        assert_eq!(c.lead, "Turn on agent mode for Staging orders?");
+        assert_eq!((c.level, c.level_detail), ("Ask before writes", "Reads run; each write waits for your OK, with a dry run."));
+        assert_eq!(WATCH, ("You can watch it", "Every step is listed on the Agent page with its reason."));
+        assert_eq!(until(false), "Until you turn it off or quit Jnana");
+        assert_eq!(until(true), "Until you turn it off. Always allow brings it back after a restart.");
+        assert_eq!((primary_label(false), primary_label(true)), ("Turn on agent mode", "Turn on and always allow"));
+
+        let prod = dialog_copy("Claude Code", "/usr/local/bin/claude", "", "Production orders", Some(Environment::Production), AgentAccess::ReadOnly, Allow { production: true, always: false });
+        assert_eq!(prod.env, Some(("Production", true)));
+        assert_eq!(prod.reason, None, "no reason: no row");
+        assert_eq!((prod.level, prod.level_detail), ("Read only", "It can only read here."));
+        assert_eq!(level_detail(AgentAccess::ReadWrite), "Each write is dry-run first and runs only if the dry run works.");
+
+        let plain = dialog_copy("Claude Code", "", "x", "Local Postgres", None, AgentAccess::ReadWrite, ask);
+        assert_eq!(plain.env, None, "no environment: no word");
     }
 }

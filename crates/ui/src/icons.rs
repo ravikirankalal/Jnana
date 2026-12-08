@@ -130,6 +130,12 @@ pub enum AppIcon {
     Terminal,
     /// A terminal tab an agent works in (Lucide bot).
     Agent,
+    /// An agent's access level (the agent mode dialog; Lucide shield).
+    Access,
+    /// Something the user can watch (Lucide eye).
+    Watch,
+    /// How long something lasts (Lucide clock).
+    Lasts,
     /// One surface's own settings (the terminal's settings sheet); the
     /// app's are [`AppIcon::Preferences`].
     Settings,
@@ -154,7 +160,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 72] = [
+    pub const ALL: [AppIcon; 75] = [
         Self::Brand,
         Self::Connections,
         Self::NewGroup,
@@ -217,6 +223,9 @@ impl AppIcon {
         Self::Moon,
         Self::Terminal,
         Self::Agent,
+        Self::Access,
+        Self::Watch,
+        Self::Lasts,
         Self::Settings,
         Self::Reset,
         Self::ResultHistory,
@@ -334,6 +343,9 @@ impl IconNamed for AppIcon {
             Self::Moon => Lucide::Moon,
             Self::Terminal => Lucide::SquareTerminal,
             Self::Agent => Lucide::Bot,
+            Self::Access => Lucide::Shield,
+            Self::Watch => Lucide::Eye,
+            Self::Lasts => Lucide::Clock,
             Self::Settings => Lucide::Settings2,
             Self::Reset => Lucide::Undo2,
             Self::ResultHistory => Lucide::Layers,

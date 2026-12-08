@@ -390,6 +390,19 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Test-only: adds `profile` (or replaces the one with its id) in
+    /// memory, never saved, so tests that share one config folder don't
+    /// leave connections behind for each other to restore.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn insert_for_test(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        match self.profiles.iter_mut().find(|p| p.id == profile.id) {
+            Some(p) => *p = profile,
+            None => self.profiles.push(profile),
+        }
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     fn persist(&mut self) {
         self.persist_groups();
         if let Some(store) = &self.store {
@@ -459,6 +472,28 @@ mod tests {
         cx.update(|cx| assert!(store.read(cx).profile(id).is_some()));
         cx.update(|cx| store.update(cx, |s, cx| s.delete(id, cx)));
         cx.update(|cx| assert!(store.read(cx).profiles().is_empty()));
+        assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
+    }
+
+    /// `insert_for_test` adds or replaces in memory only, and announces it.
+    #[gpui_kit::test]
+    fn a_test_profile_is_never_saved(cx: &mut TestAppContext) {
+        let store = temp_store();
+        let dir_store = store.clone();
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        let seen: Rc<RefCell<Vec<ProfileEvent>>> = Rc::default();
+        let log = seen.clone();
+        cx.update(|cx| cx.subscribe(&profiles, move |_, e: &ProfileEvent, _| log.borrow_mut().push(*e)).detach());
+        let mut p = named("shop", "localhost", 5432);
+        cx.update(|cx| profiles.update(cx, |s, cx| s.insert_for_test(p.clone(), cx)));
+        p.name = "shop again".into();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.insert_for_test(p.clone(), cx)));
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profiles().len(), 1, "the same id replaces");
+            assert_eq!(s.profiles()[0].name, "shop again");
+        });
+        assert!(dir_store.load_profiles().map(|l| l.is_empty()).unwrap_or(true), "nothing written");
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
     }
 
