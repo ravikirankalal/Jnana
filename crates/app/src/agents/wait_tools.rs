@@ -173,6 +173,16 @@ pub fn still_open(writes: Option<usize>, rows: u64) -> Value {
     })
 }
 
+/// [`still_open`] for an aborted transaction (PostgreSQL, a statement
+/// failed in it): `aborted: true`, and it says only ROLLBACK works.
+pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
+    let mut v = still_open(writes, rows);
+    v["aborted"] = json!(true);
+    v["message"] = json!(super::tools::ABORTED);
+    v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting; don't ask_user about it.");
+    v
+}
+
 // ---------------------------------------------------------------------------
 // wait_transaction
 // ---------------------------------------------------------------------------
@@ -209,13 +219,13 @@ async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> 
     set_waiter(&tab, Some(agent), cx);
     let begun = Instant::now();
     let answer = loop {
-        let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed)));
+        let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
         match now {
-            Some((id, writes, rows)) if id == txn => {
+            Some((id, writes, rows, aborted)) if id == txn => {
                 // Timed out, or the agent went: the line goes.
                 let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
                 if begun.elapsed() > wait || gone {
-                    break still_open(writes, rows);
+                    break if aborted { still_open_aborted(writes, rows) } else { still_open(writes, rows) };
                 }
             }
             // It ended (another may have opened since).
@@ -380,6 +390,15 @@ mod tests {
         assert!(v["hint"].as_str().unwrap().contains("wait_transaction again"));
         // Uncounted writes (14n): open, with no number.
         assert_eq!(still_open(None, 0)["writes"], Value::Null);
+    }
+
+    #[test]
+    fn an_aborted_wait_says_only_rollback_works() {
+        let v = still_open_aborted(Some(1), 1);
+        assert_eq!((v["status"].clone(), v["aborted"].clone()), (json!("still_open"), json!(true)));
+        assert_eq!(v["message"], "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.");
+        assert!(!v["hint"].as_str().unwrap().contains("committed or rolled back yet"));
+        assert!(still_open(Some(1), 1).get("aborted").is_none());
     }
 
     #[test]

@@ -122,7 +122,8 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
         .map_err(window_gone)?;
     if !started {
         set_state(&tab, AgentState::Idle, cx);
-        return Err(busy("the terminal couldn't start the export now; try again in a moment"));
+        let why = cx.update(|cx| tab.read(cx).agent_run_blocked());
+        return Err(super::tools::run_blocked(why, "the terminal couldn't start the export now; try again in a moment"));
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.block = block_id, cx)));

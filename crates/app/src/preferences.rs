@@ -434,7 +434,9 @@ impl PreferencesView {
         } else {
             format!("Jnana {} ({commit})", env!("CARGO_PKG_VERSION"))
         };
-        let passwords = match jnana_connections::ProfileStore::global(cx).read(cx).password_storage() {
+        let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
+        let passwords = match profiles.password_storage() {
+            _ if profiles.is_loading() => "Loading from the keychain…".to_string(),
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),

@@ -62,6 +62,74 @@ pub struct ProfileStore {
     groups: Vec<String>,
     /// Groups folded in the start view, the palette and the Connections page.
     folded: Vec<String>,
+    /// The saved list as the file has it, while its secrets still load from
+    /// the keychain off the main thread (`None` once loaded). A keychain read
+    /// can wait on a macOS prompt; the window and the agent socket never do.
+    loading: Option<Loading>,
+    /// Saves run off the main thread too (the keychain item is written);
+    /// a save older than one already written is dropped.
+    saves: std::sync::Arc<SaveOrder>,
+}
+
+/// While the keychain loads: the list as read from the file (what changed
+/// meanwhile is what differs from it).
+#[derive(Default)]
+struct Loading {
+    plain: Vec<ConnectionProfile>,
+}
+
+/// Keeps background saves in order: each takes the next number, and one
+/// whose number is below the last written is skipped (a newer save already
+/// wrote the whole list).
+#[derive(Default)]
+struct SaveOrder {
+    next: std::sync::atomic::AtomicU64,
+    written: std::sync::Mutex<u64>,
+}
+
+impl SaveOrder {
+    fn ticket(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// Runs `save` for `ticket` unless a newer one was written; `None` when
+    /// skipped.
+    fn write<T>(&self, ticket: u64, save: impl FnOnce() -> T) -> Option<T> {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written > ticket {
+            return None;
+        }
+        *written = ticket;
+        Some(save())
+    }
+}
+
+/// The saved profiles as the file has them, without the keychain (its
+/// secrets come later, from [`Store::load_profiles`] off the main thread).
+/// With passwords kept in the file they are already here.
+fn read_plain(store: &Store) -> Vec<ConnectionProfile> {
+    std::fs::read(store.connections_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The full list once the keychain answered: an untouched profile is the
+/// loaded one; one changed while loading keeps the change, with the loaded
+/// password and SSH secrets where the change left them as the file had them.
+/// Profiles deleted meanwhile stay deleted.
+fn merge_loaded(current: &mut [ConnectionProfile], loaded: &[ConnectionProfile], plain: &[ConnectionProfile]) {
+    for p in current.iter_mut() {
+        let Some(full) = loaded.iter().find(|l| l.id == p.id) else { continue };
+        let Some(plain) = plain.iter().find(|l| l.id == p.id) else { continue };
+        if p == plain {
+            *p = full.clone();
+            continue;
+        }
+        if p.password == plain.password {
+            p.password = full.password.clone();
+        }
+        if p.ssh == plain.ssh {
+            p.ssh = full.ssh.clone();
+        }
+    }
 }
 
 pub(crate) struct GlobalProfilesRef(pub(crate) Entity<ProfileStore>);
@@ -71,17 +139,30 @@ impl EventEmitter<ProfileEvent> for ProfileStore {}
 
 /// Creates the global [`ProfileStore`] from `store` (none: nothing is read
 /// or written).
+///
+/// The list comes from the file at once; the saved passwords and SSH
+/// secrets come from the keychain off the main thread, and the list is
+/// replaced (`Changed`) when they arrive. Never a keychain call on the main
+/// thread: macOS may hold it on a prompt, which would keep the window and
+/// the agent socket from coming up.
 pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore> {
-    let (profiles, store_error) = match store.as_ref().map(|s| s.load_profiles()) {
-        Some(Ok(p)) => (p, None),
-        Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
-        None => (Vec::new(), None),
-    };
+    let profiles = store.as_ref().map(read_plain).unwrap_or_default();
+    let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
-    let mut this = ProfileStore { profiles, store, store_error, deleted: Vec::new(), groups, folded };
+    let mut this = ProfileStore { profiles, store: store.clone(), store_error: None, deleted: Vec::new(), groups, folded, loading, saves: Default::default() };
     this.sync_groups();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
+    if let Some(store) = store {
+        let load = cx.background_spawn(async move { store.load_profiles() });
+        entity.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                let loaded = load.await;
+                let _ = this.update(cx, |this, cx| this.loaded(loaded, cx));
+            })
+            .detach()
+        });
+    }
     entity
 }
 
@@ -105,7 +186,7 @@ impl ProfileStore {
             None => self.profiles.push(profile),
         }
         self.sync_groups();
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -119,7 +200,7 @@ impl ProfileStore {
             return;
         }
         profile.keep_results = on;
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -134,7 +215,7 @@ impl ProfileStore {
             return;
         }
         profile.opens_in = schema;
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -147,7 +228,7 @@ impl ProfileStore {
             return;
         }
         profile.server_flavor = flavor;
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -157,7 +238,7 @@ impl ProfileStore {
     pub fn touch(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
         profile.touch();
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -184,7 +265,7 @@ impl ProfileStore {
             self.deleted.push((id, p.display_name()));
         }
         self.profiles.retain(|p| p.id != id);
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -228,7 +309,7 @@ impl ProfileStore {
         }
         profile.group = group;
         self.sync_groups();
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -278,7 +359,7 @@ impl ProfileStore {
         for p in self.profiles.iter_mut().filter(|p| p.group.as_deref().is_some_and(inside)) {
             p.group = None;
         }
-        self.persist();
+        self.persist(cx);
         self.changed_groups(cx);
     }
 
@@ -335,7 +416,7 @@ impl ProfileStore {
 
     fn changed_groups(&mut self, cx: &mut Context<Self>) {
         self.sync_groups();
-        self.persist();
+        self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
     }
@@ -395,6 +476,13 @@ impl ProfileStore {
     /// leave connections behind for each other to restore.
     #[cfg(any(test, feature = "test-support"))]
     pub fn insert_for_test(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        // Not a change made while loading: never saved when the keychain answers.
+        if let Some(loading) = &mut self.loading {
+            match loading.plain.iter_mut().find(|p| p.id == profile.id) {
+                Some(p) => *p = profile.clone(),
+                None => loading.plain.push(profile.clone()),
+            }
+        }
         match self.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(p) => *p = profile,
             None => self.profiles.push(profile),
@@ -403,11 +491,55 @@ impl ProfileStore {
         cx.notify();
     }
 
-    fn persist(&mut self) {
+    /// Saves the list off the main thread (the keychain item is written
+    /// there). While the keychain still loads nothing is written: the list
+    /// lacks its secrets, and writing it would drop them; [`Self::loaded`]
+    /// saves it once they are in.
+    fn persist(&mut self, cx: &mut Context<Self>) {
         self.persist_groups();
-        if let Some(store) = &self.store {
-            self.store_error = store.save_profiles(&self.profiles).err().map(|e| format!("Couldn’t save connections: {e:#}").into());
+        if self.loading.is_some() {
+            return;
         }
+        let Some(store) = self.store.clone() else { return };
+        let profiles = self.profiles.clone();
+        let saves = self.saves.clone();
+        let ticket = saves.ticket();
+        let save = cx.background_spawn(async move { saves.write(ticket, || store.save_profiles(&profiles)) });
+        cx.spawn(async move |this, cx| {
+            if let Some(result) = save.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.store_error = result.err().map(|e| format!("Couldn’t save connections: {e:#}").into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The keychain answered: the list with its secrets (changes made
+    /// meanwhile kept, and saved), or why it couldn't be read.
+    fn loaded(&mut self, loaded: anyhow::Result<Vec<ConnectionProfile>>, cx: &mut Context<Self>) {
+        let Some(loading) = self.loading.take() else { return };
+        match loaded {
+            Ok(full) => {
+                let changed = self.profiles != loading.plain;
+                merge_loaded(&mut self.profiles, &full, &loading.plain);
+                if changed {
+                    self.persist(cx);
+                }
+            }
+            // The file couldn't be read (the keychain never fails a load):
+            // as before, the error shows and the list is what was read.
+            Err(e) => self.store_error = Some(format!("Couldn’t read saved connections: {e:#}").into()),
+        }
+        self.sync_groups();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// The saved passwords are still loading from the keychain.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
     }
 
     pub fn store_error(&self) -> Option<&SharedString> {
@@ -415,7 +547,12 @@ impl ProfileStore {
     }
 
     /// Where saved passwords go: the system keychain, or the settings file.
+    /// `None` while the keychain still loads ([`Self::is_loading`]): asking
+    /// then would wait on the keychain on the main thread.
     pub fn password_storage(&self) -> Option<jnana_db::store::PasswordStorage> {
+        if self.loading.is_some() {
+            return None;
+        }
         self.store.as_ref().map(|s| s.password_storage())
     }
 
@@ -481,6 +618,8 @@ mod tests {
         let store = temp_store();
         let dir_store = store.clone();
         let profiles = cx.update(|cx| install(cx, Some(store)));
+        // The keychain load (off the main thread) announces its list first.
+        cx.run_until_parked();
         let seen: Rc<RefCell<Vec<ProfileEvent>>> = Rc::default();
         let log = seen.clone();
         cx.update(|cx| cx.subscribe(&profiles, move |_, e: &ProfileEvent, _| log.borrow_mut().push(*e)).detach());
@@ -493,6 +632,7 @@ mod tests {
             assert_eq!(s.profiles().len(), 1, "the same id replaces");
             assert_eq!(s.profiles()[0].name, "shop again");
         });
+        cx.run_until_parked();
         assert!(dir_store.load_profiles().map(|l| l.is_empty()).unwrap_or(true), "nothing written");
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
     }
@@ -519,6 +659,7 @@ mod tests {
         let store = temp_store();
         let dir_store = store.clone();
         let profiles = cx.update(|cx| install(cx, Some(store)));
+        cx.run_until_parked();
         let mut p = named("shop", "db.internal", 5432);
         let id = p.id;
         cx.update(|cx| profiles.update(cx, |s, cx| s.save(p.clone(), cx)));
@@ -529,6 +670,8 @@ mod tests {
             assert_eq!(s.profiles().len(), 1, "an edit replaces, never duplicates");
             assert!(s.store_error().is_none());
         });
+        // Saves run off the main thread.
+        cx.run_until_parked();
         let read = dir_store.load_profiles().expect("the saved list reads back");
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].id, id);
@@ -614,5 +757,62 @@ mod tests {
         });
         cx.update(|cx| profiles.update(cx, |s, cx| s.delete_group("live", true, cx)));
         cx.update(|cx| assert!(profiles.read(cx).profile(ia).is_none(), "deleted with its group"));
+    }
+
+    /// Startup never waits on the keychain: the list comes from the file at
+    /// once, and saves made before the secrets load wait for them.
+    #[gpui_kit::test]
+    fn the_list_shows_before_the_keychain_answers(cx: &mut TestAppContext) {
+        let store = temp_store();
+        let saved = named("shop", "db.internal", 5432);
+        store.save_profiles(std::slice::from_ref(&saved)).expect("saved");
+        let profiles = cx.update(|cx| install(cx, Some(store.clone())));
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert!(s.is_loading(), "the secrets load in the background");
+            assert_eq!(s.password_storage(), None, "never asks the keychain on the main thread");
+            assert_eq!(s.profiles().len(), 1, "the file's list is there at once");
+        });
+        // A change while loading is kept in memory and saved once loaded.
+        let mut renamed = saved.clone();
+        renamed.name = "shop (renamed)".into();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(renamed, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!profiles.read(cx).is_loading()));
+        assert_eq!(store.load_profiles().expect("reads")[0].name, "shop (renamed)");
+    }
+
+    #[test]
+    fn loaded_secrets_fill_untouched_and_unchanged_fields() {
+        let mut a = named("a", "h", 1);
+        let mut b = named("b", "h", 2);
+        a.password.clear();
+        b.password.clear();
+        let plain = vec![a.clone(), b.clone()];
+        let mut full_a = a.clone();
+        full_a.password = "pa".into();
+        let mut full_b = b.clone();
+        full_b.password = "pb".into();
+        // b renamed meanwhile; its password was left as the file had it.
+        let mut current = vec![a.clone(), b.clone()];
+        current[1].name = "b2".into();
+        merge_loaded(&mut current, &[full_a.clone(), full_b], &plain);
+        assert_eq!(current[0], full_a, "untouched: the loaded profile");
+        assert_eq!((current[1].name.as_str(), current[1].password.as_str()), ("b2", "pb"));
+        // A password typed meanwhile wins over the keychain's.
+        let mut typed = vec![a.clone()];
+        typed[0].password = "new".into();
+        merge_loaded(&mut typed, std::slice::from_ref(&full_a), &plain);
+        assert_eq!(typed[0].password, "new");
+    }
+
+    #[test]
+    fn an_older_save_never_overwrites_a_newer_one() {
+        let order = SaveOrder::default();
+        let (first, second) = (order.ticket(), order.ticket());
+        assert_eq!(order.write(second, || "second"), Some("second"));
+        assert_eq!(order.write(first, || "first"), None, "skipped: the newer list is written");
+        let third = order.ticket();
+        assert_eq!(order.write(third, || "third"), Some("third"));
     }
 }

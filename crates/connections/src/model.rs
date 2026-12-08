@@ -22,6 +22,8 @@ pub fn borrower(tab: EntityId) -> Borrower {
 /// How long the session-schema check waits to gather the log entries that
 /// follow: at most one check per frame, however fast a script runs.
 const SCHEMA_CHECK_FRAME: Duration = Duration::from_millis(16);
+/// How often a connect checks whether the saved passwords have loaded.
+const PASSWORDS_POLL: Duration = Duration::from_millis(50);
 
 /// Where a profile's session stands, as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -622,6 +624,15 @@ impl ConnectionRegistry {
             (l.activity().clone(), l.history())
         };
         let task = cx.spawn(async move |this, cx| {
+            // A connect right after launch (restored tabs, an agent) waits
+            // for the saved password, which loads off the main thread.
+            let mut profile = profile;
+            while cx.update(|cx| ProfileStore::global(cx).read(cx).is_loading()) {
+                cx.background_executor().timer(PASSWORDS_POLL).await;
+                if let Some(p) = cx.update(|cx| ProfileStore::global(cx).read(cx).profile(id).cloned()) {
+                    profile = p;
+                }
+            }
             let opened = on_tokio(cx, async move {
                 let conn = Connection::open(profile, log).await?;
                 // Every statement the user runs on this session is recorded.

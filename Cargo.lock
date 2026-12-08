@@ -4523,6 +4523,7 @@ dependencies = [
  "gpui-kit",
  "jnana-db",
  "jnana-ui",
+ "serde_json",
  "uuid",
 ]
 

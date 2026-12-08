@@ -725,7 +725,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .map_err(window_gone)?;
     if !started {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
-        return Err(busy("the terminal couldn't run it now (the user's statement is running, or it waits for Connect); try again in a moment"));
+        let why = cx.update(|cx| tab.read(cx).agent_run_blocked());
+        return Err(run_blocked(why, "the terminal couldn't run it now (the user's statement is running, or it waits for Connect); try again in a moment"));
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| {
@@ -844,15 +845,17 @@ pub(super) fn ended_transaction(ended: Option<&str>) -> Value {
 
 /// What a run that left no transaction open says about one it ended:
 /// the one open before it (`open_before`), or one it both began and ended
-/// (a last ended transaction other than `ended_before`). Without an end
-/// Jnana saw, a run whose last statement is COMMIT or ROLLBACK says so.
+/// (a last ended transaction other than `ended_before`). Only the one open
+/// before falls back to the run's last statement (COMMIT or ROLLBACK) when
+/// Jnana saw no end; with none open before and no end seen, `ended` is left
+/// out rather than guessed from the SQL text.
 pub(super) fn ended_in_run(open_before: Option<jnana_db::TxnId>, ended_before: Option<jnana_db::TxnId>, after: Option<(jnana_db::TxnId, &str)>, sql: &str) -> Option<Value> {
     if let Some(open) = open_before {
         return Some(ended_transaction(after.filter(|(id, _)| *id == open).map(|(_, s)| s).or_else(|| last_ending(sql))));
     }
     match after {
         Some((id, status)) if Some(id) != ended_before => Some(ended_transaction(Some(status))),
-        _ => last_ending(sql).map(|s| ended_transaction(Some(s))),
+        _ => None,
     }
 }
 
@@ -873,7 +876,20 @@ pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connect
     let registry = ConnectionRegistry::global(cx).read(cx);
     let txn = registry.txn(key?)?;
     let confirms = registry.profile(connection).is_some_and(|p| p.confirms_commits());
-    Some(open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms))
+    let open = open_transaction(txn.writes.len(), txn.uncounted(), txn.rows_changed, confirms);
+    Some(if txn.aborted() { aborted_transaction(open) } else { open })
+}
+
+/// PostgreSQL: a statement failed in the open transaction, so only
+/// ROLLBACK works.
+pub(super) const ABORTED: &str = "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.";
+
+/// An open transaction's field once it is aborted: `aborted: true` and
+/// [`ABORTED`] instead of "not committed yet… commits or rolls back".
+pub(super) fn aborted_transaction(mut open: Value) -> Value {
+    open["aborted"] = json!(true);
+    open["message"] = json!(ABORTED);
+    open
 }
 
 /// 14c: the blocks of an answer whose name Jnana generated say
@@ -942,6 +958,49 @@ pub(super) fn error_line(lines: &[(bool, &str)]) -> Option<String> {
     lines[first..].iter().map(|(_, s)| s.trim()).find(|s| !header(s)).or_else(|| Some(lines[first].1.trim())).map(str::to_string)
 }
 
+/// Why the terminal refused an agent's run or export (its
+/// `agent_run_blocked`): Jnana's question waiting for the user is `busy`
+/// in the terminal's words; a running statement or Connect keeps
+/// `fallback`.
+pub(super) fn run_blocked(why: Option<&str>, fallback: &str) -> AgentError {
+    match why {
+        Some(w) if w.contains("question") => busy(format!("{w}; call again once the user has answered")),
+        _ => busy(fallback),
+    }
+}
+
+/// The error in parts from a failed block's lines (phase 14): the
+/// engine's code and SQLSTATE where its text carries them (MySQL's
+/// `ERROR 1146 (42S02): …`, Oracle's `ORA-00942: …`, PostgreSQL's
+/// `ERROR 23505: …`), and the DETAIL and HINT lines (psql's too).
+pub(super) fn db_error_of(lines: &[&str]) -> Option<jnana_db::DbError> {
+    use jnana_db::Engine;
+    let coded = (0..lines.len()).find_map(|i| {
+        let text = lines[i..].join("\n");
+        [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().map(|engine| jnana_db::DbError::parse(engine, &text)).find(|e| e.code.is_some())
+    });
+    let labelled = |label: &str| lines.iter().find_map(|l| l.trim().strip_prefix(label)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let mut e = coded.unwrap_or_default();
+    if e.detail.is_none() {
+        e.detail = labelled("DETAIL:");
+    }
+    if e.hint.is_none() {
+        e.hint = labelled("HINT:");
+    }
+    (e.code.is_some() || e.detail.is_some() || e.hint.is_some()).then_some(e)
+}
+
+/// `sqlstate`, `db_code`, `detail` and `db_hint` on a `db_error` answer,
+/// each only when known; `code` stays "db_error" and `message` the one
+/// line it was.
+pub(super) fn add_error_parts(out: &mut Value, e: &jnana_db::DbError) {
+    for (key, value) in [("sqlstate", &e.sqlstate), ("db_code", &e.code), ("detail", &e.detail), ("db_hint", &e.hint)] {
+        if let Some(v) = value {
+            out[key] = json!(v);
+        }
+    }
+}
+
 pub(super) fn block_json(b: &Block) -> Value {
     // The terminal's text for an agent: long cells cut, the footer kept,
     // and a note on what was cut and how to get the rest.
@@ -950,7 +1009,14 @@ pub(super) fn block_json(b: &Block) -> Value {
         let lines: Vec<(bool, &str)> =
             b.lines.iter().map(|l| (matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused), l.text.as_str())).collect();
         // 14d: the server's refusal is db_error, in its own words.
-        json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "db_error" }, "message": error_line(&lines) })
+        let mut e = json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "db_error" }, "message": error_line(&lines) });
+        if b.mark == jnana_terminal::Mark::Error {
+            let texts: Vec<&str> = lines.iter().map(|(_, t)| *t).collect();
+            if let Some(parts) = db_error_of(&texts) {
+                add_error_parts(&mut e, &parts);
+            }
+        }
+        e
     });
     json!({
         "block": b.id,
@@ -1183,6 +1249,52 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_question_refuses_in_the_terminals_words() {
+        let q = run_blocked(Some("Jnana's question on an earlier statement waits for the user (Run anyway, or Esc)"), "fallback");
+        assert_eq!(q.code, super::super::errors::Code::Busy);
+        assert!(q.message.starts_with("Jnana's question on an earlier statement waits") && q.message.ends_with("once the user has answered"), "{}", q.message);
+        for why in [Some("a statement is running in this terminal"), Some("the terminal waits for Connect"), None] {
+            assert_eq!(run_blocked(why, "fallback").message, "fallback", "{why:?}");
+        }
+    }
+
+    #[test]
+    fn a_db_error_carries_its_parts() {
+        // psql's lines: no code in the text, the DETAIL is still read.
+        let pg = ["ERROR:  duplicate key value violates unique constraint \"t_pkey\"", "DETAIL:  Key (id)=(1) already exists."];
+        let e = db_error_of(&pg).expect("a detail");
+        assert_eq!((e.detail.as_deref(), e.sqlstate.as_deref()), (Some("Key (id)=(1) already exists."), None));
+        let mut out = json!({ "code": "db_error", "message": "x" });
+        add_error_parts(&mut out, &e);
+        assert_eq!(out, json!({ "code": "db_error", "message": "x", "detail": "Key (id)=(1) already exists." }));
+        // MySQL and Oracle say their codes.
+        let my = db_error_of(&["ERROR 1146 (42S02): Table 'shop.x' doesn't exist"]).unwrap();
+        assert_eq!((my.code.as_deref(), my.sqlstate.as_deref()), (Some("1146"), Some("42S02")));
+        let ora = db_error_of(&["ERROR at line 1:", "ORA-00942: table or view does not exist"]).unwrap();
+        assert_eq!(ora.code.as_deref(), Some("ORA-00942"));
+        // A driver's own text (PostgreSQL with its SQLSTATE) and a HINT.
+        let coded = db_error_of(&["ERROR 42703: column \"nope\" does not exist", "HINT: Perhaps you meant \"note\"."]).unwrap();
+        let mut out = json!({ "code": "db_error" });
+        add_error_parts(&mut out, &coded);
+        assert_eq!((out["sqlstate"].as_str(), out["db_code"].as_str(), out["db_hint"].as_str()), (Some("42703"), Some("42703"), Some("Perhaps you meant \"note\".")));
+        assert_eq!(out["code"], "db_error", "the agent's code stays");
+        // Jnana's own errors have no parts.
+        assert!(db_error_of(&["The session was lost."]).is_none());
+    }
+
+    #[test]
+    fn an_aborted_transaction_says_only_rollback_works() {
+        for confirms in [true, false] {
+            let t = aborted_transaction(open_transaction(1, false, 1, confirms));
+            assert_eq!((t["open"].clone(), t["aborted"].clone()), (json!(true), json!(true)));
+            let message = t["message"].as_str().unwrap();
+            assert_eq!(message, "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.");
+            assert!(!message.contains("commits or rolls back"), "{message}");
+        }
+        assert!(open_transaction(1, false, 1, true).get("aborted").is_none(), "only when aborted");
+    }
+
+    #[test]
     fn an_uncounted_transaction_has_no_write_count() {
         for confirms in [true, false] {
             let t = open_transaction(0, true, 0, confirms);
@@ -1303,7 +1415,8 @@ mod tests {
         assert_eq!(ended_in_run(None, None, Some((id(4), "committed")), sql), committed, "the first transaction it saw end");
         assert_eq!(ended_in_run(None, Some(id(3)), Some((id(4), "committed")), "UPDATE t SET x = 1; COMMIT").map(|_| ()), Some(()), "a newer one than before");
         assert_eq!(ended_in_run(None, Some(id(4)), Some((id(4), "committed")), "SELECT 1 FROM dual"), None, "the old end isn't this run's");
-        assert_eq!(ended_in_run(None, Some(id(4)), Some((id(4), "committed")), sql), committed, "no end seen yet: the COMMIT says it");
+        assert_eq!(ended_in_run(None, Some(id(4)), Some((id(4), "committed")), sql), None, "no end seen and none open before: not guessed from the COMMIT");
+        assert_eq!(ended_in_run(None, None, None, "INSERT INTO t VALUES (1); ROLLBACK"), None, "nor from a ROLLBACK");
         assert_eq!(ended_in_run(None, None, Some((id(5), "rolled_back")), "INSERT INTO t VALUES (1); ROLLBACK"), Some(json!({"open": false, "ended": "rolled_back"})));
         assert_eq!(ended_in_run(Some(id(6)), Some(id(4)), Some((id(6), "rolled_back")), "ROLLBACK"), Some(json!({"open": false, "ended": "rolled_back"})), "the one open before");
         assert_eq!(ended_in_run(Some(id(6)), None, None, "TRUNCATE TABLE t"), Some(json!({"open": false, "ended": null})));

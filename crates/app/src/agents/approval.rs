@@ -264,12 +264,14 @@ async fn dry_run_at(
 }
 
 /// Where a failed dry run stopped: the agent's statement (1-based, of how
-/// many), the name it had, and the database's DETAIL line.
+/// many), the name it had, and the database's DETAIL line; `error`: the
+/// error's parts (SQLSTATE, code, DETAIL, HINT) when its text has them.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct FailedAt {
     pub statement: Option<(usize, usize)>,
     pub name: Option<String>,
     pub detail: Option<String>,
+    pub error: Option<jnana_db::DbError>,
 }
 
 impl FailedAt {
@@ -291,6 +293,9 @@ impl FailedAt {
         if let Some(name) = &self.name {
             out["name"] = json!(name);
         }
+        if let Some(e) = &self.error {
+            super::tools::add_error_parts(&mut out, e);
+        }
         if let Some(d) = &self.detail {
             out["detail"] = json!(d);
         }
@@ -308,8 +313,9 @@ pub(super) fn failed_at(sql: &str, engine: jnana_db::Engine, failed: Option<&str
     let nameable = super::names::nameable(sql, engine);
     let at = failed.map(key).and_then(|f| all.iter().position(|r| key(&sql[r.clone()]) == f));
     let name = at.and_then(|i| nameable.iter().position(|r| *r == all[i])).and_then(|k| names.get(k)).filter(|n| !n.is_empty()).cloned();
-    let detail = lines.iter().find_map(|l| l.trim().strip_prefix("DETAIL:")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
-    FailedAt { statement: at.map(|i| (i + 1, all.len())), name, detail }
+    let error = super::tools::db_error_of(lines);
+    let detail = error.as_ref().and_then(|e| e.detail.clone());
+    FailedAt { statement: at.map(|i| (i + 1, all.len())), name, detail, error }
 }
 
 #[cfg(test)]
@@ -407,13 +413,18 @@ mod tests {
         let names = vec!["Insert row 4".to_string(), "Insert duplicate row 1".to_string(), "Insert row 5".to_string()];
         let lines = ["ERROR:  duplicate key value violates unique constraint \"jnana_x_pkey\"", "DETAIL:  Key (id)=(1) already exists."];
         let at = failed_at(sql, Postgres, Some("INSERT INTO jnana_x VALUES (1,'dup');"), &names, &lines);
-        assert_eq!(at, FailedAt { statement: Some((2, 3)), name: Some("Insert duplicate row 1".into()), detail: Some("Key (id)=(1) already exists.".into()) });
+        assert_eq!((at.statement, at.name.as_deref(), at.detail.as_deref()), (Some((2, 3)), Some("Insert duplicate row 1"), Some("Key (id)=(1) already exists.")));
         let out = at.answer("ERROR:  duplicate key value violates unique constraint \"jnana_x_pkey\"");
         assert_eq!(out["status"], "dry_run_failed");
         assert_eq!((out["statement"].as_u64(), out["statements"].as_u64()), (Some(2), Some(3)));
         let message = out["message"].as_str().unwrap();
         assert!(message.starts_with("The dry run failed at statement 2 of 3 (Insert duplicate row 1), so nothing was run: ERROR:"), "{message}");
         assert!(message.ends_with("DETAIL: Key (id)=(1) already exists."), "{message}");
+        assert_eq!(out["detail"], "Key (id)=(1) already exists.");
+        // With the code in the text: its SQLSTATE too.
+        let coded = failed_at(sql, Postgres, None, &names, &["ERROR 23505: duplicate key value violates unique constraint \"jnana_x_pkey\"", "DETAIL: Key (id)=(1) already exists."]);
+        let out = coded.answer("ERROR: duplicate key");
+        assert_eq!((out["sqlstate"].as_str(), out["db_code"].as_str(), out["detail"].as_str()), (Some("23505"), Some("23505"), Some("Key (id)=(1) already exists.")));
     }
 
     #[test]
