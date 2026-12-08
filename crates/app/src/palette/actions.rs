@@ -97,6 +97,17 @@ pub fn default_action(item: &Item) -> RowAction {
     actions_for(item).first().map(|e| e.action).unwrap_or(RowAction::Primary)
 }
 
+/// The action a pick runs in a palette opened for a terminal (⌃` with no
+/// connection open): a connection's Connect or Switch to opens a terminal
+/// on it instead (`Workspace::open_terminal` connects first when needed).
+/// Every other action, and every other row, stays as it is.
+pub fn for_terminal(action: RowAction, item: &Item) -> RowAction {
+    match (action, &item.kind, &item.target) {
+        (RowAction::Primary, Kind::Conn, Target::Connection(_)) => RowAction::NewTerminal,
+        _ => action,
+    }
+}
+
 /// Every action of an item, the default first.
 pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
     use RowAction as A;
@@ -579,6 +590,23 @@ mod tests {
         );
         assert_eq!(default_action(&refused), RowAction::EnterPassword);
         assert_eq!(actions_for(&refused)[1].short, Some("Edit"));
+    }
+
+    #[test]
+    fn a_palette_for_a_terminal_opens_one_on_the_picked_connection() {
+        let ok = Sign::Ok { user: "u".into(), server: String::new() };
+        for group in [ConnGroup::Open, ConnGroup::Saved, ConnGroup::Found] {
+            let mut c = connection(group, ok.clone());
+            c.target = Target::Connection(Uuid::nil());
+            assert_eq!(for_terminal(RowAction::Primary, &c), RowAction::NewTerminal, "{group:?}");
+            // ⌘↵ and the panel's other actions stay what they are.
+            assert_eq!(for_terminal(RowAction::Secondary, &c), RowAction::Secondary);
+            assert_eq!(for_terminal(RowAction::Copy, &c), RowAction::Copy);
+        }
+        // Rows that are not connections keep their default.
+        for kind in [Kind::Action, Kind::QueryTab, Kind::Table, Kind::Query, Kind::File] {
+            assert_eq!(for_terminal(RowAction::Primary, &item(kind, "x")), RowAction::Primary, "{kind:?}");
+        }
     }
 
     #[test]

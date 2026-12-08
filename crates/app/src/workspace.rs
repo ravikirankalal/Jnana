@@ -1165,7 +1165,10 @@ impl Workspace {
             }
             ShellCommand::NewTab => self.new_tab(window, cx),
             // No connection open: pick one in ⌘K first (terminal discovery, A).
-            ShellCommand::NewTerminal if self.conns.active_id().is_none() => self.open_connections_palette(window, cx),
+            ShellCommand::NewTerminal if self.conns.active_id().is_none() => {
+                let open = self.palette_tabs();
+                crate::palette::open_palette_for_terminal(cx.entity().downgrade(), open, window, cx);
+            }
             ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
             ShellCommand::CloseTab => {
                 if let Some(terminal) = self.front_terminal() {

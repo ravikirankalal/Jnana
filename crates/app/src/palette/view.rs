@@ -170,6 +170,9 @@ pub struct PaletteView {
     pin: Option<(String, usize)>,
     /// A scan was running when the rows were last laid out.
     scanning: bool,
+    /// Opened for a terminal (⌃` with no connection open): picking a
+    /// connection opens a terminal on it. This palette only.
+    for_terminal: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -322,11 +325,18 @@ impl PaletteView {
             first_render: true,
             pin: None,
             scanning: false,
+            for_terminal: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
         this.read_spots(cx);
         this
+    }
+
+    /// Makes this palette one opened for a terminal: picking a connection
+    /// (saved or open) opens a terminal on it instead of its usual open.
+    pub fn set_for_terminal(&mut self, for_terminal: bool) {
+        self.for_terminal = for_terminal;
     }
 
     /// Reads the files queries ran from, in the background, for where each
@@ -783,6 +793,7 @@ impl PaletteView {
         if !actions_for(&item).iter().any(|e| e.action == action) {
             return;
         }
+        let action = if self.for_terminal { actions::for_terminal(action, &item) } else { action };
         memory::record(&item.key, cx);
         // Scan for databases: the scan starts and the palette shows it in
         // its Connections scope.

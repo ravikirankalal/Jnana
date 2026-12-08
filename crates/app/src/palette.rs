@@ -97,7 +97,16 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &m
 /// [`Scope::Connections`] (phase 11b), with the tab you were on before
 /// selected.
 pub fn open_palette_in(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
-    window.defer(cx, move |window, cx| open_now(workspace, scope, open, window, cx));
+    window.defer(cx, move |window, cx| open_now(workspace, scope, open, false, window, cx));
+}
+
+/// Opens the palette at [`Scope::Connections`] for a terminal: ⌃` with no
+/// connection open (design "finding the terminal", option A). It opens as
+/// [`open_palette_in`] does; picking a connection, saved or open, calls
+/// `Workspace::open_terminal` on it (which connects first when needed)
+/// instead of its usual open. Only this palette behaves so.
+pub fn open_palette_for_terminal(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| open_now(workspace, Scope::Connections, open, true, window, cx));
 }
 
 #[cfg(debug_assertions)]
@@ -129,14 +138,18 @@ fn dbeaver_unread(cx: &App) -> bool {
     jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).dbeaver_unread())
 }
 
-fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
+fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_terminal: bool, window: &mut Window, cx: &mut App) {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let front_name = open.active.and_then(|id| registry.profile(id).map(|p| p.display_name()));
     let dock = PaneLayout::global(cx).output_dock();
     let dark = cx.theme().is_dark();
     let terminal = front_terminal(&workspace, cx);
     let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx));
-    let view = cx.new(|cx| PaletteView::new(workspace, open, commands, scope, window, cx));
+    let view = cx.new(|cx| {
+        let mut view = PaletteView::new(workspace, open, commands, scope, window, cx);
+        view.set_for_terminal(for_terminal);
+        view
+    });
     #[cfg(debug_assertions)]
     OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));
     // 960px, as drawn.
