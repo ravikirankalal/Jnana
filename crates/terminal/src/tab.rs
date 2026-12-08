@@ -181,6 +181,9 @@ struct PendingConfirm {
     token: ConfirmToken,
     /// Steps of the input that were left (they are not run).
     left: usize,
+    /// Those steps: Run anyway on a dry run's block carries on with them,
+    /// its undo included.
+    rest: VecDeque<Queued>,
 }
 
 /// Where the terminal's own connection is.
@@ -1213,13 +1216,20 @@ impl TerminalTab {
             return;
         }
         let Some(c) = self.confirm.take() else { return };
+        let engine = self.engine;
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
         block.finished = None;
+        // A dry run's block carries on with the rest, its ROLLBACK included
+        // (it shouldn't hold a question at all; see `run_queue`).
+        let dry = block.agent.as_ref().filter(|a| a.dry_run).map(|a| dry_undo::DryRunGuard::resumed(engine, &a.added));
         let id = c.block;
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
-            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+        let task = cx.spawn_in(window, async move |this, cx| match dry {
+            Some(guard) => run_queue(&this, id, c.rest, guard, Some((c.queued, c.token)), cx).await,
+            None => {
+                let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
+                _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+            }
         });
         self.start_running(id, task, cx);
     }
@@ -1350,70 +1360,17 @@ impl TerminalTab {
     }
 
     fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
-        // A dry run under the savepoint always sends its undo (14e).
-        let dry_run = self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).is_some_and(|a| a.dry_run);
-        let mut guard = dry_undo::SavepointGuard::new(dry_run, self.engine);
+        // A dry run always sends its undo (14e, phase 14 QA).
+        let guard = dry_undo::DryRunGuard::new(self.is_dry_run(id), self.engine);
         let task = cx.spawn_in(window, async move |this, cx| {
-            let mut queue = steps;
-            while let Some(q) = queue.pop_front() {
-                let sql = match &q.step {
-                    Step::Sql { text, .. } => Some(text.clone()),
-                    _ => None,
-                };
-                let flow = run_step(&this, id, q, None, cx).await;
-                if let Some(sql) = &sql {
-                    let ok = flow.as_ref().is_some_and(|f| matches!(f, Flow::Next(_)))
-                        && this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.outcome == Mark::Ok)).unwrap_or(false);
-                    guard.ran(sql, ok);
-                }
-                match flow {
-                    None => return,
-                    Some(Flow::Next(more)) => {
-                        for s in more.into_iter().rev() {
-                            queue.push_front(s);
-                        }
-                    }
-                    Some(Flow::Stop) => {
-                        // The dry run's undo, which is sent below, doesn't
-                        // count as not run.
-                        let left = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).count();
-                        // A split input's later statements stop too.
-                        let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
-                        let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
-                        if !confirming && left > 0 {
-                            let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
-                            _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
-                        }
-                        break;
-                    }
-                }
-                if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
-                    break;
-                }
-            }
-            // Stopped (an error under ON_ERROR_STOP or WHENEVER SQLERROR, a
-            // refusal, Esc) inside the dry run's savepoint: go back to it all
-            // the same, while the transaction is still open. A confirmation
-            // waiting keeps the rest, undo included, for Run anyway; the
-            // statement hasn't run.
-            let undo = guard.pending_undo();
-            if !undo.is_empty() {
-                let (open, confirming) = this
-                    .read_with(cx, |t, _| (t.session_txn_open(), t.confirm.as_ref().is_some_and(|c| c.block == id)))
-                    .unwrap_or((false, true));
-                if open && !confirming {
-                    let line = Line::muted("Back to the savepoint: the dry run leaves nothing in your transaction.");
-                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
-                    for text in undo {
-                        if run_step(&this, id, Queued::typed(Step::Sql { text, expanded: false, output: None }), None, cx).await.is_none() {
-                            return;
-                        }
-                    }
-                }
-            }
-            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+            run_queue(&this, id, steps, guard, None, cx).await;
         });
         self.start_running(id, task, cx);
+    }
+
+    /// Whether block `id` is an agent's dry run (`RunMark.dry_run`).
+    fn is_dry_run(&self, id: u64) -> bool {
+        self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).is_some_and(|a| a.dry_run)
     }
 
     /// Whether the terminal's own session has a transaction open now (the
@@ -1428,13 +1385,26 @@ impl TerminalTab {
     }
 
     /// Records how many steps a confirmation left behind; whether one waits.
-    fn note_left(&mut self, block: u64, left: usize) -> bool {
+    fn note_left(&mut self, block: u64, left: usize, rest: &VecDeque<Queued>) -> bool {
         match self.confirm.as_mut().filter(|c| c.block == block) {
             Some(c) => {
                 c.left = left;
+                c.rest = rest.clone();
                 true
             }
             None => false,
+        }
+    }
+
+    /// A dry run never waits on a question: one on block `id` goes, "Not
+    /// run." under it.
+    fn drop_confirm(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.confirm.as_ref().is_some_and(|c| c.block == id) {
+            self.confirm = None;
+            if let Some(b) = self.block_mut(id) {
+                b.lines.push(Line::muted("Not run: a dry run never runs past Jnana's question; the real run asks it."));
+            }
+            cx.notify();
         }
     }
 
@@ -1702,7 +1672,7 @@ impl TerminalTab {
             })
             .collect();
         lines.push(Line::muted("Run anyway, or Esc to leave it."));
-        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0 });
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new() });
         lines
     }
 
@@ -1716,6 +1686,83 @@ impl TerminalTab {
         self.simulated = Some(answer);
         self.link = Link::Closed;
     }
+}
+
+/// Runs block `id`'s steps in order (`first`: a confirmed step, with its
+/// token, before them), then finishes the block. A dry run's undo is sent
+/// however it stops (an error under ON_ERROR_STOP or WHENEVER SQLERROR, a
+/// refusal, Esc, a question), while a transaction is open: a dry run never
+/// keeps a change or its own transaction, and never waits on a question.
+async fn run_queue(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    mut queue: VecDeque<Queued>,
+    mut guard: dry_undo::DryRunGuard,
+    first: Option<(Queued, ConfirmToken)>,
+    cx: &mut AsyncWindowContext,
+) {
+    let mut first = first;
+    loop {
+        let (q, token) = match first.take() {
+            Some((q, token)) => (q, Some(token)),
+            None => match queue.pop_front() {
+                Some(q) => (q, None),
+                None => break,
+            },
+        };
+        let sql = match &q.step {
+            Step::Sql { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let flow = run_step(this, id, q, token, cx).await;
+        if let Some(sql) = &sql {
+            let ok = flow.as_ref().is_some_and(|f| matches!(f, Flow::Next(_)))
+                && this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.outcome == Mark::Ok)).unwrap_or(false);
+            guard.ran(sql, ok);
+        }
+        match flow {
+            None => return,
+            Some(Flow::Next(more)) => {
+                for s in more.into_iter().rev() {
+                    queue.push_front(s);
+                }
+            }
+            Some(Flow::Stop) => {
+                // The dry run's undo, which is sent below, doesn't count as
+                // not run.
+                let left = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).count();
+                // A split input's later statements stop too.
+                let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
+                let confirming = if guard.active() {
+                    // A dry run never waits on a question (it shouldn't get
+                    // one: run_sql runs past it or refuses).
+                    _ = this.update(cx, |t, cx| t.drop_confirm(id, cx));
+                    false
+                } else {
+                    this.update(cx, |t, _| t.note_left(id, left, &queue)).unwrap_or(false)
+                };
+                if !confirming && left > 0 {
+                    let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
+                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+                }
+                break;
+            }
+        }
+        if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+            break;
+        }
+    }
+    let undo = guard.pending_undo();
+    if !undo.is_empty() && this.read_with(cx, |t, _| t.session_txn_open()).unwrap_or(false) {
+        let line = Line::muted(guard.undo_line());
+        _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+        for text in undo {
+            if run_step(this, id, Queued::typed(Step::Sql { text, expanded: false, output: None }), None, cx).await.is_none() {
+                return;
+            }
+        }
+    }
+    _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
 }
 
 /// What [`TerminalTab::run_session`] found.
@@ -1923,6 +1970,19 @@ async fn run_sql(
             (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx), t.console.typed_for(text).map(str::to_string))
         })
         .ok()?;
+    // A dry run never runs what commits by itself (DDL on MySQL and Oracle,
+    // …): it couldn't be rolled back. Refused before it is sent.
+    let dry_added = this
+        .read_with(cx, |t, _| t.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).filter(|a| a.dry_run).map(|a| a.added.clone()))
+        .ok()?;
+    if let Some(added) = &dry_added
+        && let Some(why) = dry_undo::dry_run_refusal(text, engine, added)
+    {
+        push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
+        return Some(Flow::Stop);
+    }
+    // For a dry run's second try past the gate's question.
+    let (output_again, had_token) = (output.clone(), token.is_some());
     if production && let Some(w) = console::server_side_file(engine, text) {
         push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
     }
@@ -2036,6 +2096,16 @@ async fn run_sql(
                 }
             }
         }
+        // A dry run is rolled back: it runs past "no WHERE" and EXPLAIN
+        // ANALYZE as the token would, and is refused what commits by itself.
+        // It never stops at a question (phase 14 QA).
+        Gated::NeedsConfirmation(c) if dry_added.is_some() && !had_token =>match dry_undo::dry_run_question(&c.reasons) {
+            dry_undo::DryQuestion::RunPast => Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await,
+            dry_undo::DryQuestion::Refuse(why) => {
+                push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
+                Some(Flow::Stop)
+            }
+        },
         Gated::NeedsConfirmation(c) => {
             let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
             push(this, id, lines, Mark::Refused, cx)?;

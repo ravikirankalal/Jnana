@@ -184,8 +184,11 @@ impl TerminalTab {
     /// The agent runs `text` in this terminal: its own, or (with `guest`,
     /// its name) one the user opened, where the caller has checked that the
     /// agent may write (the user's session carries no agent access).
+    /// Refused (`false`) while Jnana's question on an earlier block waits
+    /// for the user: the agent's run never clears it (see
+    /// [`Self::agent_run_blocked`] for why).
     pub fn run_as_agent(&mut self, text: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if text.trim().is_empty() || self.running.is_some() || self.held || (self.agent.is_none() && guest.is_none()) {
+        if text.trim().is_empty() || self.agent_run_blocked().is_some() || (self.agent.is_none() && guest.is_none()) {
             return false;
         }
         let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
@@ -193,9 +196,23 @@ impl TerminalTab {
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
         self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None });
-        self.confirm = None;
         self.launch(text.trim_end().to_string(), window, cx);
         true
+    }
+
+    /// Why an agent's run can't start now, if it can't: a statement runs,
+    /// the terminal waits for Connect, or Jnana's question ("Run anyway, or
+    /// Esc") waits for the user.
+    pub fn agent_run_blocked(&self) -> Option<&'static str> {
+        if self.running.is_some() {
+            Some("a statement is running in this terminal")
+        } else if self.held {
+            Some("the terminal waits for Connect")
+        } else if self.confirm.is_some() {
+            Some("Jnana's question on an earlier statement waits for the user (Run anyway, or Esc)")
+        } else {
+            None
+        }
     }
 
     /// The agent's export (phase 9b): runs `query` again and writes every
@@ -203,7 +220,7 @@ impl TerminalTab {
     /// any engine. The block shows the query under a line naming the file.
     #[allow(clippy::too_many_arguments)]
     pub fn export_for_agent(&mut self, query: &str, path: std::path::PathBuf, tsv: bool, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if query.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+        if query.trim().is_empty() || self.agent_run_blocked().is_some() || self.agent.is_none() {
             return false;
         }
         let mut format = if tsv { jnana_db::console::DataFormat::text() } else { jnana_db::console::DataFormat::csv() };
@@ -213,7 +230,6 @@ impl TerminalTab {
         }
         self.collab.line = None;
         self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None });
-        self.confirm = None;
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
