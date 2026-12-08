@@ -69,7 +69,53 @@ pub(crate) fn release_tooltip(connection: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RolledBack {
     pub after: Option<u64>,
+    pub when: RolledBackWhen,
+    pub writes: usize,
     pub text: String,
+}
+
+/// What a run does with the terminal's open session, given the agent's
+/// access (14j). An agent's access reaches the database only through the
+/// session it was opened for, so an agent that took back a terminal whose
+/// session the user already opened must never run in that session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentAttach {
+    /// The session carries what this run needs: run in it.
+    Use,
+    /// The agent runs, and the session wasn't opened for it with its
+    /// access: close it and open one for the agent first.
+    Reopen,
+    /// As `Reopen`, but a transaction is open there, and reopening would
+    /// roll it back: refuse the agent's run.
+    Refuse,
+}
+
+/// Whether `session_agent` (what the session was opened for) carries
+/// `agent`'s access: the same agent, with the same read-only access.
+pub(crate) fn carries_access(session_agent: Option<&jnana_db::AgentSession>, agent: &jnana_db::AgentSession) -> bool {
+    session_agent.is_some_and(|s| s.name == agent.name && s.read_only == agent.read_only)
+}
+
+/// For a run on an open session: `agent` is the terminal's agent now,
+/// `agent_runs` whether this run is the agent's.
+pub(crate) fn agent_attach(session_agent: Option<&jnana_db::AgentSession>, agent: Option<&jnana_db::AgentSession>, agent_runs: bool, in_txn: bool) -> AgentAttach {
+    match agent {
+        Some(agent) if agent_runs && !carries_access(session_agent, agent) => {
+            if in_txn {
+                AgentAttach::Refuse
+            } else {
+                AgentAttach::Reopen
+            }
+        }
+        _ => AgentAttach::Use,
+    }
+}
+
+/// The refusal when an agent can't run in the user's open transaction.
+pub(crate) fn agent_refused_text(name: &str) -> String {
+    format!(
+        "{name} can't run here yet: this terminal's connection was opened before {name} took it back, and a transaction is open on it. Commit or roll back, then {name} runs with its own access."
+    )
 }
 
 /// The terminal's memory of its agent.
@@ -105,7 +151,7 @@ impl AgentMemory {
     }
 
     pub fn note_rolled_back(&mut self, after: Option<u64>, when: RolledBackWhen, writes: usize) {
-        self.rolled_back = Some(RolledBack { after, text: rolled_back_text(when, writes) });
+        self.rolled_back = Some(RolledBack { after, when, writes, text: rolled_back_text(when, writes) });
     }
 }
 
@@ -169,7 +215,33 @@ mod tests {
         assert_eq!(rolled_back_text(RolledBackWhen::JnanaQuit, 2), "Rolled back when Jnana quit (2 writes)");
         let mut m = AgentMemory::default();
         m.note_rolled_back(Some(4), RolledBackWhen::JnanaQuit, 2);
-        assert_eq!(m.rolled_back, Some(RolledBack { after: Some(4), text: "Rolled back when Jnana quit (2 writes)".into() }));
+        assert_eq!(
+            m.rolled_back,
+            Some(RolledBack { after: Some(4), when: RolledBackWhen::JnanaQuit, writes: 2, text: "Rolled back when Jnana quit (2 writes)".into() })
+        );
+    }
+
+    fn agent(read_only: bool) -> jnana_db::AgentSession {
+        jnana_db::AgentSession { name: "Claude Code".into(), read_only, ask_writes: false, environment: "Staging".into() }
+    }
+
+    #[test]
+    fn a_read_only_agent_never_runs_in_a_session_opened_without_its_access() {
+        let ro = agent(true);
+        // Resumed into a terminal the user had already opened (14j).
+        assert_eq!(agent_attach(None, Some(&ro), true, false), AgentAttach::Reopen, "reopened read-only before it runs: a write is refused");
+        assert_eq!(agent_attach(None, Some(&ro), true, true), AgentAttach::Refuse, "the user's open transaction is not rolled back for it");
+        assert_eq!(agent_attach(None, Some(&ro), false, true), AgentAttach::Use, "the user's own runs keep the session");
+        // A session opened for the same agent with read-write access is not enough.
+        assert_eq!(agent_attach(Some(&agent(false)), Some(&ro), true, false), AgentAttach::Reopen);
+        // Opened for it: its runs are read-only there already.
+        assert_eq!(agent_attach(Some(&ro), Some(&ro), true, true), AgentAttach::Use);
+        // Another agent's session doesn't carry this one's access.
+        let other = jnana_db::AgentSession { name: "Cursor".into(), ..ro.clone() };
+        assert_eq!(agent_attach(Some(&other), Some(&ro), true, false), AgentAttach::Reopen);
+        // No agent (released): the user's terminal.
+        assert_eq!(agent_attach(Some(&ro), None, false, false), AgentAttach::Use);
+        assert!(agent_refused_text("Claude Code").starts_with("Claude Code can't run here yet"));
     }
 
     #[test]

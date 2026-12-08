@@ -865,6 +865,12 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     /// Makes this an agent's terminal, before its session opens.
+    /// On a terminal whose session is already open (an agent resuming into
+    /// a reopened terminal, 14j), the session can't take the agent's access
+    /// (it is fixed when a session opens), so the agent's next run reopens
+    /// the session for it first, or is refused while a transaction is open
+    /// there (`last_agent::agent_attach`). The agent never runs without
+    /// its access.
     pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
         self.memory.connected(&agent.name);
         self.agent = Some(agent);
@@ -916,6 +922,17 @@ impl TerminalTab {
         cx.emit(TerminalEvent::AgentReleased);
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
+    }
+
+    /// The rolled-back note this terminal shows, if any: why, and the
+    /// writes it undid (the app saves it with the tab).
+    pub fn rolled_back(&self) -> Option<(RolledBackWhen, usize)> {
+        self.memory.rolled_back.as_ref().map(|r| (r.when, r.writes))
+    }
+
+    /// Whether the agent is connected now (its strip says "is working").
+    pub fn agent_connected(&self) -> bool {
+        self.agent.is_some() && self.agent_connected
     }
 
     /// On reopen, when the connection closed (or Jnana quit) with this
@@ -1498,8 +1515,32 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return Attach::Simulated;
         }
-        if let Some(s) = self.session() {
-            return Attach::Ready(s.clone());
+        if let Some(s) = self.session().cloned() {
+            // 14j: an agent's access reaches the database only through the
+            // session it was opened for. An agent that took back a terminal
+            // whose session the user opened never runs in that session.
+            let agent_runs = self.running.as_ref().and_then(|r| self.blocks.iter().find(|b| b.id == r.block)).is_some_and(|b| b.by() == block::RunBy::Agent);
+            match last_agent::agent_attach(s.agent(), self.agent.as_ref(), agent_runs, s.snapshot().txn.is_some()) {
+                last_agent::AgentAttach::Use => {
+                    // Who runs, again: the session may have been reopened
+                    // since the block was stamped (no-op on a user's session).
+                    s.set_runner(if agent_runs { jnana_db::Runner::Agent } else { jnana_db::Runner::User });
+                    return Attach::Ready(s);
+                }
+                last_agent::AgentAttach::Refuse => {
+                    let name = self.agent_name().unwrap_or("The agent").to_string();
+                    return Attach::Failed(last_agent::agent_refused_text(&name));
+                }
+                last_agent::AgentAttach::Reopen => {
+                    // Closing drops the user's session (nothing is open on
+                    // it); the next one opens for the agent, with its access.
+                    self.link = Link::Closed;
+                    self.console.txn_ended();
+                    self.ensure_open(cx);
+                    cx.emit(TerminalEvent::StateChanged);
+                    return if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) };
+                }
+            }
         }
         if self.held {
             return Attach::Failed(format!("{} waits for Connect.", self.connection_name(cx)));
