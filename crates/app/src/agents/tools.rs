@@ -1012,7 +1012,9 @@ pub(super) fn block_json(b: &Block) -> Value {
         let mut e = json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "db_error" }, "message": error_line(&lines) });
         if b.mark == jnana_terminal::Mark::Error {
             let texts: Vec<&str> = lines.iter().map(|(_, t)| *t).collect();
-            if let Some(parts) = db_error_of(&texts) {
+            // The error the database sent, kept on the block, ahead of
+            // what its lines say (psql's lines have no SQLSTATE).
+            if let Some(parts) = b.db_error.clone().or_else(|| db_error_of(&texts)) {
                 add_error_parts(&mut e, &parts);
             }
         }
@@ -1280,6 +1282,24 @@ mod tests {
         assert_eq!(out["code"], "db_error", "the agent's code stays");
         // Jnana's own errors have no parts.
         assert!(db_error_of(&["The session was lost."]).is_none());
+
+        // A PostgreSQL block keeps the error the database sent: its
+        // SQLSTATE comes through although psql's lines don't show it.
+        let mut b = Block::new(1, "shop=>".into(), "insert into t values (1)".into());
+        b.mark = jnana_terminal::Mark::Error;
+        for text in pg {
+            b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, text));
+        }
+        b.db_error = Some(jnana_db::DbError::parse(jnana_db::Engine::Postgres, "ERROR 23505: duplicate key value violates unique constraint \"t_pkey\"\nDETAIL: Key (id)=(1) already exists."));
+        let e = &block_json(&b)["error"];
+        assert_eq!(e["code"], "db_error");
+        assert_eq!((e["sqlstate"].as_str(), e["db_code"].as_str()), (Some("23505"), Some("23505")));
+        assert_eq!(e["detail"], "Key (id)=(1) already exists.");
+        assert!(e["message"].as_str().unwrap().contains("duplicate key"), "the message stays the line it was");
+        // Without a kept error, the lines still give the DETAIL.
+        b.db_error = None;
+        let e = &block_json(&b)["error"];
+        assert_eq!((e["sqlstate"].clone(), e["detail"].as_str()), (Value::Null, Some("Key (id)=(1) already exists.")));
     }
 
     #[test]

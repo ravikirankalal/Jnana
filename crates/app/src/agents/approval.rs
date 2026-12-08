@@ -253,7 +253,14 @@ async fn dry_run_at(
             let at = match (&dry, tab.blocks().iter().find(|b| b.id == id)) {
                 (DryRun::Failed(_), Some(b)) => {
                     let lines: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
-                    failed_at(body, engine, b.statements.last().map(String::as_str), &names, &lines)
+                    let mut at = failed_at(body, engine, b.statements.last().map(String::as_str), &names, &lines);
+                    // The error the database sent, in parts (PostgreSQL's
+                    // SQLSTATE too), ahead of what its lines say.
+                    if let Some(e) = &b.db_error {
+                        at.detail = e.detail.clone().or(at.detail);
+                        at.error = Some(e.clone());
+                    }
+                    at
                 }
                 _ => FailedAt::default(),
             };
