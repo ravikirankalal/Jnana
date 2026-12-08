@@ -154,6 +154,14 @@ pub struct AgentPrefs {
     /// approval card's Always allow (issue #85). Never applies on
     /// Production.
     pub per_connection: std::collections::BTreeMap<uuid::Uuid, AgentAccess>,
+    /// One agent session per connection (phase 14i): another agent session
+    /// is refused (`connection_busy`) while one holds the connection. On by
+    /// default.
+    pub one_per_connection: bool,
+    /// How many terminals one agent session may open on one connection
+    /// (phase 14k). Read it through [`AgentPrefs::terminals_per_connection`],
+    /// which keeps it within [`AgentPrefs::TERMINALS_PER_CONNECTION`].
+    pub max_terminals_per_connection: u8,
 }
 
 impl Default for AgentPrefs {
@@ -164,11 +172,24 @@ impl Default for AgentPrefs {
             clients: Vec::new(),
             bring_to_front: BringToFront::default(),
             per_connection: Default::default(),
+            one_per_connection: true,
+            max_terminals_per_connection: 2,
         }
     }
 }
 
 impl AgentPrefs {
+    /// The range [`AgentPrefs::max_terminals_per_connection`] is kept in.
+    pub const TERMINALS_PER_CONNECTION: std::ops::RangeInclusive<u8> = 1..=5;
+
+    /// The terminal cap per agent session and connection, clamped to
+    /// [`AgentPrefs::TERMINALS_PER_CONNECTION`] (a hand-edited file may hold 0
+    /// or 200).
+    pub fn terminals_per_connection(&self) -> u8 {
+        self.max_terminals_per_connection
+            .clamp(*Self::TERMINALS_PER_CONNECTION.start(), *Self::TERMINALS_PER_CONNECTION.end())
+    }
+
     /// The access agents have on `profile`.
     pub fn access_to(&self, profile: &ConnectionProfile) -> AgentAccess {
         let own = self.per_connection.get(&profile.id).copied().filter(|_| profile.environment != Some(Environment::Production));
@@ -250,5 +271,29 @@ mod tests {
         let mut access = AgentAccessByEnvironment::default();
         access.set(Some(Environment::Production), AgentAccess::ReadOnly);
         assert_eq!(access.get(Some(Environment::Production)), AgentAccess::ReadOnly);
+    }
+
+    #[test]
+    fn old_agent_preferences_get_one_agent_per_connection_and_two_terminals() {
+        // A phase 13 file: agents on, no 14i/14k fields.
+        let p: AgentPrefs = serde_json::from_str(r#"{"enabled": true, "clients": []}"#).unwrap();
+        assert!(p.enabled);
+        assert!(p.one_per_connection);
+        assert_eq!(p.max_terminals_per_connection, 2);
+        assert_eq!(p.terminals_per_connection(), 2);
+        let p: crate::Preferences = serde_json::from_str(r#"{"agents": {"enabled": true}}"#).unwrap();
+        assert!(p.agents.one_per_connection);
+        assert_eq!(p.agents.terminals_per_connection(), 2);
+    }
+
+    #[test]
+    fn the_terminal_cap_is_clamped_when_read() {
+        let mut p = AgentPrefs::default();
+        for (stored, read) in [(0, 1), (1, 1), (3, 3), (5, 5), (6, 5), (255, 5)] {
+            p.max_terminals_per_connection = stored;
+            assert_eq!(p.terminals_per_connection(), read, "stored {stored}");
+        }
+        let back: AgentPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p, "the stored value round-trips unclamped");
     }
 }

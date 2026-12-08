@@ -31,6 +31,7 @@ pub mod stream;
 pub mod tns;
 pub mod tls;
 pub mod safety;
+pub mod savepoint;
 pub mod session;
 pub mod ssh;
 mod url;
@@ -53,7 +54,8 @@ pub use store::{
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
-pub use safety::StatementClass;
+pub use safety::{CheckKind, StatementClass, check_kind};
+pub use savepoint::{DRY_RUN_SAVEPOINT, commits_implicitly, savepoint_release, savepoint_wrap};
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,

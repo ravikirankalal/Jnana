@@ -150,10 +150,14 @@ Every refusal is `{ "code", "message", "hint"? }`, as the JSON text of the MCP e
 
 ## 14e: dry run inside a transaction (E6)
 
-- With a transaction open, `dry_run` wraps the statement in `SAVEPOINT jnana_dry … ROLLBACK TO SAVEPOINT jnana_dry` instead of `BEGIN … ROLLBACK`. The lines are drawn faint ("added by Jnana"), as now.
-- **DDL inside an open transaction:**
-  - **Oracle and MySQL/MariaDB:** refused, because these commit implicitly (`code: transaction_open`, hint: "DDL would commit your open transaction").
-  - **PostgreSQL:** runs under the savepoint, because its DDL is transactional.
+- With a transaction open, `dry_run` wraps the statement in `jnana_db::savepoint_wrap` (`SAVEPOINT jnana_dry` … `ROLLBACK TO SAVEPOINT jnana_dry`), then `savepoint_release` (`RELEASE SAVEPOINT jnana_dry` on PostgreSQL and MySQL/MariaDB; nothing on Oracle), instead of `BEGIN … ROLLBACK`.
+  - Each is sent as its own statement, and the lines are drawn faint ("added by Jnana"), as now.
+  - The undo is sent even when the statement fails, which on PostgreSQL also clears the aborted state.
+- **Refused inside an open transaction** (`code: transaction_open`, with a hint saying why):
+  - statements that commit implicitly (`jnana_db::commits_implicitly`). On Oracle that is DDL and ANALYZE. On MySQL/MariaDB it is DDL, LOCK/UNLOCK TABLES, BEGIN/START TRANSACTION, `SET autocommit = 1`, FLUSH, RESET and table maintenance;
+  - transaction control (COMMIT, ROLLBACK, SAVEPOINT);
+  - on PostgreSQL, statements that can't run in a transaction (VACUUM, `CREATE INDEX CONCURRENTLY`; `safety::outside_transaction_verb`). Other PostgreSQL DDL runs under the savepoint.
+- **Counts:** the session snapshots the transaction's `writes` and `rows_changed` at each SAVEPOINT and restores them on `ROLLBACK TO`, so a dry run never changes the `transaction` totals (db-owner).
 - The preview SELECT (phase 10) runs inside the same savepoint.
 - Tests: live tests per engine prove that rows changed under the savepoint are back and the outer transaction's earlier writes are untouched.
 
@@ -189,7 +193,7 @@ check { sql, connection | terminal }
                     name, named_by, why? } ] }
 ```
 
-- Nothing runs. It uses `jnana_db::safety::classify`, the agent's access (`AgentPrefs::access_to`), Confirm commits and Production rules, and 14c's naming.
+- Nothing runs. It uses `jnana_db::check_kind` (built on `safety::classify`; unknown statements count as writes), the agent's access (`AgentPrefs::access_to`), Confirm commits and Production rules, and 14c's naming.
 - `batch` runs `check` over its steps first and refuses up front (with the per-step reasons) instead of stopping partway, unless `stop_on_error` is false.
 
 ## 14j: agent sessions that survive (E12)

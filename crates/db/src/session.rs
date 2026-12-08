@@ -183,6 +183,71 @@ impl Writes {
         list.push(stmt);
         self.len = list.len();
     }
+
+    /// Back to the first `len` writes (a `ROLLBACK TO SAVEPOINT`). The list
+    /// is copied, not truncated in place: snapshots taken before still hold
+    /// the longer one.
+    fn rewind(&mut self, len: usize) {
+        if len < self.len {
+            let kept = self.list.lock()[..len].to_vec();
+            self.list = Arc::new(Mutex::new(kept));
+            self.len = len;
+        }
+    }
+}
+
+/// What the open transaction had counted when a savepoint was set, to
+/// restore on `ROLLBACK TO SAVEPOINT` (phase 14e: a dry run's writes never
+/// count).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavepointMark {
+    txn: TxnId,
+    /// Upper-cased, as the statement's words read it.
+    name: String,
+    writes: usize,
+    rows_changed: u64,
+    pending_ddl: usize,
+}
+
+/// What a successful savepoint statement does to the counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SavepointOp {
+    Set(String),
+    RollbackTo(String),
+    Release(String),
+}
+
+impl SavepointOp {
+    /// `SAVEPOINT x`, `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x`,
+    /// `RELEASE [SAVEPOINT] x`; `None` for any other statement.
+    fn of(stmt: &str) -> Option<Self> {
+        let w = crate::safety::words_by(stmt, &crate::sql::LexRules::STANDARD);
+        let mut it = w.into_iter().peekable();
+        let first = it.next()?;
+        fn skip(it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, words: &[&str]) {
+            while it.peek().is_some_and(|x| words.contains(&x.as_str())) {
+                it.next();
+            }
+        }
+        match first.as_str() {
+            "SAVEPOINT" => {}
+            "ROLLBACK" => {
+                skip(&mut it, &["WORK", "TRANSACTION"]);
+                if it.next()? != "TO" {
+                    return None;
+                }
+                skip(&mut it, &["SAVEPOINT"]);
+            }
+            "RELEASE" => skip(&mut it, &["SAVEPOINT"]),
+            _ => return None,
+        }
+        let name = it.next()?;
+        Some(match first.as_str() {
+            "SAVEPOINT" => SavepointOp::Set(name),
+            "ROLLBACK" => SavepointOp::RollbackTo(name),
+            _ => SavepointOp::Release(name),
+        })
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -592,6 +657,10 @@ pub struct SessionCore {
     /// User DDL run inside the open transaction: announced once it commits,
     /// when other sessions (the explorer's metadata side) can see it.
     pending_ddl: Vec<String>,
+    /// The open transaction's savepoints, oldest first, with its counts when
+    /// each was set (see [`SavepointMark`]). Entries of an ended
+    /// transaction are ignored and dropped.
+    savepoints: Vec<SavepointMark>,
     latency: Option<Duration>,
     /// The connection's id counters (shared by its sessions).
     ids: Arc<IdSource>,
@@ -631,6 +700,7 @@ impl SessionCore {
             in_flight: Vec::new(),
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
+            savepoints: Vec::new(),
             latency,
             ids,
             ending: None,
@@ -885,6 +955,9 @@ impl SessionCore {
             txn.writes.push(statement.clone());
             txn.rows_changed += rows_changed;
         }
+        if class == StatementClass::Transaction && step == TxnStep::None {
+            self.savepoint_step(&statement);
+        }
         if origin == Origin::User
             && self.state_pin.is_none()
             && let Some(reason) = crate::safety::session_pin(&statement)
@@ -913,7 +986,55 @@ impl SessionCore {
         }
     }
 
+    /// Keeps the savepoint marks of a successful `SAVEPOINT`, `ROLLBACK TO
+    /// SAVEPOINT` or `RELEASE SAVEPOINT` (phase 14e):
+    /// - `SAVEPOINT x` records the counts under `x`. Marks stack; a later
+    ///   `x` is the one found (the engines replace, or shadow, an older one
+    ///   of the same name);
+    /// - `ROLLBACK TO SAVEPOINT x` restores the writes, rows changed and
+    ///   pending DDL to the latest `x`, which stays; later marks go, as the
+    ///   later savepoints do on the server;
+    /// - `RELEASE SAVEPOINT x` drops the latest `x` and the marks after it,
+    ///   keeping the counts;
+    /// - outside a transaction, nothing.
+    ///
+    /// COMMIT, ROLLBACK and a lost session clear them all.
+    fn savepoint_step(&mut self, statement: &str) {
+        let Some(txn) = &mut self.txn else {
+            self.savepoints.clear();
+            return;
+        };
+        let Some(op) = SavepointOp::of(statement) else { return };
+        let id = txn.id;
+        self.savepoints.retain(|m| m.txn == id);
+        let latest = |marks: &[SavepointMark], name: &str| marks.iter().rposition(|m| m.name == name);
+        match op {
+            SavepointOp::Set(name) => self.savepoints.push(SavepointMark {
+                txn: id,
+                name,
+                writes: txn.writes.len(),
+                rows_changed: txn.rows_changed,
+                pending_ddl: self.pending_ddl.len(),
+            }),
+            SavepointOp::RollbackTo(name) => {
+                if let Some(i) = latest(&self.savepoints, &name) {
+                    self.savepoints.truncate(i + 1);
+                    let m = &self.savepoints[i];
+                    txn.writes.rewind(m.writes);
+                    txn.rows_changed = m.rows_changed;
+                    self.pending_ddl.truncate(m.pending_ddl);
+                }
+            }
+            SavepointOp::Release(name) => {
+                if let Some(i) = latest(&self.savepoints, &name) {
+                    self.savepoints.truncate(i);
+                }
+            }
+        }
+    }
+
     fn open_txn(&mut self, opened_by: TxnOrigin, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
+        self.savepoints.clear();
         let id = self.ids.next_txn();
         self.txn = Some(TxnInfo {
             id,
@@ -937,6 +1058,7 @@ impl SessionCore {
 
     /// Ends the open transaction, if any, and says how; returns its id.
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
+        self.savepoints.clear();
         let txn = self.txn.take()?;
         if self.ending == Some(txn.id) {
             self.ending = None;
@@ -1615,6 +1737,121 @@ mod tests {
             h.user("DROP TABLE x", Engine::Postgres, 0),
             [SessionEvent::DdlExecuted { statement: "DROP TABLE x".into() }]
         );
+    }
+
+    #[test]
+    fn rollback_to_savepoint_rewinds_the_counts() {
+        for engine in Engine::ALL {
+            let mut h = Harness::new();
+            if engine != Engine::Oracle {
+                h.user("BEGIN", engine, 0);
+            }
+            h.user("INSERT INTO t VALUES (1)", engine, 1);
+            let t = h.txn();
+            let a = t.writes.clone();
+            assert_eq!((t.writes.len(), t.rows_changed), (1, 1), "{engine:?}");
+            // The dry run: savepoint, writes, back to it, release.
+            h.user("SAVEPOINT jnana_dry", engine, 0);
+            h.run("UPDATE t SET a = 2", engine, Origin::Internal, true, 5);
+            h.user("DELETE FROM t", engine, 3);
+            let during = h.txn();
+            assert_eq!((during.writes.len(), during.rows_changed), (3, 9), "{engine:?}");
+            h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
+            let after = h.txn();
+            assert_eq!(after.id, t.id, "{engine:?}: still the same transaction");
+            assert_eq!((after.writes.len(), after.rows_changed), (1, 1), "{engine:?}");
+            assert_eq!(after.writes.to_vec(), ["INSERT INTO t VALUES (1)"], "{engine:?}");
+            // Snapshots taken before keep what they saw.
+            assert_eq!(during.writes.to_vec().len(), 3, "{engine:?}");
+            assert_eq!(a.to_vec().len(), 1);
+            if engine != Engine::Oracle {
+                h.user("RELEASE SAVEPOINT jnana_dry", engine, 0);
+            }
+            // A write after the rollback counts, and old snapshots still read.
+            h.user("INSERT INTO t VALUES (2)", engine, 1);
+            assert_eq!((h.txn().writes.len(), h.txn().rows_changed), (2, 2), "{engine:?}");
+            assert_eq!(during.writes.to_vec()[2], "DELETE FROM t");
+            // Released: rolling back to it again changes nothing (the
+            // server refuses it; a successful one has no mark to go to).
+            if engine != Engine::Oracle {
+                h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
+                assert_eq!(h.txn().writes.len(), 2, "{engine:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn savepoints_stack_and_the_latest_name_wins() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.user("BEGIN", engine, 0);
+        h.user("SAVEPOINT a", engine, 0);
+        h.user("INSERT INTO t VALUES (1)", engine, 1); // 1 write
+        h.user("SAVEPOINT b", engine, 0);
+        h.user("INSERT INTO t VALUES (2)", engine, 2); // 2 writes
+        h.user("savepoint A", engine, 0); // a later a
+        h.user("INSERT INTO t VALUES (3)", engine, 4); // 3 writes
+        h.user("ROLLBACK WORK TO a", engine, 0);
+        assert_eq!((h.txn().writes.len(), h.txn().rows_changed), (2, 3), "to the later a");
+        h.user("INSERT INTO t VALUES (4)", engine, 8);
+        h.user("ROLLBACK TO SAVEPOINT b", engine, 0);
+        assert_eq!((h.txn().writes.len(), h.txn().rows_changed), (1, 1), "to b; the later a went with it");
+        // b stays after a rollback to it.
+        h.user("UPDATE t SET a = 0", engine, 1);
+        h.user("ROLLBACK TO b", engine, 0);
+        assert_eq!(h.txn().writes.len(), 1);
+        // Releasing b keeps the counts; a is still there.
+        h.user("UPDATE t SET a = 0", engine, 1);
+        h.user("RELEASE b", engine, 0);
+        assert_eq!(h.txn().writes.len(), 2);
+        h.user("ROLLBACK TO SAVEPOINT a", engine, 0);
+        assert_eq!((h.txn().writes.len(), h.txn().rows_changed), (0, 0));
+        // A failed rollback-to changes nothing.
+        h.user("INSERT INTO t VALUES (5)", engine, 1);
+        h.run("ROLLBACK TO SAVEPOINT a", engine, Origin::User, false, 0);
+        assert_eq!(h.txn().writes.len(), 1);
+        // COMMIT clears the marks: the next transaction does not see them.
+        h.user("COMMIT", engine, 0);
+        h.user("BEGIN", engine, 0);
+        h.user("INSERT INTO t VALUES (6)", engine, 1);
+        h.user("ROLLBACK TO SAVEPOINT a", engine, 0);
+        assert_eq!(h.txn().writes.len(), 1, "a belonged to the committed transaction");
+    }
+
+    #[test]
+    fn transactional_ddl_under_a_savepoint_is_not_announced() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.user("BEGIN", engine, 0);
+        h.user("CREATE TABLE kept (id int)", engine, 0);
+        h.user("SAVEPOINT jnana_dry", engine, 0);
+        h.user("CREATE TABLE dry (id int)", engine, 0);
+        h.user("ROLLBACK TO SAVEPOINT jnana_dry", engine, 0);
+        h.user("RELEASE SAVEPOINT jnana_dry", engine, 0);
+        let e = h.user("COMMIT", engine, 0);
+        let ddl: Vec<_> = e.iter().filter_map(|e| match e {
+            SessionEvent::DdlExecuted { statement } => Some(statement.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(ddl, ["CREATE TABLE kept (id int)"]);
+    }
+
+    #[test]
+    fn savepoint_statements_are_read() {
+        use SavepointOp::*;
+        assert_eq!(SavepointOp::of("SAVEPOINT jnana_dry"), Some(Set("JNANA_DRY".into())));
+        assert_eq!(SavepointOp::of("rollback to savepoint jnana_dry"), Some(RollbackTo("JNANA_DRY".into())));
+        assert_eq!(SavepointOp::of("ROLLBACK WORK TO x"), Some(RollbackTo("X".into())));
+        assert_eq!(SavepointOp::of("ROLLBACK TRANSACTION TO SAVEPOINT x"), Some(RollbackTo("X".into())));
+        assert_eq!(SavepointOp::of("RELEASE SAVEPOINT x"), Some(Release("X".into())));
+        assert_eq!(SavepointOp::of("RELEASE x"), Some(Release("X".into())));
+        assert_eq!(SavepointOp::of("ROLLBACK"), None);
+        assert_eq!(SavepointOp::of("ROLLBACK WORK"), None);
+        assert_eq!(SavepointOp::of("COMMIT"), None);
+        assert_eq!(TxnStep::of("ROLLBACK WORK TO SAVEPOINT x", Engine::Postgres), TxnStep::None);
+        assert_eq!(TxnStep::of("ROLLBACK TRANSACTION TO x", Engine::MySql), TxnStep::None);
+        assert_eq!(TxnStep::of("ROLLBACK WORK TO x", Engine::Oracle), TxnStep::None);
+        assert_eq!(TxnStep::of("ROLLBACK WORK", Engine::Oracle), TxnStep::RollsBack);
     }
 
     #[test]

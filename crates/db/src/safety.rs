@@ -28,6 +28,51 @@ impl StatementClass {
     }
 }
 
+/// The kind an agent's `check` reports for a statement (phase 14h): a
+/// [`StatementClass`] in the agents' words, where session settings are a
+/// `command`. Serialized lower-case (`"read"`, `"ddl"`…). Unlike the
+/// gutter's [`crate::StatementKind`], an unknown statement is a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckKind {
+    Read,
+    Write,
+    Ddl,
+    /// SET, USE, RESET, ALTER SESSION…
+    Command,
+    Transaction,
+}
+
+impl CheckKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CheckKind::Read => "read",
+            CheckKind::Write => "write",
+            CheckKind::Ddl => "ddl",
+            CheckKind::Command => "command",
+            CheckKind::Transaction => "transaction",
+        }
+    }
+}
+
+impl From<StatementClass> for CheckKind {
+    fn from(class: StatementClass) -> Self {
+        match class {
+            StatementClass::Read => CheckKind::Read,
+            StatementClass::Write => CheckKind::Write,
+            StatementClass::Ddl => CheckKind::Ddl,
+            StatementClass::Transaction => CheckKind::Transaction,
+            StatementClass::Session => CheckKind::Command,
+        }
+    }
+}
+
+/// The [`CheckKind`] of one statement, by [`classify`] (unknown
+/// statements are writes).
+pub fn check_kind(sql: &str, engine: Engine) -> CheckKind {
+    classify(sql, engine).into()
+}
+
 /// One token of a statement, as the safety checks read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Lexeme {
@@ -424,6 +469,32 @@ pub fn drift_message(check: &SafetyCheck) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn statement_kinds_for_check() {
+        use super::{CheckKind, Engine, check_kind};
+        let cases: [(&str, Engine, CheckKind); 14] = [
+            ("SELECT * FROM orders", Engine::Postgres, CheckKind::Read),
+            ("SHOW TABLES", Engine::MySql, CheckKind::Read),
+            ("UPDATE orders SET status = 'x'", Engine::Postgres, CheckKind::Write),
+            ("CALL refresh()", Engine::MySql, CheckKind::Write),
+            ("BEGIN UPDATE t SET a = 1; END;", Engine::Oracle, CheckKind::Write),
+            ("frobnicate", Engine::Postgres, CheckKind::Write),
+            ("CREATE TABLE t (id int)", Engine::MySql, CheckKind::Ddl),
+            ("TRUNCATE TABLE t", Engine::Oracle, CheckKind::Ddl),
+            ("SET search_path TO nfs", Engine::Postgres, CheckKind::Command),
+            ("USE shop", Engine::MySql, CheckKind::Command),
+            ("ALTER SESSION SET CURRENT_SCHEMA = NFS", Engine::Oracle, CheckKind::Command),
+            ("BEGIN", Engine::Postgres, CheckKind::Transaction),
+            ("ROLLBACK TO SAVEPOINT a", Engine::MySql, CheckKind::Transaction),
+            ("COMMIT", Engine::Oracle, CheckKind::Transaction),
+        ];
+        for (sql, engine, kind) in cases {
+            assert_eq!(check_kind(sql, engine), kind, "{sql} on {engine:?}");
+        }
+        assert_eq!(serde_json::to_string(&CheckKind::Ddl).unwrap(), "\"ddl\"");
+        assert_eq!(CheckKind::Command.as_str(), "command");
+    }
 
     #[test]
     fn session_pin_reasons() {
