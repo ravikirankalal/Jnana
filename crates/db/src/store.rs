@@ -383,6 +383,25 @@ pub struct Store {
     /// The single keychain item; the OS one is shared by every `Store` of the
     /// process, so it is read at most once.
     vault: std::sync::Arc<Vault>,
+    /// The secrets come from [`Store::with_secret_store`]: `JNANA_NO_KEYCHAIN`
+    /// (which tests set for their whole process) does not apply to them.
+    explicit_secrets: bool,
+}
+
+/// Whether `JNANA_NO_KEYCHAIN=1` asks for File storage. Tests can say so
+/// for their own thread instead of setting the process's environment.
+fn no_keychain_env() -> bool {
+    #[cfg(test)]
+    if NO_KEYCHAIN_FOR_TEST.with(|v| v.get()) {
+        return true;
+    }
+    std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: `JNANA_NO_KEYCHAIN=1` for this thread.
+    static NO_KEYCHAIN_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl std::fmt::Debug for Store {
@@ -416,7 +435,7 @@ impl Store {
 
     /// A store at an explicit directory (created on first save).
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os() }
+        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os(), explicit_secrets: false }
     }
 
     /// Forces where passwords go instead of probing the keychain (tests, or a
@@ -426,9 +445,10 @@ impl Store {
         Self { passwords: std::sync::Arc::new(parking_lot::Mutex::new(passwords)), ..self }
     }
 
-    /// Uses `secrets` instead of the OS keychain (tests).
+    /// Uses `secrets` instead of the OS keychain (tests). Such a store
+    /// always asks `secrets`, whatever `JNANA_NO_KEYCHAIN` says.
     pub fn with_secret_store(self, secrets: std::sync::Arc<dyn SecretStore>) -> Self {
-        Self { vault: std::sync::Arc::new(Vault::new(secrets)), passwords: Default::default(), ..self }
+        Self { vault: std::sync::Arc::new(Vault::new(secrets)), passwords: Default::default(), explicit_secrets: true, ..self }
     }
 
     /// Where passwords are kept. The first call reads the keychain item (the
@@ -439,7 +459,8 @@ impl Store {
         if let Some(r) = *passwords {
             return r.storage;
         }
-        let r = if std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1") {
+        // A store given its own secret store always asks it.
+        let r = if !self.explicit_secrets && no_keychain_env() {
             Resolved { storage: PasswordStorage::File, asked: false }
         } else if self.vault.load() {
             Resolved { storage: PasswordStorage::Keychain, asked: true }
@@ -1354,9 +1375,17 @@ mod tests {
         fs::remove_dir_all(store.dir()).unwrap();
     }
 
+    /// The only test that reaches the real OS keychain: never in the normal
+    /// suite. On macOS every new test binary has a new code signature, so
+    /// the read shows a keychain prompt and the test waits for an answer
+    /// (it hung a `tests` run for 26 minutes). The mock-keychain tests below
+    /// cover the logic. Run it by hand, at a machine where someone can
+    /// answer a prompt:
+    /// `cargo test -p jnana-db --lib store::tests::keychain_probe_never_panics -- --ignored`
     #[test]
+    #[ignore = "reads the real OS keychain (a macOS prompt blocks the run); run by hand with --ignored"]
     fn keychain_probe_never_panics() {
-        // Headless CI has no keychain; either answer is fine, it must not hang or panic.
+        // Headless CI has no keychain; either answer is fine, it must not panic.
         let s = Store::at(std::env::temp_dir()).password_storage();
         assert!(matches!(s, PasswordStorage::Keychain | PasswordStorage::File));
     }
@@ -1579,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_keychain_keeps_its_error_and_can_be_retried() {
+    fn a_denied_secret_store_keeps_its_error_and_can_be_retried() {
         let kc = DenyingKeychain::new();
         let dir = std::env::temp_dir().join(format!("jnana-store-test-{}", uuid::Uuid::new_v4().simple()));
         let store = Store::at(&dir).with_secret_store(kc.clone());
@@ -1626,7 +1655,24 @@ mod tests {
     }
 
     #[test]
-    fn file_storage_chosen_on_purpose_has_no_keychain_error() {
+    // Names avoid "keychain": the build service runs tests with `--skip keychain`.
+    fn a_given_secret_store_is_asked_even_with_the_no_vault_variable_set() {
+        // As JNANA_NO_KEYCHAIN=1 for this thread only (other tests run in
+        // parallel in this process).
+        NO_KEYCHAIN_FOR_TEST.with(|v| v.set(true));
+        let kc = DenyingKeychain::new();
+        kc.allow();
+        let store = Store::at(std::env::temp_dir()).with_secret_store(kc.clone());
+        assert_eq!(store.password_storage(), PasswordStorage::Keychain, "the fake was asked");
+        // A store on the OS keychain still honours it (and never reaches it).
+        let os = Store::at(std::env::temp_dir());
+        assert_eq!(os.password_storage(), PasswordStorage::File);
+        assert_eq!(os.keychain_error(), None, "File on purpose");
+        NO_KEYCHAIN_FOR_TEST.with(|v| v.set(false));
+    }
+
+    #[test]
+    fn file_storage_chosen_on_purpose_has_no_secret_store_error() {
         let kc = DenyingKeychain::new();
         let store = Store::at(std::env::temp_dir()).with_secret_store(kc).with_password_storage(PasswordStorage::File);
         assert_eq!(store.password_storage(), PasswordStorage::File);
