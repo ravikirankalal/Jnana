@@ -461,6 +461,9 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
 /// ⌘⇧↵; read and write access only.
 async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
+    if let Some(answer) = super::tools::gate_tab(client, &file, args, t, cx).await? {
+        return Ok(answer);
+    }
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;

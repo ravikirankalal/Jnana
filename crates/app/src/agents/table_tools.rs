@@ -167,6 +167,9 @@ fn cells_arg(args: &Value) -> Result<Vec<(usize, String, Option<String>)>, Agent
 
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    if let Some(answer) = super::tools::gate_tab(client, &tab, args, t, cx).await? {
+        return Ok(answer);
+    }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
@@ -224,6 +227,9 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
 async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
+    if let Some(answer) = super::tools::gate_tab(client, &tab, args, t, cx).await? {
+        return Ok(answer);
+    }
     ensure_rows(&tab, t, cx).await?;
     let access = cx.update(|cx| {
         let connection = tab.read(cx).connection(cx)?;

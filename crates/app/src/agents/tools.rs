@@ -517,10 +517,73 @@ fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
     Ok((sql, reason))
 }
 
+/// What the agent mode gate does for a tool on a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gate {
+    /// Agent mode is on there: go on.
+    Pass,
+    /// Always allow turns it on without asking.
+    TurnOn,
+    /// The user is asked (needs_user; declined on a no).
+    Ask,
+}
+
+/// The gate from agent mode (`on`), Always allow (`always`), Production
+/// and the user's off this run.
+pub(super) fn gate_for(on: bool, always: bool, production: bool, user_off: bool) -> Gate {
+    if on {
+        Gate::Pass
+    } else if super::turn_on::turns_on_without_asking(always, production, user_off) {
+        Gate::TurnOn
+    } else {
+        Gate::Ask
+    }
+}
+
+/// Phase 14, the agent mode gate: a tool that runs or writes on
+/// `connection` passes only while agent mode is on there. When it is off
+/// (Jnana restarted, the user turned it off, it never came on) it goes
+/// through the same [`super::turn_on::ensure`] as `open_terminal`: an
+/// always-allowed client turns it on silently (not on Production, not after
+/// the user's off); otherwise the user is asked and the tool answers
+/// `needs_user` at once (`Some`), or `declined` on a no. `None`: go on.
+pub(super) async fn gate(client: ClientId, connection: Uuid, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Option<Value>, AgentError> {
+    let (name, program) = cx.update(|cx| Hub::global(cx).read(cx).client_of(client)).ok_or_else(client_gone)?;
+    let profile = cx
+        .update(|cx| ConnectionRegistry::global(cx).read(cx).profile(connection).cloned())
+        .ok_or_else(|| err(Code::NoAccess, "that connection is gone"))?;
+    let decided = cx.update(|cx| {
+        use crate::agent_mode::AgentMode;
+        let always = AppPrefs::global(cx).prefs().agents.always_allows(&name, &program);
+        gate_for(AgentMode::is_on(connection, cx), always, profile.environment == Some(jnana_db::Environment::Production), AgentMode::turned_off_by_user(connection, cx))
+    });
+    if decided == Gate::Pass {
+        return Ok(None);
+    }
+    let access = cx.update(|cx| AppPrefs::global(cx).prefs().agents.access_to(&profile));
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    // Never waits on the dialog: the agent calls again (14b).
+    match super::turn_on::ensure(&name, &program, &reason, &profile, access, None, t, cx).await? {
+        super::turn_on::Turned::On => Ok(None),
+        super::turn_on::Turned::NeedsUser(answer) => Ok(Some(answer)),
+    }
+}
+
+/// [`gate`] for a query or table tab's connection (none: nothing to gate).
+pub(super) async fn gate_tab(client: ClientId, tab: &Entity<jnana_query::QueryTab>, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Option<Value>, AgentError> {
+    let Some(connection) = cx.update(|cx| tab.read(cx).connection(cx)) else { return Ok(None) };
+    gate(client, connection, args, t, cx).await
+}
+
 pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let (sql, reason) = sql_and_reason(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
+    // Phase 14: only while agent mode is on there (else ensure's dialog).
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    if let Some(answer) = gate(client, connection, args, t, cx).await? {
+        return Ok(answer);
+    }
     // Phase 12: one name per statement (board AgentNames); 14c: Jnana's
     // for those left out. explain and dry_run named theirs on the
     // statement itself and pass `_names` (and `_named_by`).
@@ -932,7 +995,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1139,6 +1202,41 @@ mod tests {
         let e = no_terminal("no terminal t9; you may use your own terminals");
         assert_eq!(e.code, Code::NoTerminal);
         assert_eq!(e.hint.as_deref(), Some("see list_tabs for your terminals (t1, t2…)"));
+    }
+
+    /// Phase 14 gate (a): after a restart agent mode is off everywhere, so a
+    /// client that resumed its terminal but isn't always allowed is asked
+    /// before run, dry_run, run_file, table_query, table_edit or export do
+    /// anything; resume alone turns nothing on.
+    #[gpui_kit::test]
+    fn after_a_restart_a_resumed_client_is_asked_before_it_runs(cx: &mut gpui_kit::TestAppContext) {
+        let local = jnana_db::ConnectionProfile::new(Engine::Oracle);
+        cx.update(|cx| {
+            use crate::agent_mode::AgentMode;
+            assert!(!super::super::turn_on::turn_on_if_always(false, "Claude Code", &local, cx), "resume: not always allowed, nothing turns on");
+            assert_eq!(gate_for(AgentMode::is_on(local.id, cx), false, false, AgentMode::turned_off_by_user(local.id, cx)), Gate::Ask);
+            assert_eq!(gate_for(AgentMode::is_on(local.id, cx), true, false, false), Gate::TurnOn, "always allowed: silently");
+            assert_eq!(gate_for(false, true, true, false), Gate::Ask, "never silently on Production");
+        });
+    }
+
+    /// Phase 14 gate (b): the user turns agent mode off mid-session; the
+    /// agent's next run asks again, Always allow or not, and passes once
+    /// the user turns it back on.
+    #[gpui_kit::test]
+    fn turning_agent_mode_off_makes_the_next_run_ask(cx: &mut gpui_kit::TestAppContext) {
+        let id = Uuid::new_v4();
+        cx.update(|cx| {
+            use crate::agent_mode::AgentMode;
+            AgentMode::set(id, true, cx);
+            assert_eq!(gate_for(AgentMode::is_on(id, cx), false, false, false), Gate::Pass);
+            AgentMode::turn_off_by_user(id, cx);
+            let now = |always: bool, cx: &gpui_kit::App| gate_for(AgentMode::is_on(id, cx), always, false, AgentMode::turned_off_by_user(id, cx));
+            assert_eq!(now(false, cx), Gate::Ask);
+            assert_eq!(now(true, cx), Gate::Ask, "the user's off holds over Always allow");
+            AgentMode::set(id, true, cx);
+            assert_eq!(now(false, cx), Gate::Pass, "a yes in the dialog lets it run again");
+        });
     }
 
     /// A run that both began and ended a transaction (INSERT …; COMMIT;)

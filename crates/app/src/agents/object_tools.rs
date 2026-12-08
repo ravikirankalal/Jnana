@@ -222,6 +222,11 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     if open && let Some(refusal) = in_transaction_refusal(&sql, engine) {
         return Err(refusal);
     }
+    // Phase 14: the agent mode gate first, so its answer comes back as is.
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    if let Some(answer) = super::tools::gate(client, connection, args, t, cx).await? {
+        return Ok(answer);
+    }
     let (input, added) = dry_run_input(engine, &sql, open);
     let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
     let mut a = with(args, &input, &reason);

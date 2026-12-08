@@ -94,6 +94,10 @@ fn table_of(sql: &str) -> Option<String> {
 async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads above the export"))?.to_string();
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    if let Some(answer) = super::tools::gate(client, connection, args, t, cx).await? {
+        return Ok(answer);
+    }
     let sql = match str_arg(args, "sql") {
         Some(sql) => sql.to_string(),
         None => {
