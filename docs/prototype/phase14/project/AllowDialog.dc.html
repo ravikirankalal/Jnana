@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent mode dialog</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.tabRow}}">
+    <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="3">
+      <span style="{{tb.style}}"><span>{{tb.name}}</span><span style="{{tb.envStyle}}">{{tb.env}}</span><span style="{{s.dot}}"></span></span>
+    </sc-for>
+    <span style="flex: 1"></span>
+  </div>
+  <div style="{{s.editor}}">
+    <div style="{{s.edLine}}"><span style="{{s.lineNo}}">1</span><span style="{{s.kw}}">select</span>&#160;count(*)&#160;<span style="{{s.kw}}">from</span>&#160;orders;</div>
+    <div style="{{s.edLine}}"><span style="{{s.lineNo}}">2</span></div>
+  </div>
+  <div style="{{s.statusBar}}"><span>{{status}}</span><span style="flex: 1"></span><span>Ln 2, Col 1</span></div>
+  <div style="{{s.scrim}}"></div>
+  <div style="{{s.center}}">
+    <div role="dialog" aria-modal="true" aria-labelledby="dlg-title" style="{{s.dialog}}">
+      <h2 id="dlg-title" style="{{s.title}}">{{d.title}}</h2>
+      <div style="{{s.bodyCol}}">
+        <p style="{{s.p}}">{{d.body}}</p>
+        <p style="{{s.reason}}">{{d.reason}}</p>
+      </div>
+      <sc-if value="{{d.choice}}" hint-placeholder-val="{{ true }}">
+        <div style="{{d.boxStyle}}">
+          <label style="{{s.choiceLabel}}">
+            <span style="{{d.checkStyle}}" aria-hidden="true">
+              <sc-if value="{{d.checked}}" hint-placeholder-val="{{ false }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.onPrimary}}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+            </span>
+            <sc-if value="{{d.checked}}" hint-placeholder-val="{{ false }}"><input type="checkbox" checked="" style="position: absolute; opacity: 0; width: 1px; height: 1px"></sc-if>
+            <sc-if value="{{d.plain}}" hint-placeholder-val="{{ true }}"><input type="checkbox" style="position: absolute; opacity: 0; width: 1px; height: 1px"></sc-if>
+            <sc-if value="{{d.disabled}}" hint-placeholder-val="{{ false }}"><input type="checkbox" disabled="" style="position: absolute; opacity: 0; width: 1px; height: 1px"></sc-if>
+            <span style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+              <span style="{{d.labelStyle}}">Always allow Claude Code</span>
+              <span style="{{s.note}}">{{d.note}}</span>
+              <sc-if value="{{d.path}}" hint-placeholder-val="{{ true }}"><span style="{{s.path}}">{{d.path}}</span></sc-if>
+            </span>
+          </label>
+        </div>
+      </sc-if>
+      <sc-if value="{{d.line}}" hint-placeholder-val="{{ false }}">
+        <div style="{{s.line}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span>{{d.line}}</span></div>
+      </sc-if>
+      <div style="{{s.footer}}">
+        <button type="button" style="{{s.btnOutline}}">Not now</button>
+        <button type="button" style="{{s.btnPrimary}}">Turn on agent mode</button>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"variant":{"editor":"enum","options":["ask","checked","prod","prodAllowed"],"default":"ask"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const v = this.props.variant ?? 'ask';
+    const prod = v === 'prod' || v === 'prodAllowed';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370',
+      primary: '#7D9BF0', onPrimary: '#10131A', agentTint: 'rgba(125,155,240,0.08)', agentLine: 'rgba(125,155,240,0.35)',
+      ochre: '#E0AE5C', red: '#F07C72', popover: '#1E2128', scrim: 'rgba(8,9,12,0.55)', kw: '#8EA8F5', shadow: '0 12px 32px rgba(0,0,0,0.45)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', agentTint: 'rgba(45,86,200,0.06)', agentLine: 'rgba(45,86,200,0.30)',
+      ochre: '#8F5A0D', red: '#B3362F', popover: '#FBFBF9', scrim: 'rgba(30,34,43,0.28)', kw: '#2D56C8', shadow: '0 12px 32px rgba(30,34,43,0.18)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const conn = prod ? 'Production orders' : 'Staging orders';
+    const access = prod ? 'It can only read there.' : 'It reads freely there; each write waits for your OK, with a dry run.';
+    const path = '/usr/local/bin/claude';
+    const d = {
+      title: 'Claude Code wants to work on ' + conn,
+      body: 'Turn on agent mode for ' + conn + '? Claude Code works in tabs you can watch, and every step it takes is listed on the Agent page with its reason. ' + access + ' Agent mode lasts until you turn it off or quit Jnana.',
+      reason: prod ? 'Its reason: “To compare today’s order count with Staging”' : 'Its reason: “To find the orders stuck in pending since Friday”',
+      choice: v !== 'prodAllowed',
+      checked: v === 'checked',
+      disabled: v === 'prod',
+      plain: v === 'ask',
+      note: v === 'prod'
+        ? 'Production always asks, so Always allow never covers it.'
+        : 'Agent mode turns on for it on every connection except Production, without asking, after restarts too. Each keeps its access. Undo in Preferences › Agents.',
+      path: v === 'prod' ? '' : 'This client only: ' + path,
+      line: v === 'prodAllowed' ? 'Claude Code is always allowed on your other connections. Production asks every time.' : ''
+    };
+    const off = v === 'prod';
+    d.boxStyle = 'position: relative; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + (off ? t.border : t.agentLine) + '; background: ' + (off ? t.chrome : t.agentTint) + ';';
+    d.checkStyle = 'flex: none; width: 14px; height: 14px; margin-top: 3px; box-sizing: border-box; border-radius: 4px; display: flex; align-items: center; justify-content: center; '
+      + (d.checked ? 'background: ' + t.primary + '; border: 1px solid ' + t.primary + ';' : 'background: ' + t.bg + '; border: 1px solid ' + (off ? t.border : t.mutedFg) + ';')
+      + (off ? ' opacity: 0.6;' : '');
+    d.labelStyle = 'font-size: 13px; line-height: 20px; font-weight: 500; color: ' + (off ? t.mutedFg : t.fg) + ';';
+
+    const tabBase = 'display: flex; align-items: center; gap: 6px; padding: 0 14px; border-right: 1px solid ' + t.border + '; ';
+    const mk = (name, env, envColor, on) => ({ name, env,
+      envStyle: env ? 'font-size: 11px; font-weight: 500; color: ' + envColor + ';' : 'display: none;',
+      style: tabBase + (on ? 'background: ' + t.bg + '; color: ' + t.fg + '; font-weight: 500;' : 'color: ' + t.mutedFg + ';') });
+    const tabs = [
+      mk('Local Postgres', '', '', false),
+      mk('Staging orders', 'Staging', t.ochre, !prod),
+      mk('Production orders', 'Production', t.red, prod)
+    ];
+    const s = {
+      root: 'position: relative; width: 1280px; height: 800px; overflow: hidden; display: flex; flex-direction: column; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px;',
+      tabRow: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + (dark ? '#6CC3A9' : '#2E8070') + ';',
+      editor: 'flex: 1; padding: 10px 0; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      edLine: 'display: flex; padding-right: 16px; white-space: pre;',
+      lineNo: 'width: 44px; padding-right: 14px; box-sizing: border-box; text-align: right; color: ' + t.lineNo + ';',
+      kw: 'color: ' + t.kw + ';',
+      statusBar: 'flex: none; display: flex; align-items: center; gap: 14px; height: 28px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      scrim: 'position: absolute; inset: 0; background: ' + t.scrim + ';',
+      center: 'position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding-top: 150px;',
+      dialog: 'width: 480px; box-sizing: border-box; padding: 20px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; display: flex; flex-direction: column; gap: 14px;',
+      title: 'margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; color: ' + t.fg + ';',
+      bodyCol: 'display: flex; flex-direction: column; gap: 8px;',
+      p: 'margin: 0; font-size: 13px; line-height: 20px; color: ' + t.fg + ';',
+      reason: 'margin: 0; font-size: 13px; line-height: 20px; color: ' + t.mutedFg + ';',
+      choiceLabel: 'display: flex; align-items: flex-start; gap: 10px; cursor: default;',
+      note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      path: 'margin-top: 2px; font-family: ' + mono + '; font-size: 11px; line-height: 16px; color: ' + t.mutedFg + ';',
+      line: 'display: flex; gap: 8px; font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+      footer: 'display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px;',
+      btnOutline: 'height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 13px ' + sans + ';',
+      btnPrimary: 'height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + '; font: 500 13px ' + sans + ';'
+    };
+    return { t, s, d, tabs, status: prod ? 'Production orders · read only' : 'Staging orders' };
+  }
+}
+</script>
+</body>
+</html>

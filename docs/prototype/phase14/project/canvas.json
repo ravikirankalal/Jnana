@@ -1,26 +1,244 @@
 {
   "v": 3,
-  "createdOnFiles": {"v": 1, "at": "2026-12-08T12:00:00Z"},
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-08T12:00:00Z"
+  },
   "title": "Jnana phase 14: agent control",
-  "launch": {"view": "canvas"},
+  "launch": {
+    "view": "canvas"
+  },
   "pages": [],
   "boards": {
-    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "CommitWait (14a): the agent waits for your Commit or Roll back (light)"},
-    "CommitWaitDark.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "CommitWait (14a), dark"},
-    "AgentStrip.dc.html": {"x": 0, "y": 1120, "w": 1280, "h": 800, "title": "AgentStrip (14i, 14j): connected today, not connected, with Release (light)"},
-    "Busy.dc.html": {"x": 1360, "y": 1120, "w": 1280, "h": 800, "title": "Busy (14i): a second agent refused, in Activity (light)"},
-    "EntryPoints.dc.html": {"x": 0, "y": 2240, "w": 1280, "h": 800, "title": "Every place these are reached: what is new, what changes (light)"},
-    "Term.dc.html": {"x": 1360, "y": 2240, "w": 1280, "h": 800, "title": "Component: an agent's terminal tab"}
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "CommitWait (14a): the agent waits for your Commit or Roll back (light)"
+    },
+    "CommitWaitDark.dc.html": {
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "CommitWait (14a), dark"
+    },
+    "AgentStrip.dc.html": {
+      "x": 0,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "AgentStrip (14i, 14j): connected today, not connected, with Release (light)"
+    },
+    "Busy.dc.html": {
+      "x": 1360,
+      "y": 1120,
+      "w": 1280,
+      "h": 800,
+      "title": "Busy (14i): a second agent refused, in Activity (light)"
+    },
+    "EntryPoints.dc.html": {
+      "x": 0,
+      "y": 2240,
+      "w": 1280,
+      "h": 800,
+      "title": "Every place these are reached: what is new, what changes (light)"
+    },
+    "Term.dc.html": {
+      "x": 1360,
+      "y": 2240,
+      "w": 1280,
+      "h": 800,
+      "title": "Component: an agent's terminal tab"
+    },
+    "AllowAsk.dc.html": {
+      "x": 0,
+      "y": 3360,
+      "w": 1280,
+      "h": 800,
+      "title": "AllowAsk: the agent mode dialog with Always allow Claude Code (light)"
+    },
+    "AllowAskDark.dc.html": {
+      "x": 1360,
+      "y": 3360,
+      "w": 1280,
+      "h": 800,
+      "title": "AllowAsk, ticked (dark)"
+    },
+    "AllowProd.dc.html": {
+      "x": 0,
+      "y": 4480,
+      "w": 1280,
+      "h": 800,
+      "title": "AllowProd: on Production the choice is off, with its reason (light)"
+    },
+    "AllowProdDark.dc.html": {
+      "x": 1360,
+      "y": 4480,
+      "w": 1280,
+      "h": 800,
+      "title": "AllowProd, agent already always allowed elsewhere (dark)"
+    },
+    "PrefsAgents.dc.html": {
+      "x": 0,
+      "y": 5600,
+      "w": 1280,
+      "h": 720,
+      "title": "Preferences › Agents: Always allow per client (light)"
+    },
+    "AlwaysOn.dc.html": {
+      "x": 1360,
+      "y": 5600,
+      "w": 1280,
+      "h": 800,
+      "title": "AlwaysOn: no dialog, one Activity line (light)"
+    },
+    "EntryPointsAlways.dc.html": {
+      "x": 0,
+      "y": 6720,
+      "w": 1280,
+      "h": 800,
+      "title": "Every place Always allow is reached (light)"
+    },
+    "AllowDialog.dc.html": {
+      "x": 1360,
+      "y": 6720,
+      "w": 1280,
+      "h": 800,
+      "title": "Component: the agent mode dialog"
+    }
   },
-  "order": ["Main.dc.html", "CommitWaitDark.dc.html", "AgentStrip.dc.html", "Busy.dc.html", "EntryPoints.dc.html", "Term.dc.html"],
-  "noteOrder": ["t1", "t2", "t3", "plan", "bold", "open"],
+  "order": [
+    "Main.dc.html",
+    "CommitWaitDark.dc.html",
+    "AgentStrip.dc.html",
+    "Busy.dc.html",
+    "EntryPoints.dc.html",
+    "Term.dc.html",
+    "AllowAsk.dc.html",
+    "AllowAskDark.dc.html",
+    "AllowProd.dc.html",
+    "AllowProdDark.dc.html",
+    "PrefsAgents.dc.html",
+    "AlwaysOn.dc.html",
+    "EntryPointsAlways.dc.html",
+    "AllowDialog.dc.html"
+  ],
+  "noteOrder": [
+    "t1",
+    "t2",
+    "t3",
+    "plan",
+    "bold",
+    "open",
+    "t4",
+    "t5",
+    "t6",
+    "t7",
+    "plan2",
+    "bold2",
+    "open2"
+  ],
   "notes": {
-    "t1": {"kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "The Commit hand-off"},
-    "t2": {"kind": "title1", "x": 0, "y": 820, "w": 240, "maxW": 2640, "text": "One agent per connection"},
-    "t3": {"kind": "title1", "x": 0, "y": 1940, "w": 240, "maxW": 2640, "text": "Entry points and the component"},
-    "plan": {"x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Phase 14: agent control. Only the three new visual states are drawn; preference rows and menu items are on the entry-points board.\n\nCommitWait: the terminal's Commit bar gains one line, \"Claude Code is waiting for your Commit or Roll back\", while the agent is in wait_transaction. Title, note, Roll back and Commit are unchanged. The status bar pill keeps phase 10's waiting text.\n\nAgentStrip: today's strip; the same strip when the terminal comes back with its connection and its agent is gone (\"Claude Code · not connected\"); and Release, which frees the connection for another agent. The prompt works as usual in every state.\n\nBusy: one Activity line on the holding agent's page when a second agent is refused. It names the refused agent, who holds the connection and since when. No buttons: Release is in the page header.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the transcript."},
-    "bold": {"x": 2720, "y": 820, "w": 560, "fill": "blue", "text": "One idea: the agent is the accent colour\n\nWhere an agent is present, it is drawn in primary: the strip's faint tint, its glyph, its name. The transaction is drawn in ochre. The new waiting line is the one place both meet: a primary line inside the ochre Commit bar, so it reads as the agent's wait on your transaction.\n\nWhen the agent is gone, its colour goes with it: the \"not connected\" strip drops to the chrome grey with a hollow ring, the name stays so you know whose blocks these are.\n\nEverything else stays as it is: same strip height, same buttons (outline, extra small), no new icons, no badges."},
-    "open": {"x": 2720, "y": 1640, "w": 560, "fill": "orange", "text": "To confirm\n\n1. Release on a \"not connected\" strip: drawn while the agent is within its 15-minute grace (it still holds the connection). After the grace the strip keeps the name and Release goes.\n2. What Release does to the agent's terminals: drawn as the strip turning into the \"not connected\" one, the terminal staying open. The plan doesn't say.\n3. The status bar keeps phase 10's words, \"waiting for your OK\". \"waiting for your Commit\" would match the bar better.\n4. \"The connection's ⋯ menu\": there is no ⋯ on a connection today. Close connection lives in the connection tab's menu (right-click) and Disconnect in the Connections page row menu. Drawn there."}
+    "t1": {
+      "kind": "title1",
+      "x": 0,
+      "y": -300,
+      "w": 240,
+      "maxW": 2640,
+      "text": "The Commit hand-off"
+    },
+    "t2": {
+      "kind": "title1",
+      "x": 0,
+      "y": 820,
+      "w": 240,
+      "maxW": 2640,
+      "text": "One agent per connection"
+    },
+    "t3": {
+      "kind": "title1",
+      "x": 0,
+      "y": 1940,
+      "w": 240,
+      "maxW": 2640,
+      "text": "Entry points and the component"
+    },
+    "plan": {
+      "x": 2720,
+      "y": 0,
+      "w": 560,
+      "fill": "gray",
+      "text": "Phase 14: agent control. Only the three new visual states are drawn; preference rows and menu items are on the entry-points board.\n\nCommitWait: the terminal's Commit bar gains one line, \"Claude Code is waiting for your Commit or Roll back\", while the agent is in wait_transaction. Title, note, Roll back and Commit are unchanged. The status bar pill keeps phase 10's waiting text.\n\nAgentStrip: today's strip; the same strip when the terminal comes back with its connection and its agent is gone (\"Claude Code · not connected\"); and Release, which frees the connection for another agent. The prompt works as usual in every state.\n\nBusy: one Activity line on the holding agent's page when a second agent is refused. It names the refused agent, who holds the connection and since when. No buttons: Release is in the page header.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the transcript."
+    },
+    "bold": {
+      "x": 2720,
+      "y": 820,
+      "w": 560,
+      "fill": "blue",
+      "text": "One idea: the agent is the accent colour\n\nWhere an agent is present, it is drawn in primary: the strip's faint tint, its glyph, its name. The transaction is drawn in ochre. The new waiting line is the one place both meet: a primary line inside the ochre Commit bar, so it reads as the agent's wait on your transaction.\n\nWhen the agent is gone, its colour goes with it: the \"not connected\" strip drops to the chrome grey with a hollow ring, the name stays so you know whose blocks these are.\n\nEverything else stays as it is: same strip height, same buttons (outline, extra small), no new icons, no badges."
+    },
+    "open": {
+      "x": 2720,
+      "y": 1640,
+      "w": 560,
+      "fill": "orange",
+      "text": "To confirm\n\n1. Release on a \"not connected\" strip: drawn while the agent is within its 15-minute grace (it still holds the connection). After the grace the strip keeps the name and Release goes.\n2. What Release does to the agent's terminals: drawn as the strip turning into the \"not connected\" one, the terminal staying open. The plan doesn't say.\n3. The status bar keeps phase 10's words, \"waiting for your OK\". \"waiting for your Commit\" would match the bar better.\n4. \"The connection's ⋯ menu\": there is no ⋯ on a connection today. Close connection lives in the connection tab's menu (right-click) and Disconnect in the Connections page row menu. Drawn there."
+    },
+    "t4": {
+      "kind": "title1",
+      "x": 0,
+      "y": 3060,
+      "w": 240,
+      "maxW": 2640,
+      "text": "Always allow this agent"
+    },
+    "t5": {
+      "kind": "title1",
+      "x": 0,
+      "y": 4180,
+      "w": 240,
+      "maxW": 2640,
+      "text": "Production still asks"
+    },
+    "t6": {
+      "kind": "title1",
+      "x": 0,
+      "y": 5300,
+      "w": 240,
+      "maxW": 2640,
+      "text": "Undo it, and see it"
+    },
+    "t7": {
+      "kind": "title1",
+      "x": 0,
+      "y": 6420,
+      "w": 240,
+      "maxW": 2640,
+      "text": "Always allow: entry points and the component"
+    },
+    "plan2": {
+      "x": 2720,
+      "y": 3360,
+      "w": 560,
+      "fill": "gray",
+      "text": "Always allow this agent. An agent (client name and program) that is always allowed gets agent mode on every connection except Production without the dialog, after restarts too. Access by environment is unchanged; Production always asks.\n\nAllowAsk: the dialog gains one checkbox between the reason and the buttons, \"Always allow Claude Code\", with its scope, the program it covers, and where to undo it. A checkbox, not a third button: it changes what Turn on agent mode does, so Turn on stays the one primary action and Not now stays a plain no (Not now ignores the box). Light shows it as it opens (unticked); dark shows it ticked.\n\nAllowProd: on Production the box is shown off, with \"Production always asks, so Always allow never covers it.\" For an agent already always allowed elsewhere, one muted line takes the box's place. Drawn with Production set to Read only (its default, No access, never asks).\n\nPreferences › Agents: each allowed client gains an Always allow switch inside its row. On, the row reads \"Always allowed\" in the agent colour. Remove also ends it.\n\nAlwaysOn: no dialog. The Agent page's Activity starts with one Jnana line, \"Claude Code is always allowed · Agent mode turned on without asking\", and the connection tab shows the agent glyph as today. No toast, no status bar text.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the program path."
+    },
+    "bold2": {
+      "x": 2720,
+      "y": 4180,
+      "w": 560,
+      "fill": "blue",
+      "text": "One idea: the agent-wide grant wears the agent colour\n\nPhase 14 draws the agent in primary. The Always allow box is the only tinted surface in the dialog: a faint primary fill and a primary hairline, so it reads as a grant to this agent, separate from the one-connection question above it. The same tint marks an always-allowed client in Preferences, so the two places look like one setting.\n\nOn Production the box loses the tint and drops to chrome grey, off, with its reason.\n\nEverything else stays: same dialog width (30 rem), same title and body, same buttons, no new icons, no badges."
+    },
+    "open2": {
+      "x": 2720,
+      "y": 5000,
+      "w": 560,
+      "fill": "orange",
+      "text": "To confirm\n\n1. Turning agent mode off in a terminal's header while the agent is always allowed: drawn as off for this connection until Jnana quits (the agent can't turn it back on silently; it gets the dialog). The plan doesn't say.\n2. Connections with no environment set are covered, like Staging. An unmarked production database would be too.\n3. The body still ends \"Agent mode lasts until you turn it off or quit Jnana.\" It stays true for this connection; the box's own note covers the rest. Or swap the sentence while ticked.\n4. The Preferences switch can also turn Always allow on for a client that never ticked the box. Or show the row only once ticked, with a Stop button.\n5. Name: the write-approval card already has \"Always allow\" (writes on one connection). Naming the agent here (\"Always allow Claude Code\") keeps them apart.\n6. Turning Always allow off doesn't end agent mode where it is on now."
+    }
   },
   "designSystems": []
 }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points, Always allow</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where Always allow is reached</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. Preferences keeps ⌘, and ⌘; (Ctrl elsewhere); nothing else is bound.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 340px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it opens or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="13"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : s === 'To confirm' ? 'color: #B3362F; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Agent mode dialog › Always allow Claude Code', 'Opens when an agent’s open_terminal reaches a connection not in agent mode. Ticked with Turn on agent mode: agent mode here now, and on every connection except Production from then on, without the dialog', 'New'),
+    row('Agent mode dialog on Production', 'The box is shown off, with “Production always asks, so Always allow never covers it.” For an agent already always allowed, one line instead of the box', 'Changes'),
+    row('Preferences › Agents › Allowed clients › Always allow', 'Switch per client (name and program). On: “Always allowed”, tinted. Off: it asks again on each connection. Preferences opens from ⌘, ⌘; the Preferences button and ⌘K “Preferences…”', 'New'),
+    row('Preferences › Agents › Allowed clients › Remove', 'Also ends Always allow: a removed client asks again for everything', 'Changes'),
+    row('Agent page › Activity, first line', '“Claude Code is always allowed” · “Agent mode turned on without asking”, with the time. Jnana’s line, no step number', 'New'),
+    row('Connection tab, the agent glyph', 'Shows agent mode on, whichever way it came on', 'Unchanged'),
+    row('Terminal header › Agent mode switch', 'Turns agent mode off for this connection now. Whether the always-allowed agent may turn it back on is open', 'To confirm'),
+    row('Quit and reopen Jnana', 'An always-allowed agent gets agent mode again without asking; every other agent asks again', 'Changes'),
+    row('open_terminal (MCP)', 'For an always-allowed client off Production it answers at once; no needs_user agent_mode', 'Changes'),
+    row('Preferences › Agents › Access by environment', 'Still decides what the agent can do on each connection; No access still refuses it', 'Unchanged'),
+    row('Preferences › Agents › Let agents connect', 'Off: no agent connects. Always allow is kept for when it is on again', 'Unchanged'),
+    row('Approval card › Always allow (writes on one connection)', 'A different choice with a similar name: it lets an agent write on one connection without asking', 'Unchanged')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

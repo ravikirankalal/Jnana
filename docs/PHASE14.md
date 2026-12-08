@@ -451,3 +451,11 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
 - **Known gaps (14j, 14e).**
   - A resumed file doesn't get its agent strip set again.
   - A dismissed Run anyway leaves the dry-run savepoint set, with nothing run inside it. It's released with the transaction.
+- **Always allow this agent (added 9 Dec; the project owner approved the canvas boards AllowAsk, AllowProd, PrefsAgents, AlwaysOn and EntryPointsAlways with these defaults).**
+  - The agent-mode dialog has a checkbox "Always allow {agent}". It covers every connection the agent can see except Production, across restarts, for that client name and program. Each connection keeps its access level.
+  - Production always asks. There the box is disabled, or replaced by a line when the agent is already always allowed elsewhere.
+  - Connections with no environment set are covered.
+  - If the user turns agent mode off on a connection, it stays off there until Jnana quits, and the agent gets the dialog on it.
+  - Preferences › Agents has an Always allow switch per allowed client, which can also turn it on. Turning it off doesn't end agent mode where it is already on. Removing the client ends it.
+  - When it applies, an Activity line says "{agent} is always allowed · Agent mode turned on without asking".
+  - Stored as `AllowedClient.always_allow`.
