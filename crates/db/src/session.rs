@@ -598,8 +598,10 @@ pub enum Purpose {
 /// connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerTxn {
-    /// No transaction on the server (or, on PostgreSQL and Oracle, none that
-    /// has written: they assign a transaction id on the first write).
+    /// No transaction on the server: on PostgreSQL no transaction block
+    /// (issue #111: not "no transaction id yet"); on MySQL no InnoDB
+    /// transaction; on Oracle none that has written (Oracle has no BEGIN,
+    /// and a write that changed nothing leaves nothing to commit).
     None,
     /// A transaction is open; `wrote` when it has changed rows.
     Open { wrote: bool },
@@ -607,15 +609,27 @@ pub enum ServerTxn {
 
 impl ServerTxn {
     /// The statement that asks, per engine. One row, one column:
-    /// - PostgreSQL: the transaction id, null until the transaction writes
+    /// - PostgreSQL: `wrote` when the transaction has an id
     ///   (`txid_current_if_assigned()`, 10+; still there in 13+, where
-    ///   `pg_current_xact_id_if_assigned()` is its new name);
+    ///   `pg_current_xact_id_if_assigned()` is its new name), else `open`
+    ///   when a transaction block is open, else null. An id is assigned
+    ///   only on the first change, so a block after BEGIN with only reads
+    ///   or an UPDATE that matched nothing has none (issue #111). The block
+    ///   test: this query is sent alone in the simple protocol, so outside
+    ///   a block its own implicit transaction starts with it and `now()`
+    ///   equals `statement_timestamp()` exactly; inside one `now()` is the
+    ///   BEGIN's time, a round trip or more earlier. (sqlx keeps the
+    ///   ReadyForQuery status private, so the protocol's own answer is out
+    ///   of reach.)
     /// - MySQL/MariaDB: the open InnoDB transaction's modified rows, no row
     ///   when none is open (needs the PROCESS privilege);
     /// - Oracle: the local transaction id, null when none is open.
     pub fn query(engine: Engine) -> &'static str {
         match engine {
-            Engine::Postgres => "SELECT txid_current_if_assigned()",
+            Engine::Postgres => {
+                "SELECT CASE WHEN txid_current_if_assigned() IS NOT NULL THEN 'wrote' \
+                 WHEN now() <> statement_timestamp() THEN 'open' END"
+            }
             Engine::MySql => {
                 "SELECT trx_rows_modified FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
             }
@@ -629,6 +643,7 @@ impl ServerTxn {
         match (engine, first.map(str::trim)) {
             (_, None) | (_, Some("")) => ServerTxn::None,
             (Engine::MySql, Some(modified)) => ServerTxn::Open { wrote: modified.parse::<u64>().map_or(true, |n| n > 0) },
+            (Engine::Postgres, Some("open")) => ServerTxn::Open { wrote: false },
             (Engine::Postgres | Engine::Oracle, Some(_)) => ServerTxn::Open { wrote: true },
         }
     }
@@ -1137,8 +1152,13 @@ impl SessionCore {
     ///   counted as a write). The counts clear: a transaction this
     ///   statement opened goes quietly (its `TxnOpened` is withdrawn), an
     ///   older one is reported committed, the likely end;
-    /// - **none, nothing counted** (a BEGIN with no write yet; the server
-    ///   assigns no id before one): as counted.
+    /// - **none, nothing counted** (a BEGIN with no write yet, where an
+    ///   engine's answer cannot see the block): as counted.
+    ///
+    /// "None" must mean the block is over, not only that nothing was
+    /// written yet: on PostgreSQL [`ServerTxn::query`] tests the block
+    /// itself, so a BEGIN followed by reads or by an UPDATE that matched no
+    /// row stays open (issue #111).
     fn merge_server(&mut self, server: ServerTxn, before: Option<TxnId>, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
         match server {
             ServerTxn::Open { wrote: true } => {
@@ -1765,6 +1785,12 @@ mod tests {
         /// A user statement that ran with `ok`, and the server's answer
         /// after it (phase 14n).
         fn checked(&mut self, sql: &str, engine: Engine, ok: bool, rows: u64, server: ServerTxn) -> Vec<SessionEvent> {
+            self.checked_from(Origin::User, sql, engine, ok, rows, server)
+        }
+
+        /// [`Harness::checked`] from `origin` (`Internal`: Jnana's own
+        /// confirm-commits BEGIN).
+        fn checked_from(&mut self, origin: Origin, sql: &str, engine: Engine, ok: bool, rows: u64, server: ServerTxn) -> Vec<SessionEvent> {
             self.run += 1;
             let run = RunId(self.run);
             let mut out = self.apply(Input::StatementStarted { run });
@@ -1773,7 +1799,7 @@ mod tests {
                 statement: sql.to_string(),
                 class: crate::safety::classify(sql, engine),
                 step: TxnStep::of(sql, engine),
-                origin: Origin::User,
+                origin,
                 purpose: Purpose::Statement,
                 ok,
                 rows_changed: rows,
@@ -1924,6 +1950,54 @@ mod tests {
     }
 
     #[test]
+    fn a_write_that_changed_nothing_keeps_the_begin_open() {
+        // Issue #111: confirm commits sends BEGIN, then the UPDATE matches no
+        // row. No transaction id is assigned, but the block is open: the
+        // server says "open, not written", and the transaction stays.
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        let e = h.checked_from(Origin::Internal, "BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        assert_eq!(e, [SessionEvent::TxnOpened(t.id)]);
+        assert_eq!(t.opened_by, TxnOrigin::Confirming);
+        let e = h.checked("UPDATE t SET a = 1 WHERE 1 = 0", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert!(e.is_empty(), "nothing committed or withdrawn: {e:?}");
+        let now = h.txn();
+        assert_eq!(now.id, t.id, "the same transaction stays open");
+        assert_eq!((now.writes.len(), now.rows_changed, now.uncounted()), (1, 0, false), "the write is counted");
+        // Commit still ends it as usual.
+        assert_eq!(h.checked("COMMIT", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
+    fn a_begin_with_only_reads_stays_open() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        assert!(h.checked("SELECT * FROM t", engine, true, 0, ServerTxn::Open { wrote: false }).is_empty());
+        assert!(h.checked("SELECT 1", engine, true, 0, ServerTxn::Open { wrote: false }).is_empty());
+        assert_eq!(h.txn().id, t.id);
+        assert_eq!((h.txn().writes.len(), h.txn().uncounted()), (0, false));
+    }
+
+    #[test]
+    fn a_real_server_side_commit_still_ends_a_begun_transaction() {
+        // MySQL: Jnana's START TRANSACTION, a counted write, then a
+        // procedure that commits inside: the server has no transaction any
+        // more, and the 14n rule reports it committed.
+        let engine = Engine::MySql;
+        let mut h = Harness::new();
+        h.checked_from(Origin::Internal, "START TRANSACTION", engine, true, 0, ServerTxn::None);
+        let t = h.txn();
+        assert_eq!(t.opened_by, TxnOrigin::Confirming);
+        h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
+        assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
+        assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
     fn the_server_says_a_read_wrote() {
         let engine = Engine::Postgres;
         let mut h = Harness::new();
@@ -1999,6 +2073,8 @@ mod tests {
     fn server_answers_are_read_per_engine() {
         assert_eq!(ServerTxn::read(Engine::Postgres, None), ServerTxn::None);
         assert_eq!(ServerTxn::read(Engine::Postgres, Some("7421")), ServerTxn::Open { wrote: true });
+        assert_eq!(ServerTxn::read(Engine::Postgres, Some("wrote")), ServerTxn::Open { wrote: true });
+        assert_eq!(ServerTxn::read(Engine::Postgres, Some("open")), ServerTxn::Open { wrote: false });
         assert_eq!(ServerTxn::read(Engine::Oracle, Some("10.3.4521")), ServerTxn::Open { wrote: true });
         assert_eq!(ServerTxn::read(Engine::Oracle, None), ServerTxn::None);
         assert_eq!(ServerTxn::read(Engine::MySql, None), ServerTxn::None);

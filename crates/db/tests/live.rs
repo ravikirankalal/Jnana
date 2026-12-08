@@ -1426,6 +1426,28 @@ fn live_postgres_confirm_commits() {
         assert_eq!(count(&admin, "SELECT count(*) FROM jnana_cc").await, "2");
         step("rollback", conn.rollback(t.id)).await.expect("rollback");
         assert_eq!(count(&conn, "SELECT count(*) FROM jnana_cc").await, "2");
+        // Issue #111: an UPDATE that matches no row. Jnana's BEGIN is open on
+        // the server with no transaction id yet; the transaction stays open
+        // here too, counted, until Commit.
+        let r = one(&conn, "UPDATE jnana_cc SET v = v WHERE id = -1", 10).await;
+        assert_eq!(affected(&r), 0);
+        let t = conn.snapshot().txn.expect("the BEGIN is still open after a 0-row UPDATE");
+        assert_eq!(t.opened_by, TxnOrigin::Confirming);
+        assert_eq!((t.writes.len(), t.rows_changed), (1, 0));
+        assert!(!typed(&drain(&mut events)).iter().any(|e| matches!(e, SessionEvent::TxnCommitted(_))));
+        assert_eq!(count(&admin, &format!("SELECT state FROM pg_stat_activity WHERE pid = {pid}")).await, "idle in transaction");
+        // A read in it keeps it open as well.
+        one(&conn, "SELECT * FROM jnana_cc", 10).await;
+        assert_eq!(open_txn(&conn), t.id);
+        step("commit", conn.commit(t.id)).await.expect("commit");
+        assert!(conn.snapshot().txn.is_none());
+        assert_eq!(count(&admin, &format!("SELECT state FROM pg_stat_activity WHERE pid = {pid}")).await, "idle");
+        // The user's own BEGIN followed only by reads stays open.
+        one(&conn, "BEGIN", 10).await;
+        let t = open_txn(&conn);
+        one(&conn, "SELECT * FROM jnana_cc", 10).await;
+        assert_eq!(open_txn(&conn), t);
+        step("rollback", conn.rollback(t)).await.expect("rollback");
         // VACUUM is refused (decision D3).
         assert!(matches!(refusal(gated(&conn, "VACUUM jnana_cc").await), RefuseReason::OutsideTransaction { .. }));
         step("close", conn.close()).await;
