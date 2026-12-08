@@ -59,7 +59,7 @@ fn fixture() -> &'static Fixture {
         profile.host = "127.0.0.1".into();
         profile.port = 1;
         profile.database = "shop".into();
-        jnana_db::Store::at(&dir).save_profiles(std::slice::from_ref(&profile)).expect("seed the saved profile");
+        jnana_db::Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File).save_profiles(std::slice::from_ref(&profile)).expect("seed the saved profile");
         Fixture { dir, profile }
     })
 }

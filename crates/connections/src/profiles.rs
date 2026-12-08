@@ -817,7 +817,7 @@ mod tests {
     /// Startup never waits on the keychain: the list comes from the file at
     /// once, and saves made before the secrets load wait for them.
     #[gpui_kit::test]
-    fn the_list_shows_before_the_keychain_answers(cx: &mut TestAppContext) {
+    fn the_list_shows_before_the_saved_passwords_load(cx: &mut TestAppContext) {
         let store = temp_store();
         let saved = named("shop", "db.internal", 5432);
         store.save_profiles(std::slice::from_ref(&saved)).expect("saved");
@@ -875,7 +875,7 @@ mod tests {
     /// from the keychain is stopped; one asked each time, or with its
     /// password in hand, still tries.
     #[gpui_kit::test]
-    fn a_failed_load_stops_only_connects_that_need_the_keychain(cx: &mut TestAppContext) {
+    fn a_failed_load_stops_only_connects_that_need_a_saved_password(cx: &mut TestAppContext) {
         let profiles = cx.update(|cx| install(cx, Some(temp_store())));
         cx.run_until_parked();
         let saved = named("shop", "db", 5432);
@@ -920,7 +920,7 @@ mod tests {
     /// Denied: connects that need a saved password fail with the
     /// keychain's words and where to ask again; Try again asks again.
     #[gpui_kit::test]
-    fn a_denied_keychain_says_why_and_try_again_asks_again(cx: &mut TestAppContext) {
+    fn a_denied_secret_store_says_why_and_try_again_asks_again(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("jnana-denied-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let saved = named("shop", "db", 5432);

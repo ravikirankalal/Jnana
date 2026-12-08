@@ -31,7 +31,7 @@ fn relaunch_shows_the_start_view_whatever_the_session_file_lists(cx: &mut TestAp
     let dir = config_dir().to_path_buf();
     let shop = profile().clone();
     let prod = production();
-    jnana_db::Store::at(&dir).save_profiles(&[shop.clone(), prod.clone()]).expect("seed the saved profiles");
+    jnana_db::Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File).save_profiles(&[shop.clone(), prod.clone()]).expect("seed the saved profiles");
     // SAFETY: before any App of this process reads it, and the only test here.
     unsafe { std::env::remove_var("JNANA_NO_SESSION") };
 

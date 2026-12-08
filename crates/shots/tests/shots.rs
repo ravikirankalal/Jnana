@@ -386,7 +386,11 @@ mod shots {
             let profiles = profiles();
             if !empty {
                 let saved = [profiles.shop.clone(), profiles.warehouse.clone(), profiles.billing.clone()];
-                jnana_db::Store::at(&dir).save_profiles(&saved).expect("save the profiles");
+                // File storage explicitly: a screenshot run never touches the login keychain.
+                jnana_db::Store::at(&dir)
+                    .with_password_storage(jnana_db::PasswordStorage::File)
+                    .save_profiles(&saved)
+                    .expect("save the profiles");
                 seed_history(&dir, profiles.shop.id, long_history);
             }
 
