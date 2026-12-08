@@ -28,7 +28,7 @@ renderVals() {
   const row = (a, b, s) => ({ a, b, s, st: st(s) });
   const rows = [
     row('Agent mode dialog › Always allow Claude Code', 'Opens when an agent’s open_terminal reaches a connection not in agent mode. Ticked with Turn on agent mode: agent mode here now, and on every connection except Production from then on, without the dialog', 'New'),
-    row('Agent mode dialog on Production', 'The box is shown off, with “Production always asks, so Always allow never covers it.” For an agent already always allowed, one line instead of the box', 'Changes'),
+    row('Agent mode dialog on Production', 'No checkbox; one line: “Production asks every time. Always allow doesn’t cover it.” For an agent already always allowed, a line that says so', 'Changes'),
     row('Preferences › Agents › Allowed clients › Always allow', 'Switch per client (name and program). On: “Always allowed”, tinted. Off: it asks again on each connection. Preferences opens from ⌘, ⌘; the Preferences button and ⌘K “Preferences…”', 'New'),
     row('Preferences › Agents › Allowed clients › Remove', 'Also ends Always allow: a removed client asks again for everything', 'Changes'),
     row('Agent page › Activity, first line', '“Claude Code is always allowed” · “Agent mode turned on without asking”, with the time. Jnana’s line, no step number', 'New'),

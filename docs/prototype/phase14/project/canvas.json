@@ -64,14 +64,14 @@
       "y": 3360,
       "w": 1280,
       "h": 800,
-      "title": "AllowAsk, ticked (dark)"
+      "title": "AllowAsk, ticked: the button reads Turn on and always allow (dark)"
     },
     "AllowProd.dc.html": {
       "x": 0,
       "y": 4480,
       "w": 1280,
       "h": 800,
-      "title": "AllowProd: on Production the choice is off, with its reason (light)"
+      "title": "AllowProd: on Production no checkbox, one line says why (light)"
     },
     "AllowProdDark.dc.html": {
       "x": 1360,
@@ -223,21 +223,21 @@
       "y": 3360,
       "w": 560,
       "fill": "gray",
-      "text": "Always allow this agent. An agent (client name and program) that is always allowed gets agent mode on every connection except Production without the dialog, after restarts too. Access by environment is unchanged; Production always asks.\n\nAllowAsk: the dialog gains one checkbox between the reason and the buttons, \"Always allow Claude Code\", with its scope, the program it covers, and where to undo it. A checkbox, not a third button: it changes what Turn on agent mode does, so Turn on stays the one primary action and Not now stays a plain no (Not now ignores the box). Light shows it as it opens (unticked); dark shows it ticked.\n\nAllowProd: on Production the box is shown off, with \"Production always asks, so Always allow never covers it.\" For an agent already always allowed elsewhere, one muted line takes the box's place. Drawn with Production set to Read only (its default, No access, never asks).\n\nPreferences › Agents: each allowed client gains an Always allow switch inside its row. On, the row reads \"Always allowed\" in the agent colour. Remove also ends it.\n\nAlwaysOn: no dialog. The Agent page's Activity starts with one Jnana line, \"Claude Code is always allowed · Agent mode turned on without asking\", and the connection tab shows the agent glyph as today. No toast, no status bar text.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the program path."
+      "text": "Always allow this agent. An agent (client name and program) that is always allowed gets agent mode on every connection except Production without the dialog, after restarts too. Access by environment is unchanged; Production always asks.\n\nAllowAsk (redrawn after review): top to bottom, in the order you decide. The title names the connection with its environment beside it, in the tab bar's colours (Staging ochre, Production red). Then the agent's own words: its bot glyph and \"Claude Code says\" in the agent colour, the reason as a quote in the normal text colour, so it can't be read as Jnana's copy. Then one lead question, \"Turn on agent mode for Staging orders?\", and three facts with small icons: the access level by its Preferences name (\"Access here: Ask before writes\") with what it means, that you can watch it on the Agent page, and how long it lasts. Then the Always allow checkbox, with its scope, where to undo it and the program it covers. A checkbox, not a third button: it changes what the primary does, and the primary says so (\"Turn on and always allow\" while ticked). Not now ignores the box. No key hints on the buttons: no other Jnana dialog shows them.\n\nAllowProd: no checkbox on Production, one muted line instead: \"Production asks every time. Always allow doesn’t cover it.\" For an agent already always allowed elsewhere, the line says so. Drawn with Production set to Read only (its default, No access, never asks).\n\nPreferences › Agents: each allowed client gains an Always allow switch inside its row. On, the row reads \"Always allowed\" in the agent colour. Remove also ends it.\n\nAlwaysOn: no dialog. The Agent page's Activity starts with one Jnana line, \"Claude Code is always allowed · Agent mode turned on without asking\", and the connection tab shows the agent glyph as today. No toast, no status bar text.\n\nTokens: Jnana's light and dark values from Main.dc.html renderVals(). Inter for UI, JetBrains Mono for the program path."
     },
     "bold2": {
       "x": 2720,
       "y": 4180,
       "w": 560,
       "fill": "blue",
-      "text": "One idea: the agent-wide grant wears the agent colour\n\nPhase 14 draws the agent in primary. The Always allow box is the only tinted surface in the dialog: a faint primary fill and a primary hairline, so it reads as a grant to this agent, separate from the one-connection question above it. The same tint marks an always-allowed client in Preferences, so the two places look like one setting.\n\nOn Production the box loses the tint and drops to chrome grey, off, with its reason.\n\nEverything else stays: same dialog width (30 rem), same title and body, same buttons, no new icons, no badges."
+      "text": "One idea: the agent-wide grant wears the agent colour\n\nPhase 14 draws the agent in primary. The Always allow box is the only tinted surface in the dialog: a faint primary fill and a primary hairline, so it reads as a grant to this agent, separate from the one-connection question above it. The same tint marks an always-allowed client in Preferences, so the two places look like one setting.\n\nThe agent's reason uses the same colour for its lead-in and glyph, so everything the agent says or gets is primary, and everything Jnana says is plain text.\n\nOn Production there is no box at all, only a muted line.\n\nEverything else stays: same dialog width (30 rem), same buttons, lucide icons at 14 px in the muted colour, no badges."
     },
     "open2": {
       "x": 2720,
       "y": 5000,
       "w": 560,
       "fill": "orange",
-      "text": "To confirm\n\n1. Turning agent mode off in a terminal's header while the agent is always allowed: drawn as off for this connection until Jnana quits (the agent can't turn it back on silently; it gets the dialog). The plan doesn't say.\n2. Connections with no environment set are covered, like Staging. An unmarked production database would be too.\n3. The body still ends \"Agent mode lasts until you turn it off or quit Jnana.\" It stays true for this connection; the box's own note covers the rest. Or swap the sentence while ticked.\n4. The Preferences switch can also turn Always allow on for a client that never ticked the box. Or show the row only once ticked, with a Stop button.\n5. Name: the write-approval card already has \"Always allow\" (writes on one connection). Naming the agent here (\"Always allow Claude Code\") keeps them apart.\n6. Turning Always allow off doesn't end agent mode where it is on now."
+      "text": "To confirm\n\n1. Turning agent mode off in a terminal's header while the agent is always allowed: drawn as off for this connection until Jnana quits (the agent can't turn it back on silently; it gets the dialog). The plan doesn't say.\n2. Connections with no environment set are covered, like Staging. An unmarked production database would be too.\n3. While the box is ticked, the last fact reads \"Until you turn it off. Always allow brings it back after a restart.\" Unticked: \"Until you turn it off or quit Jnana\".\n7. Keys: the dialog has Esc turned off today (keyboard(false)). Proposed: Esc = Not now and ↵ = the primary, both recording the answer for the agent; not shown on the buttons.\n4. The Preferences switch can also turn Always allow on for a client that never ticked the box. Or show the row only once ticked, with a Stop button.\n5. Name: the write-approval card already has \"Always allow\" (writes on one connection). Naming the agent here (\"Always allow Claude Code\") keeps them apart.\n6. Turning Always allow off doesn't end agent mode where it is on now."
     }
   },
   "designSystems": []

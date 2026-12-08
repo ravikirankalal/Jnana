@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana main window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <header style="{{s.top}}">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5z"></path><path d="m3 12 9 5 9-5"></path><path d="m3 17 9 5 9-5"></path></svg>
+    <button type="button" aria-label="Toggle sidebar" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M9 3v18"></path></svg></button>
+    <button type="button" aria-label="Back" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+    <button type="button" aria-label="Forward" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.lineNo}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+    <span style="{{s.connTab}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"></path><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Shop Postgres<span style="{{s.dotG}}"></span></span>
+    <button type="button" aria-label="New connection" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+    <span style="flex: 1"></span>
+    <button type="button" aria-label="Preferences" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg></button>
+  </header>
+  <div style="flex: 1; min-height: 0; display: flex">
+    <nav aria-label="Sidebar views" style="{{s.rail}}">
+      <span style="{{s.railIco}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8z"></path></svg></span>
+      <span style="{{s.railOn}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{t.fg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"></path><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg></span>
+      <span style="{{s.railIco}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6M8 13h8M8 17h5"></path></svg></span>
+    </nav>
+    <aside aria-label="Database" style="{{s.side}}">
+      <div style="display: flex; align-items: baseline; gap: 6px; padding: 10px 12px 6px"><span style="font-weight: 600">Database</span><span style="{{s.muted}}">Shop Postgres</span></div>
+      <div style="{{s.filter}}">Filter, or ? to search</div>
+      <div style="display: flex; justify-content: space-between; padding: 6px 12px 2px; color: {{t.mutedFg}}; font-size: 12px"><span>public</span><span>6 objects</span></div>
+      <sc-for list="{{tables}}" as="tb" hint-placeholder-count="6">
+        <div style="{{s.tree}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18M3 15h18M12 3v18"></path></svg><span style="flex: 1">{{tb.n}}</span><span style="{{s.muted}}">{{tb.c}}</span></div>
+      </sc-for>
+    </aside>
+    <main style="flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative">
+      <div role="tablist" aria-label="Tabs of Shop Postgres" style="{{s.tabBar}}">
+        <sc-for list="{{tabs}}" as="q" hint-placeholder-count="3">
+          <span role="tab" aria-selected="{{q.sel}}" style="{{q.style}}">
+            <sc-if value="{{q.isScratch}}" hint-placeholder-val="{{ true }}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.4 2.6a2 2 0 0 1 3 3L12 15l-4 1 1-4z"></path></svg></sc-if>
+            <sc-if value="{{q.isTable}}" hint-placeholder-val="{{ false }}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M3 9h18M3 15h18M12 3v18"></path></svg></sc-if>
+            <sc-if value="{{q.isTerm}}" hint-placeholder-val="{{ false }}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="m7 11 2-2-2-2M11 13h4"></path></svg></sc-if>
+            <span>{{q.title}}</span>
+          </span>
+        </sc-for>
+        <div style="display: flex; align-items: center; gap: 2px; padding: 0 6px">
+          <button type="button" aria-label="New query tab" style="{{s.plus}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg><sc-if value="{{chev}}" hint-placeholder-val="{{ false }}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></sc-if></button>
+          <sc-if value="{{termBtn}}" hint-placeholder-val="{{ true }}"><button type="button" aria-label="New terminal" style="{{s.termBtn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{s.termStroke}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="m7 11 2-2-2-2M11 13h4"></path></svg></button></sc-if>
+        </div>
+        <span style="flex: 1"></span>
+        <button type="button" aria-label="Table details" style="{{s.icoBtn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M15 3v18"></path></svg></button>
+      </div>
+      <sc-if value="{{tip}}" hint-placeholder-val="{{ false }}">
+        <div role="note" style="{{s.tip}}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="m7 11 2-2-2-2M11 13h4"></path></svg>
+          <span style="flex: 1; min-width: 0">Shop Postgres also has a terminal: a psql-style prompt in its own tab.</span>
+          <button type="button" style="{{s.btnXs}}">Open terminal<span style="{{s.kbd}}">⌃`</span></button>
+          <button type="button" aria-label="Don’t show again" style="{{s.icoBtn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+        </div>
+      </sc-if>
+      <div style="{{s.body}}">
+        <sc-if value="{{showEditor}}" hint-placeholder-val="{{ true }}">
+          <div style="padding: 8px 0">
+            <sc-for list="{{sql}}" as="l" hint-placeholder-count="4"><div style="{{s.code}}"><span style="{{s.ln}}">{{l.n}}</span><span style="{{l.kwStyle}}">{{l.a}}</span><span>{{l.b}}</span></div></sc-for>
+          </div>
+        </sc-if>
+        <sc-if value="{{showTerm}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.termHead}}"><span style="{{s.dotG}}"></span><span style="color: {{t.fg}}">Connected</span><span>localhost:5432</span><span>pid 28114, own connection</span></div>
+          <div style="padding: 10px 0 0 40px; font-family: 'JetBrains Mono', monospace; line-height: 20px">
+            <div>PostgreSQL 16.15 on localhost:5432 · database shop as postgres</div>
+            <div style="color: {{t.mutedFg}}">Own connection, pid 28114. SQL only: it never starts programs.</div>
+            <div style="color: {{t.mutedFg}}">Type \? for commands, \h for SQL help, \q to close this tab.</div>
+            <div style="display: flex; align-items: center; margin-top: 10px"><span style="{{s.pill}}">pg 16</span><span style="{{s.pill}}">postgres@shop</span><span style="margin: 0 8px; color: {{t.primary}}">❯</span><span style="width: 2px; height: 16px; background: {{t.primary}}"></span></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{showEmpty}}" hint-placeholder-val="{{ false }}">
+          <div style="height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: {{t.mutedFg}}">
+            <span>No open query tabs.</span>
+            <div style="display: flex; gap: 8px">
+              <button type="button" style="{{s.btnSm}}">New query tab<span style="{{s.kbd}}">⌘T</span></button>
+              <button type="button" style="{{s.btnSm}}">New terminal<span style="{{s.kbd}}">⌃`</span></button>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+      <sc-if value="{{tooltip}}" hint-placeholder-val="{{ false }}">
+        <div role="tooltip" style="{{s.tooltip}}">New terminal<span style="{{s.kbd}}">⌃`</span></div>
+      </sc-if>
+      <sc-if value="{{menu}}" hint-placeholder-val="{{ false }}">
+        <div role="menu" style="{{s.menu}}">
+          <div role="menuitem" style="{{s.mi}}"><span style="flex: 1">New query tab</span><span style="{{s.kbdM}}">⌘T</span></div>
+          <div role="menuitem" style="{{s.miOn}}"><span style="flex: 1">New terminal</span><span style="{{s.kbdM}}">⌃`</span></div>
+          <div style="{{s.sep}}"></div>
+          <div role="menuitem" style="{{s.mi}}"><span style="flex: 1">Open script…</span><span style="{{s.kbdM}}">⌘O</span></div>
+        </div>
+      </sc-if>
+    </main>
+  </div>
+  <footer style="{{s.status}}"><span style="{{s.dotG}}"></span><span style="color: {{t.fg}}">PostgreSQL 16.15</span><span>shop</span><span>public</span><span>postgres</span><span>Auto-commit</span><span style="flex: 1"></span><span>Limit 10,000 rows</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"opt":{"editor":"enum","options":["a","b","c"],"default":"a"},"stage":{"editor":"enum","options":["first","daily"],"default":"first"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const opt = this.props.opt ?? 'a', first = (this.props.stage ?? 'first') === 'first';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370',
+      primary: '#7D9BF0', selBg: 'rgba(125,155,240,0.16)', hover: '#262A32', green: '#6CC3A9', popover: '#1E2128', kw: '#8EA8F5', shadow: '0 8px 24px rgba(0,0,0,0.45)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
+      primary: '#2D56C8', selBg: 'rgba(45,86,200,0.12)', hover: '#E5E5DF', green: '#2E8070', popover: '#FBFBF9', kw: '#2D56C8', shadow: '0 8px 24px rgba(30,34,43,0.14)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const termFront = !first && opt !== 'c';
+    const empty = !first && opt === 'c';
+    const tab = (title, kind, sel) => ({ title, sel: sel ? 'true' : 'false', isScratch: kind === 's', isTable: kind === 't', isTerm: kind === 'x',
+      style: 'display: flex; align-items: center; gap: 7px; padding: 0 14px; font-size: 12.5px; border-right: 1px solid ' + t.border + '; '
+        + (sel ? 'background: ' + t.bg + '; color: ' + t.fg + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.primary + ';' : 'color: ' + t.mutedFg + ';') });
+    const tabs = empty ? [] : first ? [tab('Shop Postgres scratch', 's', true)]
+      : [tab('Shop Postgres scratch', 's', false), tab('orders', 't', false), tab('Terminal', 'x', true)];
+    const kw = 'color: ' + t.kw + ';';
+    const sql = [
+      { n: '1', a: 'select', b: ' id, total, placed_at', kwStyle: kw },
+      { n: '2', a: 'from', b: ' orders', kwStyle: kw },
+      { n: '3', a: 'where', b: " status = 'pending'", kwStyle: kw },
+      { n: '4', a: 'order by', b: ' placed_at desc;', kwStyle: kw }
+    ];
+    const tables = [['customers', '≈ 50k'], ['jnana_sessions', ''], ['order_items', '0'], ['orders', '≈ 200k'], ['products', '≈ 2.0k'], ['revenue_by_country', 'view']].map(([n, c]) => ({ n, c }));
+    const hoverTerm = opt === 'a' && first;
+    const kbdBase = 'display: inline-flex; align-items: center; height: 16px; padding: 0 4px; margin-left: 8px; border-radius: 4px; border: 1px solid ' + t.border + '; color: ' + t.mutedFg + '; font: 500 11px ' + sans + ';';
+    const s = {
+      root: 'width: 1280px; height: 800px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      top: 'flex: none; height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 14px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      icoBtn: 'flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: transparent;',
+      connTab: 'display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; margin-left: 6px; background: ' + t.bg + '; border-left: 1px solid ' + t.border + '; border-right: 1px solid ' + t.border + '; font-weight: 500;',
+      dotG: 'flex: none; width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';',
+      rail: 'flex: none; width: 40px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      railIco: 'width: 28px; height: 28px; display: flex; align-items: center; justify-content: center;',
+      railOn: 'width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: ' + t.selBg + ';',
+      side: 'flex: none; width: 250px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      muted: 'color: ' + t.mutedFg + '; font-size: 12px;',
+      filter: 'margin: 0 10px 4px; height: 26px; padding: 0 10px; box-sizing: border-box; border: 1px solid ' + t.border + '; border-radius: 6px; background: ' + t.bg + '; color: ' + t.mutedFg + '; font-size: 12.5px; line-height: 24px;',
+      tree: 'display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 12px 0 24px; font-size: 12.5px;',
+      tabBar: 'flex: none; height: 36px; display: flex; align-items: stretch; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      plus: 'height: 24px; align-self: center; display: inline-flex; align-items: center; gap: 1px; padding: 0 5px; border: 0; border-radius: 5px; background: ' + (opt === 'b' && first ? t.hover : 'transparent') + ';',
+      termBtn: 'width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: ' + (hoverTerm ? t.hover : 'transparent') + ';',
+      termStroke: hoverTerm ? t.fg : t.mutedFg,
+      tip: 'flex: none; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 8px 0 14px; border-bottom: 1px solid ' + t.border + '; background: ' + t.chrome + '; color: ' + t.mutedFg + '; font-size: 12.5px;',
+      btnXs: 'flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 6px 0 8px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12px ' + sans + ';',
+      btnSm: 'display: inline-flex; align-items: center; height: 28px; padding: 0 6px 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12.5px ' + sans + ';',
+      kbd: kbdBase,
+      kbdM: 'color: ' + t.mutedFg + '; font-size: 12px;',
+      body: 'flex: 1; min-height: 0; overflow: hidden;',
+      code: 'display: flex; font-family: ' + mono + '; white-space: pre;',
+      ln: 'width: 44px; padding-right: 14px; box-sizing: border-box; text-align: right; color: ' + t.lineNo + ';',
+      termHead: 'display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      pill: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 1px; background: ' + t.muted + '; color: ' + t.mutedFg + '; font: 11.5px ' + sans + ';',
+      tooltip: 'position: absolute; left: 212px; top: 40px; display: flex; align-items: center; padding: 4px 6px 4px 9px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; font-size: 12px; white-space: nowrap;',
+      menu: 'position: absolute; left: 180px; top: 38px; width: 220px; padding: 4px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; font-size: 13px; line-height: 26px;',
+      mi: 'display: flex; align-items: center; padding: 0 8px;',
+      miOn: 'display: flex; align-items: center; padding: 0 8px; border-radius: 5px; background: ' + t.selBg + ';',
+      sep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';',
+      status: 'flex: none; height: 28px; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';'
+    };
+    return { t, s, tabs, sql, tables,
+      chev: opt === 'b', termBtn: opt === 'a', tooltip: hoverTerm, menu: opt === 'b' && first, tip: opt === 'c' && first,
+      showEditor: !termFront && !empty, showTerm: termFront, showEmpty: empty };
+  }
+}
+</script>
+</body>
+</html>
