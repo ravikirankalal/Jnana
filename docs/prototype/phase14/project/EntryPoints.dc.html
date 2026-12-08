@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where agent control is reached</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. Agents reach all of it through MCP tools; you reach it from these places.</div>
+  <div style="margin-top: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 460px; gap: 40px">
+    <table style="width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px; align-self: start">
+      <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 10px 5px 0; font-weight: 500; width: 236px">Where</th><th scope="col" style="padding: 0 10px 5px 0; font-weight: 500">What it opens or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 64px">Status</th></tr></thead>
+      <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="14"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 5px 10px 5px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 5px 10px 5px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+    </table>
+    <div style="display: flex; flex-direction: column; gap: 12px; font-size: 12px">
+      <div style="color: #5B616C">Preferences › Agents</div>
+      <div style="border: 1px solid #DADAD2; border-radius: 8px; background: #FBFBF9; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: flex-start; gap: 10px"><div style="flex: 1"><div style="font-size: 13px; font-weight: 500">One agent per connection</div><div style="color: #5B616C; margin-top: 2px">While one agent works on a connection, others are refused.</div></div><button type="button" role="switch" aria-checked="true" aria-label="One agent per connection" style="flex: none; width: 28px; height: 16px; margin-top: 2px; padding: 0; border: 0; border-radius: 8px; background: #2D56C8; position: relative"><span style="position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF"></span></button></div>
+        <div style="display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid #DADAD2"><label for="tpc" style="flex: 1; font-size: 13px; font-weight: 500">Terminals per agent per connection</label><input id="tpc" type="number" value="2" style="width: 56px; height: 24px; box-sizing: border-box; padding: 0 6px; border: 1px solid #DADAD2; border-radius: 6px; background: #F7F7F4; color: #1E222B; font: 12.5px Inter, sans-serif"></div>
+      </div>
+      <div style="color: #5B616C">Preferences › General</div>
+      <div style="border: 1px solid #DADAD2; border-radius: 8px; background: #FBFBF9; padding: 10px 12px; display: flex; align-items: flex-start; gap: 10px"><div style="flex: 1"><div style="font-size: 13px; font-weight: 500">Reopen a connection’s tabs</div><div style="color: #5B616C; margin-top: 2px">Opening a connection brings back the tabs it had when it closed.</div></div><button type="button" role="switch" aria-checked="true" aria-label="Reopen a connection’s tabs" style="flex: none; width: 28px; height: 16px; margin-top: 2px; padding: 0; border: 0; border-radius: 8px; background: #2D56C8; position: relative"><span style="position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF"></span></button></div>
+      <div style="display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 12px">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <div style="color: #5B616C">Connection tab menu</div>
+          <div role="menu" style="border: 1px solid #DADAD2; border-radius: 8px; background: #FBFBF9; padding: 4px; font-size: 12.5px; line-height: 24px">
+            <div style="padding: 0 8px">Reconnect</div><div style="padding: 0 8px">Disconnect</div>
+            <div style="height: 1px; margin: 3px 0; background: #DADAD2"></div>
+            <div style="padding: 0 8px">New terminal</div><div style="padding: 0 8px">Edit connection…</div>
+            <div style="height: 1px; margin: 3px 0; background: #DADAD2"></div>
+            <div style="padding: 0 8px">Close connection</div>
+            <div style="padding: 0 8px; border-radius: 5px; background: rgba(45,86,200,0.12)">Close and forget tabs</div>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <div style="color: #5B616C">Agent page header</div>
+          <div style="border: 1px solid #DADAD2; border-radius: 8px; background: #EFEFEA; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px">
+            <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-size: 13px; font-weight: 500">Agent</span><span style="color: #5B616C">Local Postgres</span></div>
+            <div style="display: flex; align-items: center; gap: 8px"><div style="flex: 1; min-width: 0"><div style="font-size: 13px; font-weight: 500">Claude Code is idle</div><div style="color: #5B616C">Waiting for its next step</div></div><button type="button" style="height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; font: 500 12px Inter, sans-serif">Release</button></div>
+            <div style="display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid #DADAD2"><span style="color: #5B616C">2 agent terminals are finished</span><button type="button" style="align-self: flex-start; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; font: 500 12px Inter, sans-serif">Close finished agent terminals</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 5px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Commit bar, in an agent’s terminal', 'Adds one line while the agent waits: “Claude Code is waiting for your Commit or Roll back”. Roll back and Commit as today', 'Changes'),
+    row('Status bar pill', 'Phase 10’s waiting text while the agent waits on your Commit', 'Unchanged'),
+    row('Agent strip › Release', 'Frees the connection for another agent. The terminal stays open as yours', 'New'),
+    row('Agent page › Release', 'The same, beside Stop. Shown while an agent holds the connection', 'New'),
+    row('Activity › busy line', 'Says which agent was refused, who holds the connection and since when', 'New'),
+    row('Preferences › Agents › One agent per connection', 'Switch, on. Off lets several agents share a connection, as before', 'New'),
+    row('Preferences › Agents › Terminals per agent per connection', 'Number, 2. The most terminals one agent opens on one connection', 'New'),
+    row('Agent page › Close finished agent terminals', 'Closes terminals whose agent has gone for good and that run nothing. Shown when there are some', 'New'),
+    row('A reopened agent terminal', 'Strip reads “Claude Code · not connected” until the agent resumes; the prompt works as usual', 'New'),
+    row('Opening a connection: sidebar, ⌘K, ⌘N recent, an agent’s open_terminal', 'Brings back the tabs it had, in order, the front tab in front', 'Changes'),
+    row('Close connection (connection tab menu)', 'Asks about an open transaction as now, then remembers the tabs', 'Changes'),
+    row('Connection tab menu › Close and forget tabs', 'Closes the connection; next time it opens with an empty scratch tab', 'New'),
+    row('Preferences › General › Reopen a connection’s tabs', 'Switch, on. Off: every connection opens empty', 'New'),
+    row('Disconnect, ⌘W on a tab, Delete connection', 'As today: tabs stay; one tab closes; its tabs are forgotten', 'Unchanged')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

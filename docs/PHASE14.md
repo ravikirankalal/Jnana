@@ -288,7 +288,7 @@ check { sql, connection | terminal }
   - Closing a single tab still closes it.
   - Deleting a connection forgets its tabs.
 - **Open transactions:** closing still asks first (Commit, Roll back or Cancel), as now. A terminal that had one shows "Rolled back when the connection closed" when it comes back.
-- **A fresh start:** Preferences › General › "Reopen a connection's tabs" (on) turns it off. The connection's ⋯ menu gets "Close and forget tabs" (canvas first).
+- **A fresh start:** Preferences › General › "Reopen a connection's tabs" (on) turns it off. The connection tab's right-click menu gets "Close and forget tabs" under Close connection (`connection_tab_menu`; canvas board EntryPoints).
 
 ## Entry points
 
@@ -306,7 +306,7 @@ There's no new shortcut or menu. Agents reach everything through MCP tools. The 
 - **14l:**
   - Every way of opening a connection reopens its tabs: the sidebar, ⌘K, ⌘N recent, and an agent's `open_terminal`.
   - Preferences › General › "Reopen a connection's tabs";
-  - the connection's ⋯ menu › "Close and forget tabs".
+  - the connection tab's right-click menu › "Close and forget tabs".
 - **Unchanged:** Preferences › Agents, Edit connection › Agents, the agent strip in the terminal.
 - **Docs:** `docs/AGENTS.md` (tools table, error codes) and the bridge's `instructions` text (`bridge.rs`).
 

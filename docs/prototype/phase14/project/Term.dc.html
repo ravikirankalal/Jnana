@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent terminal tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <sc-if value="{{tabs}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.tabRow}}">
+      <span style="{{s.tabOn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>Claude Code, Terminal 1</span>
+      <span style="{{s.tabOff}}">Local Postgres scratch</span>
+      <span style="{{s.tabOff}}">orders_on_hold.sql</span>
+      <span style="flex: 1"></span>
+      <span style="{{s.tabConn}}">Local Postgres</span>
+    </div>
+  </sc-if>
+  <div style="{{s.head}}">
+    <span style="{{s.dot}}"></span><span style="{{s.fg}}">{{head.status}}</span>
+    <span>localhost:5432</span><span>{{head.pid}}</span>
+    <span style="flex: 1"></span>
+    <span style="{{s.txn}}">{{head.txn}}</span>
+  </div>
+  <sc-if value="{{strip}}" hint-placeholder-val="{{ true }}">
+    <div style="{{strip.style}}">
+      <sc-if value="{{strip.gone}}" hint-placeholder-val="{{ false }}"><span style="{{s.ring}}" aria-hidden="true"></span></sc-if>
+      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="{{strip.leadStyle}}">{{strip.lead}}</span><span style="{{strip.restStyle}}">{{strip.rest}}</span></span>
+      <span style="{{s.muted}}">{{strip.access}}</span>
+      <sc-if value="{{strip.release}}" hint-placeholder-val="{{ true }}"><button type="button" style="{{s.btn}}">Release</button></sc-if>
+    </div>
+  </sc-if>
+  <div style="{{s.body}}">
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+      <div style="{{r.style}}"><sc-for list="{{r.segs}}" as="g" hint-placeholder-count="2"><span style="{{g.style}}">{{g.t}}</span></sc-for></div>
+    </sc-for>
+    <sc-if value="{{gate}}" hint-placeholder-val="{{ true }}">
+      <div style="{{s.gateWrap}}">
+        <div role="alert" style="{{s.gate}}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.ochre}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+            <div style="{{s.fg}}">UPDATE changed 3 rows in Local Postgres.</div>
+            <div style="{{s.gateNote}}">Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;</div>
+            <div style="{{s.wait}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>Claude Code is waiting for your Commit or Roll back</div>
+          </div>
+          <button type="button" style="{{s.btnSm}}">Roll back</button>
+          <button type="button" style="{{s.btnWarn}}">Commit</button>
+        </div>
+      </div>
+    </sc-if>
+    <div style="{{s.promptRow}}">
+      <span style="{{s.pill}}">pg 16</span><span style="{{s.pill}}">postgres@shop</span>
+      <sc-if value="{{inTxn}}" hint-placeholder-val="{{ true }}"><span style="{{s.pillTxn}}">txn</span></sc-if>
+      <span style="{{s.chev}}">❯</span><span style="{{s.caret}}"></span>
+    </div>
+  </div>
+  <sc-if value="{{status}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.statusBar}}">
+      <span>PostgreSQL 16.4</span><span>shop</span><span style="flex: 1"></span>
+      <span style="{{s.statusPill}}"><span style="{{s.wdot}}"></span>Claude Code is waiting for your OK on Local Postgres<button type="button" style="{{s.btnXs}}">Disconnect</button></span>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"state":{"editor":"enum","options":["commitWait","connected","notConnected","release"],"default":"commitWait"},"w":{"editor":"int","default":1280},"h":{"editor":"int","default":800},"tabs":{"editor":"boolean","default":true},"status":{"editor":"boolean","default":true},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const state = this.props.state ?? 'commitWait';
+    const W = this.props.w ?? 1280, H = this.props.h ?? 800;
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370',
+      primary: '#7D9BF0', onPrimary: '#10131A', selBg: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)',
+      green: '#6CC3A9', ochre: '#E0AE5C', warnTint: 'rgba(224,174,92,0.16)', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', selBg: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)',
+      green: '#2E8070', ochre: '#8F5A0D', warnTint: 'rgba(143,90,13,0.12)', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const waits = state === 'commitWait';
+    const gone = state === 'notConnected';
+    const tabs = this.props.tabs !== false;
+    const status = this.props.status !== false;
+
+    // SQL colouring
+    const KW = /^(select|from|where|and|update|set|order|by|count|group)$/i;
+    const hl = (src) => src.split(/('[^']*'|\s+|[(),;*=])/).filter((x) => x).map((w) => ({ t: w,
+      style: 'white-space: pre; color: ' + (/^'/.test(w) ? t.str : /^\d+$/.test(w) ? t.num : KW.test(w) ? t.kw : t.fg) + ';' }));
+    const lineBase = 'display: flex; align-items: center; min-height: 20px; padding: 0 16px 0 40px; ';
+    const muted = (x) => ({ style: lineBase + 'font-family: ' + mono + '; color: ' + t.mutedFg + ';', segs: [{ t: x, style: 'white-space: pre;' }] });
+    const out = (x) => ({ style: lineBase + 'font-family: ' + mono + ';', segs: [{ t: x, style: 'white-space: pre; color: ' + t.fg + ';' }] });
+    const gap = { style: 'height: 10px;', segs: [] };
+    const head = (name, step, by) => ({ style: lineBase + 'gap: 8px; margin-top: 2px; font-family: ' + sans + '; font-size: 12px;', segs: [
+      { t: by, style: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 8px; border-radius: 4px; background: ' + t.selBg + '; color: ' + t.primary + '; font-size: 12px;' },
+      { t: name, style: 'color: ' + t.fg + '; font-size: 13px; font-weight: 500;' },
+      { t: '', style: 'flex: 1;' },
+      { t: step, style: 'height: 18px; padding: 0 6px; border: 1px solid ' + t.border + '; border-radius: 4px; color: ' + t.mutedFg + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' }] });
+    const reason = (x) => ({ style: lineBase + 'font-family: ' + sans + '; font-size: 12px; font-style: italic; color: ' + t.mutedFg + ';', segs: [{ t: x, style: '' }] });
+    const run = (sql, ms) => ({ style: lineBase.replace('padding: 0 16px 0 40px', 'padding: 0 16px 0 18px') + 'gap: 8px; font-family: ' + mono + ';', segs: [
+      { t: ms ? '●' : '', style: 'width: 14px; text-align: center; font-size: 7px; color: ' + t.green + ';' },
+      { t: 'postgres@shop', style: 'font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + '; margin-right: 8px;' },
+      { t: '❯', style: 'color: ' + t.lineNo + '; margin-right: 8px;' }].concat(hl(sql), [{ t: '', style: 'flex: 1;' }, { t: ms || '', style: 'font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + ';' }]) });
+
+    const opening = [
+      { style: lineBase + 'font-family: ' + mono + ';', segs: [{ t: 'PostgreSQL 16.4 on localhost:5432 · database shop as postgres', style: 'color: ' + t.fg + ';' }] },
+      muted('Own connection, pid 41822. SQL only: it never starts programs.'),
+      muted('Type \\? for commands, \\h for SQL help, \\q to close this tab.')
+    ];
+    const read = [
+      gap, head('Pending orders of customer 4410', 'Step 2', 'Claude Code'), reason('To see what the hold would touch'),
+      run("select id, status, total from orders where customer_id = 4410 and status = 'pending';", '3.8 ms'),
+      out('  id   | status  |  total'), out('-------+---------+--------'), out(' 88102 | pending | 412.00'), out(' 88117 | pending |  96.50'), out(' 88140 | pending | 230.00'), out('(3 rows)')
+    ];
+    const write = [
+      gap, head('Put customer 4410’s pending orders on hold', 'Step 3', 'Claude Code'), reason('Approved by you at 16:58'),
+      run("update orders set status = 'on_hold' where customer_id = 4410 and status = 'pending';", '2.1 ms'),
+      out('UPDATE 3')
+    ];
+    let rows = opening.concat(read);
+    if (waits) rows = rows.concat(write);
+    if (H < 400) rows = opening.slice(0, 1).concat(read.slice(0, 4));
+
+    const access = 'Read and write';
+    const strips = {
+      connected: { lead: 'Claude Code is working in this tab. ', rest: 'Watch it here, and type at your prompt too.', access, release: false, gone: false },
+      release: { lead: 'Claude Code is working in this tab. ', rest: 'Watch it here, and type at your prompt too.', access, release: true, gone: false },
+      commitWait: { lead: 'Claude Code is working in this tab. ', rest: 'Watch it here, and type at your prompt too.', access, release: true, gone: false },
+      notConnected: { lead: 'Claude Code · not connected. ', rest: 'Its blocks stay here. Use this terminal as usual; Claude Code takes it back if it returns.', access: '', release: true, gone: true }
+    };
+    const st = strips[state];
+    const strip = { ...st,
+      style: 'display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 16px; box-sizing: border-box; border-bottom: 1px solid ' + t.border + '; font-size: 13px; background: ' + (st.gone ? t.chrome : t.agentTint) + ';',
+      leadStyle: 'color: ' + t.fg + ';' + (st.gone ? ' font-weight: 500;' : ''),
+      restStyle: 'color: ' + (st.gone ? t.mutedFg : t.fg) + ';' };
+
+    const s = {
+      root: 'position: relative; display: flex; flex-direction: column; width: ' + W + 'px; height: ' + H + 'px; box-sizing: border-box; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px;' + (tabs ? '' : ' border: 1px solid ' + t.border + '; border-radius: 8px;'),
+      tabRow: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      tabOn: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; background: ' + t.bg + '; color: ' + t.fg + '; border-right: 1px solid ' + t.border + '; font-weight: 500;',
+      tabOff: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
+      tabConn: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; font-size: 12px;',
+      head: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + (gone ? t.mutedFg : t.green) + ';',
+      fg: 'color: ' + t.fg + ';',
+      muted: 'flex: none; color: ' + t.mutedFg + '; font-size: 12px;',
+      txn: 'color: ' + t.ochre + '; white-space: nowrap;',
+      ring: 'flex: none; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 1px solid ' + t.mutedFg + ';',
+      btn: 'flex: none; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12px ' + sans + ';',
+      btnXs: 'height: 20px; margin-left: 6px; padding: 0 7px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 11.5px ' + sans + ';',
+      body: 'flex: 1; min-height: 0; overflow: hidden; padding: 8px 0; font-size: 13px; line-height: 20px;',
+      gateWrap: 'padding: 6px 16px 2px 40px;',
+      gate: 'display: flex; align-items: flex-start; gap: 12px; padding: 8px 12px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.warnTint + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      gateNote: 'font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+      wait: 'display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; line-height: 18px; font-weight: 500; color: ' + t.primary + ';',
+      btnSm: 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12.5px ' + sans + ';',
+      btnWarn: 'flex: none; height: 26px; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.ochre + '; background: ' + t.ochre + '; color: ' + t.onPrimary + '; font: 500 12.5px ' + sans + ';',
+      promptRow: 'display: flex; align-items: center; gap: 0; min-height: 22px; margin-top: 10px; padding: 0 16px 0 40px;',
+      pill: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 1px; background: ' + t.muted + '; color: ' + t.mutedFg + '; font-size: 11.5px;',
+      pillTxn: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; background: ' + t.warnTint + '; color: ' + t.ochre + '; font-size: 11.5px;',
+      chev: 'margin: 0 8px 0 6px; color: ' + t.primary + '; font-family: ' + mono + ';',
+      caret: 'display: inline-block; width: 2px; height: 16px; background: ' + t.primary + ';',
+      statusBar: 'flex: none; display: flex; align-items: center; gap: 14px; height: 28px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      statusPill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 2px 0 8px; border-radius: 5px; background: ' + t.selBg + '; color: ' + t.fg + ';',
+      wdot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.ochre + ';'
+    };
+    const headVals = {
+      status: gone ? 'Not connected' : 'Connected',
+      pid: gone ? 'opens on first use' : 'pid 41822, own connection',
+      txn: waits ? 'In transaction · 1 write · open 42 s' : ''
+    };
+    return { t, s, tabs, status: status && waits, head: headVals, strip, rows, gate: waits, inTxn: waits };
+  }
+}
+</script>
+</body>
+</html>
