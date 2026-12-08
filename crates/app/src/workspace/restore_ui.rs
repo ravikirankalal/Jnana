@@ -426,7 +426,7 @@ impl Workspace {
     /// Writes which connections and tabs are open, and the remembered ones,
     /// for the next launch.
     pub(super) fn persist_session(&self, cx: &App) {
-        if self.restoring {
+        if self.restoring || self.leaving {
             return;
         }
         let mut connections = Vec::new();
@@ -458,6 +458,24 @@ impl Workspace {
     /// Whether the remembered tabs of `id` would come back (tests).
     pub fn remembers_tabs_of(&self, id: Uuid) -> bool {
         self.remembered.iter().any(|r| r.saved.id == id)
+    }
+
+    /// Remembers `entry` as if the last run saved it (tests: a quit's
+    /// session file, which headless tests don't write).
+    pub fn remember(&mut self, entry: Remembered) {
+        self.remembered.retain(|r| r.saved.id != entry.saved.id);
+        self.remembered.push(entry);
+    }
+
+    /// What the session file would keep for open connection `id` now
+    /// (tests).
+    pub fn saved_tabs_of(&self, id: Uuid, cx: &App) -> Option<SavedConnection> {
+        self.saved_connection(id, false, cx).map(|(saved, _)| saved)
+    }
+
+    /// Whether Jnana is quitting, so nothing more is written (tests).
+    pub fn is_leaving(&self) -> bool {
+        self.leaving
     }
 
     /// Connects every restored connection that is not Production.

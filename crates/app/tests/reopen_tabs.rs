@@ -284,3 +284,50 @@ fn resuming_re_tags_a_reopened_agent_terminal_as_the_agent_s(cx: &mut TestAppCon
         assert_eq!(t.last_agent(), Some(LastAgent { name: "Claude Code".into(), session: Some(token.into()) }));
     });
 }
+
+/// 14j acceptance: a terminal whose transaction was open when Jnana quit
+/// comes back saying the quit rolled it back, with its writes, and the
+/// resume answer reads it from there (`transaction_lost`, the note). The
+/// session file a quit writes is stood in for by `remember` (headless tests
+/// write none).
+#[gpui_kit::test]
+fn a_transaction_open_at_quit_comes_back_rolled_back(cx: &mut TestAppContext) {
+    use jnana::restore::{Ended, Remembered, SavedConnection, SavedTab};
+    use jnana_terminal::RolledBackWhen;
+
+    let ui = boot(cx);
+    let id = profile().id;
+    close(&ui, cx, id);
+    let terminal = Uuid::new_v4();
+    let agent = LastAgent { name: "Claude Code".into(), session: Some("s-quit".into()) };
+    ui.act(cx, |_, cx| {
+        ui.workspace.update(cx, |ws, _| {
+            ws.remember(Remembered {
+                saved: SavedConnection { id, tabs: vec![SavedTab::Terminal { id: terminal, last_agent: Some(agent.clone()), open_writes: Some(1) }] },
+                front: Some(0),
+                ended: Ended::Quit,
+            })
+        })
+    });
+    reopen(&ui, cx, id);
+    let tab = terminals(&ui, cx).into_iter().find(|t| t.read_with(cx, |t, _| t.id() == terminal)).expect("the terminal came back");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.rolled_back(), Some((RolledBackWhen::JnanaQuit, 1)), "the quit rolled back 1 write");
+        assert_eq!(t.last_agent(), Some(agent.clone()));
+    });
+}
+
+/// Any quit (also one that skips the Quit action, like AppleScript's) writes
+/// the session first and nothing after, so the teardown's rollbacks can't
+/// overwrite the open writes it saved.
+#[gpui_kit::test]
+fn a_quit_writes_the_session_once_and_then_nothing(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "ctrl-`");
+    let saved = ui.workspace.read_with(cx, |ws, cx| ws.saved_tabs_of(id, cx)).expect("open");
+    assert!(saved.tabs.iter().any(|t| matches!(t, jnana::restore::SavedTab::Terminal { .. })), "its terminal is saved");
+    assert!(!ui.workspace.read_with(cx, |ws, _| ws.is_leaving()));
+    cx.quit();
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_leaving()), "the quit observer ran");
+}

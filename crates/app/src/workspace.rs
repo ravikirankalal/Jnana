@@ -262,6 +262,10 @@ pub struct Workspace {
     restored: Vec<Uuid>,
     /// While restoring, nothing is written back.
     restoring: bool,
+    /// Jnana is quitting: the session was written for the next launch, and
+    /// what the teardown does after (sessions closing, transactions rolled
+    /// back) must not overwrite it.
+    leaving: bool,
     /// Closed connections and the tabs they had (14l): opening one again
     /// brings them back. Kept in session.txt.
     remembered: Vec<crate::restore::Remembered>,
@@ -342,6 +346,16 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx);
         let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
         let subscriptions = vec![
+            // Any quit (the menu, ⌘Q, or the system asking, e.g. AppleScript's
+            // quit, which skips the Quit action): write the session while its
+            // transactions are still open, so the next launch says what the
+            // quit rolled back (14j), then write nothing more.
+            cx.on_app_quit(|this, cx| {
+                this.keep_drafts_for_leaving(cx);
+                this.persist_session(cx);
+                this.leaving = true;
+                async {}
+            }),
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // Phase 12: a query renamed elsewhere (the editor, ⌘K, History):
@@ -394,6 +408,13 @@ impl Workspace {
                         this.check_applied(cx);
                     }
                     RegistryEvent::SessionNotice(key, notice) => this.route_session_notice(*key, notice, cx),
+                    // A terminal's transaction opened, grew or ended: the next
+                    // launch must know what a quit (or a crash) rolls back.
+                    RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => {
+                        if this.conns.tabs().iter().any(|c| this.terminals_of(c.id).iter().any(|t| t.read(cx).session_key() == Some(*key))) {
+                            this.persist_session(cx);
+                        }
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -507,6 +528,7 @@ impl Workspace {
             held: HashSet::new(),
             restored: Vec::new(),
             restoring: true,
+            leaving: false,
             remembered: Vec::new(),
             leave_drafts: HashMap::new(),
             rolled_back_on_close: HashMap::new(),

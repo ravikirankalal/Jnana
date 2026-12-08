@@ -95,17 +95,32 @@ pub(super) fn fill(args: &Value, sql: &str, engine: Engine) -> Result<Vec<(Strin
     if !stmts.is_empty() && sent.len() > stmts.len() {
         return Err(extra(stmts.len(), sent.len()));
     }
-    Ok(stmts
-        .iter()
-        .enumerate()
-        .map(|(i, r)| match sent.get(i).filter(|s| !s.is_empty()) {
+    let mut out: Vec<(String, NamedBy)> = Vec::with_capacity(stmts.len());
+    for (i, r) in stmts.iter().enumerate() {
+        let named = match sent.get(i).filter(|s| !s.is_empty()) {
             Some(n) => (n.clone(), NamedBy::Agent),
             None => match names::above(sql, r.start, engine).0 {
                 Above::Jnana(n) if !n.trim().is_empty() => (clean(&n), NamedBy::Agent),
-                _ => (generated(sql.get(r.clone()).unwrap_or_default(), engine, i), NamedBy::Jnana),
+                _ => {
+                    // Unique within the call: "… (2)" for a second one alike.
+                    let taken: Vec<String> = out.iter().map(|(n, _)| n.clone()).collect();
+                    (distinct(generated(sql.get(r.clone()).unwrap_or_default(), engine, i), &taken), NamedBy::Jnana)
+                }
             },
-        })
-        .collect())
+        };
+        out.push(named);
+    }
+    Ok(out)
+}
+
+/// `name`, or `name (2)`, `name (3)`… when `taken` has it already (Jnana's
+/// names for statements alike in one call, so History tells them apart).
+pub(super) fn distinct(name: String, taken: &[String]) -> String {
+    let used = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if !used(&name) {
+        return name;
+    }
+    (2..).map(|k| format!("{name} ({k})")).find(|n| !used(n)).expect("some number is free")
 }
 
 /// [`fill`]'s names alone.
@@ -223,6 +238,22 @@ mod tests {
         // A blank name counts as none.
         assert_eq!(fill_one(&json!({ "name": "  " }), sql, Engine::Postgres).unwrap().1, NamedBy::Jnana);
         assert_eq!(fill_one(&json!({ "name": "Orders" }), sql, Engine::Postgres).unwrap(), ("Orders".to_string(), NamedBy::Agent));
+    }
+
+    /// Acceptance: three INSERTs alike, unnamed, in one run got one name.
+    #[test]
+    fn generated_names_are_unique_within_a_call() {
+        let sql = "insert into jnana_accept (id) values (1);\ninsert into jnana_accept (id) values (2);\ninsert into jnana_accept (id) values (3);\ncommit;";
+        let named = fill(&json!({}), sql, Engine::Oracle).unwrap();
+        let names = only_names(&named);
+        assert_eq!(names.len(), 3, "COMMIT takes no name: {names:?}");
+        assert_eq!(names[1], format!("{} (2)", names[0]));
+        assert_eq!(names[2], format!("{} (3)", names[0]));
+        assert!(named.iter().all(|(_, by)| *by == NamedBy::Jnana));
+        // The agent's own name is never changed.
+        let given = fill(&json!({ "name": ["Add row", "Add row"] }), sql, Engine::Oracle).unwrap();
+        assert_eq!((given[0].0.as_str(), given[1].0.as_str()), ("Add row", "Add row"));
+        assert_eq!(distinct("X".into(), &["x".into(), "X (2)".into()]), "X (3)");
     }
 
     #[test]

@@ -152,6 +152,12 @@ fn last_ended(key: SessionKey, cx: &App) -> Option<Ended> {
     cx.try_global::<Txns>().and_then(|t| t.ended.get(&key).cloned())
 }
 
+/// How transaction `txn` on `key` ended ("committed" or "rolled_back"), if
+/// Jnana saw it end.
+pub(super) fn ended_of(key: SessionKey, txn: jnana_db::TxnId, cx: &App) -> Option<String> {
+    last_ended(key, cx).filter(|e| e.txn == txn).map(|e| e.status.to_string())
+}
+
 /// `wait_transaction`'s answer once the transaction ended.
 pub fn ended_json(e: &Ended) -> Value {
     json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by })

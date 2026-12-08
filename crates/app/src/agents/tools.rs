@@ -281,7 +281,7 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["adopted"] = json!(true);
             let blocks = tab.read(cx).blocks();
-            out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(block_json).collect::<Vec<_>>());
+            out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
             out
         }));
     }
@@ -333,6 +333,9 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connected": t.session().is_some(),
         "error": t.open_error(),
         "prompt": t.native_prompt(cx),
+        // Set to true by the reuse and adopt paths; false on a fresh open.
+        "reused": false,
+        "adopted": false,
     })
 }
 
@@ -417,7 +420,7 @@ fn adoptable(client: ClientId, connection: Uuid, ws: &Entity<Workspace>, cx: &Ap
 pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<Entity<TerminalTab>, AgentError> {
     let mine = Hub::global(cx).read(cx).terminals(client);
     if mine.is_empty() {
-        return Err(err(Code::NoTerminal, "you have no terminal open; call open_terminal first"));
+        return Err(no_terminal("you have no terminal open; call open_terminal first"));
     }
     match args.get("terminal") {
         None | Some(Value::Null) => Ok(mine.last().cloned().expect("not empty")),
@@ -426,9 +429,14 @@ pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<E
             let by_handle = Hub::global(cx).read(cx).resolve_handle(client, super::handles::Kind::Terminal, &key);
             mine.into_iter()
                 .find(|t| by_handle == Some(t.entity_id().as_u64()) || t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
-                .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} of yours (the user may have closed it)")))
+                .ok_or_else(|| no_terminal(format!("no terminal {key} of yours (the user may have closed it)")))
         }
     }
+}
+
+/// `no_terminal`, with where to look (acceptance: it had no hint).
+pub(super) fn no_terminal(message: impl Into<String>) -> AgentError {
+    err(Code::NoTerminal, message).hint("see list_tabs for your terminals (t1, t2…)")
 }
 
 /// The `terminal` argument as the key a tab is found by: its id or title.
@@ -458,7 +466,7 @@ pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
         let by_handle = Hub::global(cx).read(cx).resolve_handle(client, super::handles::Kind::Terminal, &key);
         shared.into_iter().find(|tab| by_handle == Some(tab.entity_id().as_u64()) || tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
     })
-    .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)")))
+    .ok_or_else(|| no_terminal(format!("no terminal {key} you may use: yours, or the user's on a connection in agent mode")))
 }
 
 /// A terminal the agent may run in: its own, or (phase 9c) one the user
@@ -612,6 +620,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), tag, cx);
     show_tab(&tab, t, cx)?;
     cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
+    // The transaction open before the run, to say when the run ends it.
+    let txn_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| ConnectionRegistry::global(cx).read(cx).txn(k).map(|t| (k, t.id))));
     if !preview.is_zero() {
         sleep(cx, preview).await;
     }
@@ -646,15 +656,26 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     out["step"] = json!(step);
     out["names"] = json!(names);
     out["named_by"] = super::names::named_by_json(&named);
-    mark_named_by(&mut out, &named);
+    let jnana = mark_named_by(&mut out, &named);
+    cx.update(|cx| remember_jnana_named(tab.entity_id(), jnana, cx));
     out["timed_out"] = json!(timed_out);
     if approved {
         out["status"] = json!("approved");
     }
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
-    if !timed_out && let Some(txn) = cx.update(|cx| transaction_of(tab.read(cx).session_key(), tab.read(cx).connection(), cx)) {
-        out["transaction"] = txn;
+    if !timed_out {
+        match cx.update(|cx| transaction_of(tab.read(cx).session_key(), tab.read(cx).connection(), cx)) {
+            Some(txn) => out["transaction"] = txn,
+            // The run ended the one open before (COMMIT, ROLLBACK, DDL
+            // that commits): say how, so the agent knows.
+            None => {
+                if let Some((key, id)) = txn_before {
+                    let ended = cx.update(|cx| super::wait_tools::ended_of(key, id, cx));
+                    out["transaction"] = ended_transaction(ended.as_deref());
+                }
+            }
+        }
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -694,6 +715,12 @@ pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confir
     out
 }
 
+/// A run ended the transaction open before it: `{open: false, ended}`,
+/// ended "committed" or "rolled_back" (null when Jnana didn't see how).
+pub(super) fn ended_transaction(ended: Option<&str>) -> Value {
+    json!({ "open": false, "ended": ended })
+}
+
 /// The open transaction on `key`'s session, for a tool's answer.
 pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connection: Uuid, cx: &App) -> Option<Value> {
     let registry = ConnectionRegistry::global(cx).read(cx);
@@ -705,8 +732,9 @@ pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connect
 /// 14c: the blocks of an answer whose name Jnana generated say
 /// `named_by: jnana` (the terminal records every name given with a run
 /// as the agent's).
-pub(super) fn mark_named_by(out: &mut Value, named: &[(String, super::names::NamedBy)]) {
-    let Some(blocks) = out.get_mut("blocks").and_then(Value::as_array_mut) else { return };
+pub(super) fn mark_named_by(out: &mut Value, named: &[(String, super::names::NamedBy)]) -> Vec<u64> {
+    let mut jnana = Vec::new();
+    let Some(blocks) = out.get_mut("blocks").and_then(Value::as_array_mut) else { return jnana };
     let mut left: Vec<&(String, super::names::NamedBy)> = named.iter().collect();
     for b in blocks {
         let Some(name) = b.get("name").and_then(Value::as_str).map(str::to_string) else { continue };
@@ -714,9 +742,35 @@ pub(super) fn mark_named_by(out: &mut Value, named: &[(String, super::names::Nam
             let (_, by) = left.remove(at);
             if *by == super::names::NamedBy::Jnana {
                 b["named_by"] = json!("jnana");
+                jnana.extend(b.get("block").and_then(Value::as_u64));
             }
         }
     }
+    jnana
+}
+
+/// Blocks whose name Jnana generated for an agent's run, by terminal:
+/// the terminal records every name given with a run as the agent's, so
+/// later reads (read_terminal, adopt, results) say `named_by: jnana` from
+/// here.
+#[derive(Default)]
+struct JnanaNamed(std::collections::HashSet<(gpui_kit::EntityId, u64)>);
+impl gpui_kit::Global for JnanaNamed {}
+
+fn remember_jnana_named(tab: gpui_kit::EntityId, blocks: Vec<u64>, cx: &mut App) {
+    if !blocks.is_empty() {
+        cx.default_global::<JnanaNamed>().0.extend(blocks.into_iter().map(|b| (tab, b)));
+    }
+}
+
+/// [`block_json`] for a block of `tab`, with `named_by: jnana` where
+/// Jnana named it for an agent.
+pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Value {
+    let mut out = block_json(b);
+    if b.name.is_some() && cx.try_global::<JnanaNamed>().is_some_and(|j| j.0.contains(&(tab, b.id))) {
+        out["named_by"] = json!("jnana");
+    }
+    out
 }
 
 /// A step's header from its queries' names: the name, or the first and
@@ -729,13 +783,27 @@ pub(super) fn step_name(names: &[String]) -> Option<String> {
     }
 }
 
+/// The error a block reports, from its lines (`true`: an error line): the
+/// database's own line (ORA-03405: …, ERROR:  relation …, ERROR 1146 …),
+/// not a client's header such as SQL*Plus's "ERROR at line 1:".
+pub(super) fn error_line(lines: &[(bool, &str)]) -> Option<String> {
+    let header = |s: &str| {
+        let s = s.trim();
+        s.is_empty() || (s.starts_with("ERROR at line ") && s.ends_with(':'))
+    };
+    let first = lines.iter().position(|(error, _)| *error)?;
+    lines[first..].iter().map(|(_, s)| s.trim()).find(|s| !header(s)).or_else(|| Some(lines[first].1.trim())).map(str::to_string)
+}
+
 pub(super) fn block_json(b: &Block) -> Value {
     let shown: Vec<&str> = b.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect();
     let truncated = shown.len() > MAX_LINES;
     let output = shown.iter().take(MAX_LINES).copied().collect::<Vec<_>>().join("\n");
     let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused).then(|| {
-        let message = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused)).map(|l| l.text.clone());
-        json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "error" }, "message": message })
+        let lines: Vec<(bool, &str)> =
+            b.lines.iter().map(|l| (matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused), l.text.as_str())).collect();
+        // 14d: the server's refusal is db_error, in its own words.
+        json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "db_error" }, "message": error_line(&lines) })
     });
     json!({
         "block": b.id,
@@ -767,7 +835,7 @@ fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
         "connected": t.session().is_some(),
         "running": t.is_running(),
         "prompt": t.native_prompt(cx),
-        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(block_json).collect::<Vec<_>>(),
+        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
 }
 
@@ -1017,5 +1085,28 @@ mod tests {
         for forbidden in ["click", "type_text", "press", "preferences_set", "add_connection", "screenshot"] {
             assert!(!all.contains(&forbidden), "{forbidden}");
         }
+    }
+
+    /// Acceptance 7: a failed block reports the database's own line, not
+    /// SQL*Plus's header.
+    #[test]
+    fn a_failed_block_reports_the_database_line() {
+        let ora = [(false, "SQL> UPDATE t SET x = 1"), (true, "ERROR at line 1:"), (true, "ORA-03405: end-of-file on communication channel"), (false, "")];
+        assert_eq!(error_line(&ora).as_deref(), Some("ORA-03405: end-of-file on communication channel"));
+        let pg = [(true, "ERROR:  relation \"nope\" does not exist"), (true, "LINE 1: select * from nope")];
+        assert_eq!(error_line(&pg).as_deref(), Some("ERROR:  relation \"nope\" does not exist"));
+        assert_eq!(error_line(&[(true, "ERROR at line 1:")]).as_deref(), Some("ERROR at line 1:"), "nothing better: the header");
+        assert_eq!(error_line(&[(false, "ok")]), None);
+    }
+
+    /// Acceptance 4 and 5: a run that ended the transaction says how; a
+    /// missing terminal points at list_tabs.
+    #[test]
+    fn ended_transactions_and_missing_terminals_say_what_to_do() {
+        assert_eq!(ended_transaction(Some("committed")), json!({"open": false, "ended": "committed"}));
+        assert_eq!(ended_transaction(None), json!({"open": false, "ended": null}));
+        let e = no_terminal("no terminal t9; you may use your own terminals");
+        assert_eq!(e.code, Code::NoTerminal);
+        assert_eq!(e.hint.as_deref(), Some("see list_tabs for your terminals (t1, t2…)"));
     }
 }

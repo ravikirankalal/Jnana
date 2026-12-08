@@ -536,7 +536,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             (Some(n), _) => starts.push((r.start, n.clone())),
             (None, jnana_db::names::Above::Jnana(_)) => {}
             (None, _) => {
-                let n = super::names::generated(text_now.get(r.clone()).unwrap_or_default(), engine, i);
+                let taken: Vec<String> = starts.iter().map(|(_, n)| n.clone()).collect();
+                let n = super::names::distinct(super::names::generated(text_now.get(r.clone()).unwrap_or_default(), engine, i), &taken);
                 jnana_named.push(n.clone());
                 starts.push((r.start, n));
             }

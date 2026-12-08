@@ -14,7 +14,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, bad_args, tab_refusal, window_gone};
-use super::tools::{Res, block_json, own_terminal, show_tab, sleep, str_arg};
+use super::tools::{Res, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
@@ -196,16 +196,31 @@ pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut A
     });
 }
 
-/// 14k: seconds since the terminal's last run ended (0 while one runs;
-/// `null` when nothing ran there yet).
-fn idle_for(running: bool, last_run: Option<chrono::DateTime<chrono::Local>>, now: chrono::DateTime<chrono::Local>) -> Value {
+/// 14k: seconds since the terminal's last run ended (0 while one runs).
+/// `since`: when it went idle, in order of what is known: this run's last
+/// run, its blocks' last end (a reopened terminal), when Jnana first saw
+/// it (nothing ran yet). `null` only when none is known.
+fn idle_for(running: bool, since: Option<chrono::DateTime<chrono::Local>>, now: chrono::DateTime<chrono::Local>) -> Value {
     if running {
         return json!(0);
     }
-    match last_run {
+    match since {
         Some(at) => json!((now - at).num_seconds().max(0)),
         None => Value::Null,
     }
+}
+
+/// When Jnana first listed each terminal (`idle_for` of one nothing ran in).
+#[derive(Default)]
+struct FirstSeen(std::collections::HashMap<gpui_kit::EntityId, chrono::DateTime<chrono::Local>>);
+impl gpui_kit::Global for FirstSeen {}
+
+/// When `tab` went idle (see [`idle_for`]).
+fn idle_since(tab: &Entity<TerminalTab>, cx: &mut gpui_kit::App) -> Option<chrono::DateTime<chrono::Local>> {
+    let seen = *cx.default_global::<FirstSeen>().0.entry(tab.entity_id()).or_insert_with(chrono::Local::now);
+    let t = tab.read(cx);
+    let ended = t.blocks().iter().rev().find_map(|b| b.finished);
+    t.last_run().map(|(_, _, at)| at).or(ended).or(Some(seen))
 }
 
 /// The agent's terminals, with their connection and state.
@@ -213,6 +228,12 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
     let resumable = args.get("resumable").and_then(Value::as_bool) == Some(true);
     let ws = cx.update(|cx| target.startup.read(cx).workspace());
     Ok(cx.update(|cx| {
+        // When each went idle (it may note when Jnana first saw it).
+        let idle: std::collections::HashMap<gpui_kit::EntityId, Option<chrono::DateTime<chrono::Local>>> = {
+            let mut tabs = Hub::global(cx).read(cx).terminals(client);
+            tabs.extend(ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default());
+            tabs.iter().map(|t| (t.entity_id(), idle_since(t, cx))).collect()
+        };
         // 14g: every tab listed gets its short handle (t1, f1…) first.
         {
             let terminals: Vec<u64> = Hub::global(cx).read(cx).terminals(client).iter().chain(ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default().iter()).map(|t| t.entity_id().as_u64()).collect();
@@ -239,7 +260,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
                     "session": if yours { "yours" } else { "not yours" },
-                    "idle_for": idle_for(t.is_running(), t.last_run().map(|(_, _, at)| at), chrono::Local::now()),
+                    "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
                     "opened_by": if yours { "you" } else { "the user" },
                     // The user's terminals: with read and write access only.
                     "can_run": yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite),
@@ -439,7 +460,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 sleep(cx, POLL).await;
             }
             set_state(&tab, AgentState::Idle, cx);
-            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(block_json));
+            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
             Ok(json!({ "step": step, "status": "ran", "sql": sql, "edited": edited, "block": out }))
         }
     }
@@ -610,7 +631,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
@@ -762,6 +783,6 @@ mod close_tests {
         let now = chrono::Local::now();
         assert_eq!(idle_for(true, Some(now - chrono::Duration::seconds(30)), now), json!(0), "running");
         assert_eq!(idle_for(false, Some(now - chrono::Duration::seconds(30)), now), json!(30));
-        assert_eq!(idle_for(false, None, now), serde_json::Value::Null, "nothing ran yet");
+        assert_eq!(idle_for(false, None, now), serde_json::Value::Null, "nothing known");
     }
 }

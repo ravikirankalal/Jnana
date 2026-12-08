@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::collab_tools::{begin_step, set_state};
 use super::errors::{AgentError, bad_args, busy, window_gone};
-use super::tools::{Res, block_json, own_terminal, readable_terminal, show_tab, sleep, str_arg};
+use super::tools::{Res, own_terminal, readable_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
 
@@ -129,7 +129,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     }
     set_state(&tab, AgentState::Idle, cx);
     let done = !cx.update(|cx| tab.read(cx).is_running());
-    let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(block_json));
+    let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
     Ok(json!({
         "step": step,
