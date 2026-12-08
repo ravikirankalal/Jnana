@@ -811,6 +811,7 @@ impl TerminalTab {
                     .text_color(theme.muted_foreground)
                     .child(div().whitespace_nowrap().text_color(theme.foreground).child(first))
                     .child(div().whitespace_nowrap().child(format!("{pid}SQL only: it never starts programs.")))
+                    .when_some(self.keychain_wait(cx), |d, wait| d.child(div().whitespace_nowrap().child(wait)))
                     .child(div().whitespace_nowrap().child(help))
                     .child(div().whitespace_nowrap().child(keys)),
             )

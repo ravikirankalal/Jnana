@@ -510,6 +510,15 @@ impl TerminalTab {
         matches!(self.link, Link::Waiting | Link::Opening(_))
     }
 
+    /// The muted line under the connecting state while the connection
+    /// waits for the saved passwords from the keychain
+    /// ([`jnana_connections::KEYCHAIN_WAIT`]). The registry clears the wait
+    /// before its next status change, which redraws the tab without it.
+    pub fn keychain_wait(&self, cx: &App) -> Option<&'static str> {
+        let waits = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(self.connection);
+        keychain_line(waits, self.session().is_some(), self.held)
+    }
+
     /// Why the terminal's connection didn't open.
     pub fn open_error(&self) -> Option<&str> {
         match &self.link {
@@ -2403,9 +2412,27 @@ async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowCont
     None
 }
 
+/// [`TerminalTab::keychain_wait`]: only while the registry waits for the
+/// keychain and the terminal shows a connecting state (no session yet, not
+/// held for Connect).
+fn keychain_line(waits: bool, connected: bool, held: bool) -> Option<&'static str> {
+    (waits && !connected && !held).then_some(jnana_connections::KEYCHAIN_WAIT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keychain_wait_shows_only_while_connecting_waits_for_it() {
+        assert_eq!(keychain_line(true, false, false), Some(jnana_connections::KEYCHAIN_WAIT));
+        // The next status change clears the registry's wait: the line goes.
+        assert_eq!(keychain_line(false, false, false), None);
+        assert_eq!(keychain_line(true, true, false), None, "connected");
+        assert_eq!(keychain_line(true, false, true), None, "held for Connect");
+        #[cfg(target_os = "macos")]
+        assert_eq!(jnana_connections::KEYCHAIN_WAIT, "Waiting for macOS keychain access (answer the keychain prompt)");
+    }
 
     #[test]
     fn psql_o_writes_the_output_alone_and_the_others_echo() {
