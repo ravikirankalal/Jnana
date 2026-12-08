@@ -237,7 +237,9 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     cx.update(|cx| super::check_hold(client, profile.id, cx))?;
     // 14b: never silent; the dialog stays up and calling again picks it up.
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
-    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &reason, &profile, access, wait_ms, t, cx).await? {
+    // Phase 14: Always allow is per client: its name and program.
+    let program = cx.update(|cx| Hub::global(cx).read(cx).client_of(client)).map(|(_, path)| path).unwrap_or_default();
+    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &program, &reason, &profile, access, wait_ms, t, cx).await? {
         return Ok(answer);
     }
     let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);

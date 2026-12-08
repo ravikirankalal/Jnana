@@ -36,7 +36,12 @@ impl Workspace {
 
     /// The header switch of a terminal on `connection`.
     pub(super) fn set_agent_mode(&mut self, connection: Uuid, on: bool, cx: &mut Context<Self>) {
-        AgentMode::set(connection, on, cx);
+        if on {
+            AgentMode::set(connection, true, cx);
+        } else {
+            // Always allow: the user's off holds until Jnana quits.
+            AgentMode::turn_off_by_user(connection, cx);
+        }
         if on {
             self.show_sidebar_view(SidebarView::Agent, cx);
         } else {

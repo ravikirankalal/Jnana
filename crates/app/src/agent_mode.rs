@@ -12,6 +12,9 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct AgentMode {
     on: HashSet<Uuid>,
+    /// Connections where the user turned agent mode off this run: an
+    /// always-allowed agent asks there again (phase 14, Always allow).
+    user_off: HashSet<Uuid>,
 }
 
 struct GlobalAgentMode(Entity<AgentMode>);
@@ -43,11 +46,29 @@ impl AgentMode {
     pub fn set(connection: Uuid, on: bool, cx: &mut App) {
         let e = Self::global(cx);
         e.update(cx, |m, cx| {
+            if on {
+                m.user_off.remove(&connection);
+            }
             let changed = if on { m.on.insert(connection) } else { m.on.remove(&connection) };
             if changed {
                 cx.notify();
             }
         });
+    }
+
+    /// The user turned agent mode off on `connection` (its switch): until
+    /// Jnana quits, or the user turns it on again, an always-allowed agent
+    /// gets the dialog there.
+    pub fn turn_off_by_user(connection: Uuid, cx: &mut App) {
+        Self::set(connection, false, cx);
+        Self::global(cx).update(cx, |m, _| {
+            m.user_off.insert(connection);
+        });
+    }
+
+    /// Whether the user turned agent mode off on `connection` this run.
+    pub fn turned_off_by_user(connection: Uuid, cx: &App) -> bool {
+        cx.try_global::<GlobalAgentMode>().is_some_and(|g| g.0.read(cx).user_off.contains(&connection))
     }
 
     /// Whether agents may connect at all (Preferences › Agents): the switch
@@ -71,6 +92,12 @@ mod tests {
             assert!(!AgentMode::is_on(b, cx));
             AgentMode::set(a, false, cx);
             assert!(AgentMode::connections(cx).is_empty());
+            assert!(!AgentMode::turned_off_by_user(a, cx), "Jnana or the agent turning it off isn't the user");
+            AgentMode::set(b, true, cx);
+            AgentMode::turn_off_by_user(b, cx);
+            assert!(!AgentMode::is_on(b, cx) && AgentMode::turned_off_by_user(b, cx));
+            AgentMode::set(b, true, cx);
+            assert!(!AgentMode::turned_off_by_user(b, cx), "turning it on again clears it");
         });
     }
 }

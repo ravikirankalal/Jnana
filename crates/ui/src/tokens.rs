@@ -23,3 +23,17 @@ pub fn danger_tint(cx: &App) -> Hsla {
     let theme = cx.theme();
     theme.danger.opacity(if theme.is_dark() { 0.16 } else { 0.12 })
 }
+
+/// The agent's own tint (Always allow's box when on, the agent strip):
+/// the primary colour, fainter than [`primary_tint`] (8 % on dark, 6 % on
+/// light).
+pub fn agent_tint(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    theme.primary.opacity(if theme.is_dark() { 0.08 } else { 0.06 })
+}
+
+/// The border that goes with [`agent_tint`] (35 % on dark, 30 % on light).
+pub fn agent_line(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    theme.primary.opacity(if theme.is_dark() { 0.35 } else { 0.30 })
+}

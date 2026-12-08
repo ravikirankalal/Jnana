@@ -9,14 +9,18 @@
 //! front, nothing is stacked on it: `needs: "dialog_open"`. The same
 //! [`Asks`] keep the allow-client dialog's state (`needs: "allow_client"`).
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
-use gpui_kit::{AppContext as _, AsyncApp, Global, ParentElement as _, SharedString, Styled as _, div, rems};
-use jnana_db::{AgentAccess, ConnectionProfile};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{AnyElement, AppContext as _, AsyncApp, FontWeight, Global, IntoElement as _, ParentElement as _, SharedString, Styled as _, div, rems};
+use jnana_db::{AgentAccess, AgentPrefs, ConnectionProfile, Environment};
+use jnana_ui::{AppIcon, AppPrefs};
 use serde_json::{Value, json};
 
 use super::Target;
@@ -117,6 +121,7 @@ fn declined(conn: &str) -> AgentError {
 
 pub(crate) async fn ensure(
     agent: &str,
+    program: &str,
     reason: &str,
     profile: &ConnectionProfile,
     access: AgentAccess,
@@ -125,6 +130,17 @@ pub(crate) async fn ensure(
     cx: &mut AsyncApp,
 ) -> Result<Turned, AgentError> {
     if cx.update(|cx| AgentMode::is_on(profile.id, cx)) {
+        return Ok(Turned::On);
+    }
+    // Phase 14, Always allow: the user's standing yes turns it on here,
+    // never on Production, nor where the user turned it off this run.
+    let production = profile.environment == Some(Environment::Production);
+    let (always, user_off) = cx.update(|cx| (AppPrefs::global(cx).prefs().agents.always_allows(agent, program), AgentMode::turned_off_by_user(profile.id, cx)));
+    if turns_on_without_asking(always, production, user_off) {
+        cx.update(|cx| {
+            AgentMode::set(profile.id, true, cx);
+            note_always_allowed(agent, profile.id, cx);
+        });
         return Ok(Turned::On);
     }
     let key = format!("agent_mode:{}", profile.id);
@@ -144,7 +160,7 @@ pub(crate) async fn ensure(
                     format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to turn on agent mode for {conn}."),
                 )));
             }
-            show(agent, reason, profile, access, &key, t, cx)?;
+            show(agent, program, reason, profile, access, Allow { production, always }, &key, t, cx)?;
         }
     }
     let wait = Duration::from_millis(wait_ms.unwrap_or(0));
@@ -166,10 +182,149 @@ pub(crate) async fn ensure(
     }
 }
 
+/// Whether `ensure` turns agent mode on without the dialog: the client is
+/// always allowed, the connection isn't Production (no environment set is
+/// covered), and the user hasn't turned agent mode off there this run.
+pub(crate) fn turns_on_without_asking(always: bool, production: bool, user_off: bool) -> bool {
+    always && !production && !user_off
+}
+
+/// Sets or clears Always allow for the allowed client `name` with
+/// `program`; false when no such client is allowed.
+pub(crate) fn set_always_allow(prefs: &mut AgentPrefs, name: &str, program: &str, on: bool) -> bool {
+    match prefs.clients.iter_mut().find(|c| c.name == name && c.path == program) {
+        Some(c) => {
+            c.always_allow = on;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Activity's line when Always allow turned agent mode on: Jnana's, with
+/// no step number, and the time.
+fn note_always_allowed(agent: &str, connection: uuid::Uuid, cx: &mut gpui_kit::App) {
+    AgentSteps::global(cx).update(cx, |s, cx| {
+        s.set_agent(connection, agent, cx);
+        let entry = Entry {
+            step: None,
+            by: RunBy::Jnana,
+            title: format!("{agent} is always allowed"),
+            reason: "Agent mode turned on without asking".into(),
+            tab: None,
+            block: None,
+            file: None,
+            outcome: Some(chrono::Local::now().format("%H:%M").to_string()),
+            name: None,
+            sql: None,
+            tag: None,
+            queries: Vec::new(),
+        };
+        s.push(connection, entry, cx);
+    });
+}
+
+/// What the dialog offers about Always allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Allow {
+    /// The connection is Production: the box is off (or, for an agent
+    /// already always allowed, a line instead).
+    pub production: bool,
+    /// The agent is always allowed already.
+    pub always: bool,
+}
+
+/// The dialog's Always allow part, as copy (canvas AllowDialog).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AllowPart {
+    /// The box: its label, note, the "This client only" line (none for an
+    /// unknown program, or on Production) and whether it is off.
+    Box { label: String, note: &'static str, path: Option<String>, disabled: bool },
+    /// One line instead of the box.
+    Line(String),
+}
+
+pub(crate) fn allow_part(agent: &str, program: &str, allow: Allow) -> AllowPart {
+    if allow.production && allow.always {
+        return AllowPart::Line(format!("{agent} is always allowed on your other connections. Production asks every time."));
+    }
+    let label = format!("Always allow {agent}");
+    if allow.production {
+        return AllowPart::Box { label, note: "Production always asks, so Always allow never covers it.", path: None, disabled: true };
+    }
+    AllowPart::Box {
+        label,
+        note: "Agent mode turns on for it on every connection except Production, without asking, after restarts too. Each keeps its access. Undo in Preferences › Agents.",
+        path: (!program.is_empty()).then(|| format!("This client only: {program}")),
+        disabled: false,
+    }
+}
+
+/// The dialog's Always allow part, drawn from its copy ([`allow_part`]):
+/// the box (tinted; muted and off on Production) or one line. `ticked`
+/// holds the box's state between renders.
+fn render_allow_part(part: &AllowPart, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::App) -> AnyElement {
+    let (tint, line) = (jnana_ui::tokens::agent_tint(cx), jnana_ui::tokens::agent_line(cx));
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    match part {
+        AllowPart::Line(text) => h_flex()
+            .items_start()
+            .gap_2()
+            .text_xs()
+            .text_color(muted)
+            .child(div().flex_none().pt_0p5().child(Icon::new(AppIcon::Agent).xsmall().text_color(muted)))
+            .child(text.clone())
+            .into_any_element(),
+        AllowPart::Box { label, note, path, disabled } => {
+            let off = *disabled;
+            let check = Checkbox::new("agent-mode-always-allow")
+                .checked(ticked.get() && !off)
+                .disabled(off)
+                .accessibility_label(label.clone())
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(if off { muted } else { theme.foreground }).child(label.clone()))
+                .child(div().text_xs().text_color(muted).child(*note))
+                .children(path.clone().map(|p| div().text_xs().font_family(theme.mono_font_family.clone()).text_color(muted).child(p)))
+                .on_change({
+                    let ticked = ticked.clone();
+                    move |on: &bool, window, _| {
+                        ticked.set(*on);
+                        window.refresh();
+                    }
+                });
+            div()
+                .px_3()
+                .py_2p5()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(if off { theme.border } else { line })
+                .bg(if off { theme.title_bar } else { tint })
+                .child(check)
+                .into_any_element()
+        }
+    }
+}
+
 /// Brings Jnana to the front and puts the question up; its buttons record
-/// the answer in [`Asks`] (and Turn on sets agent mode).
-fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAccess, key: &str, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
+/// the answer in [`Asks`] (and Turn on sets agent mode, and Always allow
+/// when its box is ticked).
+#[allow(clippy::too_many_arguments)]
+fn show(
+    agent: &str,
+    program: &str,
+    reason: &str,
+    profile: &ConnectionProfile,
+    access: AgentAccess,
+    allow: Allow,
+    key: &str,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<(), AgentError> {
     let (name, conn, reason, id) = (agent.to_string(), profile.display_name(), reason.trim().to_string(), profile.id);
+    let program = program.to_string();
+    let part = allow_part(&name, &program, allow);
+    // The box, ticked or not ("Not now" ignores it).
+    let ticked = Rc::new(Cell::new(false));
     let access_words = match access {
         AgentAccess::ReadOnly => "It can only read there.",
         AgentAccess::AskWrites => "It reads freely there; each write waits for your OK, with a dry run.",
@@ -210,11 +365,17 @@ fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAcc
         let reason: Option<SharedString> = (!reason.is_empty()).then(|| format!("Its reason: “{reason}”").into());
         window.open_dialog(cx, move |dialog, _, cx| {
             let answer = |yes: bool| {
-                let key = key.clone();
+                let (key, ticked, name, program) = (key.clone(), ticked.clone(), name.clone(), program.clone());
                 move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                     window.close_dialog(cx);
                     if yes {
                         AgentMode::set(id, true, cx);
+                        if ticked.get() && !allow.production {
+                            let (name, program) = (name.clone(), program.clone());
+                            AppPrefs::update(cx, move |p| {
+                                set_always_allow(&mut p.agents, &name, &program, true);
+                            });
+                        }
                     }
                     cx.default_global::<Asks>().answered(&key, yes);
                     AgentSteps::global(cx).update(cx, |s, cx| {
@@ -230,7 +391,9 @@ fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAcc
                     });
                 }
             };
-            let theme = cx.theme();
+            let muted = cx.theme().muted_foreground;
+            // Phase 14: Always allow, between the reason and the buttons.
+            let always = render_allow_part(&part, &ticked, cx);
             // Only its buttons close it: the agent picks the answer up.
             dialog
                 .title(title.clone())
@@ -240,10 +403,15 @@ fn show(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAcc
                 .overlay_closable(false)
                 .child(
                     v_flex()
-                        .gap_2()
-                        .text_sm()
-                        .child(body.clone())
-                        .children(reason.clone().map(|r| div().text_color(theme.muted_foreground).child(r))),
+                        .gap_3p5()
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(body.clone())
+                                .children(reason.clone().map(|r| div().text_color(muted).child(r))),
+                        )
+                        .child(always),
                 )
                 .footer(
                     DialogFooter::new()
@@ -300,5 +468,51 @@ mod tests {
         a.start(key);
         a.forget(key);
         assert_eq!(a.check(key), Ask::New, "a dialog gone without an answer is asked again");
+    }
+
+    /// Phase 14: an always-allowed client gets agent mode without the
+    /// dialog, but never on Production, nor where the user turned it off.
+    #[test]
+    fn always_allow_skips_the_dialog_except_on_production_or_after_off() {
+        assert!(turns_on_without_asking(true, false, false));
+        assert!(!turns_on_without_asking(true, true, false), "Production always asks");
+        assert!(!turns_on_without_asking(true, false, true), "the user turned it off there");
+        assert!(!turns_on_without_asking(false, false, false), "not always allowed");
+    }
+
+    /// The dialog's box saves the flag for that client (name and program).
+    #[test]
+    fn ticking_the_box_saves_always_allow_for_the_client() {
+        let mut prefs = AgentPrefs::default();
+        prefs.clients.push(jnana_db::AllowedClient { name: "Claude Code".into(), path: "/usr/local/bin/claude".into(), allowed_at: String::new(), last_seen: None, always_allow: false });
+        assert!(set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", true));
+        assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        assert!(!prefs.always_allows("Claude Code", "/somewhere/else"));
+    }
+
+    /// The copy of the canvas's three variants.
+    #[test]
+    fn the_allow_part_matches_the_canvas() {
+        let ask = allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: false, always: false });
+        assert_eq!(
+            ask,
+            AllowPart::Box {
+                label: "Always allow Claude Code".into(),
+                note: "Agent mode turns on for it on every connection except Production, without asking, after restarts too. Each keeps its access. Undo in Preferences › Agents.",
+                path: Some("This client only: /usr/local/bin/claude".into()),
+                disabled: false,
+            }
+        );
+        let prod = allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: true, always: false });
+        assert_eq!(
+            prod,
+            AllowPart::Box { label: "Always allow Claude Code".into(), note: "Production always asks, so Always allow never covers it.", path: None, disabled: true }
+        );
+        assert_eq!(
+            allow_part("Claude Code", "/usr/local/bin/claude", Allow { production: true, always: true }),
+            AllowPart::Line("Claude Code is always allowed on your other connections. Production asks every time.".into())
+        );
+        let unknown = allow_part("Claude Code", "", Allow { production: false, always: false });
+        assert!(matches!(unknown, AllowPart::Box { path: None, .. }), "no program: no line");
     }
 }

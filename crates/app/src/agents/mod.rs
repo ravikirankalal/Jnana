@@ -31,7 +31,7 @@ mod resume;
 mod requests;
 pub mod sessions;
 pub mod tools;
-mod turn_on;
+pub(crate) mod turn_on;
 mod wait_tools;
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -1055,6 +1055,9 @@ fn approval_dialog(name: String, path: String, key: String, window: &mut Window,
                     path: path.clone(),
                     allowed_at: chrono::Utc::now().to_rfc3339(),
                     last_seen: Some(chrono::Utc::now().to_rfc3339()),
+                    // A newly allowed client asks for agent mode per connection;
+                    // the agent mode dialog's box (or Preferences) sets this.
+                    always_allow: false,
                 };
                 AppPrefs::update(cx, move |p| {
                     p.agents.clients.retain(|c| !(c.name == client.name && c.path == client.path));

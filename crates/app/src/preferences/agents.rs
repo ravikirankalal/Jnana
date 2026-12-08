@@ -307,12 +307,11 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
         }
     };
     let (name, path) = (c.name.clone(), c.path.clone());
-    h_flex()
+    let top = h_flex()
         .gap_3()
         .pl_3p5()
         .pr_2()
         .py_2()
-        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
         .child(
             v_flex()
                 .flex_1()
@@ -342,8 +341,66 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
             let (n, p) = (name.clone(), path.clone());
             crate::agents::disconnect(&n, cx);
             AppPrefs::update(cx, move |prefs| prefs.agents.clients.retain(|c| !(c.name == n && c.path == p)));
-        }))
+        }));
+    v_flex()
+        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
+        .child(top)
+        .child(always_row(i, &c, cx))
         .into_any_element()
+}
+
+/// Phase 14: the client's Always allow switch (canvas PrefsAgents):
+/// "Always allowed", tinted, when on. Turning it off leaves agent mode on
+/// where it is on; removing the client ends it too.
+fn always_row(i: usize, c: &AllowedClient, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let on = c.always_allow;
+    let (name, path) = (c.name.clone(), c.path.clone());
+    h_flex()
+        .items_start()
+        .gap_3()
+        .ml_3p5()
+        .mr_2()
+        .mb_2()
+        .px_2p5()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .map(|d| if on { d.border_color(jnana_ui::tokens::agent_line(cx)).bg(jnana_ui::tokens::agent_tint(cx)) } else { d.border_color(theme.border) })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(if on { theme.primary } else { theme.foreground })
+                        .child(always_label(on)),
+                )
+                .child(div().text_xs().text_color(theme.muted_foreground).child(ALWAYS_NOTE)),
+        )
+        .child(
+            div().flex_none().pt_0p5().child(
+                Switch::new(SharedString::from(format!("agents-always-{i}")))
+                    .checked(on)
+                    .accessibility_label(format!("Always allow {}", c.name))
+                    .on_change(move |on: &bool, _, cx| {
+                        let (on, n, p) = (*on, name.clone(), path.clone());
+                        AppPrefs::update(cx, move |prefs| {
+                            crate::agents::turn_on::set_always_allow(&mut prefs.agents, &n, &p, on);
+                        });
+                    }),
+            ),
+        )
+        .into_any_element()
+}
+
+const ALWAYS_NOTE: &str = "Agent mode on every connection except Production, without asking, after restarts too.";
+
+/// The switch's label: "Always allowed" when on.
+fn always_label(on: bool) -> &'static str {
+    if on { "Always allowed" } else { "Always allow" }
 }
 
 #[cfg(test)]
@@ -355,5 +412,24 @@ mod tests {
         let c = connect_command();
         assert!(c.starts_with("claude mcp add jnana -- ") && c.ends_with(" --mcp"), "{c}");
         assert_eq!(when("not a time"), "");
+    }
+
+    /// Phase 14: the switch sets Always allow for that client only, and
+    /// reads "Always allowed" when on.
+    #[test]
+    fn the_always_allow_switch_is_per_client() {
+        let client = |name: &str, path: &str| AllowedClient { name: name.into(), path: path.into(), allowed_at: String::new(), last_seen: None, always_allow: false };
+        let mut prefs = jnana_db::AgentPrefs::default();
+        prefs.clients = vec![client("Claude Code", "/usr/local/bin/claude"), client("Claude Code", "/opt/claude")];
+        assert!(crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", true));
+        assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        assert!(!prefs.always_allows("Claude Code", "/opt/claude"), "same name, other program");
+        assert!(!crate::agents::turn_on::set_always_allow(&mut prefs, "Cursor", "/x", true), "not an allowed client");
+        assert_eq!((always_label(true), always_label(false)), ("Always allowed", "Always allow"));
+        crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", false);
+        assert!(!prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        // Remove ends it: the entry is gone.
+        prefs.clients.retain(|c| c.path != "/opt/claude");
+        assert!(!prefs.always_allows("Claude Code", "/opt/claude"));
     }
 }
