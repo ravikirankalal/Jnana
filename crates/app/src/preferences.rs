@@ -22,7 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
@@ -435,8 +435,11 @@ impl PreferencesView {
             format!("Jnana {} ({commit})", env!("CARGO_PKG_VERSION"))
         };
         let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
+        // The keychain refused: say why, and offer Try again (it asks again).
+        let keychain_failed = profiles.load_error().is_some() && profiles.password_storage() == Some(PasswordStorage::File);
         let passwords = match profiles.password_storage() {
             _ if profiles.is_loading() => "Loading from the keychain…".to_string(),
+            _ if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),
@@ -492,6 +495,20 @@ impl PreferencesView {
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
                     ))
                     .child(row("Passwords", passwords))
+                    .when(keychain_failed, |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("retry-keychain")
+                                    .small()
+                                    .label("Try again")
+                                    .on_click(|_, _, cx| {
+                                        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
+                                            s.retry_keychain(cx);
+                                        })
+                                    }),
+                            ),
+                        )
+                    })
                     .child(mono_row("History", history))
                     .children(dir.map(|dir| {
                         h_flex().child(

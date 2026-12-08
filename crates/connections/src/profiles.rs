@@ -107,6 +107,16 @@ impl SaveOrder {
     }
 }
 
+/// What a connect needing a saved password says after the keychain
+/// refused: `error` is the keychain's own words.
+pub fn keychain_failure(error: &str) -> String {
+    #[cfg(target_os = "macos")]
+    let from = "the macOS keychain";
+    #[cfg(not(target_os = "macos"))]
+    let from = "the system keyring";
+    format!("Couldn’t read saved passwords from {from}: {error}")
+}
+
 /// The saved profiles as the file has them, without the keychain (its
 /// secrets come later, from [`Store::load_profiles`] off the main thread).
 /// With passwords kept in the file they are already here.
@@ -156,16 +166,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
     this.sync_groups();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
-    if let Some(store) = store {
-        let load = cx.background_spawn(async move { store.load_profiles() });
-        entity.update(cx, |_, cx| {
-            cx.spawn(async move |this, cx| {
-                let loaded = load.await;
-                let _ = this.update(cx, |this, cx| this.loaded(loaded, cx));
-            })
-            .detach()
-        });
-    }
+    entity.update(cx, |this, cx| this.start_load(cx));
     entity
 }
 
@@ -525,6 +526,9 @@ impl ProfileStore {
         let Some(loading) = self.loading.take() else { return };
         match loaded {
             Ok(full) => {
+                // Denied (or the item unreadable): the passwords stay unread,
+                // and connects that need one say so (Try again asks again).
+                self.load_error = self.store.as_ref().and_then(|s| s.keychain_error()).map(|e| keychain_failure(&e));
                 let changed = self.profiles != loading.plain;
                 merge_loaded(&mut self.profiles, &full, &loading.plain);
                 if changed {
@@ -544,12 +548,48 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Reads the saved list's secrets off the main thread ([`Self::loaded`]
+    /// takes them); the list in hand stays meanwhile.
+    fn start_load(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else { return };
+        self.loading = Some(Loading { plain: self.profiles.clone() });
+        let load = cx.background_spawn(async move { store.load_profiles() });
+        cx.spawn(async move |this, cx| {
+            let loaded = load.await;
+            let _ = this.update(cx, |this, cx| this.loaded(loaded, cx));
+        })
+        .detach();
+    }
+
+    /// Why the saved passwords couldn't be read, when they couldn't
+    /// (the keychain denied, or the list failed to load).
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    /// Try again: asks the keychain again (macOS shows its prompt again)
+    /// after it was denied, and reloads the secrets off the main thread.
+    /// False when there was no keychain failure to retry.
+    pub fn retry_keychain(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.loading.is_some() || !self.store.as_ref().is_some_and(|s| s.retry_keychain()) {
+            return false;
+        }
+        self.load_error = None;
+        self.start_load(cx);
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+        true
+    }
+
     /// Why `profile` can't connect with its saved password: the load
     /// failed and the password was to come from the keychain (saved, not
     /// asked each time, and not in hand). `None` when it can try.
     pub fn password_unavailable(&self, profile: &ConnectionProfile) -> Option<String> {
         let why = self.load_error.as_ref()?;
-        (profile.password_source == jnana_db::PasswordSource::Keychain && profile.password.is_empty()).then(|| why.clone())
+        let keychain = self.store.as_ref().is_some_and(|s| s.keychain_error().is_some());
+        // Where to ask again: Preferences › About has Try again.
+        let why = if keychain { format!("{why}. To ask again: Preferences › About › Passwords, Try again") } else { why.clone() };
+        (profile.password_source == jnana_db::PasswordSource::Keychain && profile.password.is_empty()).then_some(why)
     }
 
     /// The saved passwords are still loading from the keychain.
@@ -856,5 +896,57 @@ mod tests {
             typed.password = "pw".into();
             assert_eq!(s.password_unavailable(&typed), None);
         });
+    }
+
+    /// A keychain that refuses until told not to (the user's Deny, then
+    /// Allow on Try again).
+    #[derive(Default)]
+    struct Keychain {
+        allow: std::sync::atomic::AtomicBool,
+    }
+
+    impl jnana_db::store::SecretStore for Keychain {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            if self.allow.load(std::sync::atomic::Ordering::SeqCst) { Ok(None) } else { Err("The user name or passphrase you entered is not correct.".into()) }
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Denied: connects that need a saved password fail with the
+    /// keychain's words and where to ask again; Try again asks again.
+    #[gpui_kit::test]
+    fn a_denied_keychain_says_why_and_try_again_asks_again(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-denied-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let saved = named("shop", "db", 5432);
+        Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File).save_profiles(std::slice::from_ref(&saved)).expect("saved");
+        let keychain = std::sync::Arc::new(Keychain::default());
+        let store = Store::at(&dir).with_secret_store(keychain.clone());
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            let why = s.load_error().expect("the denial is kept");
+            assert!(why.starts_with("Couldn’t read saved passwords from") && why.contains("passphrase you entered is not correct"), "{why}");
+            let connect = s.password_unavailable(&saved).expect("a saved password is needed");
+            assert!(connect.contains("Try again"), "{connect}");
+        });
+        keychain.allow.store(true, std::sync::atomic::Ordering::SeqCst);
+        cx.update(|cx| assert!(profiles.update(cx, |s, cx| s.retry_keychain(cx)), "it asks again"));
+        cx.update(|cx| assert!(profiles.read(cx).is_loading()));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.load_error(), None);
+            assert_eq!(s.password_storage(), Some(jnana_db::store::PasswordStorage::Keychain));
+            assert_eq!(s.password_unavailable(&saved), None);
+        });
+        // Nothing to retry once it answered, nor with File chosen on purpose.
+        cx.update(|cx| assert!(!profiles.update(cx, |s, cx| s.retry_keychain(cx))));
     }
 }
