@@ -16,6 +16,18 @@ This is not the debug test driver (docs/AUTOMATION.md), which can click and type
    - The dialog names the client and the program it really runs from, so you can check that you started it.
    - It lists the access the client will have.
    - Allow it or not. Allowed clients are listed in Preferences, where they can be removed.
+   - The dialog also offers **Always allow** that client. See below.
+
+### Always allow an agent
+
+Agent mode is per connection, and by default Jnana asks the user to turn it on the first time an agent wants a connection. Always allow skips that question for one client.
+- **Who:** the client is matched by its name and program, as allowed clients are. Another program with the same name is not covered.
+- **Where:** agent mode turns on for it without the dialog on every connection except Production. A connection with no environment set counts as covered. Production always asks: in the dialog the Always allow box is off there, with a line that says so.
+- **Access is unchanged.** Each connection keeps its own access level (No access, Read only, Ask before writes, Read and write). Always allow only answers "may this agent work here at all"; it grants no write rights.
+- **Turning it on:** tick Always allow in the dialog and turn agent mode on; Jnana saves it. In **Preferences › Agents**, each allowed client has an **Always allow** switch. Turning it off does not end agent mode where it is already on. Remove deletes the client's entry altogether.
+- **The user can still say no.** If the user turns agent mode off on a connection with the terminal header's switch, it stays off there until Jnana quits. The agent gets the dialog there, and a yes clears the block. A turn-off by Jnana or by an agent does not count.
+- **Activity:** each time it skips the dialog, Activity gets a Jnana line: "{agent} is always allowed", with the reason "Agent mode turned on without asking".
+- It is stored as `always_allow` on the client's entry (`AllowedClient`, default false) in the agents preferences.
 
 ### Access by environment
 
