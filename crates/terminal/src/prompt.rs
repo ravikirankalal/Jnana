@@ -238,6 +238,13 @@ pub fn commit_gate_text(verb: &str, rows: u64, uncounted: bool, at: &str) -> Str
     }
 }
 
+/// The Commit bar's waiting line while an agent waits on the transaction
+/// (14a, canvas CommitWait): "Claude Code is waiting for your Commit or
+/// Roll back"; on a failed transaction only Roll back is left.
+pub fn commit_wait_text(agent: &str, failed: bool) -> String {
+    if failed { format!("{agent} is waiting for your Roll back") } else { format!("{agent} is waiting for your Commit or Roll back") }
+}
+
 /// "In transaction · 3 writes · open 1 min 48 s" for the status header;
 /// "In transaction · writes not counted · open 40 s" when uncounted.
 pub fn txn_header(writes: usize, uncounted: bool, open: Duration) -> String {
@@ -340,6 +347,8 @@ mod tests {
         assert_eq!(txn_header(3, false, Duration::from_secs(108)), "In transaction · 3 writes · open 1 min 48 s");
         assert_eq!(txn_header(1, false, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
         assert_eq!(txn_header(0, true, Duration::from_secs(40)), "In transaction · writes not counted · open 40 s");
+        assert_eq!(commit_wait_text("Claude Code", false), "Claude Code is waiting for your Commit or Roll back");
+        assert_eq!(commit_wait_text("Claude Code", true), "Claude Code is waiting for your Roll back");
         assert_eq!(writes_text(1, false), "1 write");
         assert_eq!(writes_text(0, true), "writes not counted");
         assert_eq!(commit_gate_text("UPDATE", 3, false, "Local Postgres"), "UPDATE changed 3 rows in Local Postgres.");

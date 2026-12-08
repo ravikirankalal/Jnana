@@ -14,6 +14,7 @@
 mod approval;
 mod write_rows;
 mod collab;
+mod dry_undo;
 mod last_agent;
 mod naming;
 mod suggest_ui;
@@ -270,6 +271,9 @@ pub struct TerminalTab {
     /// The agent connected now or last, whether it holds the connection,
     /// and a rolled-back note (14l, 14j).
     memory: last_agent::AgentMemory,
+    /// The agent waiting on this terminal's transaction for the user's
+    /// Commit or Roll back (14a): the Commit bar says so.
+    commit_waiter: Option<SharedString>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -381,6 +385,7 @@ impl TerminalTab {
             agent_mode: None,
             agent_connected: false,
             memory: last_agent::AgentMemory::default(),
+            commit_waiter: None,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -924,6 +929,22 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// The agent waiting for the user's Commit or Roll back on this
+    /// terminal's transaction (14a; the app sets it from the agent's
+    /// `WaitingCommit` state and clears it with `None`). The Commit bar adds
+    /// "{agent} is waiting for your Commit or Roll back".
+    pub fn set_commit_waiter(&mut self, agent: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.commit_waiter != agent {
+            self.commit_waiter = agent;
+            cx.notify();
+        }
+    }
+
+    /// The agent the Commit bar says is waiting, if any.
+    pub fn commit_waiter(&self) -> Option<&SharedString> {
+        self.commit_waiter.as_ref()
+    }
+
     /// The rolled-back note this terminal shows, if any: why, and the
     /// writes it undid (the app saves it with the tab).
     pub fn rolled_back(&self) -> Option<(RolledBackWhen, usize)> {
@@ -1329,11 +1350,23 @@ impl TerminalTab {
     }
 
     fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
+        // A dry run under the savepoint always sends its undo (14e).
+        let dry_run = self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).is_some_and(|a| a.dry_run);
+        let mut guard = dry_undo::SavepointGuard::new(dry_run, self.engine);
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut queue = steps;
             while let Some(q) = queue.pop_front() {
-                let left = queue.len();
-                match run_step(&this, id, q, None, cx).await {
+                let sql = match &q.step {
+                    Step::Sql { text, .. } => Some(text.clone()),
+                    _ => None,
+                };
+                let flow = run_step(&this, id, q, None, cx).await;
+                if let Some(sql) = &sql {
+                    let ok = flow.as_ref().is_some_and(|f| matches!(f, Flow::Next(_)))
+                        && this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.outcome == Mark::Ok)).unwrap_or(false);
+                    guard.ran(sql, ok);
+                }
+                match flow {
                     None => return,
                     Some(Flow::Next(more)) => {
                         for s in more.into_iter().rev() {
@@ -1341,6 +1374,9 @@ impl TerminalTab {
                         }
                     }
                     Some(Flow::Stop) => {
+                        // The dry run's undo, which is sent below, doesn't
+                        // count as not run.
+                        let left = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).count();
                         // A split input's later statements stop too.
                         let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
                         let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
@@ -1355,9 +1391,40 @@ impl TerminalTab {
                     break;
                 }
             }
+            // Stopped (an error under ON_ERROR_STOP or WHENEVER SQLERROR, a
+            // refusal, Esc) inside the dry run's savepoint: go back to it all
+            // the same, while the transaction is still open. A confirmation
+            // waiting keeps the rest, undo included, for Run anyway; the
+            // statement hasn't run.
+            let undo = guard.pending_undo();
+            if !undo.is_empty() {
+                let (open, confirming) = this
+                    .read_with(cx, |t, _| (t.session_txn_open(), t.confirm.as_ref().is_some_and(|c| c.block == id)))
+                    .unwrap_or((false, true));
+                if open && !confirming {
+                    let line = Line::muted("Back to the savepoint: the dry run leaves nothing in your transaction.");
+                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+                    for text in undo {
+                        if run_step(&this, id, Queued::typed(Step::Sql { text, expanded: false, output: None }), None, cx).await.is_none() {
+                            return;
+                        }
+                    }
+                }
+            }
             _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
         });
         self.start_running(id, task, cx);
+    }
+
+    /// Whether the terminal's own session has a transaction open now (the
+    /// session's view, not the registry's, which can lag). A simulated
+    /// terminal (headless tests) counts as open.
+    fn session_txn_open(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return true;
+        }
+        self.session().is_some_and(|s| s.snapshot().txn.is_some())
     }
 
     /// Records how many steps a confirmation left behind; whether one waits.

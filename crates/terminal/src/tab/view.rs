@@ -528,9 +528,10 @@ impl TerminalTab {
             let range = offset..offset + text.len();
             offset = range.end + 1;
             // A dry run's BEGIN, preview SELECT and ROLLBACK are Jnana's,
-            // not the agent's.
+            // not the agent's; inside a transaction its SAVEPOINT jnana_dry,
+            // ROLLBACK TO SAVEPOINT and RELEASE SAVEPOINT too (14e).
             let added = block.agent.as_ref().is_some_and(|a| a.added.iter().any(|l| l.trim() == text.trim()));
-            if dry_run && (added || ((li == 0 || li == last_line) && is_dry_run_wrapper(text))) {
+            if dry_run && (added || ((li == 0 || li == last_line) && is_dry_run_wrapper(text)) || super::dry_undo::is_savepoint_line(text)) {
                 return h_flex()
                     .h(line_h)
                     .gap_2()
@@ -822,8 +823,24 @@ impl TerminalTab {
     fn render_gate(&self, cx: &Context<Self>) -> Option<(Option<u64>, AnyElement)> {
         let theme = cx.theme();
         let name = self.connection_name(cx);
+        // 14a (canvas CommitWait): the agent waiting on this transaction, a
+        // third line in the primary colour with the agent's icon.
+        let waiting = |failed: bool| {
+            self.commit_waiter.as_ref().map(|agent| {
+                h_flex()
+                    .mt_1()
+                    .gap_1p5()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.primary)
+                    .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                    .child(prompt::commit_wait_text(agent, failed))
+            })
+        };
         let bar = |danger: bool, title: String, note: String| {
+            let wait = if self.confirm.is_none() { waiting(danger) } else { None };
             h_flex()
+                .when(wait.is_some(), |d| d.items_start())
                 .flex_none()
                 .gap_3()
                 .mt(rems(0.4))
@@ -839,7 +856,14 @@ impl TerminalTab {
                 .line_height(rems(1.25))
                 .whitespace_normal()
                 .child(Icon::new(AppIcon::Warning).small().text_color(if danger { theme.danger } else { theme.warning }))
-                .child(v_flex().flex_1().min_w_0().child(div().text_color(theme.foreground).child(title)).child(div().text_xs().text_color(theme.muted_foreground).child(note)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_color(theme.foreground).child(title))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(note))
+                        .children(wait),
+                )
         };
         if let Some(c) = &self.confirm {
             return Some((

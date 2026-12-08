@@ -115,7 +115,7 @@ fn engine_name(engine: Engine) -> &'static str {
 impl TerminalTab {
     /// Whether `text` writes, and whether a dry run can show what it would
     /// change (a transaction around it, rolled back).
-    pub fn check_writes(&self, text: &str, cx: &App) -> WriteCheck {
+    pub fn check_writes(&self, text: &str, _cx: &App) -> WriteCheck {
         let engine = self.engine();
         let steps = self.console.clone().parse(text);
         let mut writes = false;
@@ -146,9 +146,8 @@ impl TerminalTab {
                 _ => {}
             }
         }
-        if writes && self.txn(cx).is_some() {
-            why.get_or_insert("a transaction is open here, and a dry run would end it".into());
-        }
+        // Inside an open transaction the dry run is wrapped in a savepoint
+        // (14e), so an open transaction is no reason to skip it.
         WriteCheck { writes, no_dry_run: why }
     }
 
