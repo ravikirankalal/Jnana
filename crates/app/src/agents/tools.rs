@@ -569,6 +569,23 @@ pub(super) async fn gate(client: ClientId, connection: Uuid, args: &Value, t: &T
     }
 }
 
+/// What a dry run left behind, as the statements that undo it (`added`:
+/// the lines Jnana put around it, ending in its ROLLBACK, or ROLLBACK TO
+/// SAVEPOINT and RELEASE). Inside the user's transaction (a savepoint) the
+/// terminal undoes errors and refusals itself; only a question still
+/// waiting (`confirming`) needs it here. Its own BEGIN: whenever the
+/// question waits or a transaction is still open (`txn_open`) after it.
+pub(super) fn dry_run_leftover(added: &[String], confirming: bool, txn_open: bool) -> Option<Vec<String>> {
+    let upper = |l: &String| l.trim_start().to_ascii_uppercase();
+    let savepoint = added.iter().any(|l| upper(l).starts_with("SAVEPOINT"));
+    let needed = if savepoint { confirming } else { confirming || txn_open };
+    if !needed {
+        return None;
+    }
+    let undo: Vec<String> = added.iter().filter(|l| upper(l).starts_with("ROLLBACK") || upper(l).starts_with("RELEASE")).cloned().collect();
+    Some(if undo.is_empty() { vec!["ROLLBACK;".to_string()] } else { undo })
+}
+
 /// [`gate`] for a query or table tab's connection (none: nothing to gate).
 pub(super) async fn gate_tab(client: ClientId, tab: &Entity<jnana_query::QueryTab>, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Option<Value>, AgentError> {
     let Some(connection) = cx.update(|cx| tab.read(cx).connection(cx)) else { return Ok(None) };
@@ -613,12 +630,17 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             sleep(cx, Duration::from_millis(100)).await;
         }
     }
-    let (running, connected, last) = cx.update(|cx| {
+    let (running, confirming, connected, last) = cx.update(|cx| {
         let t = tab.read(cx);
-        (t.is_running(), t.session().is_some(), t.blocks().last().map_or(0, |b| b.id))
+        (t.is_running(), t.confirming(), t.session().is_some(), t.blocks().last().map_or(0, |b| b.id))
     });
     if running {
         return Err(busy("the terminal is still running; wait for it, or call stop"));
+    }
+    // A run waiting for the user's Run anyway / Esc: nothing is stacked on
+    // it (a new run would drop that question and what it left open).
+    if confirming {
+        return Err(busy("the terminal waits for the user to answer Jnana's question about your last statement (Run anyway, or Esc); call again once they have"));
     }
     if !connected {
         let message = cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into());
@@ -720,7 +742,38 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
+    // P0: a dry run never leaves its BEGIN or savepoint behind. Stopped at
+    // Jnana's question (no WHERE…), refused or failed with its own BEGIN
+    // still open, it is undone here and the question goes: a dry run is
+    // never "Run anyway".
+    let mut dry_undone = None;
+    if mark.dry_run && !timed_out {
+        let (confirming, txn_open) = cx.update(|cx| (tab.read(cx).confirming(), tab.read(cx).txn(cx).is_some()));
+        if let Some(undo) = dry_run_leftover(&mark.added, confirming, txn_open) {
+            let text = undo.join("\n");
+            let started = cx
+                .update_window(t.window, |_, window, cx| {
+                    tab.update(cx, |tab, cx| {
+                        tab.dismiss_confirm(cx);
+                        tab.mark_next_run(jnana_terminal::RunMark { added: undo.clone(), ..Default::default() });
+                        tab.run_as_agent(&text, "Undo the dry run: it never keeps a change", Some(step), guest.as_deref(), window, cx)
+                    })
+                })
+                .map_err(window_gone)?;
+            let begun = Instant::now();
+            while started && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < OPEN_TIMEOUT {
+                sleep(cx, POLL).await;
+            }
+            dry_undone = Some(confirming);
+        }
+    }
     let mut out = cx.update(|cx| read(&tab, Some(last), cx));
+    if let Some(asked) = dry_undone {
+        out["dry_run_undone"] = json!(true);
+        if asked {
+            out["note"] = json!("The dry run stopped at Jnana's question for this statement (no WHERE, or one that commits by itself), so it was undone and nothing changed. The real run asks the user the same question.");
+        }
+    }
     out["step"] = json!(step);
     out["names"] = json!(names);
     out["named_by"] = super::names::named_by_json(&named);
@@ -890,9 +943,9 @@ pub(super) fn error_line(lines: &[(bool, &str)]) -> Option<String> {
 }
 
 pub(super) fn block_json(b: &Block) -> Value {
-    let shown: Vec<&str> = b.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect();
-    let truncated = shown.len() > MAX_LINES;
-    let output = shown.iter().take(MAX_LINES).copied().collect::<Vec<_>>().join("\n");
+    // The terminal's text for an agent: long cells cut, the footer kept,
+    // and a note on what was cut and how to get the rest.
+    let out = b.agent_output(MAX_LINES);
     let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused).then(|| {
         let lines: Vec<(bool, &str)> =
             b.lines.iter().map(|l| (matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused), l.text.as_str())).collect();
@@ -909,9 +962,10 @@ pub(super) fn block_json(b: &Block) -> Value {
         "reason": b.agent.as_ref().map(|a| a.reason.clone()),
         "step": b.agent.as_ref().and_then(|a| a.step),
         "status": format!("{:?}", b.mark).to_lowercase(),
-        "output": output,
-        "truncated": truncated,
-        "lines": shown.len(),
+        "output": out.text,
+        "truncated": out.truncated,
+        "lines": out.lines,
+        "output_note": out.note,
         "error": error,
         "highlight": b.highlight,
         "note": b.note,
@@ -995,7 +1049,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1013,7 +1067,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "read_terminal",
-            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, the query's name and who named it (named_by: jnana, user, or an agent), reason, status and output, and whether it is running.",
+            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, the query's name and who named it (named_by: jnana, user, or an agent), reason, status and output (cut like run's: truncated and output_note say what was cut and how to get the rest), and whether it is running.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "terminal": terminal, "since_block": { "type": "integer" } },
@@ -1256,5 +1310,42 @@ mod tests {
         assert_eq!(ended_in_run(None, None, None, "SELECT 1 FROM dual"), None);
         assert_eq!(last_ending("insert into t values (1);\ncommit work;\n-- done\n"), Some("committed"));
         assert_eq!(last_ending("begin null; end;\n/"), None);
+    }
+
+    #[test]
+    fn a_dry_run_left_waiting_or_open_is_undone() {
+        let begin = vec!["BEGIN;".to_string(), "ROLLBACK;".to_string()];
+        // Refused at the question (no WHERE), or stopped with BEGIN open.
+        assert_eq!(dry_run_leftover(&begin, true, true), Some(vec!["ROLLBACK;".to_string()]));
+        assert_eq!(dry_run_leftover(&begin, false, true), Some(vec!["ROLLBACK;".to_string()]));
+        // Finished: its ROLLBACK ran, nothing is left.
+        assert_eq!(dry_run_leftover(&begin, false, false), None);
+        let savepoint = vec!["SAVEPOINT jnana_dry;".to_string(), "ROLLBACK TO SAVEPOINT jnana_dry;".to_string(), "RELEASE SAVEPOINT jnana_dry;".to_string()];
+        assert_eq!(dry_run_leftover(&savepoint, true, true), Some(vec!["ROLLBACK TO SAVEPOINT jnana_dry;".to_string(), "RELEASE SAVEPOINT jnana_dry;".to_string()]));
+        // The user's own transaction stays open: not the dry run's to end.
+        assert_eq!(dry_run_leftover(&savepoint, false, true), None);
+        // Oracle: no BEGIN added, still rolled back when it waits.
+        assert_eq!(dry_run_leftover(&["ROLLBACK;".to_string()], true, false), Some(vec!["ROLLBACK;".to_string()]));
+    }
+
+    #[test]
+    fn a_long_result_keeps_its_footer_and_says_what_was_cut() {
+        let mut b = Block::new(1, "shop=>".into(), "select n from generate_series(1, 1000) n".into());
+        b.mark = jnana_terminal::Mark::Ok;
+        b.lines.push(jnana_terminal::Line::out(" n"));
+        b.lines.push(jnana_terminal::Line::out("------"));
+        b.lines.extend((1..=1000).map(|n| jnana_terminal::Line::out(format!(" {n}"))));
+        b.lines.push(jnana_terminal::Line::out("(1000 rows)"));
+        let out = block_json(&b);
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["lines"], 1003);
+        assert!(out["output"].as_str().unwrap().ends_with("(1000 rows)"), "the footer stays");
+        assert!(out["output_note"].as_str().is_some_and(|n| n.contains("LIMIT")), "{}", out["output_note"]);
+        assert_eq!(out["note"], Value::Null, "note stays the agent's own");
+        // A short one: nothing cut, no output_note.
+        let mut short = Block::new(2, "shop=>".into(), "select 1".into());
+        short.lines.push(jnana_terminal::Line::out("(1 row)"));
+        let s = block_json(&short);
+        assert_eq!((s["truncated"].as_bool(), s["output_note"].clone()), (Some(false), Value::Null));
     }
 }

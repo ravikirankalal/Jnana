@@ -3009,3 +3009,92 @@ fn live_catalog_in_one_call() {
         }
     });
 }
+
+/// Exploratory findings 1-3 (phase 14): a PostgreSQL block a failed
+/// statement aborted says so, and its COMMIT is the server's rollback; a
+/// ROLLBACK with nothing open ends nothing; errors come in parts.
+#[test]
+fn live_postgres_aborted_block_and_error_parts() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let engine = Engine::Postgres;
+        let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+        let mut events = conn.s1_events();
+        one(&conn, "CREATE TEMP TABLE jnana_err (id int PRIMARY KEY, note text)", 0).await;
+        one(&conn, "INSERT INTO jnana_err VALUES (1, 'a')", 0).await;
+
+        // 1. Aborted: the error, then everything refused with 25P02.
+        one(&conn, "BEGIN", 0).await;
+        let r = one(&conn, "UPDATE jnana_err SET note = 'b' WHERE id = 1", 0).await;
+        assert_eq!(affected(&r), 1);
+        let r = one(&conn, "SELECT 1 / 0", 0).await;
+        let e = r.db_error(engine).expect("an error");
+        assert_eq!((e.sqlstate.as_deref(), e.message.as_str()), (Some("22012"), "division by zero"), "{e:?}");
+        let t = conn.snapshot().txn.expect("still open");
+        assert!(t.aborted(), "the block is aborted");
+        assert_eq!(t.writes.len(), 1);
+        let r = one(&conn, "SELECT 1", 0).await;
+        assert_eq!(r.db_error(engine).and_then(|e| e.sqlstate).as_deref(), Some("25P02"), "{}", error(&r));
+        assert!(conn.snapshot().txn.expect("open").aborted());
+        drain(&mut events);
+        // COMMIT there rolls back: reported as the server's rollback.
+        one(&conn, "COMMIT", 0).await;
+        assert!(conn.snapshot().txn.is_none());
+        let seen = typed(&drain(&mut events));
+        assert!(
+            seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { txn, cause: RollbackCause::Server, .. } if *txn == t.id)),
+            "{seen:?}"
+        );
+        assert_eq!(count(&conn, "SELECT note FROM jnana_err WHERE id = 1").await, "a", "the update was rolled back");
+
+        // ROLLBACK TO SAVEPOINT ends the abort.
+        one(&conn, "BEGIN", 0).await;
+        one(&conn, "SAVEPOINT s", 0).await;
+        one(&conn, "SELECT nope FROM jnana_err", 0).await;
+        assert!(conn.snapshot().txn.expect("open").aborted());
+        one(&conn, "ROLLBACK TO SAVEPOINT s", 0).await;
+        assert!(!conn.snapshot().txn.expect("open").aborted());
+        one(&conn, "ROLLBACK", 0).await;
+
+        // 2. ROLLBACK with no transaction open: no transaction event.
+        drain(&mut events);
+        one(&conn, "ROLLBACK", 0).await;
+        let seen = typed(&drain(&mut events));
+        assert!(
+            !seen.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. } | SessionEvent::TxnCommitted(_))),
+            "{seen:?}"
+        );
+
+        // 3. SQLSTATE, DETAIL and HINT in parts.
+        let r = one(&conn, "INSERT INTO jnana_err VALUES (1, 'dup')", 0).await;
+        let e = r.db_error(engine).expect("an error");
+        assert_eq!(e.sqlstate.as_deref(), Some("23505"), "{e:?}");
+        assert_eq!(e.detail.as_deref(), Some("Key (id)=(1) already exists."), "{e:?}");
+        let r = one(&conn, "SELECT notes FROM jnana_err", 0).await;
+        let e = r.db_error(engine).expect("an error");
+        assert_eq!(e.sqlstate.as_deref(), Some("42703"), "{e:?}");
+        assert!(e.hint.as_deref().is_some_and(|h| h.contains("note")), "{e:?}");
+        let r = one(&conn, "SELECT * FROM jnana_no_such_table", 0).await;
+        assert_eq!(r.db_error(engine).and_then(|e| e.sqlstate).as_deref(), Some("42P01"));
+        assert!(one(&conn, "SELECT 1", 0).await.db_error(engine).is_none());
+        step("close", conn.close()).await;
+
+        // MySQL: the error number and SQLSTATE.
+        let my = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        let r = one(&my, "SELECT * FROM jnana_no_such_table", 0).await;
+        let e = r.db_error(Engine::MySql).expect("an error");
+        assert_eq!((e.code.as_deref(), e.sqlstate.as_deref()), (Some("1146"), Some("42S02")), "{e:?}");
+        step("close", my.close()).await;
+
+        // Oracle: ORA-nnnnn.
+        if oracle_up() {
+            let ora = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+            let r = one(&ora, "SELECT * FROM jnana_no_such_table", 0).await;
+            let e = r.db_error(Engine::Oracle).expect("an error");
+            assert_eq!(e.code.as_deref(), Some("ORA-00942"), "{e:?}");
+            step("close", ora.close()).await;
+        }
+    });
+}

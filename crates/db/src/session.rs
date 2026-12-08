@@ -158,9 +158,20 @@ pub struct Writes {
     /// The server has writes in this transaction that the parser could not
     /// see (dynamic SQL, a function behind a SELECT; phase 14n).
     uncounted: bool,
+    /// PostgreSQL: a statement failed in this transaction block, so the
+    /// server ignores everything until it ends; only ROLLBACK (or ROLLBACK
+    /// TO a savepoint) works, and COMMIT rolls back (protocol status `E`).
+    aborted: bool,
 }
 
 impl Writes {
+    /// PostgreSQL: the transaction is aborted (a statement failed in it).
+    /// Only ROLLBACK, or ROLLBACK TO a savepoint, works; COMMIT would roll
+    /// it back.
+    pub fn aborted(&self) -> bool {
+        self.aborted
+    }
+
     /// The statements counted. With [`Writes::uncounted`], the server holds
     /// more than these.
     pub fn len(&self) -> usize {
@@ -266,7 +277,13 @@ impl Writes {
     /// Test-only: writes holding `stmts`, for tests that stand in for a session.
     pub fn for_test(stmts: Vec<String>) -> Self {
         let len = stmts.len();
-        Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false }
+        Self { list: Arc::new(Mutex::new(stmts)), len, uncounted: false, aborted: false }
+    }
+
+    /// Test-only: the same writes, in an aborted transaction (PostgreSQL).
+    pub fn with_aborted(mut self) -> Self {
+        self.aborted = true;
+        self
     }
 
     /// Test-only: the same writes, with the server's uncounted writes.
@@ -278,7 +295,10 @@ impl Writes {
 
 impl PartialEq for Writes {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.uncounted == other.uncounted && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
+        self.len == other.len
+            && self.uncounted == other.uncounted
+            && self.aborted == other.aborted
+            && (Arc::ptr_eq(&self.list, &other.list) || self.to_vec() == other.to_vec())
     }
 }
 
@@ -314,6 +334,13 @@ impl TxnInfo {
     /// [`Writes::uncounted`].
     pub fn uncounted(&self) -> bool {
         self.writes.uncounted()
+    }
+
+    /// PostgreSQL: a statement failed in the transaction, so only ROLLBACK
+    /// (or ROLLBACK TO a savepoint) works and COMMIT would roll it back;
+    /// see [`Writes::aborted`].
+    pub fn aborted(&self) -> bool {
+        self.writes.aborted()
     }
 
     /// Time left before the automatic rollback, from `now`.
@@ -605,6 +632,10 @@ pub enum ServerTxn {
     None,
     /// A transaction is open; `wrote` when it has changed rows.
     Open { wrote: bool },
+    /// PostgreSQL: the transaction block is aborted (a statement failed in
+    /// it; the protocol's status `E`): the check itself was refused with
+    /// SQLSTATE 25P02. Only ROLLBACK works; COMMIT rolls back.
+    Aborted,
 }
 
 impl ServerTxn {
@@ -1001,6 +1032,7 @@ impl SessionCore {
             }
             if self.txn.as_ref().is_some_and(|t| t.id == txn) {
                 if ok {
+                    let end = if end == TxnEnd::Commit { self.commit_end() } else { end };
                     self.end_txn(end, out);
                 } else if server_rolled_back {
                     // A COMMIT the server refused by rolling back (a deferred
@@ -1034,13 +1066,15 @@ impl SessionCore {
         match step {
             TxnStep::Opens if self.txn.is_none() => self.open_txn(opened_by, now, policy, out),
             TxnStep::Commits => {
-                self.end_txn(TxnEnd::Commit, out);
+                let end = self.commit_end();
+                self.end_txn(end, out);
             }
             TxnStep::RollsBack => {
                 self.end_txn(TxnEnd::Rollback(RollbackCause::User), out);
             }
             TxnStep::CommitsAndOpens => {
-                self.end_txn(TxnEnd::Commit, out);
+                let end = self.commit_end();
+                self.end_txn(end, out);
                 self.open_txn(opened_by, now, policy, out);
             }
             TxnStep::RollsBackAndOpens => {
@@ -1121,6 +1155,8 @@ impl SessionCore {
                 if let Some(i) = latest(&self.savepoints, &name) {
                     self.savepoints.truncate(i + 1);
                     let m = &self.savepoints[i];
+                    // PostgreSQL: rolling back to a savepoint ends the abort.
+                    txn.writes.aborted = false;
                     txn.writes.rewind(m.writes);
                     txn.rows_changed = m.rows_changed;
                     self.pending_ddl.truncate(m.pending_ddl);
@@ -1153,14 +1189,31 @@ impl SessionCore {
     ///   statement opened goes quietly (its `TxnOpened` is withdrawn), an
     ///   older one is reported committed, the likely end;
     /// - **none, nothing counted** (a BEGIN with no write yet, where an
-    ///   engine's answer cannot see the block): as counted.
+    ///   engine's answer cannot see the block): as counted;
+    /// - **aborted** (PostgreSQL): the transaction is marked
+    ///   [`TxnInfo::aborted`] (opened `Implicit` if it was not); an open
+    ///   answer later (after ROLLBACK TO SAVEPOINT) clears the mark.
     ///
     /// "None" must mean the block is over, not only that nothing was
     /// written yet: on PostgreSQL [`ServerTxn::query`] tests the block
     /// itself, so a BEGIN followed by reads or by an UPDATE that matched no
     /// row stays open (issue #111).
     fn merge_server(&mut self, server: ServerTxn, before: Option<TxnId>, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
+        // Open again after a ROLLBACK TO SAVEPOINT: no longer aborted.
+        if matches!(server, ServerTxn::Open { .. })
+            && let Some(t) = &mut self.txn
+        {
+            t.writes.aborted = false;
+        }
         match server {
+            ServerTxn::Aborted => {
+                if self.txn.is_none() {
+                    self.open_txn(TxnOrigin::Implicit, now, policy, out);
+                }
+                if let Some(t) = &mut self.txn {
+                    t.writes.aborted = true;
+                }
+            }
             ServerTxn::Open { wrote: true } => {
                 if self.txn.is_none() {
                     self.open_txn(TxnOrigin::Implicit, now, policy, out);
@@ -1222,6 +1275,13 @@ impl SessionCore {
     }
 
     /// Ends the open transaction, if any, and says how; returns its id.
+    /// How a COMMIT that ran ends the open transaction: committed, or, in an
+    /// aborted PostgreSQL block (where the server answers COMMIT with
+    /// ROLLBACK), rolled back by the server.
+    fn commit_end(&self) -> TxnEnd {
+        if self.txn.as_ref().is_some_and(|t| t.writes.aborted) { TxnEnd::Rollback(RollbackCause::Server) } else { TxnEnd::Commit }
+    }
+
     fn end_txn(&mut self, end: TxnEnd, out: &mut Vec<Output>) -> Option<TxnId> {
         self.savepoints.clear();
         self.rewound_empty = None;
@@ -1995,6 +2055,69 @@ mod tests {
         h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
         assert_eq!(h.checked("CALL commit_all()", engine, true, 0, ServerTxn::None), [SessionEvent::TxnCommitted(t.id)]);
         assert!(h.core.snapshot().txn.is_none());
+    }
+
+    #[test]
+    fn a_failed_statement_aborts_a_postgres_block() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        let t = h.txn();
+        h.checked("UPDATE t SET a = 1", engine, true, 1, ServerTxn::Open { wrote: true });
+        assert!(!h.txn().aborted());
+        // The error, then the check refused with 25P02: aborted.
+        assert!(h.checked("SELECT 1 / 0", engine, false, 0, ServerTxn::Aborted).is_empty());
+        let now = h.txn();
+        assert_eq!(now.id, t.id, "still the same transaction");
+        assert!(now.aborted() && now.writes.aborted());
+        assert_eq!(now.writes.len(), 1, "the counted write stays");
+        // Another statement in it fails as well, and it stays aborted.
+        h.checked("SELECT 1", engine, false, 0, ServerTxn::Aborted);
+        assert!(h.txn().aborted());
+        // COMMIT there is the server's ROLLBACK.
+        assert_eq!(
+            h.checked("COMMIT", engine, true, 0, ServerTxn::None),
+            [SessionEvent::TxnRolledBack { txn: t.id, cause: RollbackCause::Server, statements: 1, rows_changed: 1 }]
+        );
+        assert!(h.core.snapshot().txn.is_none());
+        // The next transaction starts clean.
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert!(!h.txn().aborted());
+    }
+
+    #[test]
+    fn rollback_to_a_savepoint_ends_the_abort() {
+        let engine = Engine::Postgres;
+        let mut h = Harness::new();
+        h.checked("BEGIN", engine, true, 0, ServerTxn::Open { wrote: false });
+        h.checked("SAVEPOINT s", engine, true, 0, ServerTxn::Open { wrote: false });
+        h.checked("INSERT INTO t VALUES (1)", engine, false, 0, ServerTxn::Aborted);
+        assert!(h.txn().aborted());
+        h.checked("ROLLBACK TO SAVEPOINT s", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert!(!h.txn().aborted());
+        // And an open answer alone clears it too.
+        h.checked("SELECT nope", engine, false, 0, ServerTxn::Aborted);
+        assert!(h.txn().aborted());
+        h.checked("SELECT 1", engine, true, 0, ServerTxn::Open { wrote: false });
+        assert!(!h.txn().aborted());
+        // ROLLBACK ends an aborted one as the user's rollback.
+        h.checked("SELECT nope", engine, false, 0, ServerTxn::Aborted);
+        let t = h.txn();
+        assert!(matches!(
+            h.checked("ROLLBACK", engine, true, 0, ServerTxn::None).as_slice(),
+            [SessionEvent::TxnRolledBack { txn, cause: RollbackCause::User, .. }] if *txn == t.id
+        ));
+    }
+
+    #[test]
+    fn a_rollback_with_no_transaction_open_ends_nothing() {
+        // Finding 2: ROLLBACK after the user committed. No event: a caller
+        // must not report "rolled_back" for it.
+        for engine in Engine::ALL {
+            let mut h = Harness::new();
+            assert!(h.checked("ROLLBACK", engine, true, 0, ServerTxn::None).is_empty(), "{engine:?}");
+            assert!(h.core.snapshot().txn.is_none());
+        }
     }
 
     #[test]

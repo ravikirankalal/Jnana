@@ -27,6 +27,9 @@ pub struct Rules {
     pub access: AgentAccess,
     pub production: bool,
     pub confirms_commits: bool,
+    /// Preferences › Ask before an UPDATE or DELETE without WHERE (the
+    /// run's gate asks Run anyway / Esc).
+    pub confirm_unbounded: bool,
 }
 
 /// One statement's verdict.
@@ -34,7 +37,7 @@ pub struct Rules {
 pub struct Verdict {
     pub kind: CheckKind,
     pub allowed: bool,
-    /// nothing | approval | typed_name | ask_to_run
+    /// nothing | confirm | approval | typed_name | ask_to_run
     pub needs: &'static str,
     pub why: Option<String>,
     /// The refusal's code when not allowed.
@@ -65,7 +68,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         CheckKind::Write | CheckKind::Ddl => {
             let implicit = (kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine))
                 .then(|| format!("{} commits at once on {}; it can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.engine)));
-            match rules.access {
+            let v = match rules.access {
                 AgentAccess::ReadOnly => refuse(Code::ReadOnly, "your access here is read only: ask_to_run it so the user runs it".into()),
                 AgentAccess::AskWrites if rules.production => Verdict {
                     needs: "typed_name",
@@ -74,9 +77,37 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                 },
                 AgentAccess::AskWrites => Verdict { needs: "approval", why: Some(join("It is dry-run first and waits for the user's Run it", implicit)), ..ok("", None) },
                 _ => ok("nothing", Some(join("It is dry-run first and runs only if the dry run works", implicit))),
-            }
+            };
+            with_confirmation(v, confirmation(sql, rules))
         }
     }
+}
+
+/// The question the run's gate asks before `sql` (Run anyway, or Esc), as
+/// the terminal words it: an UPDATE or DELETE without WHERE, or, with
+/// Confirm commits on, a statement that commits by itself.
+fn confirmation(sql: &str, rules: Rules) -> Option<String> {
+    if rules.confirm_unbounded
+        && let Some((verb, table)) = jnana_db::gate::unbounded_write(sql)
+    {
+        return Some(format!("{verb} has no WHERE: it changes every row of {}. The run asks the user to Run anyway, or Esc", table.as_deref().unwrap_or("the table")));
+    }
+    (rules.confirms_commits && jnana_db::commits_implicitly(sql, rules.engine))
+        .then(|| format!("{} commits by itself, so the run asks the user to Run anyway, or Esc", jnana_db::gate::implicit_commit_verb(sql)))
+}
+
+/// `v` with the gate's question: needs `confirm` where it needed nothing
+/// else, and the question in its why either way.
+fn with_confirmation(mut v: Verdict, question: Option<String>) -> Verdict {
+    let Some(q) = question.filter(|_| v.allowed) else { return v };
+    if v.needs == "nothing" {
+        v.needs = "confirm";
+    }
+    v.why = Some(match v.why.take() {
+        Some(w) => format!("{w} {q}."),
+        None => format!("{q}."),
+    });
+    v
 }
 
 fn join(first: &str, then: Option<String>) -> String {
@@ -142,7 +173,7 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
         }
     };
     let access = cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.access_to(&profile));
-    Ok(Rules { engine: profile.engine, access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits() })
+    Ok(Rules { engine: profile.engine, access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits(), confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes) })
 }
 
 fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
@@ -187,7 +218,7 @@ pub(super) fn batch_refusal(refused: &[Value]) -> AgentError {
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "check",
-        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing, approval: the user's Run it, typed_name: Production, where the user types the connection's name, or ask_to_run: outside your access, so the user runs it), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest).",
+        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing, confirm: the run stops at Jnana's question (an UPDATE or DELETE with no WHERE, or a statement that commits by itself) until the user answers Run anyway or Esc, approval: the user's Run it, typed_name: Production, where the user types the connection's name, or ask_to_run: outside your access, so the user runs it), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest).",
         "inputSchema": { "type": "object", "properties": {
             "sql": { "type": "string" },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections." },
@@ -202,7 +233,7 @@ mod tests {
     use super::*;
 
     fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
-        Rules { engine: Engine::Postgres, access, production, confirms_commits }
+        Rules { engine: Engine::Postgres, access, production, confirms_commits, confirm_unbounded: true }
     }
 
     #[test]
@@ -239,7 +270,7 @@ mod tests {
 
     #[test]
     fn ddl_that_commits_says_so() {
-        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false });
+        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true });
         assert_eq!(v.kind, CheckKind::Ddl);
         assert!(v.why.unwrap().contains("commits at once on Oracle"));
     }
@@ -274,5 +305,21 @@ mod tests {
         assert_eq!(e.code, Code::ReadOnly);
         assert!(e.message.contains("step 1: delete from t (read only)"), "{}", e.message);
         assert!(e.hint.unwrap().contains("stop_on_error: false"));
+    }
+
+    #[test]
+    fn a_write_with_no_where_needs_the_users_confirm() {
+        for sql in ["delete from orders", "update orders set status = 'x'"] {
+            let v = verdict(sql, rules(AgentAccess::ReadWrite, false, false));
+            assert_eq!((v.allowed, v.needs), (true, "confirm"), "{sql}");
+            let why = v.why.unwrap();
+            assert!(why.contains("has no WHERE") && why.contains("Run anyway, or Esc"), "{why}");
+            // Off in Preferences: the run doesn't ask, so neither does check.
+            let off = verdict(sql, Rules { confirm_unbounded: false, ..rules(AgentAccess::ReadWrite, false, false) });
+            assert_eq!(off.needs, "nothing", "{sql}");
+        }
+        // Ask writes: the approval already asks; it stays approval.
+        assert_eq!(verdict("delete from orders", rules(AgentAccess::AskWrites, false, false)).needs, "approval");
+        assert_eq!(verdict("delete from orders where id = 1", rules(AgentAccess::ReadWrite, false, false)).needs, "nothing");
     }
 }

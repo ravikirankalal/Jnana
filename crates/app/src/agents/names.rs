@@ -77,11 +77,14 @@ pub(super) fn sent(args: &Value) -> Vec<String> {
 }
 
 /// The statements of `sql` that take a name (not commands such as `\d`,
-/// SET, SHOW, BEGIN or COMMIT), as byte ranges.
+/// SET, SHOW, BEGIN or COMMIT), as byte ranges. The terminal's own rule
+/// (`is_command`), so the count is the one the run uses: a statement
+/// Jnana can't name (`SELECT … FROM (VALUES …) v`) still takes one
+/// ("Query N" when none is given).
 pub(super) fn nameable(sql: &str, engine: Engine) -> Vec<Range<usize>> {
     jnana_db::sql::split_with_ranges(sql, engine)
         .into_iter()
-        .filter(|r| sql.get(r.clone()).is_some_and(|s| names::generate(s, engine).is_some()))
+        .filter(|r| sql.get(r.clone()).is_some_and(|s| !s.trim().is_empty() && !jnana_terminal::names::is_command(s)))
         .collect()
 }
 
@@ -317,5 +320,18 @@ mod tests {
         assert_eq!(q[1]["label"], "Query 2");
         assert_eq!(q[1]["name"], Value::Null);
         assert_eq!(q[1]["line"], 3);
+    }
+
+    #[test]
+    fn a_statement_jnana_cannot_name_still_counts() {
+        let values = "select * from (values (1, 'a'), (2, 'b')) v";
+        assert_eq!(nameable(values, Engine::Postgres).len(), 1);
+        assert_eq!(fill(&json!({}), values, Engine::Postgres).unwrap()[0].0, "Query 1");
+        let script = format!("select 1;\nselect 2;\n{values};\nselect 3;");
+        let names = json!({ "name": ["One", "Two", "Values", "Three"] });
+        let filled = fill(&names, &script, Engine::Postgres).expect("4 names for 4 statements");
+        assert_eq!(only_names(&filled), vec!["One", "Two", "Values", "Three"]);
+        // Commands still take none.
+        assert_eq!(nameable("begin;\nselect 1;\ncommit;", Engine::Postgres).len(), 1);
     }
 }

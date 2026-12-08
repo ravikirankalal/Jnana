@@ -717,9 +717,17 @@ impl UserSession {
                 let rs = sink.into_result_set();
                 Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
             }
+            // PostgreSQL in an aborted transaction block refuses it with
+            // 25P02 ("commands ignored until end of transaction block"):
+            // that is the answer (the protocol's status `E`).
+            Ok(Exec::Error(e))
+                if engine == Engine::Postgres
+                    && crate::DbError::parse(engine, &e).sqlstate.as_deref() == Some("25P02") =>
+            {
+                Some(session::ServerTxn::Aborted)
+            }
             _ => {
-                // PostgreSQL in an aborted transaction refuses it: unknown
-                // this time. MySQL without PROCESS never answers.
+                // Unknown this time. MySQL without PROCESS never answers.
                 if engine == Engine::MySql {
                     self.txn_check_off.store(true, Ordering::Relaxed);
                 }

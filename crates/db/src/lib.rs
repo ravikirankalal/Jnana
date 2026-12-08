@@ -8,6 +8,7 @@ pub mod connect;
 pub mod console;
 pub mod engine;
 pub mod control;
+pub mod error;
 pub mod discover;
 pub mod fmt;
 pub mod found;
@@ -43,6 +44,7 @@ pub use history::{
 };
 pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
 pub use catalog::{CatalogColumn, ForeignKey};
+pub use error::DbError;
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{

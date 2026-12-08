@@ -101,10 +101,10 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         if no_dry_run.is_some() {
             return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
-        let dry = dry_run(client, args, tab, sql, reason, None, t, cx).await?;
+        let (dry, at) = dry_run_at(client, args, tab, sql, reason, None, t, cx).await?;
         if let DryRun::Failed(message) = dry {
             set_state(tab, AgentState::Idle, cx);
-            return Ok(Approval::Stopped(json!({ "status": "dry_run_failed", "message": format!("The dry run failed, so it wasn't run: {message}") })));
+            return Ok(Approval::Stopped(at.answer(&message)));
         }
         return Ok(Approval::Allowed("without asking · Read and write here".into()));
     }
@@ -226,14 +226,90 @@ async fn dry_run(
     t: &Target,
     cx: &mut AsyncApp,
 ) -> Result<DryRun, AgentError> {
+    Ok(dry_run_at(client, args, tab, sql, reason, said, t, cx).await?.0)
+}
+
+/// [`dry_run`], and where it failed when it did.
+#[allow(clippy::too_many_arguments)]
+async fn dry_run_at(
+    client: ClientId,
+    args: &Value,
+    tab: &Entity<TerminalTab>,
+    sql: &str,
+    reason: &str,
+    said: Option<&str>,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<(DryRun, FailedAt), AgentError> {
     let (engine, open) = cx.update(|cx| (tab.read(cx).engine(), tab.read(cx).txn(cx).is_some()));
     let body = sql.trim().trim_end_matches(';').trim();
     let a = dry_run_args(args, sql, reason, said, engine, open)?;
+    let names: Vec<String> = serde_json::from_value(a["_names"].clone()).unwrap_or_default();
     let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
     Ok(match out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64()) {
-        Some(id) => cx.update(|cx| tab.read(cx).dry_run_outcome(id, body)),
-        None => DryRun::Failed("The dry run didn't finish.".into()),
+        Some(id) => cx.update(|cx| {
+            let tab = tab.read(cx);
+            let dry = tab.dry_run_outcome(id, body);
+            let at = match (&dry, tab.blocks().iter().find(|b| b.id == id)) {
+                (DryRun::Failed(_), Some(b)) => {
+                    let lines: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
+                    failed_at(body, engine, b.statements.last().map(String::as_str), &names, &lines)
+                }
+                _ => FailedAt::default(),
+            };
+            (dry, at)
+        }),
+        None => (DryRun::Failed("The dry run didn't finish.".into()), FailedAt::default()),
     })
+}
+
+/// Where a failed dry run stopped: the agent's statement (1-based, of how
+/// many), the name it had, and the database's DETAIL line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct FailedAt {
+    pub statement: Option<(usize, usize)>,
+    pub name: Option<String>,
+    pub detail: Option<String>,
+}
+
+impl FailedAt {
+    /// The `dry_run_failed` answer: "at statement 2 of 3 (its name)", the
+    /// error, then its DETAIL, and the same as fields.
+    pub(super) fn answer(&self, error: &str) -> Value {
+        let at = match (self.statement, &self.name) {
+            (Some((i, n)), Some(name)) if n > 1 => format!(" at statement {i} of {n} ({name})"),
+            (Some((i, n)), None) if n > 1 => format!(" at statement {i} of {n}"),
+            (_, Some(name)) => format!(" ({name})"),
+            _ => String::new(),
+        };
+        let detail = self.detail.as_deref().map(|d| format!(" DETAIL: {d}")).unwrap_or_default();
+        let mut out = json!({ "status": "dry_run_failed", "message": format!("The dry run failed{at}, so nothing was run: {error}{detail}") });
+        if let Some((i, n)) = self.statement {
+            out["statement"] = json!(i);
+            out["statements"] = json!(n);
+        }
+        if let Some(name) = &self.name {
+            out["name"] = json!(name);
+        }
+        if let Some(d) = &self.detail {
+            out["detail"] = json!(d);
+        }
+        out
+    }
+}
+
+/// [`FailedAt`] from the dry run's block: `failed` is the last statement it
+/// sent (the one that failed), matched against the agent's statements of
+/// `sql`; `names` are those statements' names (one per nameable statement);
+/// `lines` the block's output.
+pub(super) fn failed_at(sql: &str, engine: jnana_db::Engine, failed: Option<&str>, names: &[String], lines: &[&str]) -> FailedAt {
+    let key = |s: &str| s.trim().trim_end_matches(';').split_whitespace().collect::<Vec<_>>().join(" ");
+    let all: Vec<std::ops::Range<usize>> = jnana_db::sql::split_with_ranges(sql, engine).into_iter().filter(|r| !sql[r.clone()].trim().is_empty()).collect();
+    let nameable = super::names::nameable(sql, engine);
+    let at = failed.map(key).and_then(|f| all.iter().position(|r| key(&sql[r.clone()]) == f));
+    let name = at.and_then(|i| nameable.iter().position(|r| *r == all[i])).and_then(|k| names.get(k)).filter(|n| !n.is_empty()).cloned();
+    let detail = lines.iter().find_map(|l| l.trim().strip_prefix("DETAIL:")).map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    FailedAt { statement: at.map(|i| (i + 1, all.len())), name, detail }
 }
 
 #[cfg(test)]
@@ -323,5 +399,29 @@ mod tests {
         let ddl = Some("CREATE commits as it runs on Oracle".to_string());
         assert!(savepoint_aware(ddl.clone(), true, "CREATE TABLE x (a int)", Oracle).unwrap().contains("commits it on Oracle"));
         assert_eq!(savepoint_aware(ddl.clone(), false, "CREATE TABLE x (a int)", Oracle), ddl);
+    }
+
+    #[test]
+    fn a_failed_batch_dry_run_says_which_statement_and_the_detail() {
+        let sql = "INSERT INTO jnana_x VALUES (4,'d'); INSERT INTO jnana_x VALUES (1,'dup'); INSERT INTO jnana_x VALUES (5,'e')";
+        let names = vec!["Insert row 4".to_string(), "Insert duplicate row 1".to_string(), "Insert row 5".to_string()];
+        let lines = ["ERROR:  duplicate key value violates unique constraint \"jnana_x_pkey\"", "DETAIL:  Key (id)=(1) already exists."];
+        let at = failed_at(sql, Postgres, Some("INSERT INTO jnana_x VALUES (1,'dup');"), &names, &lines);
+        assert_eq!(at, FailedAt { statement: Some((2, 3)), name: Some("Insert duplicate row 1".into()), detail: Some("Key (id)=(1) already exists.".into()) });
+        let out = at.answer("ERROR:  duplicate key value violates unique constraint \"jnana_x_pkey\"");
+        assert_eq!(out["status"], "dry_run_failed");
+        assert_eq!((out["statement"].as_u64(), out["statements"].as_u64()), (Some(2), Some(3)));
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("The dry run failed at statement 2 of 3 (Insert duplicate row 1), so nothing was run: ERROR:"), "{message}");
+        assert!(message.ends_with("DETAIL: Key (id)=(1) already exists."), "{message}");
+    }
+
+    #[test]
+    fn a_failed_dry_run_of_jnana_s_own_line_names_no_statement() {
+        let at = failed_at("UPDATE t SET a = 1 WHERE id = 2", Postgres, Some("BEGIN"), &["Set a".into()], &["ERROR: oops"]);
+        assert_eq!(at, FailedAt::default());
+        assert_eq!(at.answer("ERROR: oops")["message"], "The dry run failed, so nothing was run: ERROR: oops");
+        let one = failed_at("UPDATE t SET a = 1 WHERE id = 2", Postgres, Some("UPDATE t SET a = 1 WHERE id = 2"), &["Set a".into()], &[]);
+        assert_eq!(one.answer("ERROR: x")["message"], "The dry run failed (Set a), so nothing was run: ERROR: x");
     }
 }
