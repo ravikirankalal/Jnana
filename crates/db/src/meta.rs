@@ -103,6 +103,10 @@ impl std::error::Error for MetaError {}
 pub(crate) enum MetaKey {
     Objects,
     Columns(String, String),
+    /// Every column of a schema (`None`: of every user schema).
+    AllColumns(Option<String>),
+    /// Every foreign key of a schema (`None`: of every user schema).
+    ForeignKeys(Option<String>),
     Part(String, String, ObjectKind, DetailsPart),
     Databases,
     Schemas(String),
@@ -418,6 +422,8 @@ FROM all_users u WHERE u.oracle_maintained = 'N' ORDER BY 1",
 pub(crate) enum MetaOutput {
     Objects(Arc<Vec<DbObject>>),
     Columns(Arc<Vec<ColumnInfo>>),
+    AllColumns(Arc<Vec<crate::catalog::CatalogColumn>>),
+    ForeignKeys(Arc<Vec<crate::catalog::ForeignKey>>),
     Part(Arc<PartialDetails>),
     Databases(Arc<Vec<DatabaseInfo>>),
     Schemas(Arc<Vec<SchemaInfo>>),
@@ -938,6 +944,24 @@ impl FakeMeta {
         let key = MetaKey::Columns(schema.into(), table.into());
         self.gated(key, format!("{schema}.{table}"), r, out, |o| match o {
             MetaOutput::Columns(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// Like `Connection::all_columns`: none.
+    pub fn all_columns(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<crate::catalog::CatalogColumn>>> {
+        let key = MetaKey::AllColumns(schema.map(str::to_string));
+        self.gated(key, format!("columns of {}", schema.unwrap_or("*")), r, MetaOutput::AllColumns(Arc::default()), |o| match o {
+            MetaOutput::AllColumns(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// Like `Connection::foreign_keys`: none.
+    pub fn foreign_keys(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<crate::catalog::ForeignKey>>> {
+        let key = MetaKey::ForeignKeys(schema.map(str::to_string));
+        self.gated(key, format!("foreign keys of {}", schema.unwrap_or("*")), r, MetaOutput::ForeignKeys(Arc::default()), |o| match o {
+            MetaOutput::ForeignKeys(k) => Some(k),
             _ => None,
         })
     }

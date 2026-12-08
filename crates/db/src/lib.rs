@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod bind;
+pub mod catalog;
 pub mod connect;
 pub mod console;
 pub mod engine;
@@ -41,6 +42,7 @@ pub use history::{
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
+pub use catalog::{CatalogColumn, ForeignKey};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -1895,6 +1897,65 @@ impl Connection {
     /// The columns of one table or view.
     pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
         self.shared.list_columns(schema, table, r)
+    }
+
+    /// Every column of `schema`, or of every user schema (`None`), in one
+    /// dictionary query (phase 14f): `(schema, table, column)`, ordered by
+    /// schema, table and column position. System schemas are left out, as
+    /// in [`Connection::list_objects`]. On Oracle before 23ai the defaults
+    /// are not read (`None`).
+    pub fn all_columns(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<CatalogColumn>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::AllColumns(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.all_columns(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::AllColumns(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::AllColumns(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Every foreign key whose referencing table is in `schema`, or in any
+    /// user schema (`None`), in one dictionary query (phase 14f), so the
+    /// keys that point at a table come from one call too. Multi-column keys
+    /// keep their column order. Ordered by schema, table and key name.
+    pub fn foreign_keys(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<ForeignKey>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::ForeignKeys(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::ForeignKeys(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::ForeignKeys(v) => Some(v),
+                _ => None,
+            },
+        )
     }
 
     /// One part of a table's details, for the inspector tab that shows it:

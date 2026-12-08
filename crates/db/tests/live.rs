@@ -2919,3 +2919,93 @@ fn live_server_txn_state() {
         }
     });
 }
+
+/// Phase 14f: the catalog in one call. Every column of the seed schema in
+/// one query, in the same order as the per-table read; every foreign key,
+/// a two-column key in key order (not name order) with its delete rule.
+async fn catalog_in_one_call(engine: Engine) {
+    let what = engine.label();
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let (schema, table) = match engine {
+        Engine::Postgres => ("public", "customers"),
+        Engine::MySql => ("shop", "customers"),
+        Engine::Oracle => ("JNANA", "CUSTOMERS"),
+    };
+    let up = |s: &str| if engine == Engine::Oracle { s.to_ascii_uppercase() } else { s.to_string() };
+    for ddl in ["DROP TABLE IF EXISTS jnana_fk_child", "DROP TABLE IF EXISTS jnana_fk_parent"] {
+        let _ = step("drop old", conn.run_script(ddl, 0, RunRequest::default())).await;
+    }
+    let int = if engine == Engine::Oracle { "NUMBER" } else { "int" };
+    one(&conn, &format!("CREATE TABLE jnana_fk_parent (a {int}, b {int}, PRIMARY KEY (a, b))"), 0).await;
+    one(
+        &conn,
+        &format!(
+            "CREATE TABLE jnana_fk_child (id {int} PRIMARY KEY, z_first {int}, a_second {int},
+  CONSTRAINT jnana_fk_two FOREIGN KEY (z_first, a_second) REFERENCES jnana_fk_parent (a, b) ON DELETE CASCADE)"
+        ),
+        0,
+    )
+    .await;
+    if let Some(t) = conn.snapshot().txn {
+        step("commit", conn.commit(t.id)).await.expect("commit");
+    }
+
+    // Columns: the seed table's, in the per-table order, with key marks.
+    let all = step("all_columns", conn.all_columns(Some(schema), MetaRequest::soon())).await.expect("all columns");
+    assert!(all.iter().all(|(s, _, _)| s == schema), "{what}: only {schema}");
+    let mine: Vec<&ColumnInfo> = all.iter().filter(|(_, t, _)| t == table).map(|(_, _, c)| c).collect();
+    let per_table = columns(&conn, schema, table).await.expect("columns");
+    assert_eq!(
+        mine.iter().map(|c| (c.name.as_str(), c.data_type.as_str(), c.primary_key)).collect::<Vec<_>>(),
+        per_table.iter().map(|c| (c.name.as_str(), c.data_type.as_str(), c.primary_key)).collect::<Vec<_>>(),
+        "{what}: same columns, same order"
+    );
+    let child: Vec<&str> = all.iter().filter(|(_, t, _)| *t == up("jnana_fk_child")).map(|(_, _, c)| c.name.as_str()).collect();
+    assert_eq!(child, [up("id"), up("z_first"), up("a_second")], "{what}: ordinal order");
+    // Every schema: the same table is there, and no system schema.
+    let every = step("all_columns", conn.all_columns(None, MetaRequest::soon())).await.expect("all columns");
+    assert!(every.iter().any(|(s, t, _)| s == schema && t == table), "{what}");
+    let system: &[&str] = match engine {
+        Engine::Postgres => &["pg_catalog", "information_schema"],
+        Engine::MySql => &["mysql", "information_schema", "performance_schema", "sys"],
+        Engine::Oracle => &["SYS", "SYSTEM"],
+    };
+    assert!(!every.iter().any(|(s, _, _)| system.contains(&s.as_str())), "{what}: no system schema");
+
+    // Foreign keys: the two-column key in key order, CASCADE.
+    let keys = step("foreign_keys", conn.foreign_keys(Some(schema), MetaRequest::soon())).await.expect("foreign keys");
+    let two = keys.iter().find(|k| k.from.1 == up("jnana_fk_child")).unwrap_or_else(|| panic!("{what}: {keys:?}"));
+    assert_eq!(two.name, up("jnana_fk_two"));
+    assert_eq!(two.from, (schema.to_string(), up("jnana_fk_child")));
+    assert_eq!(two.from_cols, [up("z_first"), up("a_second")]);
+    assert_eq!(two.to, (schema.to_string(), up("jnana_fk_parent")));
+    assert_eq!(two.to_cols, [up("a"), up("b")]);
+    assert_eq!(two.on_delete.as_deref(), Some("CASCADE"));
+    // The seed's own keys (PostgreSQL and MySQL: orders -> customers).
+    if engine != Engine::Oracle {
+        assert!(
+            keys.iter().any(|k| k.from.1 == "orders" && k.to.1 == "customers" && k.from_cols == ["customer_id"] && k.to_cols == ["id"]),
+            "{what}: {keys:?}"
+        );
+    }
+    let every = step("foreign_keys", conn.foreign_keys(None, MetaRequest::soon())).await.expect("foreign keys");
+    assert!(every.iter().any(|k| k.name == two.name && k.from == two.from), "{what}");
+
+    one(&conn, "DROP TABLE jnana_fk_child", 0).await;
+    one(&conn, "DROP TABLE jnana_fk_parent", 0).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_catalog_in_one_call() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        catalog_in_one_call(Engine::Postgres).await;
+        catalog_in_one_call(Engine::MySql).await;
+        if oracle_up() {
+            catalog_in_one_call(Engine::Oracle).await;
+        }
+    });
+}

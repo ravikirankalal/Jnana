@@ -103,6 +103,18 @@ ORDER BY ORDINAL_POSITION"
             .collect())
     }
 
+    /// Every column of `schema`, or of every user schema, in one query.
+    pub(crate) async fn all_columns(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::CatalogColumn>> {
+        let rows = self.meta_query(&crate::catalog::my_all_columns_sql(schema), tracer).await?;
+        Ok(rows.iter().map(crate::catalog::my_column).collect())
+    }
+
+    /// Every foreign key of `schema`, or of every user schema, in one query.
+    pub(crate) async fn foreign_keys(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::ForeignKey>> {
+        let rows = self.meta_query(&crate::catalog::my_foreign_keys_sql(schema), tracer).await?;
+        Ok(crate::catalog::group_foreign_keys(&rows, crate::catalog::text_rule))
+    }
+
     /// Columns, indexes and constraints from `information_schema`, the DDL
     /// from `SHOW CREATE TABLE`. Index sizes are not reported (they need read
     /// access to `mysql.innodb_index_stats`).

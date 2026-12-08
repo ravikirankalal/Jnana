@@ -199,6 +199,25 @@ ORDER BY 1, 2";
         self.read_columns(schema, table, tracer).await
     }
 
+    /// Every column of `schema`, or of every schema Oracle does not
+    /// maintain, in one query (defaults left out before 23ai: see
+    /// [`crate::catalog::ora_all_columns_sql`]).
+    pub(crate) async fn all_columns(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::CatalogColumn>> {
+        let (sql, binds) = crate::catalog::ora_all_columns_sql(schema, self.has_default_vc, self.has_identity);
+        let binds: Vec<&str> = binds.iter().map(String::as_str).collect();
+        let rows = self.meta_query_with(&sql, &binds, tracer).await?;
+        Ok(rows.iter().map(crate::catalog::ora_column).collect())
+    }
+
+    /// Every foreign key of `schema`, or of every schema Oracle does not
+    /// maintain, in one query.
+    pub(crate) async fn foreign_keys(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::ForeignKey>> {
+        let (sql, binds) = crate::catalog::ora_foreign_keys_sql(schema);
+        let binds: Vec<&str> = binds.iter().map(String::as_str).collect();
+        let rows = self.meta_query_with(&sql, &binds, tracer).await?;
+        Ok(crate::catalog::group_foreign_keys(&rows, crate::catalog::text_rule))
+    }
+
     /// The dictionary is read with flat queries, not correlated subqueries:
     /// on a 19c with a large dictionary (podimpl, ~150k columns) a primary-key
     /// subquery per column cost ~200 ms a column (26 s for 107 columns). The
