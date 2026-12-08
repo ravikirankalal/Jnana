@@ -279,6 +279,8 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 ### Terminals (14k)
 
 - `open_terminal` always sends `reused` and `adopted` (both false on a fresh open). It reuses the agent's terminal on that connection (`reused: true`). If a terminal of the same client expired or is resumable, it adopts it (`adopted: true`, with the last blocks). `new: true` opens another one instead, up to the cap.
+- **Waiting for the keychain.** If the connection's saved password is still being read from the macOS keychain, `open_terminal` answers `connected: false` with `waiting_for: "keychain"`, the message "Waiting for macOS keychain access (answer the keychain prompt)" and `retry_after_ms: 3000`. `run` on such a terminal answers with code `connecting`, the same message and `retry_after_ms`. The agent tells the user, then calls again once `list_tabs` says the terminal is connected.
+- **Keychain denied.** If the user denies keychain access, connects fail with "Couldn't read saved passwords from the macOS keychain: <error>". The user can ask again from **Preferences › About › Passwords › Try again**.
 - The cap is **Preferences › Agents › Terminals per agent per connection**: 1 to 5, 2 by default. Past it, `too_many_terminals`.
 - `close_terminal { terminal, force? }` closes one. It refuses with `transaction_open` while the terminal runs or has a transaction open. `force` stops it, rolls back and closes; it is never allowed on Production.
 - `list_tabs` adds `handle`, `session` and `idle_for`: seconds since the last run or block ended, null only while it runs or when unknown.
