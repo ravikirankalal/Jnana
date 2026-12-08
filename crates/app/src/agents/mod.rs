@@ -16,6 +16,7 @@ mod approval;
 mod attention;
 pub mod bridge;
 mod collab_tools;
+pub mod errors;
 mod file_tools;
 mod names;
 mod object_tools;
@@ -48,6 +49,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use crate::Startup;
+use errors::{AgentError, Code, err};
 
 /// `<config dir>/agent.sock` (the config dir honours `JNANA_CONFIG_DIR`).
 pub fn socket_path() -> anyhow::Result<PathBuf> {
@@ -184,15 +186,17 @@ impl Hub {
 
 enum Job {
     /// A client introduced itself; the reply is its id, or why not.
-    Hello { name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, String>> },
+    Hello { name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>> },
     Call { client: ClientId, id: Value, tool: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
     Bye { client: ClientId },
 }
 
-fn reply_line(id: &Value, result: Result<Value, String>) -> Value {
+/// One reply on the socket. A refusal goes as its JSON text (phase 14d),
+/// which the bridge passes on as the MCP error result.
+fn reply_line(id: &Value, result: Result<Value, AgentError>) -> Value {
     match result {
         Ok(result) => json!({ "id": id, "ok": true, "result": result }),
-        Err(error) => json!({ "id": id, "ok": false, "error": error }),
+        Err(error) => json!({ "id": id, "ok": false, "error": error.text() }),
     }
 }
 
@@ -229,7 +233,8 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
         .and_then(|v| v.pointer("/hello/client").and_then(Value::as_str).map(bridge::client_name))
         .filter(|n| !n.is_empty());
     let Some(name) = name else {
-        write(&mut writer, &json!({ "ok": false, "error": "say hello first: {\"hello\": {\"client\": \"<name>\"}}" }));
+        let error = err(Code::Internal, "say hello first: {\"hello\": {\"client\": \"<name>\"}}");
+        write(&mut writer, &json!({ "ok": false, "error": error.text() }));
         return;
     };
     let path = peer::program(&writer);
@@ -246,7 +251,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
             client
         }
         Ok(Err(error)) => {
-            write(&mut writer, &json!({ "ok": false, "error": error }));
+            write(&mut writer, &json!({ "ok": false, "error": error.text() }));
             return;
         }
         Err(_) => return,
@@ -261,7 +266,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
             continue;
         }
         let answer = match serde_json::from_str::<Value>(&line) {
-            Err(e) => reply_line(&Value::Null, Err(format!("not JSON: {e}"))),
+            Err(e) => reply_line(&Value::Null, Err(err(Code::Internal, format!("not JSON: {e}")))),
             Ok(v) => {
                 let id = v.get("id").cloned().unwrap_or(Value::Null);
                 match v.get("tool").and_then(Value::as_str) {
@@ -272,10 +277,10 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
                         if tx.unbounded_send(job).is_err() {
                             break;
                         }
-                        answer.recv().unwrap_or_else(|_| reply_line(&id, Err("the request was dropped".into())))
+                        answer.recv().unwrap_or_else(|_| reply_line(&id, Err(err(Code::JnanaGone, "the request was dropped"))))
                     }
-                    Some(tool) => reply_line(&id, Err(format!("unknown tool {tool}"))),
-                    None => reply_line(&id, Err("no \"tool\"".into())),
+                    Some(tool) => reply_line(&id, Err(errors::bad_args("tool", format!("unknown tool {tool}")))),
+                    None => reply_line(&id, Err(errors::bad_args("tool", "no \"tool\""))),
                 }
             }
         };
@@ -370,7 +375,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                             log::info!("agents: client {client} {tool}");
                             tools::run(client, &tool, &args, &target, cx).await
                         } else {
-                            Err("you were disconnected".into())
+                            Err(errors::client_gone())
                         };
                         let _ = reply.send(reply_line(&id, result));
                     })
@@ -397,10 +402,10 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
 
 /// A client introduced itself: let it in when the user allowed it before
 /// (same name, same program), else ask.
-fn hello(name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, String>>, t: &Target, cx: &mut App) {
+fn hello(name: String, path: String, stream: UnixStream, reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>>, t: &Target, cx: &mut App) {
     let prefs = AppPrefs::global(cx).prefs().agents.clone();
     if !prefs.enabled {
-        let _ = reply.send(Err(bridge::NOT_RUNNING.into()));
+        let _ = reply.send(Err(bridge::not_running()));
         return;
     }
     if prefs.client(&name, &path).is_some() {
@@ -417,7 +422,7 @@ fn hello(name: String, path: String, stream: UnixStream, reply: std::sync::mpsc:
     }
     let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path.clone(), stream, reply.clone(), window, cx));
     if shown.is_err() {
-        let _ = reply.send(Err("Jnana's window is closed".into()));
+        let _ = reply.send(Err(err(Code::JnanaGone, "Jnana's window is closed")));
     }
 }
 
@@ -466,7 +471,7 @@ fn approval_dialog(
     name: String,
     path: String,
     stream: UnixStream,
-    reply: std::sync::mpsc::Sender<Result<ClientId, String>>,
+    reply: std::sync::mpsc::Sender<Result<ClientId, AgentError>>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -482,7 +487,7 @@ fn approval_dialog(
                 window.close_dialog(cx);
                 let Some((stream, reply)) = pending.take() else { return };
                 if !allow {
-                    let _ = reply.send(Err(format!("The user didn't allow {name} to use Jnana.")));
+                    let _ = reply.send(Err(err(Code::Declined, format!("The user didn't allow {name} to use Jnana."))));
                     return;
                 }
                 let client = AllowedClient {

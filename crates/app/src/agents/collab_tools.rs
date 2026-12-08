@@ -13,6 +13,7 @@ use jnana_terminal::{AskOutcome, QuestionAnswer, QuestionOption, RunBy, Terminal
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
+use super::errors::{AgentError, bad_args, tab_refusal, window_gone};
 use super::tools::{Res, block_json, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
@@ -45,30 +46,36 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 /// agent work to be as fast as possible): each step is `{tool, args}`, run
 /// in order exactly as if called alone, so the user sees every step as
 /// usual. Stops at the first error unless `stop_on_error` is false.
-async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let steps = args.get("steps").and_then(Value::as_array).ok_or("\"steps\" is required: a list of {tool, args}")?.clone();
+/// A batch's steps, checked before any runs: 1 to [`MAX_BATCH`], and every
+/// step that takes SQL names its queries (phase 12), so a batch never stops
+/// halfway for a missing name.
+fn batch_steps(args: &Value) -> Result<Vec<Value>, AgentError> {
+    let steps = args.get("steps").and_then(Value::as_array).ok_or_else(|| bad_args("steps", "\"steps\" is required: a list of {tool, args}"))?.clone();
     if steps.is_empty() || steps.len() > MAX_BATCH {
-        return Err(format!("\"steps\" holds 1 to {MAX_BATCH} steps"));
+        return Err(bad_args("steps", format!("\"steps\" holds 1 to {MAX_BATCH} steps")));
     }
-    // Phase 12: every step that takes SQL names its queries; refused before
-    // any step runs, so a batch never stops halfway for a missing name.
     for (i, step) in steps.iter().enumerate() {
         let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
         let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
         if super::names::step_needs_name(tool, &step_args) && super::names::sent(&step_args).iter().all(|n| n.is_empty()) {
             let inline = step_args.get("sql").or_else(|| step_args.get("text")).and_then(Value::as_str).is_some_and(|s| s.contains(jnana_db::names::PREFIX));
             if !inline {
-                return Err(format!("step {i} ({tool}): {}", super::names::NAME_REQUIRED));
+                return Err(bad_args(&format!("steps[{i}].args.name"), format!("step {i} ({tool}): {}", super::names::NAME_REQUIRED)));
             }
         }
     }
+    Ok(steps)
+}
+
+async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let steps = batch_steps(args)?;
     let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
     let mut results = Vec::with_capacity(steps.len());
     let mut failed = false;
     for (i, step) in steps.iter().enumerate() {
-        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| format!("step {i}: \"tool\" is required"))?.to_string();
+        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| bad_args(&format!("steps[{i}].tool"), format!("step {i}: \"tool\" is required")))?.to_string();
         if tool == "batch" {
-            return Err(format!("step {i}: a batch can't hold a batch"));
+            return Err(bad_args(&format!("steps[{i}].tool"), format!("step {i}: a batch can't hold a batch")));
         }
         let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
         let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &step_args, t, cx));
@@ -85,7 +92,8 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
             Ok(v) => results.push(json!({ "step": i, "tool": tool, "ok": true, "result": v })),
             Err(e) => {
                 failed = true;
-                results.push(json!({ "step": i, "tool": tool, "ok": false, "error": e }));
+                // The step's refusal in the one shape (phase 14d).
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "error": e.to_json() }));
                 if stop_on_error {
                     break;
                 }
@@ -97,7 +105,7 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
 }
 
 fn bring_to_front(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: the user sees why Jnana came to the front")?.to_string();
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: the user sees why Jnana came to the front"))?.to_string();
     let came = front(t, false, cx);
     let mut out = json!({ "in_front": came, "reason": reason });
     if !came {
@@ -117,8 +125,8 @@ fn not_in_front_reason(pref: jnana_db::BringToFront) -> &'static str {
     }
 }
 
-fn reason_arg(args: &Value) -> Result<String, String> {
-    Ok(str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads")?.chars().take(300).collect())
+fn reason_arg(args: &Value) -> Result<String, AgentError> {
+    Ok(str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads"))?.chars().take(300).collect())
 }
 
 /// Brings Jnana's window to the front when Preferences › Agents allows it
@@ -243,7 +251,7 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
 /// Puts a statement in the user's prompt with the agent's request; waits
 /// for Run or Don't run (decision 7).
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -267,7 +275,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
             cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), window, cx)))
-                .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+                .map_err(window_gone)?
+                .map_err(tab_refusal)?;
             (step, ix)
         }
     };
@@ -337,28 +346,34 @@ fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Re
     show_tab(&tab, t, cx)?;
     let block = match args.get("block") {
         // "last": the terminal's latest block (a batch can't know its id ahead).
-        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or("the terminal has no blocks yet")?,
-        Some(v) => v.as_u64().ok_or("\"block\" is a block id, or \"last\"")?,
-        None => return Err("\"block\" is required: a block id from run or read_terminal, or \"last\"".into()),
+        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or_else(|| bad_args("block", "the terminal has no blocks yet"))?,
+        Some(v) => v.as_u64().ok_or_else(|| bad_args("block", "\"block\" is a block id, or \"last\""))?,
+        None => return Err(bad_args("block", "\"block\" is required: a block id from run or read_terminal, or \"last\"")),
     };
+    let (rows, note) = rows_and_note(args)?;
+    let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx))).map_err(tab_refusal)?;
+    Ok(json!({ "ok": true }))
+}
+
+/// `annotate`'s rows to highlight and note: one of them at least.
+fn rows_and_note(args: &Value) -> Result<(Option<Vec<usize>>, Option<String>), AgentError> {
     let rows = match args.get("rows") {
         None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or("\"rows\" holds 0-based row numbers")).collect::<Result<Vec<_>, _>>()?),
-        Some(_) => return Err("\"rows\" is a list of 0-based row numbers".into()),
+        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| bad_args("rows", "\"rows\" holds 0-based row numbers"))).collect::<Result<Vec<_>, _>>()?),
+        Some(_) => return Err(bad_args("rows", "\"rows\" is a list of 0-based row numbers")),
     };
     let note = str_arg(args, "note").map(str::to_string);
     if rows.is_none() && note.is_none() {
-        return Err("give \"rows\" to highlight, a \"note\", or both".into());
+        return Err(bad_args("rows", "give \"rows\" to highlight, a \"note\", or both"));
     }
-    let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
-    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx)))?;
-    Ok(json!({ "ok": true }))
+    Ok((rows, note))
 }
 
 /// Asks the user a question in the agent's terminal (board "Agent asks you
 /// a question"); waits for the answer.
 async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let text = str_arg(args, "question").ok_or("\"question\" is required")?.to_string();
+    let text = str_arg(args, "question").ok_or_else(|| bad_args("question", "\"question\" is required"))?.to_string();
     let options: Vec<QuestionOption> = args
         .get("options")
         .and_then(Value::as_array)
@@ -397,7 +412,8 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", waiting, cx);
             let replaced = cx
                 .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
-                .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+                .map_err(window_gone)?
+                .map_err(tab_refusal)?;
             if let Some(old) = replaced {
                 end_step(connection, old, "replaced by a new question", cx);
             }
@@ -447,7 +463,7 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let query = str_arg(args, "query").unwrap_or("").to_string();
     let by = match str_arg(args, "by") {
-        Some(w) => Some(RunBy::from_word(w).ok_or("\"by\" is one of you, agent, assisted, jnana")?),
+        Some(w) => Some(RunBy::from_word(w).ok_or_else(|| bad_args("by", "\"by\" is one of you, agent, assisted, jnana"))?),
         None => None,
     };
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
@@ -565,5 +581,29 @@ mod tests {
         assert!(super::not_in_front_reason(BringToFront::WhenNeeded).contains("When an agent needs you"));
         assert!(super::not_in_front_reason(BringToFront::Never).contains("Never"));
         assert!(super::not_in_front_reason(BringToFront::WheneverAsked).contains("dialog"));
+    }
+
+    /// Phase 14d: each argument check refuses with `bad_args` and names
+    /// the argument.
+    #[test]
+    fn argument_checks_answer_bad_args() {
+        use super::super::errors::Code;
+        use serde_json::json;
+        let hint = |e: super::AgentError| {
+            assert_eq!(e.code, Code::BadArgs, "{e}");
+            e.hint.unwrap()
+        };
+        assert_eq!(hint(super::batch_steps(&json!({})).unwrap_err()), "argument: steps");
+        assert_eq!(hint(super::batch_steps(&json!({ "steps": [] })).unwrap_err()), "argument: steps");
+        let unnamed = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r" } }] });
+        assert_eq!(hint(super::batch_steps(&unnamed).unwrap_err()), "argument: steps[0].args.name");
+        let named = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r", "name": "Orders" } }] });
+        assert_eq!(super::batch_steps(&named).unwrap().len(), 1);
+
+        assert_eq!(hint(super::reason_arg(&json!({ "reason": "  " })).unwrap_err()), "argument: reason");
+        assert_eq!(hint(super::rows_and_note(&json!({})).unwrap_err()), "argument: rows");
+        assert_eq!(hint(super::rows_and_note(&json!({ "rows": "1" })).unwrap_err()), "argument: rows");
+        assert_eq!(hint(super::rows_and_note(&json!({ "rows": [1, "x"] })).unwrap_err()), "argument: rows");
+        assert_eq!(super::rows_and_note(&json!({ "note": "Look here" })).unwrap(), (None, Some("Look here".to_string())));
     }
 }

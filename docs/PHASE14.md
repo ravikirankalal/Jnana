@@ -131,22 +131,31 @@ Every refusal is `{ "code", "message", "hint"? }`, as the JSON text of the MCP e
 
 | Code | When |
 |---|---|
-| `no_access` | Connection hidden or no access |
-| `read_only` | Write with read access (existing) |
-| `needs_user` | 14b |
-| `transaction_open` | A tool that can't run inside an open transaction (existing) |
+| `no_access` | Connection hidden, no access, or not one agents may use |
+| `read_only` | A write your access doesn't allow this way: read access, or `run_file` under Ask before writes (hint: use `run`) |
+| `needs_user` | The user must answer something first: an earlier write or ask still waiting (14b adds `status: needs_user` results) |
+| `transaction_open` | A tool that can't run inside an open transaction |
 | `no_terminal` | No terminal open, or the handle is unknown |
+| `no_file` | No file open, or the handle is unknown |
 | `not_yours` | Someone else's terminal or file where yours is needed |
-| `bad_args` | Missing or invalid argument; `hint` names it |
-| `names_extra` | More names than statements |
-| `declined` | The user said Don't run |
-| `timeout` | A run passed its wait |
-| `disconnected` | The connection or session is gone |
-| `jnana_gone` | The window or app is gone |
+| `bad_args` | Missing or invalid argument; `hint` is `argument: <name>` |
+| `names_extra` | More names than statements (14c) |
+| `declined` | The user said Don't run, didn't turn on agent mode, or didn't allow the client |
+| `timeout` | A run or load passed its wait |
+| `busy` | Your own terminal or file is still running |
+| `connection_busy` | Another agent holds the connection (14i) |
+| `too_many_terminals` | Past the terminal cap (14k) |
+| `no_session` | Unknown, expired or foreign agent session (14j) |
+| `db_error` | The server or catalog refused; `message` is the server's words |
+| `disconnected` | The connection, session or bridge link is gone (hint: call again to reconnect) |
+| `jnana_gone` | The window or app is gone, or Jnana isn't running or agents are off |
 | `internal` | A bug; `message` says what |
 
-- A test walks every tool's refusal paths, through its unit helpers, and checks that each has a code.
-- The bridge's own errors (`NOT_RUNNING`, a broken link) use the same shape.
+- **Built (shell-owner, 8 Dec):** `agents/errors.rs` (`Code`, `AgentError`, `err(..).hint(..)`), with `Res = Result<Value, AgentError>`. There is no conversion from plain strings, so every refusal must choose a code.
+- **On the socket** the error stays a string (its JSON text), so older bridges pass it through. The bridge reads plain text from an older Jnana as `internal`, and returns `isError: true` with the shape as its text.
+- **Outcomes aren't errors.** A block's `error` object in `run` and `read_terminal` results (`"code": "refused" | "error"`) is a statement outcome, not a tool error, and keeps its own words. `batch` step errors are the shape as an object.
+- **Tests:** one test per module walks its argument checks through pure helpers. Most refusal paths need the app, so there's no single walker.
+- The bridge's own errors (`bridge::not_running()`, a broken link) use the same shape.
 
 ## 14e: dry run inside a transaction (E6)
 

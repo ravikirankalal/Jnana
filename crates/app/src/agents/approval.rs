@@ -13,6 +13,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::attention::call_user;
+use super::errors::{AgentError, tab_refusal, window_gone};
 use super::collab_tools::set_state;
 use super::tools::sleep;
 use super::{ClientId, Target};
@@ -70,7 +71,7 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
 /// run it"). Off Production: the dry run runs at once, then the real run
 /// waits for Run it. On Production: Dry run (a click) first, then the
 /// real run waits for the name, and commits in the same step.
-pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, t: &Target, cx: &mut AsyncApp) -> Result<Approval, String> {
+pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, t: &Target, cx: &mut AsyncApp) -> Result<Approval, AgentError> {
     let (access, production, confirms_commits, name) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
@@ -110,7 +111,8 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     // Production, step 1: may Jnana dry-run it? A click is enough.
     if production && check.no_dry_run.is_none() {
         cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::DryRun, None, window, cx)))
-            .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+            .map_err(window_gone)?
+            .map_err(tab_refusal)?;
         // After the card exists: the Agent page and status bar read it.
         set_state(tab, AgentState::WaitingOk(format!("It asks to dry-run a write in {title}")), cx);
         call_user(t, &format!("{agent} wants to dry-run a write on {name}"), cx);
@@ -132,7 +134,8 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx))
     })
-    .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+    .map_err(window_gone)?
+    .map_err(tab_refusal)?;
     let wanted = wants(&dry, &title);
     set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
     call_user(t, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
@@ -170,7 +173,7 @@ fn wants(dry: &DryRun, title: &str) -> String {
 /// The `run` arguments of `sql`'s dry run: inside BEGIN / ROLLBACK, after
 /// the preview SELECT of an UPDATE or DELETE. The names are the agent's
 /// statements' (`_names`), never of the lines Jnana adds around them.
-fn dry_run_args(args: &Value, sql: &str, reason: &str, said: Option<&str>, engine: jnana_db::Engine) -> Result<Value, String> {
+fn dry_run_args(args: &Value, sql: &str, reason: &str, said: Option<&str>, engine: jnana_db::Engine) -> Result<Value, AgentError> {
     let body = sql.trim().trim_end_matches(';').trim();
     let mut a = args.clone();
     let (input, added) = super::object_tools::dry_run_input(engine, body);
@@ -201,7 +204,7 @@ async fn dry_run(
     said: Option<&str>,
     t: &Target,
     cx: &mut AsyncApp,
-) -> Result<DryRun, String> {
+) -> Result<DryRun, AgentError> {
     let engine = cx.update(|cx| tab.read(cx).engine());
     let body = sql.trim().trim_end_matches(';').trim();
     let a = dry_run_args(args, sql, reason, said, engine)?;
@@ -232,6 +235,7 @@ mod tests {
     #[test]
     fn a_dry_run_without_a_name_is_refused_with_the_hint() {
         let err = dry_run_args(&json!({}), "DELETE FROM t WHERE id = 1", "Testing", None, jnana_db::Engine::Postgres).unwrap_err();
-        assert!(err.starts_with("name is required"), "{err}");
+        assert!(err.message.starts_with("name is required"), "{err}");
+        assert_eq!(err.code, super::super::errors::Code::BadArgs);
     }
 }

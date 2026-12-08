@@ -12,6 +12,7 @@ use jnana_terminal::{RunBy, ShowAs, TerminalTab};
 use serde_json::{Value, json};
 
 use super::collab_tools::{begin_step, set_state};
+use super::errors::{AgentError, bad_args, busy, window_gone};
 use super::tools::{Res, block_json, own_terminal, readable_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
@@ -32,21 +33,35 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 /// `args["block"]`: an id, or "last".
-fn block_of(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Result<u64, String> {
+fn block_of(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Result<u64, AgentError> {
     match args.get("block") {
-        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or_else(|| "the terminal has no blocks yet".to_string()),
-        Some(v) => v.as_u64().ok_or_else(|| "\"block\" is a block id, or \"last\"".to_string()),
-        None => Err("\"block\" is required: a block id from run or read_terminal, or \"last\"".into()),
+        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or_else(|| bad_args("block", "the terminal has no blocks yet")),
+        Some(v) => v.as_u64().ok_or_else(|| bad_args("block", "\"block\" is a block id, or \"last\"")),
+        None => Err(bad_args("block", "\"block\" is required: a block id from run or read_terminal, or \"last\"")),
+    }
+}
+
+/// `show_as`'s form, from `as`.
+fn form_arg(args: &Value) -> Result<ShowAs, AgentError> {
+    let word = str_arg(args, "as").ok_or_else(|| bad_args("as", "\"as\" is required: table, csv, tsv, raw, json or summary"))?;
+    ShowAs::parse(word).ok_or_else(|| bad_args("as", format!("\"{word}\" isn't a form; use table, csv, tsv, raw, json or summary")))
+}
+
+/// `export`'s format: TSV (`true`) or CSV, the default.
+fn tsv_arg(args: &Value) -> Result<bool, AgentError> {
+    match str_arg(args, "format").unwrap_or("csv").to_lowercase().as_str() {
+        "csv" => Ok(false),
+        "tsv" => Ok(true),
+        other => Err(bad_args("format", format!("\"{other}\" can't be exported yet; use csv or tsv"))),
     }
 }
 
 fn show_as(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let word = str_arg(args, "as").ok_or("\"as\" is required: table, csv, tsv, raw, json or summary")?;
-    let form = ShowAs::parse(word).ok_or_else(|| format!("\"{word}\" isn't a form; use table, csv, tsv, raw, json or summary"))?;
+    let form = form_arg(args)?;
     let tab = readable_terminal(client, args, t, cx)?;
     show_tab(&tab, t, cx)?;
     let block = block_of(&tab, args, cx)?;
-    cx.update(|cx| tab.update(cx, |tab, cx| tab.set_show_as(block, form, cx)))?;
+    cx.update(|cx| tab.update(cx, |tab, cx| tab.set_show_as(block, form, cx))).map_err(|e| bad_args("block", e))?;
     let text = cx.update(|cx| tab.read(cx).shown_result(block)).unwrap_or_default();
     let truncated = text.len() > MAX_TEXT;
     let text: String = if truncated { text.chars().take(MAX_TEXT).collect() } else { text };
@@ -77,24 +92,20 @@ fn table_of(sql: &str) -> Option<String> {
 }
 
 async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads above the export")?.to_string();
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads above the export"))?.to_string();
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let sql = match str_arg(args, "sql") {
         Some(sql) => sql.to_string(),
         None => {
-            let block = block_of(&tab, args, cx).map_err(|_| "give \"sql\" (a query), or \"block\" (one of yours that ran one)".to_string())?;
+            let block = block_of(&tab, args, cx).map_err(|_| bad_args("sql", "give \"sql\" (a query), or \"block\" (one of yours that ran one)"))?;
             cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).and_then(|b| b.statements.last().cloned()))
-                .ok_or_else(|| format!("block {block} ran no statement to export"))?
+                .ok_or_else(|| bad_args("block", format!("block {block} ran no statement to export")))?
         }
     };
-    let tsv = match str_arg(args, "format").unwrap_or("csv").to_lowercase().as_str() {
-        "csv" => false,
-        "tsv" => true,
-        other => return Err(format!("\"{other}\" can't be exported yet; use csv or tsv")),
-    };
+    let tsv = tsv_arg(args)?;
     let (connection, running) = cx.update(|cx| (tab.read(cx).connection(), tab.read(cx).is_running()));
     if running {
-        return Err("the terminal is still running; wait for it, or call stop".into());
+        return Err(busy("the terminal is still running; wait for it, or call stop"));
     }
     let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
     let name = str_arg(args, "name").map(str::to_string).or_else(|| table_of(&sql)).unwrap_or_else(|| "result".into());
@@ -104,10 +115,10 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     show_tab(&tab, t, cx)?;
     let started = cx
         .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.export_for_agent(&sql, path.clone(), tsv, &reason, Some(step), window, cx)))
-        .map_err(|e| format!("Jnana's window is gone: {e}"))?;
+        .map_err(window_gone)?;
     if !started {
         set_state(&tab, AgentState::Idle, cx);
-        return Err("the terminal couldn't start the export now; try again in a moment".into());
+        return Err(busy("the terminal couldn't start the export now; try again in a moment"));
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.block = block_id, cx)));
@@ -161,8 +172,25 @@ pub fn tool_list() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_path, table_of};
+    use super::{export_path, form_arg, table_of, tsv_arg};
+    use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn show_as_and_export_name_a_bad_argument() {
+        use super::super::errors::Code;
+        for (e, arg) in [
+            (form_arg(&json!({})).unwrap_err(), "as"),
+            (form_arg(&json!({ "as": "xml" })).unwrap_err(), "as"),
+            (tsv_arg(&json!({ "format": "xlsx" })).unwrap_err(), "format"),
+        ] {
+            assert_eq!(e.code, Code::BadArgs, "{e}");
+            assert_eq!(e.hint, Some(format!("argument: {arg}")));
+        }
+        assert!(form_arg(&json!({ "as": "csv" })).is_ok());
+        assert!(!tsv_arg(&json!({})).unwrap());
+        assert!(tsv_arg(&json!({ "format": "TSV" })).unwrap());
+    }
 
     #[test]
     fn names_of_exports() {

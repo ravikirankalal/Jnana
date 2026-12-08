@@ -12,13 +12,14 @@ use gpui_kit::{AppContext as _, AsyncApp, ParentElement as _, SharedString, Styl
 use jnana_db::{AgentAccess, ConnectionProfile};
 
 use super::Target;
+use super::errors::{AgentError, Code, err, window_gone};
 use super::parking_lot_free::Once;
 use crate::agent_mode::AgentMode;
 
 /// Turns agent mode on for `profile` with the user's yes: at once when it
 /// is on already; else Jnana comes to the front and asks. `Err` with what
 /// to tell the agent when the user says Not now.
-pub(crate) async fn ensure(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAccess, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
+pub(crate) async fn ensure(agent: &str, reason: &str, profile: &ConnectionProfile, access: AgentAccess, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
     if cx.update(|cx| AgentMode::is_on(profile.id, cx)) {
         return Ok(());
     }
@@ -67,10 +68,10 @@ pub(crate) async fn ensure(agent: &str, reason: &str, profile: &ConnectionProfil
                 )
         });
     });
-    shown.map_err(|e| format!("Jnana's window is gone: {e}"))?;
+    shown.map_err(window_gone)?;
     let yes = rx.await.unwrap_or(false);
     if !yes {
-        return Err(format!("The user didn't turn on agent mode for {conn}. Ask them, or work on another connection."));
+        return Err(err(Code::Declined, format!("The user didn't turn on agent mode for {conn}. Ask them, or work on another connection.")));
     }
     cx.update(|cx| AgentMode::set(profile.id, true, cx));
     Ok(())

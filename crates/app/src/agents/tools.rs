@@ -16,6 +16,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::errors::{AgentError, Code, bad_args, busy, client_gone, err, still_opening, window_gone};
 use super::{ClientId, Hub, Target};
 use crate::Workspace;
 
@@ -41,7 +42,8 @@ const POLL: Duration = Duration::from_millis(20);
 /// Output lines returned per block; the rest is counted.
 const MAX_LINES: usize = 200;
 
-pub(super) type Res = Result<Value, String>;
+/// A tool's answer, or its refusal in the one shape (phase 14d).
+pub(super) type Res = Result<Value, AgentError>;
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     match tool {
@@ -76,7 +78,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
                         Some(res) => res,
                         None => match Box::pin(super::table_tools::run(client, other, args, t, cx)).await {
                             Some(res) => res,
-                            None => Err(format!("unknown tool {other}")),
+                            None => Err(bad_args("tool", format!("unknown tool {other}"))),
                         },
                     },
                 },
@@ -136,25 +138,24 @@ fn list_connections(cx: &mut App) -> Value {
 }
 
 /// A connection the agent may use, by id or name.
-fn resolve_connection(arg: &str, cx: &App) -> Result<(ConnectionProfile, AgentAccess), String> {
+fn resolve_connection(arg: &str, cx: &App) -> Result<(ConnectionProfile, AgentAccess), AgentError> {
     let shown = visible(cx);
     let found = Uuid::parse_str(arg)
         .ok()
         .and_then(|id| shown.iter().find(|(p, _)| p.id == id))
         .or_else(|| shown.iter().find(|(p, _)| p.name.eq_ignore_ascii_case(arg)));
-    found.cloned().ok_or_else(|| format!("no connection {arg} that agents may use; list_connections shows them"))
+    found.cloned().ok_or_else(|| err(Code::NoAccess, format!("no connection {arg} that agents may use; list_connections shows them")))
 }
 
-fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
-    cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "Jnana's window is still opening; try again".to_string())
+fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, AgentError> {
+    cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)
 }
 
 /// Brings `tab` to the front before the agent acts in it: an agent never
 /// works in a tab the user can't see.
-pub(super) fn show_tab(tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
+pub(super) fn show_tab(tab: &Entity<TerminalTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
     let ws = workspace(t, cx)?;
-    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_tab(tab, window, cx)))
-        .map_err(|e| format!("Jnana's window is gone: {e}"))
+    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_tab(tab, window, cx))).map_err(window_gone)
 }
 
 pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
@@ -162,20 +163,20 @@ pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
 }
 
 async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let arg = str_arg(args, "connection").ok_or("\"connection\" is required: its name or id from list_connections")?.to_string();
+    let arg = str_arg(args, "connection").ok_or_else(|| bad_args("connection", "\"connection\" is required: its name or id from list_connections"))?.to_string();
     let ws = workspace(t, cx)?;
     let (profile, access) = cx.update(|cx| resolve_connection(&arg, cx))?;
-    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     let agent = cx
         .update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile))
-        .ok_or_else(|| format!("agents have no access to {}", profile.name))?;
+        .ok_or_else(|| err(Code::NoAccess, format!("agents have no access to {}", profile.name)))?;
     // Phase 9: only on a connection in agent mode; the user turns it on.
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     super::turn_on::ensure(&name, &reason, &profile, access, t, cx).await?;
     let tab = cx
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_terminal(profile.id, agent, window, cx)))
-        .map_err(|e| format!("Jnana's window is gone: {e}"))?
-        .ok_or("the connection is gone")?;
+        .map_err(window_gone)?
+        .ok_or_else(|| err(Code::Disconnected, "the connection is gone"))?;
     cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.add_terminal(client, &tab, cx)));
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
@@ -207,29 +208,34 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
 
 /// One of the client's own terminals, by `terminal` (id or title); the
 /// latest it opened when absent.
-pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<Entity<TerminalTab>, String> {
+pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<Entity<TerminalTab>, AgentError> {
     let mine = Hub::global(cx).read(cx).terminals(client);
     if mine.is_empty() {
-        return Err("you have no terminal open; call open_terminal first".into());
+        return Err(err(Code::NoTerminal, "you have no terminal open; call open_terminal first"));
     }
     match args.get("terminal") {
         None | Some(Value::Null) => Ok(mine.last().cloned().expect("not empty")),
         Some(v) => {
-            let key = match v {
-                Value::Number(n) => n.to_string(),
-                Value::String(s) => s.trim().to_string(),
-                other => return Err(format!("\"terminal\" must be an id or a title, not {other}")),
-            };
+            let key = terminal_key(v)?;
             mine.into_iter()
                 .find(|t| t.entity_id().as_u64().to_string() == key || t.read(cx).title().as_ref() == key)
-                .ok_or_else(|| format!("no terminal {key} of yours (the user may have closed it)"))
+                .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} of yours (the user may have closed it)")))
         }
+    }
+}
+
+/// The `terminal` argument as the key a tab is found by: its id or title.
+fn terminal_key(v: &Value) -> Result<String, AgentError> {
+    match v {
+        Value::Number(n) => Ok(n.to_string()),
+        Value::String(s) => Ok(s.trim().to_string()),
+        other => Err(bad_args("terminal", format!("\"terminal\" must be an id or a title, not {other}"))),
     }
 }
 
 /// A terminal the agent may read and annotate: one of its own, or (by id
 /// or title) one of the user's terminals on a connection in agent mode.
-pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<TerminalTab>, String> {
+pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<TerminalTab>, AgentError> {
     let own = cx.update(|cx| own_terminal(client, args, cx));
     if own.is_ok() || args.get("terminal").is_none_or(Value::is_null) {
         return own;
@@ -244,14 +250,14 @@ pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
         let shared = ws.read(cx).shared_terminals(cx);
         shared.into_iter().find(|tab| tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
     })
-    .ok_or_else(|| format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)"))
+    .ok_or_else(|| err(Code::NoTerminal, format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)")))
 }
 
 /// A terminal the agent may run in: its own, or (phase 9c) one the user
 /// opened on a connection in agent mode, when its access there is read and
 /// write. The user's session carries no agent access, so a read-only agent
 /// never runs there. With the user's terminal, the agent's name.
-pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), String> {
+pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), AgentError> {
     if let Ok(own) = cx.update(|cx| own_terminal(client, args, cx)) {
         return Ok((own, None));
     }
@@ -266,19 +272,29 @@ pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
         Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
     });
     if access != Some(AgentAccess::ReadWrite) {
-        return Err(json!({ "code": "read_only", "message": "running in the user's terminal needs read and write access on this connection, and yours is read only. Run it in your own terminal, or ask_to_run so the user runs it." }).to_string());
+        return Err(err(
+            Code::ReadOnly,
+            "running in the user's terminal needs read and write access on this connection, and yours is read only. Run it in your own terminal, or ask_to_run so the user runs it.",
+        ));
     }
-    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     Ok((tab, Some(name)))
 }
 
-pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
+/// `run`'s required arguments: the input and the reason (at most 300
+/// characters).
+fn sql_and_reason(args: &Value) -> Result<(String, String), AgentError> {
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = str_arg(args, "reason")
-        .ok_or("\"reason\" is required: say in one sentence why you run this. The user reads it above the statement.")?
+        .ok_or_else(|| bad_args("reason", "\"reason\" is required: say in one sentence why you run this. The user reads it above the statement."))?
         .chars()
         .take(300)
         .collect::<String>();
+    Ok((sql, reason))
+}
+
+pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let (sql, reason) = sql_and_reason(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
     let (tab, guest) = runnable_terminal(client, args, t, cx)?;
     // Phase 12: one name per statement (board AgentNames). explain and
@@ -305,10 +321,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         (t.is_running(), t.session().is_some(), t.blocks().last().map_or(0, |b| b.id))
     });
     if running {
-        return Err("the terminal is still running; wait for it, or call stop".into());
+        return Err(busy("the terminal is still running; wait for it, or call stop"));
     }
     if !connected {
-        return Err(cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into()));
+        let message = cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into());
+        return Err(err(Code::Disconnected, message));
     }
     // Ask before writes (#85): a write shows its dry run and waits for the
     // user's OK in the agent's own terminal.
@@ -381,10 +398,10 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)
             })
         })
-        .map_err(|e| format!("Jnana's window is gone: {e}"))?;
+        .map_err(window_gone)?;
     if !started {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
-        return Err("the terminal couldn't run it now (the user's statement is running, or it waits for Connect); try again in a moment".into());
+        return Err(busy("the terminal couldn't run it now (the user's statement is running, or it waits for Connect); try again in a moment"));
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| {
@@ -623,6 +640,22 @@ mod tests {
         let message = own["message"].as_str().unwrap();
         assert!(message.starts_with("2 writes are not committed yet (1 row changed)"), "{message}");
         assert!(message.contains("Send COMMIT"), "{message}");
+    }
+
+    #[test]
+    fn run_s_argument_checks_answer_bad_args() {
+        let no_sql = sql_and_reason(&json!({ "reason": "Look" })).unwrap_err();
+        assert_eq!((no_sql.code, no_sql.hint.as_deref()), (Code::BadArgs, Some("argument: sql")));
+        let no_reason = sql_and_reason(&json!({ "sql": "select 1" })).unwrap_err();
+        assert_eq!((no_reason.code, no_reason.hint.as_deref()), (Code::BadArgs, Some("argument: reason")));
+        assert!(no_reason.message.starts_with("\"reason\" is required"));
+        let (sql, reason) = sql_and_reason(&json!({ "sql": "select 1", "reason": "r".repeat(400) })).unwrap();
+        assert_eq!((sql.as_str(), reason.chars().count()), ("select 1", 300));
+
+        let bad = terminal_key(&json!(["t1"])).unwrap_err();
+        assert_eq!((bad.code, bad.hint.as_deref()), (Code::BadArgs, Some("argument: terminal")));
+        assert_eq!(terminal_key(&json!(" Terminal 2 ")).unwrap(), "Terminal 2");
+        assert_eq!(terminal_key(&json!(7)).unwrap(), "7");
     }
 
     #[test]

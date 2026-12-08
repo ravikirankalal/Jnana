@@ -13,6 +13,7 @@ use jnana_terminal::{RunBy, TerminalTab};
 use serde_json::{Value, json};
 
 use super::collab_tools::begin_step;
+use super::errors::{AgentError, Code, bad_args, err};
 use super::tools::{Res, own_terminal, str_arg};
 use super::{ClientId, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
@@ -33,10 +34,20 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 /// The catalog of the connection the agent works on (its terminal's).
-async fn objects(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Result<Arc<Vec<DbObject>>, String> {
+async fn objects(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Result<Arc<Vec<DbObject>>, AgentError> {
     let connection = cx.update(|cx| tab.read(cx).connection());
-    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or("the connection isn't connected")?;
-    source.list_objects(MetaRequest::now(None)).await.map_err(|e| e.to_string())
+    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
+    source.list_objects(MetaRequest::now(None)).await.map_err(catalog_error)
+}
+
+/// The terminal's connection has no live catalog.
+fn not_connected() -> AgentError {
+    err(Code::Disconnected, "the connection isn't connected")
+}
+
+/// The server refused a catalog read: `db_error`, in the server's words.
+fn catalog_error(e: impl std::fmt::Display) -> AgentError {
+    err(Code::DbError, e.to_string())
 }
 
 /// `schema.name` or `name` (case-insensitive), among `objects`.
@@ -54,12 +65,12 @@ fn kind_word(kind: ObjectKind) -> &'static str {
 
 /// Columns, keys, indexes and constraints of one table or view.
 async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
-    let name = str_arg(args, "object").ok_or("\"object\" is required: a table or view, as name or schema.name")?.to_string();
+    let name = str_arg(args, "object").ok_or_else(|| bad_args("object", "\"object\" is required: a table or view, as name or schema.name"))?.to_string();
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let all = objects(&tab, cx).await?;
-    let object = find(&all, &name).cloned().ok_or_else(|| format!("no table or view {name}; search_objects finds names"))?;
+    let object = find(&all, &name).cloned().ok_or_else(|| bad_args("object", format!("no table or view {name}; search_objects finds names")))?;
     let connection = cx.update(|cx| tab.read(cx).connection());
-    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or("the connection isn't connected")?;
+    let source = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(not_connected)?;
     // Parts as the engine gives them: all at once, or one by one (Oracle).
     let mut details: Option<TableDetails> = None;
     let mut read: Vec<DetailsPart> = Vec::new();
@@ -67,7 +78,7 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         if read.contains(&part) {
             continue;
         }
-        let partial = source.table_details_part(&object.schema, &object.name, object.kind, part, MetaRequest::now(None)).await.map_err(|e| e.to_string())?;
+        let partial = source.table_details_part(&object.schema, &object.name, object.kind, part, MetaRequest::now(None)).await.map_err(catalog_error)?;
         read.extend(partial.parts.iter().copied());
         let d = &partial.details;
         let into = details.get_or_insert_with(|| d.clone());
@@ -79,7 +90,7 @@ async fn describe(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
             into.constraints = d.constraints.clone();
         }
     }
-    let d = details.ok_or("the server gave no details")?;
+    let d = details.ok_or_else(|| err(Code::DbError, "the server gave no details"))?;
     let title = format!("Described {}.{}", object.schema, object.name);
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (step, ix) = begin_step(&tab, RunBy::Agent, &title, &reason, AgentState::Idle, cx);
@@ -161,10 +172,10 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         (t.engine(), t.txn(cx).is_some(), t.agent().is_some_and(|a| a.read_only))
     });
     if read_only {
-        return Err(json_err("read_only", "your access here is read only, so even a dry run's write is refused; use explain, or ask_to_run so the user runs it"));
+        return Err(err(Code::ReadOnly, "your access here is read only, so even a dry run's write is refused; use explain, or ask_to_run so the user runs it"));
     }
     if open {
-        return Err(json_err("transaction_open", "the terminal has a transaction open; a dry run would end it. Wait until it is committed or rolled back"));
+        return Err(err(Code::TransactionOpen, "the terminal has a transaction open; a dry run would end it. Wait until it is committed or rolled back"));
     }
     let (input, added) = dry_run_input(engine, &sql);
     let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
@@ -236,10 +247,10 @@ pub fn tool_list() -> Vec<Value> {
 }
 
 /// One statement from `sql`, without its trailing `;`.
-fn statement(args: &Value) -> Result<String, String> {
-    let sql = str_arg(args, "sql").ok_or("\"sql\" is required: one statement")?.trim().trim_end_matches(';').trim().to_string();
+fn statement(args: &Value) -> Result<String, AgentError> {
+    let sql = str_arg(args, "sql").ok_or_else(|| bad_args("sql", "\"sql\" is required: one statement"))?.trim().trim_end_matches(';').trim().to_string();
     if sql.is_empty() {
-        return Err("\"sql\" is empty".into());
+        return Err(bad_args("sql", "\"sql\" is empty"));
     }
     Ok(sql)
 }
@@ -252,14 +263,26 @@ fn with(args: &Value, sql: &str, reason: &str) -> Value {
     a
 }
 
-fn json_err(code: &str, message: &str) -> String {
-    json!({ "code": code, "message": message }).to_string()
-}
-
 /// Sets Activity entry `ix`'s outcome ("3 found").
 fn outcome(tab: &Entity<TerminalTab>, ix: usize, text: String, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let connection = tab.read(cx).connection();
         AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(text), cx));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explain_and_dry_run_need_one_statement() {
+        for args in [json!({}), json!({ "sql": "  " }), json!({ "sql": " ; " })] {
+            let e = statement(&args).unwrap_err();
+            assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: sql")), "{args}");
+        }
+        assert_eq!(statement(&json!({ "sql": "select 1;" })).unwrap(), "select 1");
+        assert_eq!(not_connected().code, Code::Disconnected);
+        assert_eq!(catalog_error("permission denied for schema x").code, Code::DbError);
+    }
 }

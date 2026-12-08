@@ -13,6 +13,8 @@ use jnana_db::Engine;
 use jnana_db::names::{self, Above};
 use serde_json::{Value, json};
 
+use super::errors::{AgentError, bad_args};
+
 /// The refusal when `name` is missing (board AgentNames, word for word).
 pub(super) const NAME_REQUIRED: &str = "name is required. Give this query a short, sentence-case name that says what it finds or changes, like “Failed payments this week”. Jnana writes it above the query.";
 
@@ -59,7 +61,7 @@ pub(super) fn nameable(sql: &str, engine: Engine) -> Vec<Range<usize>> {
 /// One name per nameable statement of `sql`, in order: the ones sent, or
 /// a `-- jnana:` line the agent wrote above the statement itself. Refused
 /// with the board's hint when one is missing.
-pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<String>, String> {
+pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<String>, AgentError> {
     let stmts = nameable(sql, engine);
     let sent = sent(args);
     let mut out = Vec::with_capacity(stmts.len());
@@ -76,18 +78,23 @@ pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<Str
     Ok(out)
 }
 
-/// A name is required but not all were sent.
-fn missing(statements: usize, sent: usize) -> String {
+/// A name is required but not all were sent (`bad_args` on `name`).
+fn missing(statements: usize, sent: usize) -> AgentError {
     if statements <= 1 || sent == 0 {
-        NAME_REQUIRED.to_string()
+        name_required(NAME_REQUIRED)
     } else {
-        format!("{NAME_REQUIRED} This SQL has {statements} statements and {sent} names: give name as a list, one per statement in order.")
+        name_required(format!("{NAME_REQUIRED} This SQL has {statements} statements and {sent} names: give name as a list, one per statement in order."))
     }
 }
 
+/// The refusal for a missing name, with `message`.
+pub(super) fn name_required(message: impl Into<String>) -> AgentError {
+    bad_args("name", message)
+}
+
 /// The required name of a call that takes one statement.
-pub(super) fn require_one(args: &Value) -> Result<String, String> {
-    sent(args).into_iter().find(|s| !s.is_empty()).ok_or_else(|| NAME_REQUIRED.to_string())
+pub(super) fn require_one(args: &Value) -> Result<String, AgentError> {
+    sent(args).into_iter().find(|s| !s.is_empty()).ok_or_else(|| name_required(NAME_REQUIRED))
 }
 
 /// Whether a batch step's tool takes SQL, so its args need a name (checked
@@ -181,8 +188,12 @@ mod tests {
     #[test]
     fn a_name_is_required_with_the_boards_words() {
         let err = require(&json!({ "sql": "select 1" }), "select * from orders", Engine::Postgres).unwrap_err();
-        assert_eq!(err, NAME_REQUIRED);
-        assert!(err.starts_with("name is required."));
+        assert_eq!(err.message, NAME_REQUIRED);
+        assert!(err.message.starts_with("name is required."));
+        // Phase 14d: bad_args, the hint naming the argument.
+        assert_eq!(err.code, super::super::errors::Code::BadArgs);
+        assert_eq!(err.hint.as_deref(), Some("argument: name"));
+        assert_eq!(require_one(&json!({ "name": "  " })).unwrap_err(), err);
     }
 
     #[test]
@@ -191,7 +202,8 @@ mod tests {
         let ok = require(&json!({ "name": ["Orders", "Refunds"] }), sql, Engine::Postgres).unwrap();
         assert_eq!(ok, vec!["Orders", "Refunds"]);
         let err = require(&json!({ "name": "Orders" }), sql, Engine::Postgres).unwrap_err();
-        assert!(err.contains("2 statements and 1 names"), "{err}");
+        assert!(err.message.contains("2 statements and 1 names"), "{err}");
+        assert_eq!(err.code, super::super::errors::Code::BadArgs);
     }
 
     #[test]

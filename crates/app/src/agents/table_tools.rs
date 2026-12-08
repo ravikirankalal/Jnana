@@ -12,6 +12,7 @@ use jnana_query::{AgentFilter, QueryTab, filter_op};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
+use super::errors::{AgentError, Code, bad_args, err, tab_refusal, window_gone};
 use super::file_tools::{begin_step, finish, name_of, readable_file, show};
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
@@ -36,19 +37,15 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     })
 }
 
-fn window_gone(e: impl std::fmt::Display) -> String {
-    format!("Jnana's window is gone: {e}")
-}
-
 /// A table tab the agent may use (one the user has open on a connection in
 /// agent mode, or one it opened), in front and counted as the agent's.
-fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, String> {
+fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     if args.get("file").is_none_or(Value::is_null) {
-        return Err("\"file\" is required: the table tab's id or title (see list_tabs)".into());
+        return Err(bad_args("file", "\"file\" is required: the table tab's id or title (see list_tabs)"));
     }
     let tab = readable_file(client, args, t, cx)?;
     if !cx.update(|cx| tab.read(cx).is_table_tab()) {
-        return Err("that tab isn't a table tab; open the table from the sidebar, or use open_file for a query tab".into());
+        return Err(bad_args("file", "that tab isn't a table tab; open the table from the sidebar, or use open_file for a query tab"));
     }
     show(&tab, t, cx)?;
     cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.add_file(client, &tab)));
@@ -71,7 +68,7 @@ async fn wait_run(tab: &Entity<QueryTab>, cx: &mut AsyncApp) {
 
 /// The table's own rows on show (not the user's statement's): runs the
 /// table query when they aren't, then waits for the edit check.
-async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
+async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     if !cx.update(|cx| controls.read(cx).agent_ready()) {
         cx.update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_show_table(window, cx))).map_err(window_gone)?;
@@ -81,7 +78,7 @@ async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> R
     while cx.update(|cx| controls.read(cx).agent_edit_check_pending()) && begun.elapsed() < Duration::from_secs(5) {
         sleep(cx, Duration::from_millis(50)).await;
     }
-    if cx.update(|cx| controls.read(cx).agent_ready()) { Ok(()) } else { Err("the table's rows didn't load; try again".into()) }
+    if cx.update(|cx| controls.read(cx).agent_ready()) { Ok(()) } else { Err(err(Code::Timeout, "the table's rows didn't load; try again")) }
 }
 
 fn rows_json(tab: &Entity<QueryTab>, max: usize, cx: &mut AsyncApp) -> Value {
@@ -103,14 +100,14 @@ fn rows_json(tab: &Entity<QueryTab>, max: usize, cx: &mut AsyncApp) -> Value {
     })
 }
 
-fn filters_arg(args: &Value) -> Result<Option<(Vec<AgentFilter>, bool)>, String> {
+fn filters_arg(args: &Value) -> Result<Option<(Vec<AgentFilter>, bool)>, AgentError> {
     let Some(list) = args.get("filters") else { return Ok(None) };
-    let list = list.as_array().ok_or("\"filters\" is a list of {column, op, value}")?;
+    let list = list.as_array().ok_or_else(|| bad_args("filters", "\"filters\" is a list of {column, op, value}"))?;
     let mut out = Vec::new();
     for f in list {
-        let column = f.get("column").and_then(Value::as_str).ok_or("each filter needs \"column\"")?.to_string();
+        let column = f.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("filters", "each filter needs \"column\""))?.to_string();
         let word = f.get("op").and_then(Value::as_str).unwrap_or("=");
-        let op = filter_op(word).ok_or_else(|| format!("\"{word}\" isn't a filter op; use =, !=, >, <, >=, <=, between, contains, not_contains, starts_with, ends_with, is_true, is_false, is_null, is_not_null"))?;
+        let op = filter_op(word).ok_or_else(|| bad_args("filters", format!("\"{word}\" isn't a filter op; use =, !=, >, <, >=, <=, between, contains, not_contains, starts_with, ends_with, is_true, is_false, is_null, is_not_null")))?;
         let text = |k: &str| match f.get(k) {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Null) | None => String::new(),
@@ -121,27 +118,58 @@ fn filters_arg(args: &Value) -> Result<Option<(Vec<AgentFilter>, bool)>, String>
     Ok(Some((out, args.get("any").and_then(Value::as_bool).unwrap_or(false))))
 }
 
-fn sorts_arg(args: &Value) -> Result<Option<Vec<(String, bool)>>, String> {
+fn sorts_arg(args: &Value) -> Result<Option<Vec<(String, bool)>>, AgentError> {
     let Some(list) = args.get("sort") else { return Ok(None) };
-    let list = list.as_array().ok_or("\"sort\" is a list of {column, desc}")?;
+    let list = list.as_array().ok_or_else(|| bad_args("sort", "\"sort\" is a list of {column, desc}"))?;
     list.iter()
         .map(|s| {
-            let column = s.get("column").and_then(Value::as_str).ok_or("each sort needs \"column\"")?.to_string();
+            let column = s.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("sort", "each sort needs \"column\""))?.to_string();
             Ok((column, s.get("desc").and_then(Value::as_bool).unwrap_or(false)))
         })
-        .collect::<Result<Vec<_>, String>>()
+        .collect::<Result<Vec<_>, AgentError>>()
         .map(Some)
+}
+
+/// `limit`: absent (keep the tab's), null (no limit), or a row count.
+fn limit_arg(args: &Value) -> Result<Option<Option<usize>>, AgentError> {
+    Ok(match args.get("limit") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(v.as_u64().ok_or_else(|| bad_args("limit", "\"limit\" is a row count, or null for no limit"))? as usize)),
+    })
+}
+
+/// `table_mark`'s rows (none clears the marks).
+fn rows_arg(args: &Value) -> Result<Vec<usize>, AgentError> {
+    match args.get("rows") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) => a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| bad_args("rows", "\"rows\" holds 0-based row numbers"))).collect(),
+        Some(_) => Err(bad_args("rows", "\"rows\" is a list of 0-based row numbers")),
+    }
+}
+
+/// `table_edit`'s cells: (row, column, value; `None` sets NULL).
+fn cells_arg(args: &Value) -> Result<Vec<(usize, String, Option<String>)>, AgentError> {
+    let list = args.get("cells").and_then(Value::as_array).ok_or_else(|| bad_args("cells", "\"cells\" is required: a list of {row, column, value} (value null sets NULL)"))?;
+    let mut cells = Vec::new();
+    for c in list {
+        let row = c.get("row").and_then(Value::as_u64).ok_or_else(|| bad_args("cells", "each cell needs \"row\" (0-based, as shown)"))? as usize;
+        let column = c.get("column").and_then(Value::as_str).ok_or_else(|| bad_args("cells", "each cell needs \"column\""))?.to_string();
+        let value = match c.get("value") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(v) => Some(v.to_string()),
+        };
+        cells.push((row, column, value));
+    }
+    Ok(cells)
 }
 
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
-    let limit = match args.get("limit") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(v) => Some(Some(v.as_u64().ok_or("\"limit\" is a row count, or null for no limit")? as usize)),
-    };
+    let limit = limit_arg(args)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&tab, cx));
     let what = match (&filters, &sorts) {
@@ -160,7 +188,7 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
         .map_err(window_gone)?;
     if let Err(e) = set {
         finish(&tab, ix, Some("failed".into()), cx);
-        return Err(e);
+        return Err(tab_refusal(e));
     }
     // The run starts on the next frame (deferred); then wait for it.
     wait_run(&tab, cx).await;
@@ -181,11 +209,7 @@ async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
     ensure_rows(&tab, t, cx).await?;
-    let rows: Vec<usize> = match args.get("rows") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(a)) => a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or("\"rows\" holds 0-based row numbers")).collect::<Result<_, _>>()?,
-        Some(_) => return Err("\"rows\" is a list of 0-based row numbers".into()),
-    };
+    let rows = rows_arg(args)?;
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
     let note = str_arg(args, "note").map(|n| (agent, n.chars().take(600).collect::<String>()));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
@@ -194,7 +218,7 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
     let r = cx.update(|cx| controls.update(cx, |c, cx| c.agent_mark(&rows, note, cx)));
     finish(&tab, ix, r.as_ref().err().map(|_| "failed".to_string()), cx);
-    r?;
+    r.map_err(tab_refusal)?;
     Ok(json!({ "step": step, "marked": rows.len() }))
 }
 
@@ -209,20 +233,12 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // Ask before writes allows it too: the edits wait unsaved until the
     // user applies them in Review.
     if !matches!(access, Some(AgentAccess::ReadWrite | AgentAccess::AskWrites)) {
-        return Err(json!({ "code": "read_only", "message": "editing rows needs read and write access on this connection, and yours is read only. Mark the rows and say what to change (table_mark), so the user edits them." }).to_string());
+        return Err(err(
+            Code::ReadOnly,
+            "editing rows needs read and write access on this connection, and yours is read only. Mark the rows and say what to change (table_mark), so the user edits them.",
+        ));
     }
-    let list = args.get("cells").and_then(Value::as_array).ok_or("\"cells\" is required: a list of {row, column, value} (value null sets NULL)")?;
-    let mut cells = Vec::new();
-    for c in list {
-        let row = c.get("row").and_then(Value::as_u64).ok_or("each cell needs \"row\" (0-based, as shown)")? as usize;
-        let column = c.get("column").and_then(Value::as_str).ok_or("each cell needs \"column\"")?.to_string();
-        let value = match c.get("value") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => Some(s.clone()),
-            Some(v) => Some(v.to_string()),
-        };
-        cells.push((row, column, value));
-    }
+    let cells = cells_arg(args)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&tab, cx));
     let n = cells.len();
@@ -239,7 +255,7 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         }
         Err(e) => {
             finish(&tab, ix, Some("failed".into()), cx);
-            Err(e)
+            Err(tab_refusal(e))
         }
     }
 }
@@ -253,7 +269,7 @@ fn table_review(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let r = cx.update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_review(window, cx))).map_err(window_gone)?;
     super::collab_tools::front(t, true, cx);
     finish(&tab, ix, None, cx);
-    r?;
+    r.map_err(tab_refusal)?;
     Ok(json!({ "step": step, "status": "the user reviews them now; table_read shows unsaved_changes 0 once applied or discarded" }))
 }
 
@@ -312,4 +328,37 @@ pub fn tool_list() -> Vec<Value> {
             "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Phase 14d: each argument check is `bad_args` naming its argument.
+    #[test]
+    fn table_arguments_refuse_with_bad_args() {
+        let cases = [
+            (filters_arg(&json!({ "filters": "status = 1" })).err(), "filters"),
+            (filters_arg(&json!({ "filters": [{ "op": "=" }] })).err(), "filters"),
+            (filters_arg(&json!({ "filters": [{ "column": "a", "op": "like" }] })).err(), "filters"),
+            (sorts_arg(&json!({ "sort": {} })).err(), "sort"),
+            (sorts_arg(&json!({ "sort": [{ "desc": true }] })).err(), "sort"),
+            (limit_arg(&json!({ "limit": "ten" })).err(), "limit"),
+            (rows_arg(&json!({ "rows": 3 })).err(), "rows"),
+            (rows_arg(&json!({ "rows": [-1] })).err(), "rows"),
+            (cells_arg(&json!({})).err(), "cells"),
+            (cells_arg(&json!({ "cells": [{ "column": "a" }] })).err(), "cells"),
+            (cells_arg(&json!({ "cells": [{ "row": 0 }] })).err(), "cells"),
+        ];
+        for (e, arg) in cases {
+            let e = e.unwrap_or_else(|| panic!("{arg} should be refused"));
+            assert_eq!(e.code, Code::BadArgs, "{e}");
+            assert_eq!(e.hint, Some(format!("argument: {arg}")));
+        }
+        assert_eq!(limit_arg(&json!({ "limit": null })).unwrap(), Some(None));
+        assert_eq!(limit_arg(&json!({})).unwrap(), None);
+        assert_eq!(rows_arg(&json!({ "rows": [0, 2] })).unwrap(), vec![0, 2]);
+        assert_eq!(cells_arg(&json!({ "cells": [{ "row": 1, "column": "a", "value": null }] })).unwrap(), vec![(1, "a".to_string(), None)]);
+        assert!(filters_arg(&json!({ "filters": [{ "column": "a", "op": "=", "value": 1 }] })).unwrap().is_some());
+    }
 }

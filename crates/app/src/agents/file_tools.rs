@@ -18,6 +18,7 @@ use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::errors::{AgentError, Code, bad_args, busy, client_gone, err, still_opening, window_gone};
 use super::tools::{Res, own_terminal, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
@@ -43,25 +44,17 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     })
 }
 
-fn window_gone(e: impl std::fmt::Display) -> String {
-    format!("Jnana's window is gone: {e}")
-}
-
-fn json_err(code: &str, message: &str) -> String {
-    json!({ "code": code, "message": message }).to_string()
-}
-
 /// `name` inside `folder`: relative, no `..`, ending in `.sql`. An absolute
 /// path is taken only inside the folder.
-fn file_in(folder: &Path, name: &str) -> Result<PathBuf, String> {
+fn file_in(folder: &Path, name: &str) -> Result<PathBuf, AgentError> {
     let given = Path::new(name);
     let rel = if given.is_absolute() {
-        given.strip_prefix(folder).map_err(|_| format!("{name} is outside the connection's Jnana folder ({}); give a name inside it", folder.display()))?
+        given.strip_prefix(folder).map_err(|_| bad_args("path", format!("{name} is outside the connection's Jnana folder ({}); give a name inside it", folder.display())))?
     } else {
         given
     };
     if rel.as_os_str().is_empty() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(format!("\"{name}\" isn't a file name inside the Jnana folder"));
+        return Err(bad_args("path", format!("\"{name}\" isn't a file name inside the Jnana folder")));
     }
     let mut path = folder.join(rel);
     if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("sql")) {
@@ -88,41 +81,46 @@ fn pick(tabs: Vec<Entity<QueryTab>>, args: &Value, cx: &gpui_kit::App) -> Option
 }
 
 /// A file the agent opened (it may edit, save and run those).
-fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, String> {
+fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     cx.update(|cx| {
         let mine = Hub::global(cx).read(cx).files(client);
         if mine.is_empty() {
-            return Err("you have no file open; call open_file first".to_string());
+            return Err(err(Code::NoFile, "you have no file open; call open_file first"));
         }
-        pick(mine, args, cx).ok_or_else(|| "no file of yours by that id, path or title; open_file opens one (the user's too)".to_string())
+        pick(mine, args, cx).ok_or_else(|| err(Code::NoFile, "no file of yours by that id, path or title; open_file opens one (the user's too)"))
     })
 }
 
 /// A file the agent may read: its own, or any on a connection in agent mode.
-pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, String> {
-    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or("Jnana's window is still opening; try again")?;
+pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     cx.update(|cx| {
         let mut tabs = ws.read(cx).shared_files(cx);
         // The agent's own last, so they win without a "file".
         let mine = Hub::global(cx).read(cx).files(client);
         tabs.retain(|q| !mine.contains(q));
         tabs.extend(mine);
-        pick(tabs, args, cx).ok_or_else(|| "no file you may read by that id, path or title: yours, or one open on a connection in agent mode".to_string())
+        pick(tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no file you may read by that id, path or title: yours, or one open on a connection in agent mode"))
     })
 }
 
 /// Brings the file's tab to the front: the agent never works out of sight.
-pub(super) fn show(file: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
-    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or("Jnana's window is still opening; try again")?;
+pub(super) fn show(file: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), AgentError> {
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_file(file, window, cx))).map_err(window_gone)
+}
+
+/// The file's connection was closed or removed.
+fn file_connection_gone() -> AgentError {
+    err(Code::Disconnected, "the file's connection is gone")
 }
 
 /// A step about a file: its number and Activity entry, and the file's strip
 /// names it.
-pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str, reason: &str, strip: &str, state: AgentState, cx: &mut AsyncApp) -> Result<(u32, usize), String> {
+pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str, reason: &str, strip: &str, state: AgentState, cx: &mut AsyncApp) -> Result<(u32, usize), AgentError> {
     cx.update(|cx| {
-        let connection = file.read(cx).connection(cx).ok_or("the file's connection is gone")?;
-        let agent = Hub::global(cx).read(cx).client_name(client).ok_or("you were disconnected")?;
+        let connection = file.read(cx).connection(cx).ok_or_else(file_connection_gone)?;
+        let agent = Hub::global(cx).read(cx).client_name(client).ok_or_else(client_gone)?;
         let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             let step = s.next_step(connection);
@@ -174,7 +172,7 @@ fn line_offset(text: &str, line: usize) -> usize {
 /// The agent names the statements starting at `starts` (bytes in the
 /// file's text now), last first so earlier offsets hold: each answer is
 /// (name, what happened).
-fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &str, t: &Target, cx: &mut AsyncApp) -> Result<Vec<(String, &'static str)>, String> {
+fn name_statements(file: &Entity<QueryTab>, starts: &[(usize, String)], agent: &str, t: &Target, cx: &mut AsyncApp) -> Result<Vec<(String, &'static str)>, AgentError> {
     let mut out = Vec::with_capacity(starts.len());
     for (start, name) in starts.iter().rev() {
         let outcome = cx
@@ -232,7 +230,7 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     if args.get("file").is_some_and(|f| !f.is_null()) && str_arg(args, "path").is_none() {
         return adopt_file(client, args, t, cx);
     }
-    let name = str_arg(args, "path").ok_or("\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql")?.to_string();
+    let name = str_arg(args, "path").ok_or_else(|| bad_args("path", "\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let terminal = cx.update(|cx| own_terminal(client, args, cx))?;
     let connection: Uuid = cx.update(|cx| terminal.read(cx).connection());
@@ -255,15 +253,15 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         };
         let text = named.as_str();
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| err(Code::Internal, format!("couldn't make {}: {e}", dir.display())))?;
         }
-        std::fs::write(&path, text).map_err(|e| format!("couldn't create {}: {e}", path.display()))?;
+        std::fs::write(&path, text).map_err(|e| err(Code::Internal, format!("couldn't create {}: {e}", path.display())))?;
     }
-    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or("Jnana's window is still opening; try again")?;
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     let file = cx
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_file(connection, &path, window, cx)))
         .map_err(window_gone)?
-        .ok_or("the file didn't open (its connection is gone)")?;
+        .ok_or_else(|| err(Code::Disconnected, "the file didn't open (its connection is gone)"))?;
     cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.add_file(client, &file)));
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (title, strip) = if created {
@@ -309,13 +307,20 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(out)
 }
 
+/// `edit_file`'s lines and text: `start_line` (1-based), `end_line`
+/// (default `start_line`) and `text`.
+fn edit_args(args: &Value) -> Result<(usize, usize, String), AgentError> {
+    let start = args.get("start_line").and_then(Value::as_u64).ok_or_else(|| bad_args("start_line", "\"start_line\" is required (1-based)"))? as usize;
+    let end = args.get("end_line").and_then(Value::as_u64).map_or(start, |e| e as usize);
+    let text = args.get("text").and_then(Value::as_str).ok_or_else(|| bad_args("text", "\"text\" is required: the new lines (empty deletes them)"))?.to_string();
+    Ok((start, end, text))
+}
+
 /// Replaces lines `start_line..=end_line` with `text` (insert: end_line =
 /// start_line - 1).
 async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
-    let start = args.get("start_line").and_then(Value::as_u64).ok_or("\"start_line\" is required (1-based)")? as usize;
-    let end = args.get("end_line").and_then(Value::as_u64).map_or(start, |e| e as usize);
-    let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required: the new lines (empty deletes them)")?.to_string();
+    let (start, end, text) = edit_args(args)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // Phase 12: one name per statement in the new lines.
     let engine = engine_of(&file, cx);
@@ -323,7 +328,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         Some(engine) => super::names::require(args, &text, engine)?,
         None => Vec::new(),
     };
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     // The `-- jnana:` lines go into the edit itself (one ⌘Z undoes both)
     // where nothing sits above a statement; the tab then records them.
     let before = cx.update(|cx| file.read(cx).sql(cx));
@@ -346,7 +351,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         Ok(e) => e,
         Err(e) => {
             finish(&file, ix, Some("failed".into()), cx);
-            return Err(e);
+            return Err(bad_args("start_line", e));
         }
     };
     // Each new statement's name: written, or the user's / another comment kept.
@@ -431,7 +436,7 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
 /// ⌘⇧↵; read and write access only.
 async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
-    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads in Activity")?.to_string();
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
@@ -450,15 +455,16 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 None => all.iter().collect(),
             };
             if chosen.iter().any(|s| !jnana_db::gate::is_plain_read(s, engine)) {
-                return Err(json_err(
-                    "ask_writes",
+                return Err(err(
+                    Code::ReadOnly,
                     "on this connection each write waits for the user's OK, which they give in your terminal: run the write there with run (it shows them a dry run and waits). run_file runs only reads here.",
-                ));
+                )
+                .hint("your access asks before writes here; run the write with run in your terminal"));
             }
         }
         _ => {
-            return Err(json_err(
-                "read_only",
+            return Err(err(
+                Code::ReadOnly,
                 "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or ask the user to run the file (ask_user).",
             ));
         }
@@ -469,17 +475,17 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         (f.is_running(), f.statement_count(), name_of(&file, cx), f.messages().len())
     });
     if running {
-        return Err("the file is running; wait for it".into());
+        return Err(busy("the file is running; wait for it"));
     }
     if let Some(n) = statement
         && (n == 0 || n > count)
     {
-        return Err(format!("the file has {count} statements; \"statement\" is 1-based"));
+        return Err(bad_args("statement", format!("the file has {count} statements; \"statement\" is 1-based")));
     }
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
-    let engine = engine_of(&file, cx).ok_or("the file's connection is gone")?;
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
     let all = jnana_db::sql::split_with_ranges(&text_now, engine);
     let chosen: Vec<usize> = match statement {
@@ -499,13 +505,13 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             (Some(n), _) => starts.push((r.start, n.clone())),
             (None, jnana_db::names::Above::Jnana(_)) => {}
             (None, _) if nameable.len() > 1 => {
-                return Err(format!(
+                return Err(super::names::name_required(format!(
                     "{} Running the file runs {} statements: give name as a list, one per statement in order (null for one that already has a -- jnana: name).",
                     super::names::NAME_REQUIRED,
                     nameable.len()
-                ));
+                )));
             }
-            (None, _) => return Err(super::names::NAME_REQUIRED.to_string()),
+            (None, _) => return Err(super::names::name_required(super::names::NAME_REQUIRED)),
         }
     }
     let answers = name_statements(&file, &starts, &agent, t, cx)?;
@@ -647,7 +653,8 @@ pub fn tool_list() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::file_in;
+    use super::{Code, edit_args, file_in};
+    use serde_json::json;
     use std::path::Path;
 
     #[test]
@@ -656,8 +663,18 @@ mod tests {
         assert_eq!(file_in(folder, "fixes/orders").unwrap(), Path::new("/j/Shop/fixes/orders.sql"));
         assert_eq!(file_in(folder, "a.SQL").unwrap(), Path::new("/j/Shop/a.SQL"));
         assert_eq!(file_in(folder, "/j/Shop/b.sql").unwrap(), Path::new("/j/Shop/b.sql"));
-        assert!(file_in(folder, "../x.sql").is_err());
-        assert!(file_in(folder, "/etc/passwd").is_err());
-        assert!(file_in(folder, "").is_err());
+        for bad in ["../x.sql", "/etc/passwd", ""] {
+            let e = file_in(folder, bad).unwrap_err();
+            assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: path")), "{bad}");
+        }
+    }
+
+    #[test]
+    fn edit_file_names_the_missing_argument() {
+        let e = edit_args(&json!({ "text": "x" })).unwrap_err();
+        assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: start_line")));
+        let e = edit_args(&json!({ "start_line": 2 })).unwrap_err();
+        assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: text")));
+        assert_eq!(edit_args(&json!({ "start_line": 2, "text": "" })).unwrap(), (2, 2, String::new()));
     }
 }
