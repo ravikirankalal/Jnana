@@ -4,7 +4,8 @@
 //! a strip above the editor says the agent is here and on which step.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -49,15 +50,55 @@ fn lines_range(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
     from..to.max(from)
 }
 
+/// The strip after a release (canvas Agent status, after).
+fn released_text(agent: &str, at: &str) -> String {
+    format!("{agent} released this file at {at}. Its edits stay; undo them with ⌘Z.")
+}
+
 impl QueryTab {
     /// Shows (or clears) the strip saying an agent works here.
     pub fn set_agent_strip(&mut self, agent: Option<(&str, Option<u32>, &str)>, cx: &mut Context<Self>) {
         let strip = agent.map(|(a, step, text)| AgentStrip { agent: a.to_string(), step, text: text.to_string() });
         if strip.is_none() {
             self.agent_range.clear(cx);
+            self.agent_chip = None;
+            self.agent_holds = false;
+        } else if self.released.take().is_some() {
+            cx.notify();
         }
         if self.agent_strip != strip {
             self.agent_strip = strip;
+            cx.notify();
+        }
+    }
+
+    /// The agent's state on its strip, after the strip's text (canvas Agent
+    /// status: "Working · step 21", "Active · 4 s ago", "Waiting for you",
+    /// "Idle since 15:02", "Left · frees at 15:17"); the app keeps it current.
+    /// `holds`: the agent holds this tab's connection now, so ⋯ offers
+    /// Release connection… (never otherwise: it would do nothing).
+    pub fn set_agent_chip(&mut self, chip: Option<jnana_ui::AgentChip>, holds: bool, cx: &mut Context<Self>) {
+        if self.agent_chip != chip || self.agent_holds != holds {
+            self.agent_chip = chip;
+            self.agent_holds = holds;
+            cx.notify();
+        }
+    }
+
+    /// After the user released the connection from `agent` at `at`
+    /// ("15:20"): the agent's strip gives way to "Claude Code released this
+    /// file at 15:20. Its edits stay; undo them with ⌘Z." until an agent
+    /// works here again (or `None` clears it).
+    pub fn set_released(&mut self, released: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        let text = released.map(|(agent, at)| released_text(agent, at));
+        if text.is_some() {
+            self.agent_strip = None;
+            self.agent_chip = None;
+            self.agent_holds = false;
+            self.agent_range.clear(cx);
+        }
+        if self.released != text {
+            self.released = text;
             cx.notify();
         }
     }
@@ -146,7 +187,35 @@ impl QueryTab {
         Ok(LineEdit { removed, added })
     }
 
+    /// After a release: "Yours · Claude Code released this file at 15:20…"
+    /// on the chrome, no chip, no ⋯ (canvas Agent status, after).
+    fn render_released(&self, text: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        h_flex()
+            .id("query-agent-released")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .h(rems(2.1333))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .text_size(rems(0.8667))
+            .text_color(theme.foreground)
+            .bg(theme.tab_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Yours"))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.to_string())))
+            .into_any_element()
+    }
+
     pub(super) fn render_agent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.agent_strip.is_none()
+            && let Some(text) = &self.released
+        {
+            return Some(self.render_released(text, cx));
+        }
         let strip = self.agent_strip.as_ref()?;
         // Always allow (phase 14): what the agent, and the user, are always
         // allowed on this connection; each chip opens its switches.
@@ -182,6 +251,35 @@ impl QueryTab {
         };
         let agent_chip = agent_kinds.map(|kinds| chip("query-agent-allowed", format!("{}: {kinds}", strip.agent), Some(strip.agent.clone()), true, cx));
         let your_chip = yours.then(|| chip("query-you-allowed", "Your commits: always allowed".to_string(), None, false, cx));
+        let state_chip = self.agent_chip.as_ref().map(|c| jnana_ui::agent_status::agent_chip(c, cx));
+        // ⋯: Show on the Agent page, then Release connection…, which only
+        // asks: the app opens the Agent page's confirmation and releases
+        // there, never from the strip directly.
+        let more = {
+            let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
+            let connection = connection.filter(|_| self.agent_holds);
+            Button::new("query-agent-more")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(AppIcon::More))
+                .accessibility_label(format!("More for {}", strip.agent))
+                .dropdown_menu(move |menu, _, _| {
+                    let (show, release) = (show.clone(), release.clone());
+                    menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
+                        _ = show.update(cx, |_, cx| {
+                            cx.emit(match step {
+                                Some(s) => QueryTabEvent::ShowAgentStep(s),
+                                None => QueryTabEvent::ShowOnAgentPage,
+                            })
+                        });
+                    }))
+                    .when_some(connection, |menu, connection| {
+                        menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
+                            _ = release.update(cx, |_, cx| cx.emit(QueryTabEvent::RequestRelease { connection }));
+                        }))
+                    })
+                })
+        };
         let theme = cx.theme();
         Some(
             h_flex()
@@ -202,6 +300,7 @@ impl QueryTab {
                 .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
                 .child(div().min_w_0().truncate().child(SharedString::from(strip.text.clone())))
                 .child(div().flex_1())
+                .children(state_chip)
                 .children(your_chip)
                 .children(agent_chip)
                 .children(step.map(|s| {
@@ -211,7 +310,8 @@ impl QueryTab {
                         .label(format!("Step {s}"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
                         .into_any_element()
-                })),
+                }))
+                .child(more),
         )
         .map(|e| e.into_any_element())
     }
@@ -219,7 +319,12 @@ impl QueryTab {
 
 #[cfg(test)]
 mod tests {
-    use super::lines_range;
+    use super::{lines_range, released_text};
+
+    #[test]
+    fn the_released_strip_says_the_edits_stay() {
+        assert_eq!(released_text("Claude Code", "15:20"), "Claude Code released this file at 15:20. Its edits stay; undo them with ⌘Z.");
+    }
 
     #[test]
     fn line_ranges_cover_whole_lines() {

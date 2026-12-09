@@ -1,0 +1,349 @@
+//! Agent status (Phase 14, canvas agent-status, approved 9 Dec 2026):
+//! the status follows the agent's session, not the tool call. A step takes
+//! milliseconds, so the header used to flash Working and fall back to
+//! "idle" while the agent was busy.
+//!
+//! - Working while a step runs, shown for at least 1 s.
+//! - Active for 60 s after a step: "Last step 4 s ago · …".
+//! - Waiting for you while a question, card or Commit of its is open.
+//! - Idle after 60 s quiet: "No step since 15:02 · 20 steps this session".
+//! - Left but holding: "Frees at 15:17 unless it comes back" (the grace).
+//!
+//! The same status shows in the Agent page header, the strips' state chip
+//! and the status bar pill; the step rail under the header has a tick for
+//! each step in the last 5 minutes. Pure: the workspace reads the facts
+//! (`AgentSteps::facts`, the hub's hold) and draws what this returns.
+
+use chrono::{DateTime, Local};
+use jnana_ui::{AgentChip, AgentTone};
+
+use crate::agent_steps::{AgentState, StatusFacts};
+
+/// Active this long after a step.
+pub const ACTIVE_SECS: i64 = 60;
+/// A step shows Working at least this long.
+pub const WORKING_AT_LEAST_MS: i64 = 1000;
+/// The rail: 30 slots of 10 s, newest on the right.
+pub const RAIL_SLOTS: usize = 30;
+pub const SLOT_SECS: i64 = 10;
+
+/// Who holds the connection, from the agents hub.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HoldFacts {
+    /// An agent session holds it.
+    pub held: bool,
+    /// Its client left: when, and when the hold frees unless it comes back.
+    pub left: Option<(DateTime<Local>, DateTime<Local>)>,
+}
+
+/// What every surface shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    /// `None` once the user released the connection ("No agent holds …").
+    pub tone: Option<AgentTone>,
+    pub title: String,
+    pub detail: String,
+    /// The strips' state chip; `None` with no agent.
+    pub chip: Option<AgentChip>,
+    /// The status bar pill's words; empty with no agent.
+    pub pill: String,
+    /// Waiting for you: the header offers Show it.
+    pub show_it: bool,
+    /// Beside the rail: "20 steps in 5 min", "Waiting 1 min 10 s",
+    /// "Quiet 6 min", "Left 14:59".
+    pub rail_label: String,
+    /// The rail's accessible label: "20 steps in 5 minutes".
+    pub rail_aria: String,
+}
+
+fn clock(at: DateTime<Local>) -> String {
+    at.format("%H:%M").to_string()
+}
+
+/// "4 s", "1 min 10 s", "6 min".
+fn span(secs: i64) -> String {
+    let secs = secs.max(0);
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) if m < 5 => format!("{m} min {s} s"),
+        (m, _) => format!("{m} min"),
+    }
+}
+
+/// Steps per 10 s slot over the last 5 minutes, oldest first.
+pub fn rail(step_times: &[DateTime<Local>], now: DateTime<Local>) -> [u8; RAIL_SLOTS] {
+    let mut slots = [0u8; RAIL_SLOTS];
+    for t in step_times {
+        let ago = now.signed_duration_since(*t).num_seconds().max(0);
+        let back = (ago / SLOT_SECS) as usize;
+        if back < RAIL_SLOTS {
+            let i = RAIL_SLOTS - 1 - back;
+            slots[i] = slots[i].saturating_add(1);
+        }
+    }
+    slots
+}
+
+fn steps_words(n: usize) -> (String, String) {
+    match n {
+        0 => ("No steps in 5 min".into(), "No steps in the last 5 minutes".into()),
+        1 => ("1 step in 5 min".into(), "1 step in 5 minutes".into()),
+        n => (format!("{n} steps in 5 min"), format!("{n} steps in 5 minutes")),
+    }
+}
+
+/// The status of the agent on `connection` (its display name) at `now`.
+pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime<Local>) -> Status {
+    let agent = if f.agent.is_empty() { "Agent" } else { f.agent.as_str() };
+    let recent = f.step_times.iter().filter(|t| now.signed_duration_since(**t).num_seconds() < RAIL_SLOTS as i64 * SLOT_SECS).count();
+    let (steps_label, steps_aria) = steps_words(recent);
+    let step_no = f.last_step.as_ref().map(|(n, _, _)| *n);
+    let with_step = |what: &str| match step_no {
+        Some(n) => format!("Step {n} · {what}"),
+        None => what.to_string(),
+    };
+    let chip = |tone, text: String| Some(AgentChip { tone, text: text.into() });
+
+    // Released: no agent holds it until one asks again.
+    if let Some((at, by)) = f.released.as_ref().filter(|_| !hold.held) {
+        return Status {
+            tone: None,
+            title: format!("No agent holds {connection}"),
+            detail: format!("You released it at {}. {by}’s next call asks again.", clock(*at)),
+            chip: None,
+            pill: String::new(),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    }
+    // Left but holding (the 15-minute grace).
+    if let Some((left, frees)) = hold.left {
+        return Status {
+            tone: Some(AgentTone::Left),
+            title: format!("{agent} left; it still holds {connection}"),
+            detail: format!("Frees at {} unless it comes back", clock(frees)),
+            chip: chip(AgentTone::Left, format!("Left · frees at {}", clock(frees))),
+            pill: format!("{agent} not connected · holds {connection}"),
+            show_it: false,
+            rail_label: format!("Left {}", clock(left)),
+            rail_aria: "No steps since it left".into(),
+        };
+    }
+    // Waiting for the user.
+    let waiting = match &f.state {
+        AgentState::Waiting(what) => Some(("you", what.clone())),
+        AgentState::WaitingOk(what) => Some(("your OK", what.clone())),
+        AgentState::WaitingCommit(what) => Some(("your Commit", format!("Commit or Roll back in {what}"))),
+        _ => None,
+    };
+    if let Some((on, what)) = waiting {
+        let waited = f.waiting_since.map(|at| now.signed_duration_since(at).num_seconds()).unwrap_or(0);
+        return Status {
+            tone: Some(AgentTone::Waiting),
+            title: format!("{agent} is waiting for {on}"),
+            detail: with_step(&what),
+            chip: chip(AgentTone::Waiting, "Waiting for you".into()),
+            pill: format!("{agent} is waiting for {on} on {connection}"),
+            show_it: true,
+            rail_label: format!("Waiting {}", span(waited)),
+            rail_aria: steps_aria,
+        };
+    }
+    // Working: while a step runs, and for at least 1 s after it began.
+    let working = match (&f.state, &f.working) {
+        (AgentState::Working(what), _) => Some(what.clone()),
+        (_, Some((at, what))) if now.signed_duration_since(*at).num_milliseconds() < WORKING_AT_LEAST_MS => Some(what.clone()),
+        _ => None,
+    };
+    if let Some(what) = working {
+        let n = step_no.unwrap_or(0);
+        return Status {
+            tone: Some(AgentTone::Working),
+            title: format!("{agent} is working"),
+            detail: with_step(&what),
+            chip: chip(AgentTone::Working, if n > 0 { format!("Working · step {n}") } else { "Working".into() }),
+            pill: format!("{agent} · working on {connection}"),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    }
+    let Some((n, title, at)) = f.last_step.clone() else {
+        // Connected, nothing done yet.
+        return Status {
+            tone: Some(AgentTone::Active),
+            title: format!("{agent} just connected"),
+            detail: "It hasn't done anything yet".into(),
+            chip: chip(AgentTone::Active, "Just connected".into()),
+            pill: format!("{agent} · connected to {connection}"),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    };
+    let ago = now.signed_duration_since(at).num_seconds().max(0);
+    if ago < ACTIVE_SECS {
+        return Status {
+            tone: Some(AgentTone::Active),
+            title: format!("{agent} is active"),
+            detail: format!("Last step {} ago · {title}", span(ago)),
+            chip: chip(AgentTone::Active, format!("Active · {} ago", span(ago))),
+            pill: format!("{agent} · active on {connection}"),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    }
+    let steps = if n == 1 { "1 step this session".to_string() } else { format!("{n} steps this session") };
+    Status {
+        tone: Some(AgentTone::Idle),
+        title: format!("{agent} is idle"),
+        detail: format!("No step since {} · {steps}", clock(at)),
+        chip: chip(AgentTone::Idle, format!("Idle since {}", clock(at))),
+        pill: format!("{agent} · idle on {connection}"),
+        show_it: false,
+        rail_label: if recent == 0 { format!("Quiet {}", span(ago - ago % 60)) } else { steps_label },
+        rail_aria: steps_aria,
+    }
+}
+
+/// The hold line: "Holds Local Postgres since 14:31", or "until 15:17"
+/// once its client left.
+pub fn hold_line(connection: &str, since: DateTime<Local>, frees: Option<DateTime<Local>>) -> String {
+    match frees {
+        Some(at) => format!("Holds {connection} until {}", clock(at)),
+        None => format!("Holds {connection} since {}", clock(since)),
+    }
+}
+
+/// What the hold covers: "2 terminals, 1 file, a transaction open
+/// (DELETE, 3 rows)". `txn`: the open transaction's verbs and rows.
+pub fn hold_sub(terminals: usize, files: usize, txn: Option<(&[String], Option<u64>)>) -> String {
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {many}"),
+    };
+    let mut parts = Vec::new();
+    if terminals > 0 {
+        parts.push(count(terminals, "terminal", "terminals"));
+    }
+    if files > 0 {
+        parts.push(count(files, "file", "files"));
+    }
+    if let Some((verbs, rows)) = txn {
+        let mut what: Vec<String> = verbs.to_vec();
+        if let Some(rows) = rows {
+            what.push(if rows == 1 { "1 row".into() } else { format!("{rows} rows") });
+        }
+        parts.push(if what.is_empty() { "a transaction open".into() } else { format!("a transaction open ({})", what.join(", ")) });
+    }
+    if parts.is_empty() { "Nothing open yet".into() } else { parts.join(", ") }
+}
+
+/// The distinct verbs of a transaction's writes, in order: ["DELETE"].
+pub fn write_verbs(writes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in writes {
+        let verb = w.split_whitespace().next().unwrap_or_default().to_uppercase();
+        if !verb.is_empty() && !out.contains(&verb) {
+            out.push(verb);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    fn at(h: u32, m: u32, s: u32) -> DateTime<Local> {
+        Local.with_ymd_and_hms(2026, 12, 9, h, m, s).unwrap()
+    }
+
+    fn facts(state: AgentState, steps: &[DateTime<Local>]) -> StatusFacts {
+        StatusFacts {
+            agent: "Claude Code".into(),
+            state,
+            last_step: steps.last().map(|t| (steps.len() as u32, "Ran statement 2 of retest.sql".into(), *t)),
+            step_times: steps.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_fast_step_shows_working_for_a_second_then_active() {
+        let start = at(15, 0, 0);
+        let mut f = facts(AgentState::Idle, &[start]);
+        f.working = Some((start, "Running statement 3 of retest.sql".into()));
+        let held = HoldFacts { held: true, left: None };
+        let s = status(&f, &held, "Local Postgres", start + chrono::Duration::milliseconds(400));
+        assert_eq!(s.title, "Claude Code is working");
+        assert_eq!(s.detail, "Step 1 · Running statement 3 of retest.sql");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Working · step 1");
+        let s = status(&f, &held, "Local Postgres", start + chrono::Duration::seconds(4));
+        assert_eq!(s.title, "Claude Code is active");
+        assert_eq!(s.detail, "Last step 4 s ago · Ran statement 2 of retest.sql");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Active · 4 s ago");
+        assert_eq!(s.pill, "Claude Code · active on Local Postgres");
+    }
+
+    #[test]
+    fn quiet_for_a_minute_is_idle_since_the_last_step() {
+        let f = facts(AgentState::Idle, &[at(15, 1, 0), at(15, 2, 0)]);
+        let s = status(&f, &HoldFacts { held: true, left: None }, "Local Postgres", at(15, 8, 10));
+        assert_eq!(s.title, "Claude Code is idle");
+        assert_eq!(s.detail, "No step since 15:02 · 2 steps this session");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Idle since 15:02");
+        assert_eq!(s.rail_label, "Quiet 6 min");
+    }
+
+    #[test]
+    fn waiting_offers_show_it_and_says_how_long() {
+        let mut f = facts(AgentState::WaitingCommit("retest.sql".into()), &[at(15, 0, 0)]);
+        f.waiting_since = Some(at(15, 0, 0));
+        let s = status(&f, &HoldFacts { held: true, left: None }, "Local Postgres", at(15, 1, 10));
+        assert!(s.show_it);
+        assert_eq!(s.title, "Claude Code is waiting for your Commit");
+        assert_eq!(s.pill, "Claude Code is waiting for your Commit on Local Postgres");
+        assert_eq!(s.rail_label, "Waiting 1 min 10 s");
+    }
+
+    #[test]
+    fn left_but_holding_says_when_it_frees() {
+        let f = facts(AgentState::Idle, &[at(14, 58, 0)]);
+        let s = status(&f, &HoldFacts { held: true, left: Some((at(14, 59, 0), at(15, 14, 0))) }, "Local Postgres", at(15, 2, 0));
+        assert_eq!(s.detail, "Frees at 15:14 unless it comes back");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Left · frees at 15:14");
+        assert_eq!(s.pill, "Claude Code not connected · holds Local Postgres");
+    }
+
+    #[test]
+    fn released_says_no_agent_holds_it() {
+        let mut f = facts(AgentState::Idle, &[at(15, 0, 0)]);
+        f.released = Some((at(15, 20, 0), "Claude Code".into()));
+        let s = status(&f, &HoldFacts::default(), "Local Postgres", at(15, 21, 0));
+        assert_eq!(s.title, "No agent holds Local Postgres");
+        assert_eq!(s.detail, "You released it at 15:20. Claude Code’s next call asks again.");
+        assert!(s.chip.is_none() && s.tone.is_none());
+    }
+
+    #[test]
+    fn the_rail_counts_steps_per_ten_seconds_newest_right() {
+        let now = at(15, 0, 0);
+        let slots = rail(&[now - chrono::Duration::seconds(3), now - chrono::Duration::seconds(5), now - chrono::Duration::seconds(25), now - chrono::Duration::minutes(6)], now);
+        assert_eq!(slots[RAIL_SLOTS - 1], 2);
+        assert_eq!(slots[RAIL_SLOTS - 3], 1);
+        assert_eq!(slots.iter().map(|n| *n as usize).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn the_hold_line_lists_what_becomes_yours() {
+        let verbs = write_verbs(&["delete from jnana_q where id > 1".into()]);
+        assert_eq!(hold_sub(2, 1, Some((&verbs, Some(3)))), "2 terminals, 1 file, a transaction open (DELETE, 3 rows)");
+        assert_eq!(hold_sub(1, 0, None), "1 terminal");
+        assert_eq!(hold_line("Local Postgres", at(14, 31, 0), None), "Holds Local Postgres since 14:31");
+    }
+}

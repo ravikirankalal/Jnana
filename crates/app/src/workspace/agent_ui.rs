@@ -4,7 +4,6 @@
 //! routes; the record is `AgentSteps`, the mode is `AgentMode`.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -18,7 +17,7 @@ use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
 use crate::agent_mode::AgentMode;
-use crate::agent_steps::{AgentState, AgentSteps, Entry};
+use crate::agent_steps::{AgentSteps, Entry};
 
 impl Workspace {
     /// Agent mode, Preferences or the record changed: every terminal's
@@ -162,50 +161,20 @@ impl Workspace {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
         // What the page shows, read once: the listeners below need `cx`.
-        let (agent_name, state, selected, entries) = {
+        let (agent_name, selected, entries) = {
             let record = steps.read(cx);
             (
                 record.agent(connection).map(str::to_string),
-                record.state(connection),
                 record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix),
                 record.entries(connection).to_vec(),
             )
         };
         let name: SharedString = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default().into();
         let agent = agent_name.unwrap_or_else(|| "Agent".to_string());
-        let (status, detail, busy) = match &state {
-            AgentState::JustConnected => (format!("{agent} just connected"), "It hasn't done anything yet".to_string(), false),
-            AgentState::Working(what) => (format!("{agent} is working"), what.clone(), true),
-            AgentState::Waiting(what) => (format!("{agent} is waiting for you"), what.clone(), false),
-            AgentState::WaitingOk(what) => (format!("{agent} is waiting for your OK"), what.clone(), false),
-            AgentState::WaitingCommit(what) => (format!("{agent} is waiting for your Commit"), format!("Commit or Roll back in {what}"), false),
-            AgentState::Idle => (format!("{agent} is idle"), "Waiting for its next step".to_string(), false),
-        };
-        let mark: AnyElement = match state {
-            AgentState::Working(_) => Spinner::new().xsmall().color(theme.primary).into_any_element(),
-            AgentState::Waiting(_) | AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) => div().size(rems(0.5)).rounded_full().bg(theme.warning).into_any_element(),
-            _ => div().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground).into_any_element(),
-        };
-        let stop = busy.then(|| {
-            Button::new("agent-stop-all").outline().small().label("Stop").on_click(cx.listener(move |this, _, _, cx| {
-                for tab in this.terminals_of(connection) {
-                    tab.update(cx, |t, cx| t.cancel(cx));
-                }
-            }))
-        });
-        // 14i: Release beside Stop while an agent holds the connection
-        // (canvas decision 4's tooltip).
-        let release = crate::agents::holder(connection, cx).is_some().then(|| {
-            Button::new("agent-release")
-                .outline()
-                .small()
-                .label("Release")
-                .tooltip(SharedString::from(format!("Frees {name} for another agent")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.release_agent_on(connection, cx);
-                    cx.notify();
-                }))
-        });
+        // Canvas agent-status: the status follows the session (Working at
+        // least 1 s, Active 60 s after a step, Waiting, Idle, Left), with
+        // the step rail and the hold line (Release, confirmed).
+        let status_rows = self.render_agent_status(connection, cx);
         // 14k (canvas decision 5): under the status, only when there are some.
         let finished = self.finished_agent_terminals(connection, cx).len();
         let finished_row = (finished > 0).then(|| {
@@ -237,20 +206,7 @@ impl Workspace {
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agent"))
                     .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(name)),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_none().w(rems(0.75)).flex().justify_center().child(mark))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(status))
-                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(detail)),
-                    )
-                    .children(stop)
-                    .children(release),
-            )
+            .children(status_rows)
             .children(self.render_allow_chip(connection, &agent, cx))
             .children(finished_row);
         let empty = entries.is_empty();
@@ -385,11 +341,10 @@ impl Workspace {
             None => "Allow".into(),
         };
         let asks_question = question.is_some();
-        // Canvas agent-allow: the card's Always allow, here too, for the
-        // statement's one kind (none for mixed kinds or procedural code, a
-        // question, the dry-run ask, or Production, which asks every time).
+        // Canvas agent-allow: the card's Always allow, here too, exactly
+        // when the card offers it (`offers_always`, the card's own rule).
         let agent = tab.read(cx).agent_name().unwrap_or("The agent").to_string();
-        let always_kind = (!dry_ask && !asks_question && !w.needs_name).then(|| jnana_db::AllowKind::of_script(&w.sql, tab.read(cx).engine())).flatten();
+        let always_kind = w.offers_always;
         let production_note = (w.needs_name && !dry_ask).then_some("Production asks every time; no Always allow.");
         let (decline, run, go, always_tab) = (tab.clone(), tab.clone(), tab.clone(), tab);
         let buttons = h_flex()

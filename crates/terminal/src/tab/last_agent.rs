@@ -97,11 +97,6 @@ pub(crate) fn strip_copy(name: &str, connected: bool) -> StripCopy {
     }
 }
 
-/// Release's tooltip (canvas decision 4).
-pub(crate) fn release_tooltip(connection: &str) -> String {
-    format!("Frees {connection} for another agent")
-}
-
 /// A rolled-back note, drawn after block `after` (`None`: before the first).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolledBack {
@@ -314,6 +309,5 @@ mod tests {
         assert_eq!(off.lead, "Claude Code · not connected. ");
         assert_eq!(off.rest, "Its blocks stay here. Use this terminal as usual; Claude Code takes it back if it returns.");
         assert!(off.gone);
-        assert_eq!(release_tooltip("Local Postgres"), "Frees Local Postgres for another agent");
     }
 }

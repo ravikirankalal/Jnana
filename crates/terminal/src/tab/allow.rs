@@ -38,6 +38,25 @@ impl AgentAllowance {
     }
 }
 
+/// What [`TerminalTab::commit_automatically`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCommit {
+    /// The COMMIT runs now (its block carries the step; the line says how
+    /// it ended).
+    Started,
+    /// A statement still runs: the COMMIT follows when it ends well.
+    AfterRun,
+    /// Not allowed or nothing to commit: the Commit bar asks as before.
+    No,
+}
+
+/// An automatic commit in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AutoCommitState {
+    AfterRun { step: Option<u32> },
+    Running { block: u64, line: String },
+}
+
 /// The approval card's Always allow: not shown, shown, or shown disabled
 /// (Production asks every time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,41 +185,95 @@ impl TerminalTab {
 
     /// Commits the open transaction without asking, when the user always
     /// allows it: the agent's commits for a transaction holding only its
-    /// writes, or yours for one holding only yours. Says so on a line
-    /// ("Committed automatically · Always allow for Claude Code · 17:06").
-    /// False (nothing done) otherwise: the Commit bar asks as before. The
-    /// app calls it when the agent asks to commit; the tab calls it for
-    /// your own statements.
-    pub fn commit_automatically(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.is_production(cx) || self.running.is_some() || self.txn(cx).is_none() || self.console.txn_failed() {
-            return false;
+    /// writes, or yours for one holding only yours. The COMMIT block runs
+    /// as the agent's, with `step` and the reason "Committed automatically
+    /// · Always allow for Claude Code"; when it has ended a line says how
+    /// ("… · 17:06", or "Not committed: the automatic COMMIT failed").
+    /// Never a transaction begun on purpose (BEGIN). While a statement
+    /// still runs it waits for it (`AfterRun`). `No`: nothing done, the
+    /// Commit bar asks as before. The app calls it after the agent's write
+    /// runs; the tab calls it for your own statements.
+    pub fn commit_automatically(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
+        // A statement still runs (e.g. the one the user just said Run anyway
+        // to): commit when it ends, if it's still allowed then.
+        if self.running.is_some() {
+            if self.is_production(cx) || !self.auto_commit_allowed() {
+                return AutoCommit::No;
+            }
+            self.auto_commit = Some(AutoCommitState::AfterRun { step });
+            return AutoCommit::AfterRun;
         }
-        let at = chrono::Local::now().format("%H:%M").to_string();
-        match self.txn_writers() {
+        if self.is_production(cx) || self.txn(cx).is_none() || self.console.txn_failed() || self.began_txn() {
+            return AutoCommit::No;
+        }
+        let before = self.blocks.last().map(|b| b.id);
+        let line = match self.txn_writers() {
             (Some(agent), false) => {
-                let Some(since) = self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).map(str::to_string) else { return false };
+                let Some(since) = self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).map(str::to_string) else { return AutoCommit::No };
                 let guest = self.agent.is_none().then(|| agent.clone());
+                let reason = format!("Committed automatically · Always allow for {agent}");
                 self.mark_next_run(RunMark { always_allowed: Some(format!("Always allowed · {agent}'s commits since {since}")), ..Default::default() });
-                if !self.run_as_agent("COMMIT;", "Commit", None, guest.as_deref(), window, cx) {
+                if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
-                    return false;
+                    return AutoCommit::No;
                 }
                 self.commit_waiter = None;
-                self.add_auto_line(format!("Committed automatically · Always allow for {agent} · {at}"));
-                true
+                reason
             }
             (None, true) if self.allowances.your_commits => {
                 self.end_transaction(true, window, cx);
-                self.add_auto_line(format!("Committed automatically · your Always allow · {at}"));
-                true
+                "Committed automatically · your Always allow".to_string()
             }
+            _ => return AutoCommit::No,
+        };
+        match self.blocks.last().map(|b| b.id).filter(|id| Some(*id) != before) {
+            // The line goes up when the COMMIT has ended, saying how.
+            Some(block) => {
+                self.auto_commit = Some(AutoCommitState::Running { block, line });
+                AutoCommit::Started
+            }
+            None => AutoCommit::No,
+        }
+    }
+
+    /// Whether an automatic commit waits for a run or a COMMIT to end.
+    pub fn auto_commit_pending(&self) -> bool {
+        self.auto_commit.is_some()
+    }
+
+    /// Whether the open transaction's commit is always allowed (by its
+    /// only writer's allowance).
+    fn auto_commit_allowed(&self) -> bool {
+        match self.txn_writers() {
+            (Some(agent), false) => self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).is_some(),
+            (None, true) => self.allowances.your_commits,
+            // The running statement may be the first write: the agent's
+            // allowance decides when it ends.
+            (None, false) => self.allowances.agent.as_ref().is_some_and(|a| a.since(AllowKind::Commits).is_some()) || self.allowances.your_commits,
             _ => false,
         }
     }
 
-    fn add_auto_line(&mut self, text: String) {
+    /// Block `id` ended (`ok`: it succeeded): the automatic COMMIT's line,
+    /// or the commit that waited for this run.
+    pub(super) fn auto_commit_after(&mut self, id: u64, ok: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.auto_commit.take() {
+            Some(AutoCommitState::Running { block, line }) if block == id => {
+                let at = chrono::Local::now().format("%H:%M").to_string();
+                let text = if ok { format!("{line} · {at}") } else { format!("Not committed: the automatic COMMIT failed · {at}") };
+                self.add_auto_line(text, !ok);
+            }
+            Some(AutoCommitState::AfterRun { step }) if ok => {
+                self.commit_automatically(step, window, cx);
+            }
+            Some(AutoCommitState::AfterRun { .. }) => {}
+            other => self.auto_commit = other,
+        }
+    }
+
+    fn add_auto_line(&mut self, text: String, declined: bool) {
         let after = self.blocks.last().map(|b| b.id);
-        self.collab.answers.push((after, super::approval::AnswerLine { text, declined: false }));
+        self.collab.answers.push((after, super::approval::AnswerLine { text, declined }));
     }
 
     /// The strip's chips: the agent's (its blue) and yours (neutral), each

@@ -90,6 +90,9 @@ pub struct ApprovalSummary {
     /// The gate's own question, when the card shows it (then the card's
     /// run button answers it too).
     pub question: Option<ApprovalQuestion>,
+    /// The kind the card's Always allow offers (enabled), `None` when it
+    /// offers none (on Production it shows disabled: `needs_name`).
+    pub offers_always: Option<jnana_db::AllowKind>,
 }
 
 /// The gate's question for a write (e.g. a DELETE with no WHERE), shown on
@@ -112,6 +115,8 @@ pub(crate) struct Approval {
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
     pub question: Option<ApprovalQuestion>,
+    /// The connection is Production (known when the card was asked).
+    pub production: bool,
 }
 
 /// The card's title and run button: the gate's question and its OK label
@@ -285,7 +290,7 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
-        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None });
+        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx) });
         self.collab.approval_answer = None;
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -349,7 +354,10 @@ impl TerminalTab {
             (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
             _ => "No dry run. Waits for your OK.".to_string(),
         };
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone() })
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
+            super::allow::AlwaysOffer::Offer(kind) => Some(kind),
+            _ => None,
+        } })
     }
 
     /// Whether an approval waits.
@@ -409,7 +417,7 @@ impl TerminalTab {
         if self.collab.approval.is_none() || (run && !self.can_run_approved(cx)) {
             return;
         }
-        let always = match self.collab.approval.as_ref().map(|a| self.always_offer_for(a, cx)) {
+        let always = match self.collab.approval.as_ref().map(|a| self.always_offer_for(a)) {
             Some(super::allow::AlwaysOffer::Offer(kind)) if always => Some(kind),
             _ => None,
         };
@@ -439,9 +447,9 @@ impl TerminalTab {
     /// What the card offers as Always allow for approval `a`: the kind its
     /// statement is (one kind only), off Production, never on the dry-run
     /// question or Jnana's question.
-    pub(super) fn always_offer_for(&self, a: &Approval, cx: &App) -> super::allow::AlwaysOffer {
+    pub(super) fn always_offer_for(&self, a: &Approval) -> super::allow::AlwaysOffer {
         let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine());
-        let production = a.confirm_name.is_some() || self.is_production(cx);
+        let production = a.confirm_name.is_some() || a.production;
         super::allow::always_offer(production, matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
     }
 
@@ -560,7 +568,7 @@ impl TerminalTab {
         }
         let body = v_flex().gap(rems(0.375)).px(rems(0.875)).pb(rems(0.625)).children(rows);
         let ok = self.can_run_approved(cx);
-        let offer = self.always_offer_for(a, cx);
+        let offer = self.always_offer_for(a);
         let always_kind = match offer {
             super::allow::AlwaysOffer::Offer(k) => Some((k, false)),
             super::allow::AlwaysOffer::Disabled(k) => Some((k, true)),

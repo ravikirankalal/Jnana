@@ -6,6 +6,7 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod agent_status_ui;
 mod agent_ui;
 mod connection;
 mod files;
@@ -228,6 +229,13 @@ pub struct Workspace {
     /// user is at the bottom; scrolled up, their place is kept.
     agent_activity_scroll: gpui_kit::ScrollHandle,
     agent_activity_seen: std::cell::Cell<Option<(Uuid, usize)>>,
+    /// Canvas agent-status: the connection whose Release confirmation is
+    /// open, its Cancel (which keeps the focus), the 1 s status tick and
+    /// what it last drew.
+    release_confirm: Option<Uuid>,
+    release_cancel_focus: FocusHandle,
+    agent_ticker: Option<gpui_kit::Task<()>>,
+    agent_tick: agent_status_ui::StatusTick,
     /// Details of one table or view, at the window's right edge.
     inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
@@ -519,6 +527,10 @@ impl Workspace {
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
+            release_confirm: None,
+            release_cancel_focus: cx.focus_handle(),
+            agent_ticker: None,
+            agent_tick: Default::default(),
             inspector,
             conns: ConnTabs::default(),
             show_sidebar,
@@ -558,6 +570,8 @@ impl Workspace {
         };
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        // Agent status follows the session's time (canvas agent-status).
+        this.start_agent_ticker(window, cx);
         this.restoring = false;
         this
     }
@@ -1049,6 +1063,13 @@ impl Workspace {
                         this.show_agent_step(connection, *step, window, cx);
                     }
                 }
+                // Canvas agent-status: the strip's ⋯ menu.
+                QueryTabEvent::ShowOnAgentPage => {
+                    if let Some(connection) = tab.read(cx).connection(cx) {
+                        this.show_agent_page(connection, cx);
+                    }
+                }
+                QueryTabEvent::RequestRelease { connection } => this.request_release(*connection, window, cx),
                 // ⌘Y, the editor menu, the receipt's History button.
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)
@@ -3014,8 +3035,33 @@ impl Workspace {
                     // The connection's commit mode, as in the mockups (Production
                     // always confirms).
                     let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
-                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
-                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted))
+                    // The coordinator's decision (Always allow): in a plain
+                    // terminal or query tab (no agent's), "your commits
+                    // always allowed" beside Confirm commits; a click opens
+                    // Preferences › Agents › Always allow. Never on
+                    // Production (the stored check says no there).
+                    let agents_tab = match self.front_terminal() {
+                        Some(t) => t.read(cx).agent().is_some(),
+                        None => crate::agents::hold_of(id, cx).is_some_and(|h| self.active_tab().is_some_and(|a| h.files.iter().any(|f| f == a))),
+                    };
+                    let yours = confirm && !agents_tab && agent_status_ui::your_commits_allowed(id, cx);
+                    let mode: SharedString = match (confirm, yours) {
+                        (true, true) => "Confirm commits · your commits always allowed",
+                        (true, false) => "Confirm commits",
+                        _ => "Auto-commit",
+                    }
+                    .into();
+                    let segment = segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted);
+                    let fg = cx.theme().foreground;
+                    bar.left(if yours {
+                        segment
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(fg))
+                            .on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx))
+                            .into_any_element()
+                    } else {
+                        segment.into_any_element()
+                    })
                 };
                 // The connection's query connections, which open the popover.
                 if let Some(pool) = self.render_pool_segment(id, me.clone(), cx) {
@@ -3045,7 +3091,7 @@ impl Workspace {
         let limit = AppPrefs::global(cx).row_limit();
         // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
         #[cfg(unix)]
-        if let Some(pill) = crate::agents::status_pill(cx) {
+        if let Some(pill) = crate::agents::status_pill(agent_status_ui::pill_words(self, cx), cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).

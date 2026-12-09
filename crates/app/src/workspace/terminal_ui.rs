@@ -337,6 +337,15 @@ impl Workspace {
                 }
             }
             TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),
+            // Canvas agent-status: the strip's ⋯ menu.
+            TerminalEvent::ShowOnAgentPage => {
+                let connection = tab.read(cx).connection();
+                self.show_agent_page(connection, cx);
+            }
+            TerminalEvent::RequestRelease => {
+                let connection = tab.read(cx).connection();
+                self.request_release(connection, window, cx);
+            }
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

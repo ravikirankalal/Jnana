@@ -218,7 +218,7 @@ pub fn busy_refusal(who: &str, name: &str, connection_name: &str, since: DateTim
                 Code::ConnectionBusy,
                 format!("{connection_name} is held by a {name} session that left at {}; it frees at {} unless that agent resumes", ist(at), ist(frees)),
             )
-            .hint("ask the user to release it (Release on the Agent page, or on that terminal's agent strip), or wait until frees_at");
+            .hint("ask the user to release it (the Release button on the Agent page's hold line, or Release connection… in the agent strip's ⋯ menu), or wait until frees_at");
             e.frees_at = Some(ist(frees));
             e
         }

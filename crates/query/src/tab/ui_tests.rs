@@ -977,6 +977,31 @@ fn the_commit_strip_offers_always_allow_for_one_writer_only(cx: &mut TestAppCont
     assert_eq!(always(cx), None, "the user's write too: Commit only");
 }
 
+/// Agent status (canvas, approved 9 Dec): the strip carries the app's
+/// state chip and ⋯; after a release the strip says the file is the
+/// user's again, until an agent works here again.
+#[gpui_kit::test]
+fn the_agent_strip_gives_way_to_the_released_line(cx: &mut TestAppContext) {
+    let id = confirming_connection_with_txn(cx, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "SELECT 1;".into(), false, window, cx));
+    let shown = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    tab.update(cx, |t, cx| {
+        t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+        t.set_agent_chip(Some(jnana_ui::AgentChip { tone: jnana_ui::AgentTone::Active, text: "Active · 4 s ago".into() }), true, cx);
+    });
+    assert!(shown(cx, "query-agent-strip") && shown(cx, "query-agent-more"));
+    tab.update(cx, |t, cx| t.set_released(Some(("Claude Code", "15:20")), cx));
+    assert!(!shown(cx, "query-agent-strip"), "the agent's strip is gone");
+    assert!(shown(cx, "query-agent-released"));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx));
+    assert!(shown(cx, "query-agent-strip") && !shown(cx, "query-agent-released"));
+}
+
 // ---------------------------------------------------------------------------
 // Phase 14 QA: unsaved grid edits survive a re-query; the agent's view of them
 // ---------------------------------------------------------------------------

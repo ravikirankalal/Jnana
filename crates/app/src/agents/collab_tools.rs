@@ -545,6 +545,18 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome())) {
             break Some(o);
         }
+        // The user released the connection: the statement left the prompt.
+        if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
+            end_step(connection, step, "cancelled: you released the connection", cx);
+            return Ok(json!({
+                "step": step,
+                "status": "cancelled",
+                "why": "released",
+                "message": "Your statement was taken out of the user's prompt by their release of the connection: it didn't run and won't.",
+                "not_run": [sql],
+                "released": [released],
+            }));
+        }
         if started.elapsed() > wait {
             break None;
         }
@@ -694,6 +706,17 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 })
             });
             return Ok(json!({ "step": step, "status": status, "answer": answer }));
+        }
+        // The user released the connection: the question went with it.
+        if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
+            end_step(connection, step, "cancelled: you released the connection", cx);
+            return Ok(json!({
+                "step": step,
+                "status": "cancelled",
+                "why": "released",
+                "message": "Your question was cancelled by the user's release of the connection: it is no longer asked, and no answer will come.",
+                "released": [released],
+            }));
         }
         if started.elapsed() > wait {
             return Ok(json!({

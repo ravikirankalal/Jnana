@@ -1561,7 +1561,6 @@ impl TerminalTab {
             (0..lead, HighlightStyle { color: Some(theme.foreground), font_weight: copy.gone.then_some(FontWeight::MEDIUM), ..Default::default() }),
             (lead..len, HighlightStyle { color: Some(if copy.gone { theme.muted_foreground } else { theme.foreground }), ..Default::default() }),
         ];
-        let tooltip = super::last_agent::release_tooltip(&self.connection_name(cx));
         Some(
             h_flex()
                 .flex_none()
@@ -1575,6 +1574,8 @@ impl TerminalTab {
                 .text_sm()
                 .when(copy.gone, |d| d.child(div().flex_none().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground)))
                 .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                // The agent's state ("Working · step 21"), pushed by the app.
+                .children(self.agent_chip.as_ref().filter(|_| connected).map(|c| jnana_ui::agent_status::agent_chip(c, cx)))
                 // What you always allow here: the agent's chip, then yours.
                 .children(if connected { self.render_allow_chips(cx) } else { Vec::new() })
                 .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
@@ -1587,15 +1588,29 @@ impl TerminalTab {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     )
                 })
-                .when(self.memory.holds, |d| {
-                    d.child(
-                        Button::new("agent-release")
-                            .outline()
-                            .xsmall()
-                            .label("Release")
-                            .tooltip(tooltip)
-                            .on_click(cx.listener(|this, _, _, cx| this.release_agent(cx))),
-                    )
+                // ⋯: Show on the Agent page, then (while the agent holds the
+                // connection) Release connection…, which only asks: the app
+                // opens the Agent page's confirmation. Release never happens
+                // from the strip directly.
+                .child({
+                    let (show, release) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    let holds = self.memory.holds;
+                    Button::new("agent-strip-more")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(AppIcon::More))
+                        .accessibility_label(format!("More for {name}"))
+                        .dropdown_menu(move |menu, _, _| {
+                            let (show, release) = (show.clone(), release.clone());
+                            menu.item(PopupMenuItem::new("Show on the Agent page").on_click(move |_, _, cx| {
+                                _ = show.update(cx, |_, cx| cx.emit(TerminalEvent::ShowOnAgentPage));
+                            }))
+                            .when(holds, |menu| {
+                                menu.separator().item(jnana_ui::agent_status::release_menu_item(move |_, _, cx| {
+                                    _ = release.update(cx, |_, cx| cx.emit(TerminalEvent::RequestRelease));
+                                }))
+                            })
+                        })
                 })
                 .into_any_element(),
         )

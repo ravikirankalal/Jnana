@@ -28,7 +28,7 @@ mod view;
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
-pub use allow::{AgentAllowance, TabAllowances};
+pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
@@ -95,6 +95,12 @@ pub enum TerminalEvent {
     SetAllowed { agent: Option<String>, kind: jnana_db::AllowKind, on: bool },
     /// The chip menu's "Preferences › Agents…".
     OpenAgentPrefs,
+    /// The strip's ⋯ › Show on the Agent page.
+    ShowOnAgentPage,
+    /// The strip's ⋯ › Release connection…: only a request. The app opens
+    /// the Agent page's confirmation and, on Release connection, calls
+    /// `release_agent` (which emits `AgentReleased`).
+    RequestRelease,
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -320,6 +326,11 @@ pub struct TerminalTab {
     /// What the user always allows on this connection (the app keeps it
     /// current; empty on Production).
     allowances: allow::TabAllowances,
+    /// The agent's state chip on the strip ("Working · step 21"); the app
+    /// pushes it, ticks included.
+    agent_chip: Option<jnana_ui::agent_status::AgentChip>,
+    /// An automatic commit waiting for a run, or its COMMIT running.
+    auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -436,6 +447,8 @@ impl TerminalTab {
             memory: last_agent::AgentMemory::default(),
             commit_waiter: None,
             allowances: allow::TabAllowances::default(),
+            agent_chip: None,
+            auto_commit: None,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -1075,6 +1088,15 @@ impl TerminalTab {
         }
     }
 
+    /// The agent's state chip on the strip, drawn after the strip's text
+    /// while the agent is connected (`None`: no chip).
+    pub fn set_agent_chip(&mut self, chip: Option<jnana_ui::agent_status::AgentChip>, cx: &mut Context<Self>) {
+        if self.agent_chip != chip {
+            self.agent_chip = chip;
+            cx.notify();
+        }
+    }
+
     /// The agent the Commit bar says is waiting, if any.
     pub fn commit_waiter(&self) -> Option<&SharedString> {
         self.commit_waiter.as_ref()
@@ -1392,7 +1414,7 @@ impl TerminalTab {
     /// Whether a block since the open transaction began starts it on
     /// purpose (BEGIN, START TRANSACTION): such a transaction never commits
     /// by itself.
-    fn began_txn(&self) -> bool {
+    pub fn began_txn(&self) -> bool {
         let Some(from) = self.txn_block else { return false };
         self.blocks.iter().filter(|b| b.id >= from).flat_map(|b| b.statements.iter()).any(|s| begins_txn(s))
     }
@@ -1728,15 +1750,22 @@ impl TerminalTab {
             self.launch_as(command, true, window, cx);
             return;
         }
+        // An automatic COMMIT ended (its line goes up), or one waited for
+        // this run (e.g. a statement the user said Run anyway to).
+        let waited = self.auto_commit.is_some();
+        if waited {
+            self.auto_commit_after(id, mark == Mark::Ok, window, cx);
+        }
         // Always allow my commits: your own statements' transaction commits
         // when your input ends, on a visible line. Not a transaction you
         // began yourself (BEGIN, START TRANSACTION): that one is yours to end.
-        if mark == Mark::Ok
+        if !waited
+            && mark == Mark::Ok
             && self.allowances.your_commits
             && self.blocks.iter().find(|b| b.id == id).is_some_and(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted))
             && !self.began_txn()
         {
-            self.commit_automatically(window, cx);
+            self.commit_automatically(None, window, cx);
         }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);

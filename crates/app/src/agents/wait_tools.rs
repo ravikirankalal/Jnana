@@ -58,6 +58,9 @@ pub struct Ended {
     pub status: &'static str,
     /// "user", "agent" or "jnana".
     pub ended_by: &'static str,
+    /// "always_allow" when Jnana committed it by itself under the user's
+    /// Always allow (ended_by is then "jnana").
+    pub by: Option<&'static str>,
     pub writes: Option<usize>,
     pub rows_changed: u64,
 }
@@ -116,6 +119,17 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                 let tab = tab.read(cx);
                 tab.is_running() && tab.blocks().last().is_some_and(|b| b.run_by == RunBy::Agent)
             });
+            // Jnana's automatic COMMIT under Always allow runs as an agent
+            // block tagged "Always allowed": Jnana sent it, not the agent.
+            let automatic = agent_running
+                && terminal_of(*key, t, cx).is_some_and(|tab| {
+                    let tab = tab.read(cx);
+                    let engine = tab.engine();
+                    tab.blocks().last().is_some_and(|b| {
+                        b.agent.as_ref().is_some_and(|a| a.always_allowed.is_some())
+                            && jnana_db::AllowKind::of_statement(&b.input, engine) == Some(jnana_db::AllowKind::Commits)
+                    })
+                });
             let seen = cx.default_global::<Txns>().open.remove(key);
             // Only the counts of the transaction that ended.
             let seen = seen.filter(|s| s.txn == ending.txn());
@@ -123,7 +137,8 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                 TxnEnding::Committed(txn) => Ended {
                     txn,
                     status: "committed",
-                    ended_by: ended_by(None, agent_running),
+                    ended_by: if automatic { "jnana" } else { ended_by(None, agent_running) },
+                    by: automatic.then_some("always_allow"),
                     writes: seen.and_then(|s| s.writes),
                     rows_changed: seen.map_or(0, |s| s.rows_changed),
                 },
@@ -131,6 +146,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     txn,
                     status: "rolled_back",
                     ended_by: ended_by(Some(cause), agent_running),
+                    by: None,
                     writes: Some(statements),
                     rows_changed,
                 },
@@ -271,7 +287,12 @@ pub(super) fn last_ended_of(key: SessionKey, cx: &App) -> Option<(jnana_db::TxnI
 
 /// `wait_transaction`'s answer once the transaction ended.
 pub fn ended_json(e: &Ended) -> Value {
-    json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by })
+    let mut v = json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by });
+    // Jnana's automatic commit says why it was allowed (also in `last`).
+    if let Some(by) = e.by {
+        v["by"] = json!(by);
+    }
+    v
 }
 
 /// `still_open` after the wait.
@@ -309,6 +330,19 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
         let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
         match now {
             Some((id, writes, rows, aborted)) if id == txn => {
+                // The user released the connection: the transaction stays
+                // open and is theirs; the wait ends now.
+                if let Some(released) = cx.update(|cx| super::release::during(client, key.connection, begun, cx)) {
+                    return json!({
+                        "status": "released",
+                        "writes": writes,
+                        "rows_changed": rows,
+                        "ended_by": null,
+                        "owner": "user",
+                        "message": "The user released the connection while you waited: the transaction stays open and is the user's now. Don't commit or roll it back; it is no longer yours to wait on.",
+                        "released": [released],
+                    });
+                }
                 // Timed out, or the agent went: the line goes.
                 let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
                 if begun.elapsed() > wait || gone {
@@ -357,6 +391,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     let outcome = match out["status"].as_str() {
         Some("still_open") => "still open",
         Some("committed") => "committed",
+        Some("released") => "yours now: you released the connection",
         _ => "rolled back",
     };
     super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
@@ -402,19 +437,25 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // Its commits always allowed here (and only its writes in it): the tab
     // commits by itself, with its visible line, instead of waiting.
     cx.update(|cx| super::allow::sync_tab(&tab, cx));
-    let auto = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.commit_automatically(window, cx))).unwrap_or(false);
+    let auto = cx
+        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.commit_automatically(Some(step), window, cx)))
+        .is_ok_and(|a| a != jnana_terminal::AutoCommit::No);
     if !auto {
         set_waiter(&tab, Some(agent), cx);
     }
     let mut answer = watch_transaction(client, key, txn, wait, cx).await;
     set_waiter(&tab, None, cx);
-    if auto {
+    // Said only when Jnana's COMMIT did end it (ended_by jnana): a failed
+    // automatic COMMIT leaves the transaction open, and the answer says so.
+    if auto && answer["status"] == json!("committed") {
         answer["by"] = json!("always_allow");
+        answer["ended_by"] = json!("jnana");
         answer["message"] = json!("Committed without asking: the user chose Always allow your commits on this connection. The terminal says \"Committed automatically\".");
     }
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {
             Some("committed") => "committed",
+            Some("released") => "yours now: you released the connection",
             _ => "rolled back",
         };
         cx.update(|cx| {
@@ -532,7 +573,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "wait_transaction",
-            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. async: true returns a request at once; collect it with wait.",
+            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting), released (the user released the connection from you: the transaction stays open and is theirs) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. async: true returns a request at once; collect it with wait.",
             "inputSchema": { "type": "object", "properties": {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },
@@ -578,7 +619,7 @@ mod tests {
         assert_eq!(undone_words(Some(2), 5), "5 row changes undone");
         assert_eq!(undone_words(Some(2), 0), "2 writes undone");
         assert_eq!(undone_words(None, 0), "nothing to undo");
-        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", writes: Some(1), rows_changed: 1 };
+        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1 };
         let v = lost_json("Terminal 1", Some("t1".into()), RollbackCause::Timeout, &e, "15:58");
         assert_eq!(v["ended_by"], "jnana");
         assert_eq!(v["why"], "it was left open too long");
@@ -610,7 +651,7 @@ mod tests {
     fn no_transaction_tells_how_the_last_one_ended() {
         assert_eq!(no_transaction(None)["status"], "no_transaction");
         assert!(no_transaction(None).get("last").is_none());
-        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", writes: Some(1), rows_changed: 3 };
+        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3 };
         let v = no_transaction(Some(e));
         assert_eq!(v["last"], json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user" }));
     }

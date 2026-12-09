@@ -165,6 +165,12 @@ pub enum QueryTabEvent {
     /// The agent strip's allowance chip: open the switches per kind for
     /// `agent` on `connection`.
     OpenAllowances { connection: Uuid, agent: Option<String> },
+    /// The agent strip's ⋯ › Show on the Agent page, with no step to show.
+    ShowOnAgentPage,
+    /// The agent strip's ⋯ › Release connection…: the app opens the Agent
+    /// page with its confirmation and releases there. The tab does nothing
+    /// else.
+    RequestRelease { connection: Uuid },
 }
 
 /// Which output the lower pane shows.
@@ -614,6 +620,13 @@ pub struct QueryTab {
     not_restored: Option<session_ui::NotRestored>,
     /// An agent working here (phase 9b).
     agent_strip: Option<agent_ui::AgentStrip>,
+    /// The agent's state on its strip ("Active · 4 s ago"), pushed by the app.
+    agent_chip: Option<jnana_ui::AgentChip>,
+    /// The agent holds the tab's connection (the app says): ⋯ offers Release.
+    agent_holds: bool,
+    /// After a release: "Claude Code released this file at 15:20. Its
+    /// edits stay; undo them with ⌘Z." in place of the agent's strip.
+    released: Option<String>,
     /// The statement the last lost session had in flight, as it said.
     lost_in_flight: Option<jnana_db::InFlight>,
     /// Writes of the transaction the last lost session took with it.
@@ -808,6 +821,9 @@ impl QueryTab {
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
+            agent_chip: None,
+            agent_holds: false,
+            released: None,
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),

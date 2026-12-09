@@ -29,6 +29,7 @@ mod result_tools;
 mod table_tools;
 mod peer;
 mod prompts;
+pub(crate) mod release;
 mod resume;
 mod requests;
 pub mod sessions;
@@ -366,6 +367,34 @@ impl Hub {
     /// is a session that left (in its grace).
     pub(crate) fn holder_left(&self, connection: uuid::Uuid) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
         self.sessions.holder(connection, chrono::Utc::now()).and_then(|(s, _)| s.left())
+    }
+
+    /// Canvas agent-status: who holds `connection` and what — its session,
+    /// since when, whether its client left, and its terminals and files
+    /// open there (what becomes the user's on Release).
+    pub(crate) fn hold_of(&self, connection: uuid::Uuid, cx: &App) -> Option<release::Hold> {
+        let (s, since) = self.sessions.holder(connection, chrono::Utc::now())?;
+        let live = self.live.get(&s.token);
+        let terminals: Vec<Entity<TerminalTab>> =
+            live.map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).filter(|t| t.read(cx).connection() == connection).collect()).unwrap_or_default();
+        let files: Vec<Entity<jnana_query::QueryTab>> =
+            live.map(|l| l.files.iter().filter_map(WeakEntity::upgrade).filter(|f| f.read(cx).connection(cx) == Some(connection)).collect()).unwrap_or_default();
+        Some(release::Hold { token: s.token.clone(), agent: s.name.clone(), since, left: s.left(), terminals, files })
+    }
+
+    /// Release: session `token`'s files on `connection` leave it, as they
+    /// are (their strips say it released them).
+    pub(crate) fn release_files_of(&mut self, token: &str, connection: uuid::Uuid, cx: &mut Context<Self>) -> Vec<Entity<jnana_query::QueryTab>> {
+        let Some(live) = self.live.get_mut(token) else { return Vec::new() };
+        let files: Vec<Entity<jnana_query::QueryTab>> = live.files.iter().filter_map(WeakEntity::upgrade).filter(|f| f.read(cx).connection(cx) == Some(connection)).collect();
+        live.files.retain(|w| !files.iter().any(|f| f.entity_id() == w.entity_id()));
+        if let Some(rec) = self.sessions.get_mut(token) {
+            let paths: Vec<std::path::PathBuf> = files.iter().filter_map(|f| f.read(cx).file_path().map(std::path::Path::to_path_buf)).collect();
+            rec.files.retain(|p| !paths.contains(p));
+        }
+        sessions::save(&self.sessions);
+        cx.notify();
+        files
     }
 
     /// The strip's Release on session `token`'s terminals on `connection`.
@@ -816,6 +845,26 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                                 out.insert("always_allow_changed".into(), Value::Array(changed));
                             }
                         }
+                        // Canvas agent-status: the user released a
+                        // connection from this session since its last
+                        // answer. Told once, on an answer or a refusal.
+                        let released = cx.update(|cx| {
+                            let token = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client));
+                            token.map(|tk| release::take(&tk, cx)).unwrap_or_default()
+                        });
+                        if !released.is_empty() {
+                            match &mut result {
+                                Ok(Value::Object(out)) => {
+                                    out.insert("released".into(), Value::Array(released));
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let mut extra = e.extra.take().unwrap_or_else(|| serde_json::json!({}));
+                                    extra["released"] = Value::Array(released);
+                                    e.extra = Some(extra);
+                                }
+                            }
+                        }
                         let _ = reply.send(reply_line(&id, result));
                     })
                     .detach();
@@ -865,6 +914,17 @@ pub(crate) use approval::cancel_approvals;
 pub fn release(connection: uuid::Uuid, cx: &mut App) {
     let Some(hub) = Hub::try_global(cx) else { return };
     hub.update(cx, |h, cx| h.release_connection(connection, cx));
+}
+
+/// Canvas agent-status: who holds `connection` and what (the hold line).
+pub(crate) fn hold_of(connection: uuid::Uuid, cx: &App) -> Option<release::Hold> {
+    Hub::try_global(cx)?.read(cx).hold_of(connection, cx)
+}
+
+/// Release: the holder's files on `connection` leave its session.
+pub(crate) fn release_files_of(token: &str, connection: uuid::Uuid, cx: &mut App) -> Vec<Entity<jnana_query::QueryTab>> {
+    let Some(hub) = Hub::try_global(cx) else { return Vec::new() };
+    hub.update(cx, |h, cx| h.release_files_of(token, connection, cx))
 }
 
 /// Who holds `connection` now (the Agent page): the agent and since when.
@@ -1202,9 +1262,31 @@ pub fn any_connected(cx: &App) -> bool {
     Hub::try_global(cx).is_some_and(|h| !h.read(cx).connected().is_empty())
 }
 
-pub fn status_pill(cx: &App) -> Option<AnyElement> {
+/// `session`: the agent status of the connection in front (canvas
+/// agent-status: "Claude Code · active on Local Postgres", "… not
+/// connected · holds Local Postgres"), which the pill says when given. A
+/// session that left still holding shows the pill without Disconnect.
+pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> Option<AnyElement> {
     let hub = Hub::try_global(cx)?;
     let names = hub.read(cx).connected();
+    if names.is_empty() {
+        let (text, tone) = session.filter(|(_, tone)| *tone == jnana_ui::AgentTone::Left)?;
+        let theme = cx.theme();
+        return Some(
+            h_flex()
+                .id("agent-status")
+                .px_2()
+                .mx_1()
+                .gap_1p5()
+                .rounded(theme.radius)
+                .bg(theme.selection)
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(jnana_ui::agent_status::agent_dot(tone, 0.375, cx))
+                .child(text)
+                .into_any_element(),
+        );
+    }
     let first = names.first()?.clone();
     let theme = cx.theme();
     // A write waiting for the user's OK says so, and where (phase 10).
@@ -1221,12 +1303,20 @@ pub fn status_pill(cx: &App) -> Option<AnyElement> {
             format!("{agent} is waiting for your Commit on {conn}")
         })
     });
-    let text: SharedString = match (&waiting, names.len()) {
-        (Some(w), _) => w.clone().into(),
-        (None, 1) => format!("{first} connected").into(),
-        (None, n) => format!("{n} agents connected").into(),
+    // A waiting OK or Commit anywhere comes first; else the front
+    // connection's session status.
+    let tone = match (&waiting, &session) {
+        (Some(_), _) => jnana_ui::AgentTone::Waiting,
+        (None, Some((_, tone))) => *tone,
+        (None, None) => jnana_ui::AgentTone::Active,
     };
-    let dot = if waiting.is_some() { theme.warning } else { theme.success };
+    let text: SharedString = match (&waiting, &session, names.len()) {
+        (Some(w), _, _) => w.clone().into(),
+        (None, Some((s, _)), 1) => s.clone().into(),
+        (None, _, 1) => format!("{first} connected").into(),
+        (None, _, n) => format!("{n} agents connected").into(),
+    };
+    let dot = jnana_ui::agent_status::agent_dot(tone, 0.375, cx);
     let all = names.clone();
     Some(
         h_flex()
@@ -1238,7 +1328,7 @@ pub fn status_pill(cx: &App) -> Option<AnyElement> {
             .bg(theme.selection)
             .text_xs()
             .text_color(theme.foreground)
-            .child(div().size_1p5().rounded_full().bg(dot))
+            .child(dot)
             .child(text.clone())
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
                 let hub = Hub::global(cx);
