@@ -588,8 +588,10 @@ fn sqlplus_prints_timestamps_in_the_session_formats() {
     };
     let r = StatementResult { outcome: Outcome::Rows(rs), ..ok("SELECT created_at, systimestamp now, sysdate d FROM t") };
     let out = c.format(&r, false);
-    assert!(out.contains("2026-12-04 15:43:23.368") && !out.contains("368983"), "{out}");
-    assert!(out.contains("2026-12-04 18:31:49.407 +00:00"), "{out}");
+    // The default FF prints the column's fractional digits, as SQL*Plus
+    // does (TIMESTAMP(6) here; the old default was FF3).
+    assert!(out.contains("2026-12-04 15:43:23.368983"), "{out}");
+    assert!(out.contains("2026-12-04 18:31:49.407978 +00:00"), "{out}");
     assert!(out.contains("2026-12-04 09:00:00"), "{out}");
     // A typed ALTER SESSION changes what follows.
     c.observe(&ok("ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'DD-MON-RR HH.MI.SSXFF AM'"), false);
