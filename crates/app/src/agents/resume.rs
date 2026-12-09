@@ -156,7 +156,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
             "blocks": t.blocks().len(),
             "last_block": last,
             "running": t.is_running(),
-            "transaction": super::tools::transaction_of(t.session_key(), connection, cx),
+            "transaction": super::tools::transaction_of(t.session_key(), connection, cx).unwrap_or_else(|| json!({ "open": false })),
         });
         if let Some(lost) = lost {
             entry["transaction_lost"] = json!({ "writes": lost.writes });
@@ -216,8 +216,15 @@ pub(crate) fn resumable(client: ClientId, t: &Target, cx: &App) -> Value {
                             .read(cx)
                             .workspace()
                             .and_then(|ws| ws.read(cx).remembered_connection_of_terminal(*id))
+                            // Else the one connection the session held (live
+                            // MariaDB retest: connection null).
+                            .or_else(|| (s.holds.len() == 1).then(|| s.holds[0].0))
                             .and_then(|c| ConnectionRegistry::global(cx).read(cx).profile(c).map(|p| p.display_name()));
-                        json!({ "handle": null, "terminal": id.to_string(), "connection": connection, "open": false, "note": "closed with its connection; resume opens it again" })
+                        let mut entry = json!({ "handle": null, "terminal": id.to_string(), "connection": connection, "open": false, "note": "closed with its connection; resume opens it again" });
+                        if entry["connection"].is_null() {
+                            entry["connection_note"] = json!("Jnana no longer knows which connection this terminal was on; resume tells you if it can't reopen it.");
+                        }
+                        entry
                     }
                 })
                 .collect();

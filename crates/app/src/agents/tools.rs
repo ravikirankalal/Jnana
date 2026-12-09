@@ -549,7 +549,12 @@ async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp)
         // one never opens: neither is waited on. The answer says which.
         let (done, idle) = cx.update(|cx| {
             let t = tab.read(cx);
-            let done = open_wait_over(session_ready(t), t.open_error().is_some()) || t.session().is_some() || t.is_held();
+            // A connect that timed out while macOS's keychain prompt is up
+            // isn't the end: wait_ms covers the user's answer to it (live
+            // MariaDB retest: waiting_for keychain well before wait_ms).
+            let keychain = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection());
+            let failed = t.open_error().is_some() && !keychain;
+            let done = open_wait_over(session_ready(t), failed) || t.session().is_some() || t.is_held();
             (done, !t.is_opening())
         });
         if done || started.elapsed() > wait {
@@ -571,10 +576,19 @@ async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp)
 /// long, and what it is opening on (live retest 5: three answers said
 /// "call again" with nothing about the wait already done).
 fn said_wait(out: &mut Value, waited: Duration, tab: &Entity<TerminalTab>, cx: &App) {
+    let ms = waited.as_millis() as u64;
+    if out.get("waiting_for") == Some(&json!("keychain")) {
+        let name = ConnectionRegistry::global(cx).read(cx).profile(tab.read(cx).connection()).map(|p| p.display_name()).unwrap_or_default();
+        out["waited_ms"] = json!(ms);
+        out["message"] = json!(format!(
+            "Waited {:.1} s (your whole wait_ms) for macOS keychain access for {name}: the user hasn't answered the keychain prompt yet. Call open_terminal again with wait_ms to keep waiting.",
+            ms as f64 / 1000.0
+        ));
+        return;
+    }
     if out.get("waiting_for") != Some(&json!("connection")) {
         return;
     }
-    let ms = waited.as_millis() as u64;
     let status = connection_status(tab.read(cx).connection(), cx);
     out["waited_ms"] = json!(ms);
     out["message"] = json!(format!(
@@ -672,6 +686,14 @@ pub(super) const KEYCHAIN_RETRY_MS: u64 = 3000;
 /// and when to call again.
 pub(super) fn keychain_wait() -> AgentError {
     err(Code::Connecting, jnana_connections::KEYCHAIN_WAIT)
+        .hint("the user answers macOS's keychain prompt; call again then (list_tabs says connected)")
+        .retry_after(KEYCHAIN_RETRY_MS)
+}
+
+/// [`keychain_wait`] naming the connection: "waiting for macOS keychain
+/// access for Local MariaDB; nothing runs until then".
+pub(super) fn keychain_wait_on(name: &str) -> AgentError {
+    err(Code::Connecting, format!("{} (waiting for macOS keychain access for {name}); nothing runs and no approval card is shown until then", jnana_connections::KEYCHAIN_WAIT))
         .hint("the user answers macOS's keychain prompt; call again then (list_tabs says connected)")
         .retry_after(KEYCHAIN_RETRY_MS)
 }

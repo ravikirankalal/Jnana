@@ -892,6 +892,17 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         return Ok(answer);
     }
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
+    // The connection waits for the macOS keychain: nothing can run, so no
+    // card is shown and the answer says so at once, as run does (live
+    // MariaDB retest: a card waited 10 minutes and never said why).
+    let keychain = cx.update(|cx| {
+        let connection = file.read(cx).connection(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.waits_for_keychain(connection).then(|| registry.profile(connection).map(|p| p.display_name()).unwrap_or_default())
+    });
+    if let Some(name) = keychain {
+        return Err(super::tools::keychain_wait_on(&name));
+    }
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();

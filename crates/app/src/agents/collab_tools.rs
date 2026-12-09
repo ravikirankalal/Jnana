@@ -320,7 +320,10 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // A transaction in a tab you can't run in is the user's:
                 // nothing to wait on or commit (live retest 5: it said
                 // next: wait_transaction after Release).
-                let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx).map(|txn| if can_run { txn } else { users_transaction(txn) });
+                // {open: false} when none is open, as files say it (live
+                // MariaDB retest: terminals said null).
+                let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
+                    .map_or_else(|| json!({ "open": false }), |txn| if can_run { txn } else { users_transaction(txn) });
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
