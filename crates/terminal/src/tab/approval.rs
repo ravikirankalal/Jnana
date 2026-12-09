@@ -122,6 +122,20 @@ pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<S
     kept.iter().find(|t| coded(t)).or(kept.first()).map(|t| t.to_string())
 }
 
+/// The answer line of an approval withdrawn because `why`, at `time`.
+fn cancelled_line(why: &str, time: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    format!("Not run. Cancelled: {why} · {time}")
+}
+
+/// Whether the approval card offers Always allow: off Production, on the
+/// real run, and only where the agent still asks before writes (`asks`:
+/// `None` for a guest run in the user's terminal, whose access the card
+/// can't see). On read and write it already writes without asking.
+fn offers_always(production: bool, dry_ask: bool, asks: Option<bool>) -> bool {
+    !production && !dry_ask && asks.unwrap_or(true)
+}
+
 /// What [`TerminalTab::dry_run_outcome`] says of a dry run still running
 /// when the agent's wait ended.
 pub const DRY_RUN_RUNNING: &str = "The dry run is still running, so nothing was run for real yet; wait for it, or stop it.";
@@ -300,9 +314,20 @@ impl TerminalTab {
     /// The agent stopped waiting (no answer in time): the card goes, and
     /// nothing runs.
     pub fn withdraw_approval(&mut self, cx: &mut Context<Self>) {
+        self.withdraw_with(format!("Not run. No answer in 10 minutes · {}", now()), cx);
+    }
+
+    /// The approval is withdrawn for another reason than the wait (the
+    /// agent cancelled it, its session ended): "Not run. Cancelled: {why} ·
+    /// 17:21" in the terminal.
+    pub fn withdraw_approval_because(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.withdraw_with(cancelled_line(why, &now()), cx);
+    }
+
+    fn withdraw_with(&mut self, text: String, cx: &mut Context<Self>) {
         if self.collab.approval.take().is_some() {
             self.collab.line = None;
-            self.add_answer(AnswerLine { text: format!("Not run. No answer in 10 minutes · {}", now()), declined: true });
+            self.add_answer(AnswerLine { text, declined: true });
             cx.notify();
         }
     }
@@ -339,7 +364,7 @@ impl TerminalTab {
             return;
         }
         let Some(a) = self.collab.approval.take() else { return };
-        let always = always && a.confirm_name.is_none() && matches!(a.kind, ApprovalKind::Real { .. });
+        let always = always && a.confirm_name.is_none() && matches!(a.kind, ApprovalKind::Real { .. }) && self.agent.as_ref().is_none_or(|g| g.ask_writes);
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,
             (true, true) => ApprovalAnswer::RunAlways,
@@ -505,7 +530,7 @@ impl TerminalTab {
             })
             .child(Button::new("approval-decline").outline().small().label("Don't run").on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
             // Off Production: Always allow changes this connection's access.
-            .when(!production && !dry_ask, |d| {
+            .when(offers_always(production, dry_ask, self.agent.as_ref().map(|a| a.ask_writes)), |d| {
                 d.child(
                     Button::new("approval-always")
                         .outline()
@@ -668,6 +693,21 @@ mod tests {
         assert!(dry_run_short(two, Engine::Postgres, &pg).is_some_and(|w| w.starts_with("The dry run ran 1 of the 2 statements")));
         assert_eq!(dry_run_short("UPDATE t SET a = 1 WHERE id = 1", Engine::Postgres, &pg), None);
         assert!(dry_run_short("  ", Engine::Postgres, &pg).is_some(), "no statement: no OK");
+    }
+
+    #[test]
+    fn a_cancelled_approval_says_why_not_the_ten_minutes() {
+        assert_eq!(super::cancelled_line("the agent stopped it.", "17:21"), "Not run. Cancelled: the agent stopped it · 17:21");
+    }
+
+    #[test]
+    fn always_allow_shows_only_where_the_agent_still_asks() {
+        use super::offers_always;
+        assert!(offers_always(false, false, Some(true)), "ask before writes");
+        assert!(!offers_always(false, false, Some(false)), "already read and write (procedural code still asks)");
+        assert!(offers_always(false, false, None), "a guest run: the app decides");
+        assert!(!offers_always(true, false, Some(true)), "never on Production");
+        assert!(!offers_always(false, true, Some(true)), "never on the dry-run question");
     }
 
     #[test]

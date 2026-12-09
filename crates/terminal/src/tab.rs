@@ -1405,6 +1405,14 @@ impl TerminalTab {
             // typed input), and the agent's next run starts clean.
             steps.retain(|s| !matches!(s, Step::Input(_)));
         }
+        // The name the agent gave the statement that didn't run (the one
+        // after those that did), so the block and read_terminal keep it.
+        let tail_name = unended.as_ref().and_then(|_| {
+            let sent = self.collab.next.as_ref().map(|n| n.names.clone()).unwrap_or_default();
+            let agent = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| self.collab.next.as_ref().and_then(|n| n.guest.clone())).unwrap_or_else(|| "Agent".into());
+            let ran = steps.iter().filter(|s| matches!(s, Step::Sql { .. })).count();
+            unended_name(&sent, ran, &agent)
+        });
         let plan = self.plan_names(&input, &steps, from_settings, cx);
         let id = self.next_block;
         self.next_block += 1;
@@ -1426,10 +1434,12 @@ impl TerminalTab {
             queued.extend(first);
         }
         if let Some(text) = unended {
-            let err = Queued::named(Step::Error(text), None);
             match self.rest.back_mut() {
-                Some(last) => last.steps.push_back(err),
-                None => queued.push_back(err),
+                Some(last) => last.steps.push_back(Queued::named(Step::Error(text), None)),
+                // Its own block when nothing ran before it: named as the
+                // agent named it.
+                None if queued.iter().all(|q| q.name.is_none()) => queued.push_back(Queued::named(Step::Error(text), tail_name)),
+                None => queued.push_back(Queued::named(Step::Error(text), None)),
             }
         }
         block.name = block_name(&queued);
@@ -2539,6 +2549,12 @@ fn keychain_line(waits: bool, connected: bool, held: bool) -> Option<&'static st
     (waits && !connected && !held).then_some(jnana_connections::KEYCHAIN_WAIT)
 }
 
+/// The agent's name for the statement after the `ran` ones that ran (the
+/// unterminated one), from the names it sent.
+fn unended_name(sent: &[String], ran: usize, agent: &str) -> Option<BlockName> {
+    sent.get(ran).map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| BlockName::new(s, block::NameBy::Agent(agent.to_string())))
+}
+
 /// An agent's input that ends without a terminator: the error its block
 /// shows (the text stays in the buffer, as the client keeps it).
 pub fn no_terminator_text(engine: Engine) -> String {
@@ -2599,6 +2615,16 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unterminated_statement_keeps_the_agent_s_name() {
+        let sent = vec!["Ids without terminator".to_string()];
+        assert_eq!(unended_name(&sent, 0, "Claude Code"), Some(BlockName::new("Ids without terminator", block::NameBy::Agent("Claude Code".into()))));
+        let two = vec!["First".to_string(), "Second".to_string()];
+        assert_eq!(unended_name(&two, 1, "Claude Code").map(|n| n.text), Some("Second".into()), "the one after those that ran");
+        assert_eq!(unended_name(&two, 2, "Claude Code"), None);
+        assert_eq!(unended_name(&["  ".into()], 0, "Claude Code"), None);
+    }
 
     #[test]
     fn an_agent_s_input_without_a_terminator_is_an_error_not_an_empty_ok() {
