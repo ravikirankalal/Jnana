@@ -1514,6 +1514,8 @@ impl Connection {
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
         // Best effort: a server that refuses the read leaves it unknown.
         let _ = s1.refresh_current_schema().await;
+        // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
+        s1.enable_tab_output().await;
         let cancel = detect_cancel(&shared, &s1).await;
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
@@ -1709,6 +1711,18 @@ impl Connection {
                 connect::ConnectErrorKind::Timeout,
                 "The new session didn’t answer.",
                 "Reading its current schema took longer than 20 s. Try again.",
+                "",
+            )));
+        }
+        // Oracle: DBMS_OUTPUT on (bounded like the schema read).
+        if tokio::time::timeout(Duration::from_secs(20), user.enable_tab_output()).await.is_err() {
+            log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Turning on DBMS_OUTPUT took longer than 20 s. Try again.",
                 "",
             )));
         }

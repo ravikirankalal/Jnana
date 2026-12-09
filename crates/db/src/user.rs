@@ -100,10 +100,15 @@ pub struct UserSession {
     /// set it up (off on a confirm-commits connection). Cleared when the
     /// session is replaced.
     autocommit_on: parking_lot::Mutex<Option<bool>>,
-    /// Oracle: a user statement turned DBMS_OUTPUT on (`DBMS_OUTPUT.ENABLE`)
-    /// and none turned it off since, so a query tab's statements drain it
-    /// into their notices. Cleared when the session is replaced.
+    /// Oracle: DBMS_OUTPUT is on (a query tab's session turns it on when it
+    /// opens and after a reconnect; a user statement's
+    /// `DBMS_OUTPUT.ENABLE` too) and no user statement turned it off since,
+    /// so a query tab's statements drain it into their notices.
     output_enabled: AtomicBool,
+    /// Oracle: the user turned DBMS_OUTPUT off (`DBMS_OUTPUT.DISABLE`, and
+    /// no ENABLE since): Jnana does not turn it back on, a reconnect
+    /// included.
+    output_off_by_user: AtomicBool,
     /// An AI agent's terminal (docs/AGENTS.md): its name tags the session's
     /// Activity lines, and its access can make the session read-only.
     agent: Option<crate::AgentSession>,
@@ -206,6 +211,7 @@ impl UserSession {
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
             output_enabled: AtomicBool::new(false),
+            output_off_by_user: AtomicBool::new(false),
             runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
             server_read_only: AtomicBool::new(false),
             agent,
@@ -576,6 +582,36 @@ impl UserSession {
         self.tracer.record(origin, sql, started, status);
     }
 
+    /// Oracle query tab: turns DBMS_OUTPUT on for its session (when it
+    /// opens), so PUT_LINE from a block shows in its Messages. See
+    /// [`UserSession::enable_tab_output_on`].
+    pub(crate) async fn enable_tab_output(&self) {
+        let backend = self.backend();
+        let on = self.enable_tab_output_on(&backend).await;
+        self.output_enabled.store(on, Ordering::Relaxed);
+    }
+
+    /// `DBMS_OUTPUT.ENABLE(NULL)` on `backend` (logged as Internal; best
+    /// effort) for an Oracle query tab's session, unless the user turned
+    /// DBMS_OUTPUT off. Terminals have their own setup (and their own read).
+    /// True when output is on.
+    async fn enable_tab_output_on(&self, backend: &crate::SessionBackend) -> bool {
+        if self.id.is_terminal() || self.engine() != Engine::Oracle || self.output_off_by_user.load(Ordering::Relaxed) {
+            return false;
+        }
+        const SQL: &str = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;";
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(0);
+        let status = match backend.execute(SQL, &[], &mut sink, None).await {
+            Ok(crate::Exec::Error(e)) => Err(e),
+            Ok(_) => Ok("enabled".to_string()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let on = status.is_ok();
+        self.trace(Origin::Internal, SQL, started, status);
+        on
+    }
+
     /// [`UserSession::start_script`] kept out of History (paging a table query).
     pub fn start_script_unrecorded(
         self: &Arc<Self>,
@@ -759,9 +795,15 @@ impl UserSession {
     /// PostgreSQL's notices (already in `sink`); MySQL's SHOW WARNINGS when
     /// the statement reported any; Oracle's DBMS_OUTPUT once enabled. The
     /// reads are logged as Internal activity; a failed one adds nothing.
-    async fn statement_notices(&self, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
+    async fn statement_notices(&self, stmt: &str, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
         let mut notices = sink.take_notices();
         if !self.actor.usable() {
+            return notices;
+        }
+        // A plain query (top-level SELECT / WITH … SELECT) skips the
+        // DBMS_OUTPUT read: one round trip less per query. A line a function
+        // in it wrote comes with the next statement's output instead.
+        if self.engine() == Engine::Oracle && reads_no_output(stmt) {
             return notices;
         }
         match self.engine() {
@@ -877,6 +919,9 @@ impl UserSession {
         if self.id.is_terminal() && self.engine() == Engine::Oracle {
             crate::console::terminal_setup_on(self, &backend).await;
         }
+        // A query tab's Oracle session gets it back too (unless the user
+        // turned it off), before any statement runs on it.
+        let output_on = self.enable_tab_output_on(&backend).await;
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -893,7 +938,7 @@ impl UserSession {
         // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
         *self.autocommit_on.lock() = None;
-        self.output_enabled.store(false, Ordering::Relaxed);
+        self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
@@ -1228,8 +1273,10 @@ impl UserSession {
                 let up = stmt.to_ascii_uppercase();
                 if up.contains("DBMS_OUTPUT.DISABLE") {
                     self.output_enabled.store(false, Ordering::Relaxed);
+                    self.output_off_by_user.store(true, Ordering::Relaxed);
                 } else if up.contains("DBMS_OUTPUT.ENABLE") {
                     self.output_enabled.store(true, Ordering::Relaxed);
+                    self.output_off_by_user.store(false, Ordering::Relaxed);
                 }
             }
         }
@@ -1595,7 +1642,7 @@ impl UserSession {
                         .await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
                     // Read now, before the next statement can raise its own.
-                    let notices = if r.sent { self.statement_notices(&mut sink).await } else { sink.take_notices() };
+                    let notices = if r.sent { self.statement_notices(&stmt, &mut sink).await } else { sink.take_notices() };
                     let summary = StreamSummary {
                         notices,
                         kind: self.engine().dialect().statement_kind(&stmt),
@@ -1964,5 +2011,32 @@ struct InUse(Arc<UserSession>);
 impl Drop for InUse {
     fn drop(&mut self) {
         self.0.pool_use_ended();
+    }
+}
+
+/// Oracle: a plain query (a top-level SELECT, or WITH … SELECT without
+/// a PL/SQL function or procedure in its WITH clause), whose DBMS_OUTPUT a
+/// query tab does not read right after it.
+fn reads_no_output(stmt: &str) -> bool {
+    let lead = crate::sql::leading_keywords(stmt, 2);
+    let plsql_with = lead.first().is_some_and(|w| w == "WITH") && lead.get(1).is_some_and(|w| w == "FUNCTION" || w == "PROCEDURE");
+    !plsql_with && crate::sql::first_keyword(stmt) == "SELECT"
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::reads_no_output;
+
+    #[test]
+    fn plain_queries_skip_the_dbms_output_read() {
+        assert!(reads_no_output("select * from dual"));
+        assert!(reads_no_output("/* lead */ SELECT 1 FROM dual"));
+        assert!(reads_no_output("WITH x AS (SELECT 1 a FROM dual) SELECT * FROM x"));
+        assert!(!reads_no_output("BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;"));
+        assert!(!reads_no_output("DECLARE n NUMBER; BEGIN n := 1; END;"));
+        assert!(!reads_no_output("CALL p()"));
+        assert!(!reads_no_output("UPDATE t SET v = 1"));
+        assert!(!reads_no_output("WITH x AS (SELECT 1 FROM dual) DELETE FROM t"));
+        assert!(!reads_no_output("WITH FUNCTION f RETURN NUMBER IS BEGIN DBMS_OUTPUT.PUT_LINE('f'); RETURN 1; END; SELECT f FROM dual"));
     }
 }

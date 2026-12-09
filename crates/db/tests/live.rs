@@ -2744,6 +2744,66 @@ fn live_notices_per_statement() {
     });
 }
 
+/// Oracle query tabs: DBMS_OUTPUT is on from the open (logged as Internal),
+/// so a block's PUT_LINE comes back without an ENABLE; a plain SELECT skips
+/// the read; the user's DISABLE wins, also across a reconnect.
+#[test]
+fn live_oracle_tab_dbms_output() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let log = ActivityLog::default();
+        let conn = step("connect", Connection::open(profile(Engine::Oracle), log.clone())).await.expect("connect");
+        let sqls = |log: &ActivityLog| -> Vec<(String, Result<String, String>)> {
+            log.read(0, usize::MAX).entries.into_iter().map(|e| (e.sql, e.status)).collect()
+        };
+        let enabled = sqls(&log);
+        assert!(
+            enabled.iter().any(|(s, st)| s.contains("DBMS_OUTPUT.ENABLE(NULL)") && st.is_ok()),
+            "ENABLE logged at open: {enabled:?}"
+        );
+        let run = |sql: &'static str| {
+            let conn = conn.clone();
+            async move {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+                let (handle, done) = conn.s1().start_streaming(sql, 10, RunRequest::default(), tx);
+                let mut summaries = Vec::new();
+                while let Some(ev) = step("events", rx.recv()).await {
+                    if let StreamEvent::Done { summary, .. } = ev {
+                        summaries.push(summary);
+                    }
+                }
+                let _ = step("run done", done).await;
+                drop(handle);
+                summaries
+            }
+        };
+        let output = |s: &Vec<jnana_db::StreamSummary>| -> Vec<String> {
+            s.iter().flat_map(|s| s.notices.iter()).filter(|n| n.severity == "OUTPUT").map(|n| n.message.clone()).collect()
+        };
+        let reads = |log: &ActivityLog| log.read(0, usize::MAX).entries.iter().filter(|e| e.sql == "-- read DBMS_OUTPUT").count();
+
+        let s = run("BEGIN DBMS_OUTPUT.PUT_LINE('jnana tab'); END;").await;
+        assert_eq!(output(&s), ["jnana tab"], "{s:?}");
+
+        let before = reads(&log);
+        let s = run("SELECT 1 FROM dual").await;
+        assert!(output(&s).is_empty(), "{s:?}");
+        assert_eq!(reads(&log), before, "a plain SELECT skips the DBMS_OUTPUT read");
+
+        let s = run("BEGIN DBMS_OUTPUT.DISABLE; END;\n/\nBEGIN DBMS_OUTPUT.PUT_LINE('off'); END;\n/").await;
+        assert!(output(&s).is_empty(), "DISABLE wins: {s:?}");
+        step("reconnect", conn.s1().reconnect_staged(|_, _| {})).await.expect("reconnect");
+        let s = run("BEGIN DBMS_OUTPUT.PUT_LINE('still off'); END;").await;
+        assert!(output(&s).is_empty(), "DISABLE wins after a reconnect: {s:?}");
+
+        let s = run("BEGIN DBMS_OUTPUT.ENABLE(NULL); END;\n/\nBEGIN DBMS_OUTPUT.PUT_LINE('back on'); END;\n/").await;
+        assert_eq!(output(&s), ["back on"], "{s:?}");
+        conn.close().await;
+    });
+}
+
 /// Phase 14e: a dry run inside an open transaction. Write A, open the
 /// savepoint, write B, roll back to it: A is still there (in the same
 /// transaction, which stays open) and B is gone. Each statement is sent as
