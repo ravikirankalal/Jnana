@@ -260,11 +260,42 @@ impl AppIcon {
     }
 }
 
-/// A connection's database mark as an icon: draws in the text colour, so a
-/// caller sets `muted_foreground` (or `foreground` on an open or selected
-/// row). No brand colours. Its accessible label names the database.
+/// A connection's database mark as an icon, uncoloured (it draws in the
+/// text colour). Product UI draws [`engine_icon`], in the brand colour.
 pub fn engine_mark(mark: jnana_db::EngineMark) -> gpui_kit::component::Icon {
     gpui_kit::component::Icon::new(AppIcon::engine(mark))
+}
+
+/// A connection's database mark in its brand colour for the theme, the same
+/// in every state (open, selected, closed): wherever a connection is named
+/// by its database (tabs, sidebar header, status bar, ⌘K, Connections, Start
+/// view, New connection). Its accessible label names the database.
+pub fn engine_icon(mark: jnana_db::EngineMark, cx: &gpui_kit::App) -> gpui_kit::component::Icon {
+    use gpui_kit::{Styled as _, component::ActiveTheme as _};
+    engine_mark(mark).text_color(engine_color(mark, cx.theme().is_dark()))
+}
+
+/// The brand colour of a database mark (engine-icons canvas, option A).
+///
+/// A documented exception to "tokens only": the marks were drawn in the text
+/// colour (phase 11f), and a row of tabs then looked alike; in its brand
+/// colour the mark tells PostgreSQL from Oracle at a glance. The colours are
+/// the brands' own, tuned per theme to stay 3:1 or better on chrome, the
+/// background and a selected row. Defined here only, never at a call site.
+/// The environment word (Production…) stays the signal for environment.
+pub fn engine_color(mark: jnana_db::EngineMark, is_dark: bool) -> gpui_kit::Hsla {
+    use jnana_db::EngineMark::*;
+    let hex = match (mark, is_dark) {
+        (Postgres, false) => 0x336791,
+        (MySql, false) => 0x00758F,
+        (MariaDb, false) => 0xA9634A,
+        (Oracle, false) => 0xC74634,
+        (Postgres, true) => 0x7FA6D6,
+        (MySql, true) => 0x4DB3CC,
+        (MariaDb, true) => 0xD58C6E,
+        (Oracle, true) => 0xE06452,
+    };
+    gpui_kit::rgb(hex).into()
 }
 
 /// The database's name for a mark: "PostgreSQL", "MariaDB", …
@@ -418,5 +449,23 @@ mod tests {
         assert_eq!(AppIcon::for_object(ObjectKind::Table), AppIcon::Table);
         assert_eq!(AppIcon::for_object(ObjectKind::View), AppIcon::View);
         assert_eq!(AppIcon::for_object(ObjectKind::MaterializedView), AppIcon::MaterializedView);
+    }
+
+    /// The approved brand colours (engine-icons canvas A), one per database
+    /// and theme, each its own.
+    #[test]
+    fn each_database_has_its_brand_colour_per_theme() {
+        use jnana_db::EngineMark::*;
+        let hex = |s: u32| -> gpui_kit::Hsla { gpui_kit::rgb(s).into() };
+        for (mark, light, dark) in [(Postgres, 0x336791, 0x7FA6D6), (MySql, 0x00758F, 0x4DB3CC), (MariaDb, 0xA9634A, 0xD58C6E), (Oracle, 0xC74634, 0xE06452)] {
+            assert_eq!(engine_color(mark, false), hex(light), "{mark:?} light");
+            assert_eq!(engine_color(mark, true), hex(dark), "{mark:?} dark");
+        }
+        for dark in [false, true] {
+            let all: Vec<gpui_kit::Hsla> = [Postgres, MySql, MariaDb, Oracle].into_iter().map(|m| engine_color(m, dark)).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!(all[i + 1..].iter().all(|b| b != a), "two databases share a colour ({dark})");
+            }
+        }
     }
 }

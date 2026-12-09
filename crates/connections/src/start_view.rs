@@ -382,7 +382,7 @@ fn row_id(prefix: &str, id: Uuid) -> ElementId {
 
 /// The database's mark (phase 11f): muted, the text colour when the row
 /// is open.
-fn glyph(mark: jnana_db::EngineMark, open: bool, theme: &Theme) -> impl IntoElement + use<> {
+fn glyph(mark: jnana_db::EngineMark, _open: bool, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .size(rems(1.75))
         .flex_none()
@@ -390,9 +390,8 @@ fn glyph(mark: jnana_db::EngineMark, open: bool, theme: &Theme) -> impl IntoElem
         .items_center()
         .justify_center()
         .child(
-            jnana_ui::engine_mark(mark)
-                .size(rems(1.125))
-                .text_color(if open { theme.foreground } else { theme.muted_foreground }),
+            // In its brand colour whether open or not (engine-icons canvas A).
+            jnana_ui::engine_mark(mark).size(rems(1.125)).text_color(jnana_ui::engine_color(mark, theme.is_dark())),
         )
 }
 

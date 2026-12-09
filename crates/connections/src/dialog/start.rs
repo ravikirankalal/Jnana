@@ -306,7 +306,7 @@ pub(crate) fn glyph(engine: Engine, theme: &gpui_kit::component::Theme) -> impl 
 /// One mark, or two side by side, in the 28-unit slot.
 pub(crate) fn marks_slot(marks: &[jnana_db::EngineMark], theme: &gpui_kit::component::Theme) -> impl IntoElement + use<> {
     let size = if marks.len() > 1 { cv(14.) } else { cv(20.) };
-    let color = theme.muted_foreground;
+    let dark = theme.is_dark();
     gpui_kit::component::h_flex()
         .min_w(cv(28.))
         .h(cv(28.))
@@ -314,7 +314,7 @@ pub(crate) fn marks_slot(marks: &[jnana_db::EngineMark], theme: &gpui_kit::compo
         .gap(cv(2.))
         .items_center()
         .justify_center()
-        .children(marks.iter().map(move |m| jnana_ui::engine_mark(*m).size(size).text_color(color)))
+        .children(marks.iter().map(move |m| jnana_ui::engine_mark(*m).size(size).text_color(jnana_ui::engine_color(*m, dark))))
 }
 
 impl Focusable for StartPanel {

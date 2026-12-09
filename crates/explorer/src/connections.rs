@@ -389,7 +389,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(jnana_ui::engine_mark(self.0.mark).small().text_color(theme.popover_foreground))
+            .child(jnana_ui::engine_icon(self.0.mark, cx).small())
             .child(self.0.name.clone())
     }
 }
@@ -880,8 +880,8 @@ impl ConnectionsPage {
         let selected = self.selected.as_ref() == Some(&sel);
         let discovery = Discovery::try_global(cx);
         let sign_in = discovery.as_ref().map(|d| d.read(cx).sign_in(id));
-        // The database's mark (phase 11f "Database marks"): muted, the
-        // open or selected row's in the text colour.
+        // The database's mark in its brand colour (engine-icons canvas,
+        // option A), the same whether open, selected or closed.
         let mark = profile.mark();
         // Only what needs you: not for an open connection, which works.
         let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
@@ -1002,11 +1002,8 @@ impl ConnectionsPage {
                     .justify_center()
                     .when(live, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
             )
-            .child(
-                jnana_ui::engine_mark(mark)
-                    .small()
-                    .text_color(if open || selected { theme.foreground } else { theme.muted_foreground }),
-            )
+            // Its brand colour in every state: open, selected or closed.
+            .child(jnana_ui::engine_icon(mark, cx).small())
             .child(label)
             .children(right)
             .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &focus, menu, window, cx))

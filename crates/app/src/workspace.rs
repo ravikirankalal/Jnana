@@ -1844,9 +1844,8 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .child(
-                                jnana_ui::engine_mark(info.mark)
-                                    .size(rems(0.875))
-                                    .text_color(if active_ix == ix { theme.foreground } else { theme.muted_foreground }),
+                                // In its brand colour, in every state.
+                                jnana_ui::engine_mark(info.mark).size(rems(0.875)).text_color(jnana_ui::engine_color(info.mark, theme.is_dark())),
                             ),
                     )
                     .suffix(jnana_ui::tab_suffix(
@@ -2745,7 +2744,7 @@ impl Workspace {
                                         .items_center()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none())
+                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none().text_color(jnana_ui::engine_color(mark, theme.is_dark())))
                                         .child(div().min_w_0().truncate().child(n))
                                 }))
                     // The session's state in words, as on the tab and in the status bar.
@@ -2888,6 +2887,7 @@ impl Workspace {
         let foreground = cx.theme().foreground;
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
+        let dark = cx.theme().is_dark();
         let mut bar = StatusBar::new();
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
@@ -2960,7 +2960,7 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(foreground)
                                 // The database's mark before its version (phase 11f).
-                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(muted))
+                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(jnana_ui::engine_color(mark, dark)))
                                 .child(short_version(&info.version))
                                 .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                         )
