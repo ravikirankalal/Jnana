@@ -878,11 +878,17 @@ mod suggestions {
 /// holding transaction 1: one counted UPDATE, or (14n) writes the server
 /// holds that the parser could not count.
 fn confirming_connection_with_txn(cx: &mut TestAppContext, uncounted: bool) -> Uuid {
+    connection_with_txn(cx, uncounted, true)
+}
+
+/// [`confirming_connection_with_txn`] on a connection that confirms
+/// commits or not.
+fn connection_with_txn(cx: &mut TestAppContext, uncounted: bool, confirm_commits: bool) -> Uuid {
     use jnana_db::{ConnectionProfile, Epoch, Link, SessionEvent, SessionSnapshot, TxnId, TxnInfo, TxnOrigin, Writes};
     setup(cx);
     let mut profile = ConnectionProfile::new(Engine::Postgres);
     profile.name = "shop".into();
-    profile.confirm_commits = true;
+    profile.confirm_commits = confirm_commits;
     let id = profile.id;
     cx.update(|cx| {
         crate::txn::Transactions::ensure(cx);
@@ -975,6 +981,39 @@ fn the_commit_strip_offers_always_allow_for_one_writer_only(cx: &mut TestAppCont
     assert_eq!(always(cx).as_deref(), Some("Always allow Claude’s commits"));
     record(cx, None);
     assert_eq!(always(cx), None, "the user's write too: Commit only");
+}
+
+/// P0 (Oracle retest): with Confirm commits off, an open transaction with
+/// writes (an agent's DELETE, say) still shows the Commit bar, so the user
+/// can end what the agent waits on; no Always allow there (nothing waits
+/// for Commit by rule). Collapsed, the bar stays under the output bar, and
+/// the status bar's "Transaction open" opens the panel.
+#[gpui_kit::test]
+fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut TestAppContext) {
+    let id = connection_with_txn(cx, false, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "DELETE FROM jnana_q;".into(), false, window, cx));
+    let key = jnana_connections::SessionKey::new(id, jnana_db::SessionId::FIRST);
+    let me = tab.entity_id();
+    let run = crate::txn::RunWrites {
+        statements: vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()],
+        tab: Some(me),
+        by: Some("Claude Code".into()),
+        ..Default::default()
+    };
+    cx.update(|_, cx| crate::txn::Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx)));
+    cx.run_until_parked();
+    let found = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    assert!(found(cx, "commit-strip-commit") && found(cx, "commit-strip-rollback"), "Commit and Roll back show");
+    assert!(!found(cx, "commit-strip-always"), "no Always allow where commits don't wait");
+    tab.update(cx, |t, cx| t.set_panel(super::PanelSize::Collapsed, cx));
+    assert!(found(cx, "commit-strip-commit"), "still there with the output collapsed");
+    assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));
+    assert_eq!(tab.read_with(cx, |t, _| t.panel), super::PanelSize::Normal);
 }
 
 /// Agent status (canvas, approved 9 Dec): the strip carries the app's

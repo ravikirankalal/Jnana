@@ -177,7 +177,19 @@ impl<T: TxnView> OpenTxn<T> {
     /// wrote though the parser counted nothing; the terminal's Commit bar
     /// shows those too).
     pub fn waits_for_commit(&self) -> bool {
-        self.confirms && (self.info.write_count() > 0 || self.info.uncounted())
+        self.confirms && self.has_writes()
+    }
+
+    /// It holds writes, counted or not, on any connection: a query tab
+    /// shows its Commit bar for them (Oracle opens one with any DML, and a
+    /// BEGIN does on the others), so the user can always end it.
+    pub fn has_writes(&self) -> bool {
+        self.info.write_count() > 0 || self.info.uncounted()
+    }
+
+    /// The connection confirms commits (Production, "Confirm commits").
+    pub fn confirms(&self) -> bool {
+        self.confirms
     }
 
     /// The server holds writes that were not counted (14n).
@@ -523,6 +535,13 @@ impl Transactions {
     /// `connection`'s writes waiting for Commit.
     pub fn pending(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.pending(connection)
+    }
+
+    /// `connection`'s open transaction with writes in it, whether or not
+    /// the connection confirms commits: what a query tab's Commit bar
+    /// shows (see [`OpenTxn::has_writes`]).
+    pub fn uncommitted(&self, connection: SessionKey) -> Option<&PendingCommit> {
+        self.book.open(connection).filter(|p| p.has_writes())
     }
 
     /// Any open transaction of `connection` (also one the user's BEGIN
@@ -1240,7 +1259,10 @@ mod tests {
         book.set(CONN, Some(&txn(1, &[("UPDATE t SET a = 1", 1)])), false);
         assert!(book.open(CONN).is_some(), "the user's BEGIN is still an open transaction");
         assert!(book.pending(CONN).is_none());
-        assert!(book.counting_down().is_empty(), "no strip, so no countdown to repaint");
+        assert!(book.counting_down().is_empty(), "no countdown to repaint");
+        // Its writes still show a Commit bar in the query tab (P0, Oracle
+        // retest): the user can always end it.
+        assert!(book.open(CONN).is_some_and(|p| p.has_writes() && !p.confirms()));
     }
 
     #[test]

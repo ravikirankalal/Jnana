@@ -1615,6 +1615,22 @@ impl QueryTab {
         self.confirm_answer
     }
 
+    /// The status bar's "Transaction open": brings the Commit bar (Commit,
+    /// Roll back, what changed) into view, opening the output panel when
+    /// it is collapsed. False when this tab's session has no transaction
+    /// with writes (the app then shows its own place for it).
+    pub fn show_commit_bar(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.session_key_or_primary(cx) else { return false };
+        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).uncommitted(key).is_some()) {
+            return false;
+        }
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
+        cx.notify();
+        true
+    }
+
     /// The agent's own COMMIT (or END) the current (or last) run held
     /// back under Confirm commits: not sent, nor anything after it; its
     /// transaction waits for the user's Commit. Cleared when a new run
@@ -3920,11 +3936,15 @@ impl Render for QueryTab {
         let panel = self.panel;
         let status_row = self.render_status_row(cx);
         let commit_strip = self.render_commit_strip(cx);
+        // Commit and Roll back stay reachable with the output collapsed:
+        // the strip then sits right under the output bar.
+        let (commit_strip, commit_strip_collapsed) = if panel == PanelSize::Collapsed { (None, commit_strip) } else { (commit_strip, None) };
         let lost_strip = self.render_lost_strip(cx);
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
             .child(self.render_output_bar(window, cx))
+            .children(commit_strip_collapsed)
             .when(panel != PanelSize::Collapsed, |this| {
                 this.child(
                     v_flex()

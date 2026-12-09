@@ -565,10 +565,11 @@ impl QueryTab {
             Some(false) => self.keep_one_reconnect(),
             None => {}
         }
+        // On every connection (Oracle opens a transaction with any DML, a
+        // BEGIN does elsewhere): the Commit bar shows its writes and who
+        // made them, so the user can always end it.
         let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() else { return };
-        if !txn::confirms_commits(&profile) {
-            return;
-        }
+        let confirms = txn::confirms_commits(&profile);
         let mut run = RunWrites { tab: Some(cx.entity_id()), by: self.run_by.clone(), ..Default::default() };
         for output in &self.outputs {
             // The session's own classification, reported with the run.
@@ -586,7 +587,8 @@ impl QueryTab {
             run.marks.extend(output.statement);
         }
         let Some(key) = self.session_key_or_primary(cx) else { return };
-        self.auto_commit_due = !run.statements.is_empty();
+        // Always allow commits only matters where commits wait.
+        self.auto_commit_due = confirms && !run.statements.is_empty();
         Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx));
         self.commit_if_always_allowed(cx);
     }
@@ -708,7 +710,7 @@ impl QueryTab {
         match event {
             TxEvent::Changed(id) if mine(id) => {
                 // Who wrote it, while it is open (a rollback names them).
-                if let Some(p) = Transactions::try_global(cx).and_then(|t| t.read(cx).pending(*id).map(|p| p.writers().to_vec())) {
+                if let Some(p) = Transactions::try_global(cx).and_then(|t| t.read(cx).uncommitted(*id).map(|p| p.writers().to_vec())) {
                     self.txn_writers = p;
                 }
                 self.commit_if_always_allowed(cx);
@@ -766,7 +768,7 @@ impl QueryTab {
     pub fn pending_commit_marks(&self, cx: &Context<Self>) -> Vec<usize> {
         let Some(id) = self.session_key_or_primary(cx) else { return Vec::new() };
         let Some(transactions) = Transactions::try_global(cx) else { return Vec::new() };
-        match transactions.read(cx).pending(id) {
+        match transactions.read(cx).uncommitted(id) {
             Some(p) if p.tab() == Some(cx.entity_id()) => p.marks().to_vec(),
             _ => Vec::new(),
         }
@@ -780,7 +782,9 @@ impl QueryTab {
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
         let (txn_id, summary, remaining, busy, always) = {
             let t = transactions.read(cx);
-            let pending = t.pending(id)?;
+            // Any open transaction with writes, Confirm commits on or off:
+            // the user can always end what an agent (or they) left open.
+            let pending = t.uncommitted(id)?;
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
             // The strip names the query connection by its pid.
@@ -790,7 +794,8 @@ impl QueryTab {
             // agent's writes in it, it waits for the user: Commit only.
             let always = pending
                 .sole_writer()
-                .filter(|_| profile.environment != Some(jnana_db::Environment::Production))
+                // Only where commits wait for Commit at all.
+                .filter(|_| pending.confirms() && profile.environment != Some(jnana_db::Environment::Production))
                 .map(|writer| always_allow_copy(writer, &profile.display_name()));
             (pending.id(), pending.summary(&label), pending.remaining(Instant::now()), t.is_busy(id), always)
         };
@@ -881,7 +886,7 @@ impl QueryTab {
     pub(super) fn render_pending_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions = Transactions::try_global(cx)?;
-        transactions.read(cx).pending(id)?;
+        transactions.read(cx).uncommitted(id)?;
         Some(
             div()
                 .pt_2()
