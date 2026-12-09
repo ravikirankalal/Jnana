@@ -874,34 +874,9 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // What runs: the statements before k in one go (the tab stops at the
     // first it asks about), then k alone; with the card's Run it, k goes
     // with that answer (no second dialog for the same reasons).
-    let at_k = |k: usize, reasons: Vec<jnana_db::Reason>| if card_answered { Which::Answered(k, reasons) } else { Which::One(k) };
-    let segments: Vec<Which> = match (statement, asks) {
-        (Some(n), None) => vec![Which::One(n)],
-        (Some(n), Some((_, reasons))) => vec![at_k(n, reasons)],
-        (None, None) => vec![Which::Script],
-        (None, Some((1, reasons))) => vec![at_k(1, reasons)],
-        (None, Some((k, reasons))) => vec![Which::Range(1, k - 1), at_k(k, reasons)],
-    };
+    let segments = plan_segments(statement, asks, card_answered);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
-    let mut all = FileRun::default();
-    for which in segments {
-        let at = match &which {
-            Which::One(n) | Which::Answered(n, _) => Some(*n),
-            _ => None,
-        };
-        let confirm = (at.is_some() && at == stop_at).then(|| Registered {
-            request: request.clone(),
-            tab: name.clone(),
-            statement: at.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
-            file: true,
-        });
-        let one = run_once(&file, which, &reason, confirm, wait, t, cx).await?;
-        let stop = one.timed_out || one.error_text.is_some() || one.asked.is_some_and(|a| a != Asked::Confirmed);
-        all.add(one);
-        if stop {
-            break;
-        }
-    }
+    let all = run_segments(&file, segments, stop_at, &statements, request, &name, &reason, wait, t.window, cx).await?;
     let timed_out = all.timed_out;
     let out = cx.update(|cx| {
         let named_now = file.read(cx).sql(cx);
@@ -965,16 +940,32 @@ struct FileRun {
 
 impl FileRun {
     /// Adds the next run's: its receipts after these, its result shown.
+    /// Adds the next segment's run. A file run the tab stopped at a
+    /// question keeps its earlier receipts and Messages on the tab, so what
+    /// was already counted (the same file statement, the same message) is
+    /// left out.
     fn add(&mut self, next: FileRun) {
-        let offset = self.ran.len();
         self.timed_out |= next.timed_out;
-        if next.result.is_some() || !next.ran.is_empty() {
-            self.shown_ix = offset + next.shown_ix;
-            self.result = next.result.or(self.result.take());
+        let shown = next.ran.get(next.shown_ix).map(|r| r.statement);
+        let mut fresh = Vec::new();
+        for r in next.ran {
+            if r.statement.is_none() || !self.ran.iter().any(|old| old.statement == r.statement) {
+                fresh.push(r);
+            }
         }
-        self.ran.extend(next.ran);
+        self.ran.extend(fresh);
+        if next.result.is_some() {
+            self.result = next.result;
+            if let Some(ix) = shown.and_then(|s| self.ran.iter().rposition(|r| r.statement == s)) {
+                self.shown_ix = ix;
+            }
+        }
         self.error_text = self.error_text.take().or(next.error_text);
-        self.messages.extend(next.messages);
+        for m in next.messages {
+            if !self.messages.contains(&m) {
+                self.messages.push(m);
+            }
+        }
         self.asked = next.asked.or(self.asked);
     }
 }
@@ -1009,8 +1000,20 @@ fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jn
 /// the tab shows it. `confirm`: the statement waits behind the tab's own
 /// confirmation; while it is open the window is blocked (the request says
 /// needs_user), and the user's answer is `asked`.
-async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
-    cx.update_window(t.window, |_, window, cx| {
+async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, window: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+    // A run that starts and ends between two looks is still seen.
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let _seen = {
+        let seen = seen.clone();
+        cx.update(|cx| {
+            cx.subscribe(file, move |_, e: &jnana_query::QueryTabEvent, _| {
+                if matches!(e, jnana_query::QueryTabEvent::RunningChanged) {
+                    seen.set(true);
+                }
+            })
+        })
+    };
+    cx.update_window(window, |_, window, cx| {
         file.update(cx, |f, cx| {
             // History keeps the agent's reason with the run's name ("Why").
             f.set_next_run_reason(Some(reason.to_string()));
@@ -1032,7 +1035,7 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
     let timed_out = loop {
         sleep(cx, Duration::from_millis(100)).await;
         let running = cx.update(|cx| file.read(cx).is_running());
-        started |= running;
+        started |= running || seen.get();
         // The tab's confirmation is up (its own `confirming`): wait for the
         // user's answer.
         if asked.is_none()
@@ -1120,6 +1123,60 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             asked,
         }
     }))
+}
+
+/// What run_file starts, given `statement` (one, 1-based) or the whole
+/// file, and the first statement the gate asks about (`asks`, 1-based,
+/// with its reasons): the statements before it in one go, then it alone;
+/// with the card's Run it (`card_answered`), it goes with that answer.
+fn plan_segments(statement: Option<usize>, asks: Option<(usize, Vec<jnana_db::Reason>)>, card_answered: bool) -> Vec<Which> {
+    let at_k = |k: usize, reasons: Vec<jnana_db::Reason>| if card_answered { Which::Answered(k, reasons) } else { Which::One(k) };
+    match (statement, asks) {
+        (Some(n), None) => vec![Which::One(n)],
+        (Some(n), Some((_, reasons))) => vec![at_k(n, reasons)],
+        (None, None) => vec![Which::Script],
+        (None, Some((1, reasons))) => vec![at_k(1, reasons)],
+        (None, Some((k, reasons))) => vec![Which::Range(1, k - 1), at_k(k, reasons)],
+    }
+}
+
+/// Runs `segments` in turn on the file tab, stopping at a timeout, an
+/// error, or a question the user didn't answer with Run anyway. The
+/// statement at `stop_at` waits behind the tab's own confirmation, with
+/// the window blocked for agents (prompts) until the user answers.
+#[allow(clippy::too_many_arguments)]
+async fn run_segments(
+    file: &Entity<QueryTab>,
+    segments: Vec<Which>,
+    stop_at: Option<usize>,
+    statements: &[String],
+    request: Option<String>,
+    name: &str,
+    reason: &str,
+    wait: Duration,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<FileRun, AgentError> {
+    let mut all = FileRun::default();
+    for which in segments {
+        let at = match &which {
+            Which::One(n) | Which::Answered(n, _) => Some(*n),
+            _ => None,
+        };
+        let confirm = (at.is_some() && at == stop_at).then(|| Registered {
+            request: request.clone(),
+            tab: name.to_string(),
+            statement: at.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
+            file: true,
+        });
+        let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
+        let stop = one.timed_out || one.error_text.is_some() || one.asked.is_some_and(|a| a != Asked::Confirmed);
+        all.add(one);
+        if stop {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 /// A receipt's DBMS_OUTPUT lines and notices, `None` when it has neither.
@@ -1597,5 +1654,193 @@ mod tests {
         let s = save_answer(1, true, None, Some("/x/scratch.sql".into()), true);
         assert_eq!((s["scratch"].as_bool(), s["path"].as_str()), (Some(true), Some("/x/scratch.sql")));
         assert!(save_answer(1, true, None, None, false).get("note").is_none());
+    }
+
+    /// run_file headless (QueryTab::simulate): statements before the
+    /// question run in one go, the question's statement alone behind the
+    /// tab's own dialog; Esc runs nothing more; an answer given on the
+    /// approval card sends it with no second dialog. Nothing after it runs.
+    mod simulated {
+        use super::super::{Asked, FileRun, Which, plan_segments, run_segments};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+        use jnana_db::{Engine, Gated, Reason};
+        use jnana_query::QueryTab;
+        use jnana_query::test_support::{affected, rows};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::OnceLock;
+        use std::time::Duration;
+
+        const FILE: &str = "SELECT 1;\nSELECT 2;\nUPDATE orders SET status = 'x';\nSELECT 4;\nSELECT 5;\n";
+        type Sent = Rc<RefCell<Vec<(String, Option<usize>, bool)>>>;
+
+        fn unbounded() -> Reason {
+            Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) }
+        }
+
+        fn statements() -> Vec<String> {
+            jnana_db::sql::split_statements(FILE, Engine::Postgres)
+        }
+
+        fn file_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext, Sent, gpui_kit::AnyWindowHandle) {
+            static CONFIG: OnceLock<std::path::PathBuf> = OnceLock::new();
+            CONFIG.get_or_init(|| {
+                let dir = std::env::temp_dir().join(format!("jnana-app-run-file-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&dir);
+                // SAFETY: set once, before this test's App reads them.
+                unsafe {
+                    std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                    std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+                    std::env::set_var("JNANA_NO_DISCOVERY", "1");
+                }
+                dir
+            });
+            let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+            let id = profile.id;
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                jnana_ui::init(cx);
+                jnana_connections::init(cx);
+                jnana_scripts::init(cx);
+                jnana_query::txn::Transactions::ensure(cx);
+                jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+            cx.run_until_parked();
+            let (handle, tab) = cx
+                .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), FILE.into(), false, window, cx))))
+                .expect("open the test window");
+            let window: gpui_kit::AnyWindowHandle = handle.into();
+            let mut vcx = VisualTestContext::from_window(window, cx);
+            let sent: Sent = Rc::default();
+            let log = sent.clone();
+            tab.update(&mut vcx, |t, _| {
+                t.simulate(Rc::new(move |script: &str, statement: Option<usize>, confirmed: bool| {
+                    log.borrow_mut().push((script.to_string(), statement, confirmed));
+                    if script.contains("UPDATE") && !confirmed {
+                        return Some(Gated::confirm_for_test(vec![unbounded()], 7));
+                    }
+                    let mut events = Vec::new();
+                    for (i, s) in jnana_db::sql::split_statements(script, Engine::Postgres).iter().enumerate() {
+                        let sql = s.trim().trim_end_matches(';').trim();
+                        if sql.starts_with("UPDATE") {
+                            events.extend(affected(i, sql, 9));
+                        } else {
+                            events.extend(rows(i, sql, &[("?column?", "int4")], &[&[Some("1")]], false));
+                        }
+                    }
+                    Some(Gated::Ran(events))
+                }))
+            });
+            vcx.run_until_parked();
+            (tab, vcx, sent, window)
+        }
+
+        /// Starts run_file's segments for the whole file, as run_file does
+        /// once the gate says statement 3 asks.
+        type Done = Rc<RefCell<Option<FileRun>>>;
+
+        fn start(tab: &Entity<QueryTab>, window: gpui_kit::AnyWindowHandle, vcx: &mut VisualTestContext, card_answered: bool) -> Done {
+            let segments = plan_segments(None, Some((3, vec![unbounded()])), card_answered);
+            let file = tab.clone();
+            let done: Done = Rc::default();
+            let out = done.clone();
+            vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
+                let all = run_segments(&file, segments, Some(3), &statements(), Some("r1".into()), "f1", "Fix the totals", Duration::from_secs(20), window, &mut cx)
+                    .await
+                    .expect("the window is open");
+                *out.borrow_mut() = Some(all);
+            })
+            .detach();
+            done
+        }
+
+        /// The run's answer, once run_file's segments ended.
+        fn finished(vcx: &mut VisualTestContext, done: &Done) -> FileRun {
+            pump(vcx, |_| done.borrow().is_some());
+            done.borrow_mut().take().expect("finished")
+        }
+
+        /// Lets the run's polling go on until `done`.
+        fn pump(vcx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+            for _ in 0..100 {
+                if done(vcx) {
+                    return;
+                }
+                vcx.executor().advance_clock(Duration::from_millis(100));
+                vcx.run_until_parked();
+            }
+            panic!("the run didn't get there");
+        }
+
+        fn click(vcx: &mut VisualTestContext, id: &'static str) {
+            vcx.update(|window, cx| {
+                window.render_frame(cx);
+                window.click(id, cx);
+            });
+            vcx.run_until_parked();
+        }
+
+        #[test]
+        fn the_plan_is_the_statements_before_then_it_alone() {
+            assert!(matches!(plan_segments(None, Some((3, vec![unbounded()])), false).as_slice(), [Which::Range(1, 2), Which::One(3)]));
+            assert!(matches!(plan_segments(None, Some((3, vec![unbounded()])), true).as_slice(), [Which::Range(1, 2), Which::Answered(3, _)]));
+            assert!(matches!(plan_segments(None, Some((1, vec![unbounded()])), false).as_slice(), [Which::One(1)]));
+            assert!(matches!(plan_segments(None, None, false).as_slice(), [Which::Script]));
+            assert!(matches!(plan_segments(Some(4), None, false).as_slice(), [Which::One(4)]));
+        }
+
+        #[gpui_kit::test]
+        fn a_file_run_stops_at_the_question_and_runs_it_alone_on_yes(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab(cx);
+            let run = start(&tab, window, &mut vcx, false);
+            pump(&mut vcx, |vcx| tab.read_with(vcx, |t, _| t.confirming().is_some()));
+            {
+                let sent = sent.borrow();
+                assert_eq!(sent.len(), 2, "{sent:?}");
+                assert!(sent[0].0.contains("SELECT 2") && !sent[0].0.contains("UPDATE"), "1-2 in one go: {sent:?}");
+                assert_eq!((sent[1].1, sent[1].2), (Some(2), false), "then statement 3 alone");
+            }
+            // The window is blocked for agents while it asks.
+            vcx.update(|_, cx| assert!(super::super::super::prompts::request_waits("r1", cx), "the request waits on the user"));
+            click(&mut vcx, "ok");
+            pump(&mut vcx, |vcx| !tab.read_with(vcx, |t, _| t.is_running()) && sent.borrow().len() == 3);
+            pump(&mut vcx, |vcx| vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)));
+            let all = finished(&mut vcx, &run);
+            assert_eq!(all.asked, Some(Asked::Confirmed));
+            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "each statement once");
+            assert_eq!(all.ran[2].affected, Some(9));
+            assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 4") || s.0.contains("SELECT 5")), "nothing after it runs");
+        }
+
+        #[gpui_kit::test]
+        fn esc_on_the_question_runs_nothing_more(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab(cx);
+            let run = start(&tab, window, &mut vcx, false);
+            pump(&mut vcx, |vcx| tab.read_with(vcx, |t, _| t.confirming().is_some()));
+            click(&mut vcx, "cancel");
+            pump(&mut vcx, |vcx| vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)));
+            let all = finished(&mut vcx, &run);
+            assert_eq!(all.asked, Some(Asked::Declined));
+            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1)], "only what ran before the question");
+            assert_eq!(sent.borrow().len(), 2, "the UPDATE was never sent with a yes: {:?}", sent.borrow());
+            assert!(!sent.borrow().iter().any(|s| s.2));
+            assert!(!tab.read_with(&vcx, |t, _| t.is_running()), "nothing resumes");
+        }
+
+        #[gpui_kit::test]
+        fn an_answer_on_the_card_sends_it_without_a_second_dialog(cx: &mut TestAppContext) {
+            let (tab, mut vcx, sent, window) = file_tab(cx);
+            let run = start(&tab, window, &mut vcx, true);
+            pump(&mut vcx, |vcx| sent.borrow().len() == 3 && !tab.read_with(vcx, |t, _| t.is_running()));
+            let all = finished(&mut vcx, &run);
+            assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+            assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(jnana_query::ConfirmAnswer::AnsweredBefore));
+            let sent = sent.borrow().clone();
+            assert_eq!(sent.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(0), false), (Some(2), false), (Some(2), true)]);
+            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
+        }
     }
 }
