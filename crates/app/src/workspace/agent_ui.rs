@@ -355,10 +355,18 @@ impl Workspace {
                 decline.update(cx, |t, cx| t.answer_approval(false, cx));
             })))
             .children(always_kind.map(|kind| {
-                Button::new("agent-write-always")
+                let button = Button::new("agent-write-always")
                     .outline()
                     .xsmall()
-                    .label(format!("Always allow {}", crate::agents::allow::owned_kind(Some(&agent), kind)))
+                    .label(format!("Always allow {}", crate::agents::allow::owned_kind(Some(&agent), kind)));
+                // Live retest 2: say where it's chosen what commits being
+                // allowed means (one line of copy).
+                let button = if kind == jnana_db::AllowKind::Commits {
+                    button.tooltip(format!("{agent}’s writes here then commit as soon as they run; Jnana’s 5-minute automatic rollback no longer applies to them."))
+                } else {
+                    button
+                };
+                button
                     .on_click(cx.listener(move |_, _, _, cx| {
                         always_tab.update(cx, |t, cx| t.answer_always(cx));
                     }))

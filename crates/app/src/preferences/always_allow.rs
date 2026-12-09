@@ -45,7 +45,7 @@ fn kind_head(kind: AllowKind) -> &'static str {
         AllowKind::Edits => "Edits · UPDATE, INSERT, MERGE",
         AllowKind::Deletes => "Deletes · DELETE, TRUNCATE",
         AllowKind::Schema => "Schema · CREATE, ALTER, and statements that commit by themselves",
-        AllowKind::Commits => "Commits · its own transactions",
+        AllowKind::Commits => "Commits · its writes commit as soon as they run; no 5-minute automatic rollback",
     }
 }
 

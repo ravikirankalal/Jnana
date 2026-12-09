@@ -31,20 +31,20 @@ pub(super) enum Approval {
     /// The user said run it: run it now, marked `how` ("approved by you",
     /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
     /// confirms commits: one step, no Commit bar after).
-    /// `always`: the user chose Always allow and this connection's access
-    /// changed from that one to Read and write (their standing choice,
-    /// said in this answer only); `None` when nothing changed.
     /// `question_shown`: the card showed the gate's own question (the
     /// caller's `question`), so its Run anyway answers that question too.
-    Approved { how: String, commit: bool, always: Option<AgentAccess>, question_shown: bool },
+    Approved { how: String, commit: bool, question_shown: bool },
     /// Read and write access: its dry run passed and it runs without a
-    /// question, still marked as a write ("without asking").
-    Allowed(String),
+    /// question, still marked as a write ("without asking"). `dry`: the
+    /// dry run's step, block and rows_would_change, for the answer (live
+    /// retest 3: it went unreported, and its step and block numbers
+    /// looked skipped).
+    Allowed { how: String, dry: Option<Value> },
     /// The user's Always allow for this agent's `kind` here (canvas
     /// agent-allow): its dry run passed (none for a file) and it runs
     /// without a question, marked "Always allowed" (`how`), and its answer
     /// says `by: "always_allow"`. `since`: when the user chose it.
-    AlwaysAllowed { how: String, kind: jnana_db::AllowKind, since: String },
+    AlwaysAllowed { how: String, kind: jnana_db::AllowKind, since: String, dry: Option<Value> },
     /// Declined or not answered: the agent's reply, nothing ran.
     Stopped(Value),
 }
@@ -230,8 +230,9 @@ pub(super) async fn approve(
     {
         let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
         let file = args.get("_no_dry_run").is_some();
+        let mut dry_said = None;
         if !file && no_dry_run.is_none() {
-            let (dry, at) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
+            let (dry, at, said) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
                 Ok(done) => done,
                 Err(running) => return Ok(Approval::Stopped(running)),
             };
@@ -239,9 +240,10 @@ pub(super) async fn approve(
                 set_state(tab, AgentState::Idle, cx);
                 return Ok(Approval::Stopped(at.answer(&message)));
             }
+            dry_said = Some(said);
         }
         if file || no_dry_run.is_none() {
-            return Ok(Approval::AlwaysAllowed { how, kind, since });
+            return Ok(Approval::AlwaysAllowed { how, kind, since, dry: dry_said });
         }
         // Not a file, and it can't be dry-run (inside a transaction, what a
         // savepoint can't undo): it still asks.
@@ -250,9 +252,9 @@ pub(super) async fn approve(
     // a dry run that fails stops it.
     if access == Some(AgentAccess::ReadWrite) && procedural.is_none() {
         if no_dry_run.is_some() {
-            return Ok(Approval::Allowed("without asking · Read and write here".into()));
+            return Ok(Approval::Allowed { how: "without asking · Read and write here".into(), dry: None });
         }
-        let (dry, at) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
+        let (dry, at, said) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
             Ok(done) => done,
             // Still running: the real run never starts.
             Err(running) => return Ok(Approval::Stopped(running)),
@@ -261,7 +263,7 @@ pub(super) async fn approve(
             set_state(tab, AgentState::Idle, cx);
             return Ok(Approval::Stopped(at.answer(&message)));
         }
-        return Ok(Approval::Allowed("without asking · Read and write here".into()));
+        return Ok(Approval::Allowed { how: "without asking · Read and write here".into(), dry: Some(said) });
     }
     let confirm = production.then(|| name.clone());
     let agent = cx.update(|cx| tab.read(cx).agent_name().unwrap_or("The agent").to_string());
@@ -315,11 +317,8 @@ pub(super) async fn approve(
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
             commit: commits && confirms_commits,
-            always: None,
             question_shown,
         }),
-        // Off Production only (the card offers it there): this connection
-        // becomes Read and write; writes still dry-run first.
         // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
         // offers it off Production only, never with Jnana's question): this
         // one runs, and from now on that kind runs without asking (after a
@@ -331,7 +330,6 @@ pub(super) async fn approve(
             Ok(Approval::Approved {
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
                 commit: false,
-                always: None,
                 question_shown,
             })
         }
@@ -415,7 +413,7 @@ async fn dry_run(
     t: &Target,
     cx: &mut AsyncApp,
 ) -> Result<Result<DryRun, Value>, AgentError> {
-    Ok(dry_run_at(client, args, tab, sql, reason, said, t, cx).await?.map(|(dry, _)| dry))
+    Ok(dry_run_at(client, args, tab, sql, reason, said, t, cx).await?.map(|(dry, _, _)| dry))
 }
 
 /// The answer while the dry run in `block` is still running: the real run
@@ -429,7 +427,31 @@ fn still_running(block: u64) -> Value {
     })
 }
 
-/// [`dry_run`], and where it failed when it did.
+/// What the answer of the real run says of its dry run: its own step and
+/// block (why the numbers skip one), and what it would change.
+fn dry_summary(step: Option<u64>, block: Option<u64>, dry: &DryRun) -> Value {
+    let rows = match dry {
+        DryRun::RolledBack(r) => r.rows,
+        _ => None,
+    };
+    let would = rows.map_or_else(|| "what it would change wasn't counted".to_string(), |n| format!("it would change {n} row{}", if n == 1 { "" } else { "s" }));
+    json!({
+        "status": "rolled_back",
+        "step": step,
+        "block": block,
+        "rows_would_change": rows,
+        "message": format!(
+            "Jnana dry-ran it first in its own step and block ({}, rolled back: {would}), then ran it for real: that is why the step and block numbers skip one.",
+            match (step, block) {
+                (Some(s), Some(b)) => format!("step {s}, block {b}"),
+                (None, Some(b)) => format!("block {b}"),
+                _ => "before this one".to_string(),
+            }
+        ),
+    })
+}
+
+/// [`dry_run`], where it failed when it did, and [`dry_summary`].
 #[allow(clippy::too_many_arguments)]
 async fn dry_run_at(
     client: ClientId,
@@ -440,7 +462,7 @@ async fn dry_run_at(
     said: Option<&str>,
     t: &Target,
     cx: &mut AsyncApp,
-) -> Result<Result<(DryRun, FailedAt), Value>, AgentError> {
+) -> Result<Result<(DryRun, FailedAt, Value), Value>, AgentError> {
     let (engine, open) = cx.update(|cx| (tab.read(cx).engine(), tab.read(cx).txn(cx).is_some()));
     let body = sql.trim().trim_end_matches(';').trim();
     let a = dry_run_args(args, sql, reason, said, engine, open)?;
@@ -472,9 +494,10 @@ async fn dry_run_at(
                 }
                 _ => FailedAt::default(),
             };
-            (dry, at)
+            let summary = dry_summary(out["step"].as_u64(), Some(id), &dry);
+            (dry, at, summary)
         }),
-        None => (DryRun::Failed("The dry run didn't finish.".into()), FailedAt::default()),
+        None => (DryRun::Failed("The dry run didn't finish.".into()), FailedAt::default(), Value::Null),
     }))
 }
 
@@ -547,6 +570,18 @@ mod tests {
     use super::*;
 
     use jnana_db::Engine::{MySql, Oracle, Postgres};
+
+    /// Live retest 3: on read_write the real run's answer says its dry run
+    /// (own step and block, rows_would_change) and why numbers skip one.
+    #[test]
+    fn the_real_run_says_its_dry_run() {
+        let report = jnana_terminal::WriteReport { verb: Some("update"), table: Some("jnana_b".into()), rows: Some(1), keys: None, changes: Vec::new(), preview: None };
+        let v = dry_summary(Some(26), Some(28), &DryRun::RolledBack(report));
+        assert_eq!((v["step"].clone(), v["block"].clone(), v["rows_would_change"].clone()), (json!(26), json!(28), json!(1)));
+        let message = v["message"].as_str().unwrap();
+        assert!(message.contains("step 26, block 28, rolled back: it would change 1 row)"), "{message}");
+        assert!(message.contains("skip one"), "{message}");
+    }
 
     #[test]
     fn a_dry_run_names_only_the_agent_s_statement_not_its_preview() {

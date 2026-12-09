@@ -97,8 +97,21 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
         if t.ask().is_some() {
             out.push(format!("its statement in {title}'s prompt"));
         }
+        // A question shown above the prompt, waited on or not: release
+        // clears it, so it is named (never cleared silently).
+        if let Some(q) = t.open_question() {
+            out.push(format!("its question in {title}: “{q}”"));
+        }
     }
     out
+}
+
+/// What of the agent's is running now: it isn't stopped by Release; it
+/// finishes, and then the tab is the user's (its answer says released).
+fn running_things(hold: &Hold, cx: &App) -> Vec<String> {
+    let terminals = hold.terminals.iter().filter(|t| t.read(cx).is_running()).map(|t| format!("A statement is running in {}; it finishes, then the terminal is yours.", t.read(cx).title()));
+    let files = hold.files.iter().filter(|f| f.read(cx).is_running()).map(|f| format!("{} is running; it finishes, then the file is yours.", file_name(f, cx)));
+    terminals.chain(files).collect()
 }
 
 impl Workspace {
@@ -134,7 +147,14 @@ impl Workspace {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
             }
             for what in &asks {
-                confirm.push((format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent), true));
+                let line = match what.strip_prefix("its question ") {
+                    Some(rest) => format!("Cancels {}’s question {rest}; it is told no answer will come.", h.agent),
+                    None => format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent),
+                };
+                confirm.push((line, true));
+            }
+            for running in running_things(&h, cx) {
+                confirm.push((running, true));
             }
             confirm.push((format!("{} is told you released it; its next call has to ask for the connection again.", h.agent), false));
             HoldView { line: hold_line(&name, local(h.since), h.left.map(|(_, frees)| local(frees))), sub, confirm }

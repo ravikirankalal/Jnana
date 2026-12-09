@@ -204,7 +204,9 @@ pub(crate) fn resumable(client: ClientId, t: &Target, cx: &App) -> Value {
                     Some(tab) => {
                         let t = tab.read(cx);
                         let connection = ConnectionRegistry::global(cx).read(cx).profile(t.connection()).map(|p| p.display_name());
-                        json!({ "handle": hub.handle_in(&s.token, super::handles::Kind::Terminal, tab.entity_id().as_u64()), "id": tab.entity_id().as_u64(), "title": t.title().to_string(), "connection": connection, "blocks": t.blocks().len(), "open": true })
+                        // As it will be once resumed: never a handle the
+                        // agent already uses for another tab.
+                        json!({ "handle": hub.handle_after_resume(client, &s.token, super::handles::Kind::Terminal, tab.entity_id().as_u64()), "id": tab.entity_id().as_u64(), "title": t.title().to_string(), "connection": connection, "blocks": t.blocks().len(), "open": true })
                     }
                     // Closed with its connection: it comes back on resume.
                     // Its connection, from the tabs Jnana remembers.

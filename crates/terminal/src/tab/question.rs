@@ -67,6 +67,12 @@ impl super::collab::Collab {
 }
 
 impl TerminalTab {
+    /// The text of the agent's question shown above the prompt and still
+    /// waiting for the user's answer (Release names it as cancelled).
+    pub fn open_question(&self) -> Option<&str> {
+        self.collab.question.as_ref().map(|q| q.text.as_str())
+    }
+
     /// The step of question `text` when it is still the agent's to collect:
     /// waiting for the user, or answered after the agent stopped waiting.
     /// Asking it again then waits on (or returns) that one.

@@ -122,4 +122,19 @@ mod tests {
         assert_eq!(new.get(Kind::Terminal, 1).as_deref(), Some("t2"));
         assert_eq!(new.get(Kind::File, 3).as_deref(), Some("f1"));
     }
+
+    /// Live retest 3: the user's terminal (t1 for the agent now) and the
+    /// resumed session's terminal (t1 there) never share a handle, and the
+    /// one the agent has keeps it.
+    #[test]
+    fn resuming_never_renumbers_what_the_agent_has() {
+        let mut now = HandleBook::default();
+        now.assign(Kind::Terminal, 439);
+        let mut resumed = HandleBook::default();
+        resumed.assign(Kind::Terminal, 442);
+        now.absorb(&resumed);
+        assert_eq!(now.get(Kind::Terminal, 439).as_deref(), Some("t1"));
+        assert_eq!(now.get(Kind::Terminal, 442).as_deref(), Some("t2"));
+        assert_eq!(now.resolve(Kind::Terminal, "t1"), Some(439));
+    }
 }

@@ -53,7 +53,7 @@ pub enum AutoCommit {
 /// An automatic commit in progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AutoCommitState {
-    AfterRun { step: Option<u32> },
+    AfterRun { step: Option<u32>, asked: bool },
     Running { block: u64, line: String },
 }
 
@@ -194,16 +194,32 @@ impl TerminalTab {
     /// Commit bar asks as before. The app calls it after the agent's write
     /// runs; the tab calls it for your own statements.
     pub fn commit_automatically(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
+        self.commit_allowed(step, false, window, cx)
+    }
+
+    /// The agent's own COMMIT (it asked for it; the app held it), when its
+    /// commits are always allowed: it goes through even after the agent's
+    /// own BEGIN, as the agent's block (`step`, the Always allowed tag),
+    /// with the line "Committed · Always allow for Claude Code · 17:06".
+    /// Without the allowance (or with your writes in the transaction, or on
+    /// Production) `No`: it stays held for the Commit bar.
+    pub fn commit_for_agent(&mut self, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
+        self.commit_allowed(step, true, window, cx)
+    }
+
+    /// `asked`: the agent asked for this COMMIT (no BEGIN guard, "Committed
+    /// · …"); else Jnana commits by itself ("Committed automatically · …").
+    fn commit_allowed(&mut self, step: Option<u32>, asked: bool, window: &mut Window, cx: &mut Context<Self>) -> AutoCommit {
         // A statement still runs (e.g. the one the user just said Run anyway
         // to): commit when it ends, if it's still allowed then.
         if self.running.is_some() {
             if self.is_production(cx) || !self.auto_commit_allowed() {
                 return AutoCommit::No;
             }
-            self.auto_commit = Some(AutoCommitState::AfterRun { step });
+            self.auto_commit = Some(AutoCommitState::AfterRun { step, asked });
             return AutoCommit::AfterRun;
         }
-        if self.is_production(cx) || self.txn(cx).is_none() || self.console.txn_failed() || self.began_txn() {
+        if self.is_production(cx) || self.txn(cx).is_none() || self.console.txn_failed() || (!asked && self.began_txn()) {
             return AutoCommit::No;
         }
         let before = self.blocks.last().map(|b| b.id);
@@ -211,7 +227,7 @@ impl TerminalTab {
             (Some(agent), false) => {
                 let Some(since) = self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).map(str::to_string) else { return AutoCommit::No };
                 let guest = self.agent.is_none().then(|| agent.clone());
-                let reason = format!("Committed automatically · Always allow for {agent}");
+                let reason = if asked { format!("Committed · Always allow for {agent}") } else { format!("Committed automatically · Always allow for {agent}") };
                 self.mark_next_run(RunMark { always_allowed: Some(format!("Always allowed · {agent}'s commits since {since}")), ..Default::default() });
                 if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
@@ -220,7 +236,7 @@ impl TerminalTab {
                 self.commit_waiter = None;
                 reason
             }
-            (None, true) if self.allowances.your_commits => {
+            (None, true) if !asked && self.allowances.your_commits => {
                 self.end_transaction(true, window, cx);
                 "Committed automatically · your Always allow".to_string()
             }
@@ -263,8 +279,8 @@ impl TerminalTab {
                 let text = if ok { format!("{line} · {at}") } else { format!("Not committed: the automatic COMMIT failed · {at}") };
                 self.add_auto_line(text, !ok);
             }
-            Some(AutoCommitState::AfterRun { step }) if ok => {
-                self.commit_automatically(step, window, cx);
+            Some(AutoCommitState::AfterRun { step, asked }) if ok => {
+                self.commit_allowed(step, asked, window, cx);
             }
             Some(AutoCommitState::AfterRun { .. }) => {}
             other => self.auto_commit = other,

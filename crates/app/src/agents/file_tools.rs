@@ -764,7 +764,7 @@ async fn approve_file_writes(
         // the writes alone, and the tab still asks its question.
         super::approval::Approval::Approved { question_shown: true, .. } => FileApproval::Approved,
         super::approval::Approval::Approved { .. } => FileApproval::NoCard,
-        super::approval::Approval::Allowed(_) | super::approval::Approval::NotNeeded => FileApproval::NoCard,
+        super::approval::Approval::Allowed { .. } | super::approval::Approval::NotNeeded => FileApproval::NoCard,
         // The user's Always allow for this kind: no card; the tab still asks
         // its own questions unless their switches cover them.
         super::approval::Approval::AlwaysAllowed { kind, since, .. } => FileApproval::AlwaysAllowed { kind, since },

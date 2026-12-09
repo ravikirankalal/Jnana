@@ -63,6 +63,9 @@ pub struct Ended {
     pub by: Option<&'static str>,
     pub writes: Option<usize>,
     pub rows_changed: u64,
+    /// When it ended (live retest 3: `last` had no time, so an older one
+    /// read as the latest).
+    pub at: chrono::DateTime<chrono::Local>,
 }
 
 /// The open transaction of a session, as last seen (its counts, for a
@@ -100,9 +103,14 @@ pub fn ended_by(cause: Option<RollbackCause>, agent_running: bool) -> &'static s
     }
 }
 
+/// Since when Jnana follows transactions (its first registry event), for
+/// "none ended since …".
+static WATCHING_SINCE: std::sync::OnceLock<chrono::DateTime<chrono::Local>> = std::sync::OnceLock::new();
+
 /// Follows the registry: what each session's transaction is, and how it
 /// ended. Called from `agents::start`.
 pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
+    WATCHING_SINCE.get_or_init(chrono::Local::now);
     match event {
         RegistryEvent::TxnChanged(key) => {
             let seen = ConnectionRegistry::global(cx).read(cx).txn(*key).map(|txn| Seen {
@@ -126,13 +134,27 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     let tab = tab.read(cx);
                     let engine = tab.engine();
                     tab.blocks().last().is_some_and(|b| {
-                        b.agent.as_ref().is_some_and(|a| a.always_allowed.is_some())
+                        // Not the agent's own COMMIT sent under its
+                        // allowance ("Committed · Always allow …"): that one
+                        // is the agent's.
+                        b.agent.as_ref().is_some_and(|a| a.always_allowed.is_some() && a.reason.starts_with("Committed automatically"))
                             && jnana_db::AllowKind::of_statement(&b.input, engine) == Some(jnana_db::AllowKind::Commits)
                     })
                 });
+            // A dry run's own BEGIN … ROLLBACK is no transaction of the
+            // agent's: never `last` (live retest 3: the dry run's rollback
+            // read as how the agent's last transaction ended).
+            let dry_run = agent_running
+                && terminal_of(*key, t, cx).is_some_and(|tab| {
+                    tab.read(cx).blocks().last().is_some_and(|b| b.agent.as_ref().is_some_and(|a| a.dry_run || a.reason.starts_with("Undo the dry run")))
+                });
             let seen = cx.default_global::<Txns>().open.remove(key);
+            if dry_run {
+                return;
+            }
             // Only the counts of the transaction that ended.
             let seen = seen.filter(|s| s.txn == ending.txn());
+            let at = chrono::Local::now();
             let ended = match *ending {
                 TxnEnding::Committed(txn) => Ended {
                     txn,
@@ -141,6 +163,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     by: automatic.then_some("always_allow"),
                     writes: seen.and_then(|s| s.writes),
                     rows_changed: seen.map_or(0, |s| s.rows_changed),
+                    at,
                 },
                 TxnEnding::RolledBack { txn, cause, statements, rows_changed } => Ended {
                     txn,
@@ -149,6 +172,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     by: None,
                     writes: Some(statements),
                     rows_changed,
+                    at,
                 },
             };
             if let TxnEnding::RolledBack { cause, .. } = *ending
@@ -287,7 +311,7 @@ pub(super) fn last_ended_of(key: SessionKey, cx: &App) -> Option<(jnana_db::TxnI
 
 /// `wait_transaction`'s answer once the transaction ended.
 pub fn ended_json(e: &Ended) -> Value {
-    let mut v = json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by });
+    let mut v = json!({ "status": e.status, "writes": e.writes, "rows_changed": e.rows_changed, "ended_by": e.ended_by, "at": at_ist(e.at) });
     // Jnana's automatic commit says why it was allowed (also in `last`).
     if let Some(by) = e.by {
         v["by"] = json!(by);
@@ -370,12 +394,21 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     // Its session now, else the one its last run used (a file tab may give
     // its session back once nothing is open): how the last one ended.
     let id = file.entity_id();
+    // Nothing open: still a step of its own (live retest 2).
+    let none_open = |last: Option<Ended>, cx: &mut AsyncApp| -> Res {
+        let (step, ix) = super::file_tools::begin_step(client, &file, "Checked for an open transaction", reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        super::file_tools::finish(&file, ix, Some("none open".into()), cx);
+        let mut v = no_transaction(last, 0, WATCHING_SINCE.get().copied());
+        v["step"] = json!(step);
+        Ok(v)
+    };
     let Some(key) = cx.update(|cx| file.read(cx).session_key(cx).or_else(|| cx.try_global::<FileSessions>().and_then(|f| f.0.get(&id).copied()))) else {
-        return Ok(no_transaction(None));
+        return none_open(None, cx);
     };
     let open = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
     let Some(txn) = open else {
-        return Ok(no_transaction(cx.update(|cx| last_ended(key, cx))));
+        let last = cx.update(|cx| last_ended(key, cx));
+        return none_open(last, cx);
     };
     let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
     let (step, ix) = super::file_tools::begin_step(
@@ -409,12 +442,23 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         return wait_file_transaction(client, args, &reason, wait, t, cx).await;
     }
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    // Nothing open: still a step of its own (live retest 2: it had none).
+    let none_open = |last: Option<Ended>, cx: &mut AsyncApp| {
+        let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Checked for an open transaction", &reason, AgentState::Idle, cx);
+        let connection = cx.update(|cx| tab.read(cx).connection());
+        cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some("none open".into()), cx)));
+        let saved = cx.update(|cx| writes_after(&tab, last.as_ref().map(|l| l.at), cx));
+        let mut v = no_transaction(last, saved, WATCHING_SINCE.get().copied());
+        v["step"] = json!(step);
+        v
+    };
     let Some(key) = cx.update(|cx| tab.read(cx).session_key()) else {
-        return Ok(no_transaction(None));
+        return Ok(none_open(None, cx));
     };
     let open = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed)));
     let Some((txn, _, _)) = open else {
-        return Ok(no_transaction(cx.update(|cx| last_ended(key, cx))));
+        let last = cx.update(|cx| last_ended(key, cx));
+        return Ok(none_open(last, cx));
     };
     // One step per transaction: calling again resumes it.
     let connection = cx.update(|cx| tab.read(cx).connection());
@@ -492,13 +536,62 @@ pub(super) fn note_file_session(file: gpui_kit::EntityId, key: SessionKey, cx: &
     cx.default_global::<FileSessions>().0.insert(file, key);
 }
 
-/// No transaction open there: and how the last one ended, if Jnana saw it.
-fn no_transaction(last: Option<Ended>) -> Value {
+/// "16:52:07 IST", to the second (the agent tells one end from the next).
+fn at_ist(at: chrono::DateTime<chrono::Local>) -> String {
+    let offset = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("IST");
+    format!("{} IST", at.with_timezone(&offset).format("%H:%M:%S"))
+}
+
+/// No transaction open there: how the last one ended, with its time, if
+/// Jnana saw it, else "none since"; `saved_since`: the writes that ran
+/// after it with none open (each saved as it ran: autocommit), so `last`
+/// never reads as the latest when it isn't (live retest 3). `since`: when
+/// Jnana began to watch (the session's start), for "none since".
+fn no_transaction(last: Option<Ended>, saved_since: usize, since: Option<chrono::DateTime<chrono::Local>>) -> Value {
     let mut v = json!({ "status": "no_transaction", "writes": null, "rows_changed": 0, "ended_by": null });
-    if let Some(last) = last {
-        v["last"] = ended_json(&last);
+    let after = if last.is_some() { " after it" } else { "" };
+    let autocommit = match saved_since {
+        0 => String::new(),
+        1 => format!(" 1 write ran{after} with no transaction open, so it was saved as it ran (autocommit)."),
+        n => format!(" {n} writes ran{after} with no transaction open, so each was saved as it ran (autocommit)."),
+    };
+    match &last {
+        Some(last) => {
+            v["last"] = ended_json(last);
+            v["message"] = json!(format!(
+                "No transaction is open. The last one Jnana saw end was {} at {} (ended_by {}).{autocommit}",
+                last.status.replace('_', " "),
+                at_ist(last.at),
+                last.ended_by
+            ));
+        }
+        None => {
+            v["last"] = Value::Null;
+            let since = since.map(|s| format!(" since {}", at_ist(s))).unwrap_or_default();
+            v["message"] = json!(format!("No transaction is open, and none ended{since}.{autocommit}"));
+        }
+    }
+    if saved_since > 0 {
+        v["saved_since_last"] = json!(saved_since);
     }
     v
+}
+
+/// The writes in `tab` that finished after `after` (all of them when
+/// `None`), not dry runs: with no transaction open now, each was saved as
+/// it ran.
+fn writes_after(tab: &Entity<TerminalTab>, after: Option<chrono::DateTime<chrono::Local>>, cx: &App) -> usize {
+    tab.read(cx)
+        .blocks()
+        .iter()
+        .filter(|b| b.agent.as_ref().is_none_or(|a| !a.dry_run))
+        .filter(|b| b.rows_changed().is_some())
+        .filter(|b| match (b.finished, after) {
+            (Some(f), Some(a)) => f > a,
+            (Some(_), None) => true,
+            (None, _) => false,
+        })
+        .count()
 }
 
 // ---------------------------------------------------------------------------
@@ -619,7 +712,7 @@ mod tests {
         assert_eq!(undone_words(Some(2), 5), "5 row changes undone");
         assert_eq!(undone_words(Some(2), 0), "2 writes undone");
         assert_eq!(undone_words(None, 0), "nothing to undo");
-        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1 };
+        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1, at: chrono::Local::now() };
         let v = lost_json("Terminal 1", Some("t1".into()), RollbackCause::Timeout, &e, "15:58");
         assert_eq!(v["ended_by"], "jnana");
         assert_eq!(v["why"], "it was left open too long");
@@ -649,10 +742,22 @@ mod tests {
 
     #[test]
     fn no_transaction_tells_how_the_last_one_ended() {
-        assert_eq!(no_transaction(None)["status"], "no_transaction");
-        assert!(no_transaction(None).get("last").is_none());
-        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3 };
-        let v = no_transaction(Some(e));
-        assert_eq!(v["last"], json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user" }));
+        use chrono::TimeZone;
+        // 16:30:00 IST.
+        let since = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 0, 0).unwrap().with_timezone(&chrono::Local);
+        let none = no_transaction(None, 0, Some(since));
+        assert_eq!(none["status"], "no_transaction");
+        assert_eq!(none["last"], Value::Null);
+        assert_eq!(none["message"], "No transaction is open, and none ended since 16:30:00 IST.");
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 22, 7).unwrap().with_timezone(&chrono::Local);
+        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3, at };
+        let v = no_transaction(Some(e.clone()), 0, Some(since));
+        assert_eq!(v["last"], json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": "16:52:07 IST" }));
+        assert!(v.get("saved_since_last").is_none());
+        // Live retest 3: writes after it, with none open, were saved as
+        // they ran; `last` doesn't read as the latest.
+        let v = no_transaction(Some(e), 2, Some(since));
+        assert_eq!(v["saved_since_last"], 2);
+        assert!(v["message"].as_str().unwrap().contains("at 16:52:07 IST (ended_by user). 2 writes ran after it with no transaction open"), "{v}");
     }
 }

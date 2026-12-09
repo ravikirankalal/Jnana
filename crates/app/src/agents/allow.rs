@@ -65,7 +65,10 @@ fn activity(connection: Uuid, title: String, cx: &mut App) {
     });
 }
 
-fn tell(agent: &str, notice: Value, cx: &mut App) {
+/// A real change only (callers return early when nothing changed), told
+/// once, with when the user made it (`at`, IST like the agents' times).
+fn tell(agent: &str, mut notice: Value, cx: &mut App) {
+    notice["at"] = json!(super::sessions::ist(chrono::Utc::now()));
     cx.default_global::<Notices>().0.entry(agent.to_string()).or_default().push(notice);
 }
 

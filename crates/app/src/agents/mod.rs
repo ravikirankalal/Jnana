@@ -191,6 +191,17 @@ impl Hub {
         self.live.get(token)?.book.get(kind, id)
     }
 
+    /// The handle tab `id` of session `token` would have for client
+    /// `client` once it resumes `token` (list_tabs' resumable): the
+    /// handles the client has now stay, the resumed session's tabs number
+    /// on after them, so no handle names two tabs (live retest 3).
+    pub(crate) fn handle_after_resume(&self, client: ClientId, token: &str, kind: handles::Kind, id: u64) -> Option<String> {
+        let old = &self.live.get(token)?.book;
+        let mut book = self.live_of(client).map(|l| l.book.clone()).unwrap_or_default();
+        book.absorb(old);
+        book.get(kind, id)
+    }
+
     /// The tab id handle `key` names for client `client`.
     pub(crate) fn resolve_handle(&self, client: ClientId, kind: handles::Kind, key: &str) -> Option<u64> {
         self.live_of(client)?.book.resolve(kind, key)
@@ -281,7 +292,13 @@ impl Hub {
             let live = self.live.entry(token.to_string()).or_default();
             live.terminals.extend(moved.terminals);
             live.files.extend(moved.files);
-            live.book.absorb(&moved.book);
+            // The handles the agent already has (this connection's) stay;
+            // the resumed session's tabs number on after them. Live retest
+            // 3: the other way round, the user's terminal went from t1 to t2
+            // and t1 named the resumed terminal.
+            let mut book = moved.book;
+            book.absorb(&live.book);
+            live.book = book;
         }
         sessions::save(&self.sessions);
         Ok(())
