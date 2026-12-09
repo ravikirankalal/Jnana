@@ -226,6 +226,9 @@ fn file_json(client: ClientId, file: &Entity<QueryTab>, cx: &mut gpui_kit::App) 
         "path": tab.file_path().map(|p| p.display().to_string()),
         "title": tab.title().to_string(),
         "unsaved": tab.is_unsaved(cx),
+        // Autosave's write is waiting (debounce) or being written: unsaved
+        // for a moment, not "not saved" (live Oracle retest).
+        "saving": saving(tab, cx),
         "lines": tab.sql(cx).lines().count(),
         "statements": tab.statement_count(),
         "text": tab.numbered_text(cx),
@@ -778,6 +781,11 @@ async fn approve_file_writes(
         // its own questions unless their switches cover them.
         super::approval::Approval::AlwaysAllowed { kind, since, .. } => FileApproval::AlwaysAllowed { kind, since },
     })
+}
+
+/// Whether autosave's write is pending for `tab` (`save_state` Pending).
+pub(super) fn saving(tab: &QueryTab, cx: &gpui_kit::App) -> bool {
+    tab.save_state(cx) == Some(jnana_query::SaveState::Pending)
 }
 
 /// One statement of a file as answers list it: its number (1-based), its
@@ -1726,7 +1734,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_file",
-            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which.",
+            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which. saving: autosave's write is pending; unsaved stays true until it lands.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "name": super::names::schema(), "reason": reason,
                 "expect_version": { "type": "string", "description": "The version (from read_file) your line numbers come from: refused (bad_args) if the text changed since, so read it again. The answer gives the new version, written (exactly what is there now), added (its lines) and name_lines_added (Jnana's -- jnana: lines among them). Your text is kept as sent: a statement that shares a line with the one before gets no name line." },
