@@ -23,9 +23,34 @@ pub(crate) fn has_open_transaction(id: Uuid, cx: &App) -> bool {
     !sessions_with_transaction(id, cx).is_empty()
 }
 
+/// The sessions of `id` whose open transaction holds writes, Confirm
+/// commits on or off (`Transactions::uncommitted`): Oracle commits on a
+/// clean disconnect, so these are never closed without asking (the
+/// orchestrator's decision; `pending` covered Confirm commits only).
+pub(crate) fn uncommitted_sessions(id: Uuid, cx: &App) -> Vec<SessionKey> {
+    txn::Transactions::try_global(cx)
+        .map(|t| {
+            let t = t.read(cx);
+            t.open_sessions(id).into_iter().filter(|k| t.uncommitted(*k).is_some()).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tab whose writes `key`'s uncommitted transaction holds, as the
+/// transaction book recorded it.
+pub(crate) fn uncommitted_tab(key: SessionKey, cx: &App) -> Option<gpui_kit::EntityId> {
+    txn::Transactions::try_global(cx).and_then(|t| t.read(cx).uncommitted(key).and_then(|p| p.tab()))
+}
+
 /// The sessions of `id` that hold a transaction, by id.
 pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
-    let mut keys: Vec<SessionKey> = txn::pending_sessions(id, cx);
+    let mut keys: Vec<SessionKey> = uncommitted_sessions(id, cx);
+    // Any other open one Jnana recorded (a BEGIN with no writes yet).
+    for key in txn::pending_sessions(id, cx) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
     let connections = ConnectionRegistry::global(cx).read(cx);
     for view in connections.sessions(id) {
         let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);

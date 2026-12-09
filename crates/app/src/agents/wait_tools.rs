@@ -66,6 +66,9 @@ pub struct Ended {
     /// When it ended (live retest 3: `last` had no time, so an older one
     /// read as the latest).
     pub at: chrono::DateTime<chrono::Local>,
+    /// Why Jnana rolled it back by itself ([`rollback_why_with`]), when it
+    /// did.
+    pub why: Option<String>,
 }
 
 /// The open transaction of a session, as last seen (its counts, for a
@@ -161,16 +164,22 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     writes: seen.and_then(|s| s.writes),
                     rows_changed: seen.map_or(0, |s| s.rows_changed),
                     at,
+                    why: None,
                 },
-                TxnEnding::RolledBack { txn, cause, statements, rows_changed } => Ended {
-                    txn,
-                    status: "rolled_back",
-                    ended_by: ended_by(Some(cause), agent_running),
-                    by: None,
-                    writes: Some(statements),
-                    rows_changed,
-                    at,
-                },
+                TxnEnding::RolledBack { txn, cause, statements, rows_changed } => {
+                    let by = ended_by(Some(cause), agent_running);
+                    let limit = ConnectionRegistry::global(cx).read(cx).profile(key.connection).and_then(|p| p.auto_rollback);
+                    Ended {
+                        txn,
+                        status: "rolled_back",
+                        ended_by: by,
+                        by: None,
+                        writes: Some(statements),
+                        rows_changed,
+                        at,
+                        why: (by == "jnana").then(|| rollback_why_with(cause, limit)),
+                    }
+                }
             };
             if let TxnEnding::RolledBack { cause, .. } = *ending
                 && ended.ended_by == "jnana"
@@ -334,6 +343,12 @@ pub fn ended_json(e: &Ended) -> Value {
     // Jnana's automatic commit says why it was allowed (also in `last`).
     if let Some(by) = e.by {
         v["by"] = json!(by);
+    }
+    // Why Jnana rolled it back by itself (live Oracle retest: a file's
+    // said only ended_by jnana).
+    if let Some(why) = &e.why {
+        v["why"] = json!(why);
+        v["message"] = json!(format!("Jnana rolled back the open transaction by itself ({why}). Nothing in it is saved; run the writes again if they are still wanted."));
     }
     v
 }
@@ -722,7 +737,7 @@ mod tests {
         assert_eq!(undone_words(Some(2), 5), "5 row changes undone");
         assert_eq!(undone_words(Some(2), 0), "2 writes undone");
         assert_eq!(undone_words(None, 0), "nothing to undo");
-        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1, at: chrono::Local::now() };
+        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1, at: chrono::Local::now(), why: None };
         let why = rollback_why_with(RollbackCause::Timeout, Some(std::time::Duration::from_secs(300)));
         assert_eq!(why, "it was left open longer than 5 minutes, the connection's automatic rollback limit");
         let v = lost_json("Terminal 1", Some("t1".into()), &why, &e, "15:58");
@@ -763,7 +778,7 @@ mod tests {
         assert_eq!(none["last"], Value::Null);
         assert_eq!(none["message"], "No transaction is open, and none ended since 16:30:00 IST.");
         let at = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 22, 7).unwrap().with_timezone(&chrono::Local);
-        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3, at };
+        let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3, at, why: None };
         let v = no_transaction(Some(e.clone()), 0, Some(since));
         assert_eq!(v["last"], json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": "16:52:07 IST" }));
         assert!(v.get("saved_since_last").is_none());

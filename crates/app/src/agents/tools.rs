@@ -513,7 +513,8 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
             h.add_terminal(client, &tab, cx);
             h.hold(client, profile.id, cx);
             h.note_opened(tab.entity_id().as_u64(), &name);
-        })
+        });
+        super::collab_tools::note_opened_now(tab.entity_id(), cx);
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
@@ -1797,6 +1798,12 @@ fn approved_outcome(out: &mut Value) {
 /// collect, so an approval never blocks the call past its wait.
 async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
+    // The terminal and its last block before the run, to say what ran
+    // before the statement it stops at.
+    let before = cx.update(|cx| own_terminal(client, args, cx).ok().map(|tab| {
+        let last = tab.read(cx).blocks().last().map_or(0, |b| b.id);
+        (tab, last)
+    }));
     let pending = super::wait_tools::start_request(client, tool, args, t, cx)?;
     let id = pending["request"].as_str().unwrap_or_default().to_string();
     let begun = Instant::now();
@@ -1811,7 +1818,11 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
             return answer;
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
-            return Ok(needs_user(&id, true));
+            let mut out = needs_user(&id, true);
+            if let Some((tab, last)) = &before {
+                cx.update(|cx| stopped_at(&mut out, tab, *last, cx));
+            }
+            return Ok(out);
         }
         sleep(cx, POLL).await;
     }
@@ -1831,6 +1842,42 @@ fn needs_user(id: &str, asking: bool) -> Value {
         },
         "next": "wait { request } or check later; stop cancels it",
     })
+}
+
+/// needs_user's details (live Oracle retest: it named nothing): the
+/// statement it stopped at, the question asked about it, what of this run
+/// already ran (blocks after `last`), and what won't run unless called
+/// again.
+fn stopped_at(out: &mut Value, tab: &Entity<TerminalTab>, last: u64, cx: &App) {
+    let t = tab.read(cx);
+    let ran: Vec<Value> = t
+        .blocks()
+        .iter()
+        .filter(|b| b.id > last && b.finished.is_some())
+        .map(|b| json!({ "block": b.id, "name": b.name(), "input": b.input, "status": format!("{:?}", b.mark).to_lowercase() }))
+        .collect();
+    if let Some((block, statement, not_run)) = t.pending_confirm() {
+        let question = terminal_question(tab, &statement, cx)
+            .as_deref()
+            .and_then(jnana_query::confirmation_question)
+            .map(|(title, description, ok)| json!({ "kind": "confirm", "title": title, "description": description, "answers": [ok, "Esc"] }));
+        let ran: Vec<Value> = ran.into_iter().filter(|b| b["block"].as_u64().is_some_and(|id| id < block)).collect();
+        out["stopped_at"] = json!({ "statement": statement, "block": block, "question": question });
+        out["message"] = json!(format!(
+            "It stopped at {} and waits for the user's answer to Jnana's question (Run anyway or Esc); it hasn't run. {} ran before it (ran); not_run never runs unless you call again. wait collects the answer.",
+            statement.trim(),
+            match ran.len() {
+                0 => "Nothing".to_string(),
+                1 => "1 statement".to_string(),
+                n => format!("{n} statements"),
+            }
+        ));
+        out["ran"] = json!(ran);
+        out["not_run"] = json!(not_run);
+    } else if t.awaits_approval() {
+        out["stopped_at"] = json!({ "question": { "kind": "approval", "title": "The approval card (Run it)" } });
+        out["ran"] = json!(ran);
+    }
 }
 
 /// `stop`'s answer with the approval it cancelled, if one waited.

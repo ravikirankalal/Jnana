@@ -117,7 +117,16 @@ impl QueryTab {
     /// Makes `path` the tab's file: autosave and the watcher follow it.
     pub(super) fn attach_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, cx: &mut Context<Self>) {
         let saver = cx.new(|_| Autosaver::new(path.clone()));
-        let subscriptions = vec![cx.observe(&saver, |_, _, cx| {
+        let subscriptions = vec![cx.observe(&saver, |this: &mut Self, saver, cx| {
+            // A save landed: the file holds the newest text sent (not when
+            // writes were held for a disk check: nothing was written).
+            if *saver.read(cx).state() == SaveState::Saved
+                && let Some(file) = this.file.as_mut()
+                && file.saver == saver
+                && !file.checking
+            {
+                file.note_saved();
+            }
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
         })];
@@ -135,6 +144,7 @@ impl QueryTab {
             auto_named: false,
             _subscriptions: subscriptions,
             sent: Default::default(),
+            on_disk: None,
             checking: false,
         });
         // What the file holds now (the text the tab opened with): a late
@@ -144,6 +154,7 @@ impl QueryTab {
         if let Some(file) = self.file.as_mut() {
             let text = file_text(file.header.as_ref(), &loaded);
             file.note_sent(&text);
+            file.note_saved();
         }
         self.file_detached = false;
         // A script is named after its file, as the Scripts tree shows it; a
@@ -271,6 +282,8 @@ impl QueryTab {
         self.attach_file(path, header, cx);
         if let Some(file) = self.file.as_mut() {
             file.auto_named = auto_named;
+            // Nothing is on disk until its first write lands.
+            file.on_disk = None;
         }
     }
 
@@ -317,7 +330,14 @@ impl QueryTab {
     /// or the tab was never saved in "Ask where to save" mode.
     pub fn is_unsaved(&self, cx: &gpui_kit::App) -> bool {
         match &self.file {
-            Some(f) => f.disk_change.is_some() || f.checking || crate::file::is_unsaved(f.saver.read(cx).state()),
+            Some(f) => {
+                let state = f.saver.read(cx).state();
+                // A pending save of the text the file already holds (an
+                // edit undone, the typo taken out again) leaves nothing
+                // unsaved.
+                let back_to_disk = *state == SaveState::Pending && f.holds(&file_text(f.header.as_ref(), &self.sql(cx)));
+                f.disk_change.is_some() || f.checking || (crate::file::is_unsaved(state) && !back_to_disk)
+            }
             // A trashed script, or an edited tab that waits for its first
             // ⌘S in "Ask where to save" mode.
             None => (self.file_detached && !self.sql(cx).trim().is_empty()) || self.needs_location(cx),

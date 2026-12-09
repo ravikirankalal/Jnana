@@ -203,6 +203,18 @@ fn the_first_edit_creates_query_n_and_autosave_follows(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1; SELECT 2;");
+    // An edit taken out again (the Oracle retest's typo): the text is what
+    // the file holds, so no dot, even before the pending save lands.
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "back to the saved text");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1; SELECT 2;");
 }
 
 #[gpui_kit::test]

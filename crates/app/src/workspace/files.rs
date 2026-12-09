@@ -444,6 +444,26 @@ impl Workspace {
             log::warn!("couldn’t save {} file(s) before leaving: {}", outcome.failed, outcome.error);
         }
         let unsaved: Vec<Entity<QueryTab>> = tabs.into_iter().filter(|t| scripts::needs_close_prompt(t, cx)).collect();
+        // Then every open transaction holding writes, Confirm commits on or
+        // off, gets the close guard (Commit, Roll back or Cancel): Oracle
+        // commits on a clean disconnect, so leaving would save writes the
+        // user never chose to save (the orchestrator's decision).
+        let then: Then = Box::new(move |this, go_on, window, cx| {
+            if !go_on {
+                then(this, false, window, cx);
+                return;
+            }
+            let ids: Vec<uuid::Uuid> = this.conns.tabs().iter().map(|t| t.id).collect();
+            let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+            if keys.is_empty() {
+                then(this, true, window, cx);
+                return;
+            }
+            let me = cx.entity().downgrade();
+            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+                _ = me.update(cx, |this, cx| then(this, true, window, cx));
+            });
+        });
         self.prompt_in_turn(unsaved, window, cx, then);
     }
 
@@ -644,7 +664,10 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
             .sessions(id)
             .into_iter()
             .map(|v| v.key)
-            .find(|key| jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())))
+            .find(|key| {
+                // Its writes, Confirm commits on or off (uncommitted()).
+                jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())) || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id())
+            })
     })
 }
 

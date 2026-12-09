@@ -577,6 +577,15 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         }
         out["names"] = json!(found);
     }
+    // A name sent for a statement that takes none (COMMIT, a client
+    // command) is said, never dropped silently (live Oracle retest).
+    let dropped: Vec<String> = super::names::sent(args).into_iter().filter(|n| !n.is_empty() && !names.contains(n)).collect();
+    if !dropped.is_empty() {
+        out["names_not_written"] = json!(dropped
+            .iter()
+            .map(|n| json!({ "name": n, "why": "No statement here takes it: COMMIT, ROLLBACK and client commands take no name, so Jnana wrote no -- jnana: line for it." }))
+            .collect::<Vec<_>>());
+    }
     // The version after the edit is what the agent knows now.
     let version = text_version(&now);
     out["version"] = json!(version);
@@ -761,9 +770,9 @@ async fn approve_file_writes(
         super::approval::Approval::Stopped(reply) => FileApproval::Stopped(reply),
         // Only the user's own Run anyway on a card that showed the gate's
         // own question answers it (option B); a card without it answered
-        // the writes alone, and the tab still asks its question.
-        super::approval::Approval::Approved { question_shown: true, .. } => FileApproval::Approved,
-        super::approval::Approval::Approved { .. } => FileApproval::NoCard,
+        // the writes alone, and the tab still asks its question. Either
+        // way the answer says the card was shown and approved.
+        super::approval::Approval::Approved { question_shown, kind, always_since, .. } => FileApproval::Approved { question: question_shown, kind, always_since },
         super::approval::Approval::Allowed { .. } | super::approval::Approval::NotNeeded => FileApproval::NoCard,
         // The user's Always allow for this kind: no card; the tab still asks
         // its own questions unless their switches cover them.
@@ -771,11 +780,58 @@ async fn approve_file_writes(
     })
 }
 
+/// One statement of a file as answers list it: its number (1-based), its
+/// SQL and its kind of write (null for a read or one with no kind).
+fn statement_json(n: usize, sql: &str, engine: jnana_db::Engine) -> Value {
+    json!({
+        "statement": n,
+        "sql": sql.trim(),
+        "kind": jnana_db::AllowKind::of_script(sql, engine).map(jnana_db::AllowKind::word),
+    })
+}
+
+/// run_file's answer when its card ended without running anything (Don't
+/// run, no answer, cancelled): a step of its own in Activity, every
+/// chosen statement listed as not run (one entry each), and which ones the
+/// card covered (live Oracle retest: step null, one joined string, the
+/// count missing).
+fn file_stopped(client: ClientId, file: &Entity<QueryTab>, mut reply: Value, covered: &[Value], chosen: Vec<Value>, reason: &str, cx: &mut AsyncApp) -> Value {
+    let name = cx.update(|cx| name_of(file, cx));
+    let status = reply["status"].as_str().unwrap_or("stopped").to_string();
+    let outcome = match status.as_str() {
+        "declined" => "not run: the user chose Don't run",
+        "no_answer" => "not run: no answer",
+        _ => "not run",
+    };
+    if let Ok((step, ix)) = begin_step(client, file, &format!("Asked to run {name}"), reason, "asked the user on the approval card.", AgentState::Idle, cx) {
+        finish(file, ix, Some(outcome.into()), cx);
+        reply["step"] = json!(step);
+    }
+    let numbers: Vec<String> = covered.iter().filter_map(|c| c["statement"].as_u64()).map(|n| n.to_string()).collect();
+    let card = match numbers.len() {
+        0 => String::new(),
+        1 => format!("The card covered statement {}. ", numbers[0]),
+        _ => format!("One card covered statements {} together. ", numbers.join(", ")),
+    };
+    if status == "declined" {
+        reply["message"] = json!(format!(
+            "{card}The user chose Don't run, so none of the {} statement{} you asked for ran (see not_run). Nothing was written.",
+            chosen.len(),
+            if chosen.len() == 1 { "" } else { "s" }
+        ));
+    }
+    reply["card_covered"] = json!(covered);
+    reply["not_run"] = json!(chosen);
+    reply["file"] = json!(file.entity_id().as_u64());
+    reply
+}
+
 /// How a file's writes were approved before the run.
 enum FileApproval {
-    /// The user's Run it on the card: the tab's question for them is
-    /// answered (asked once).
-    Approved,
+    /// The user's Run it on the card; with `question`, the card showed the
+    /// tab's question for them, so it is answered (asked once). `kind`:
+    /// the writes' kind; `always_since`: the card's Always allow, chosen.
+    Approved { question: bool, kind: Option<jnana_db::AllowKind>, always_since: Option<String> },
     /// No card was shown: the tab still asks its own questions.
     NoCard,
     /// No card: the user always allows this kind of write here.
@@ -839,6 +895,10 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let mut card_answered: Option<Vec<jnana_db::Reason>> = None;
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
+    // Approved on the card: the writes' kind and the card's Always allow.
+    let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
+    // The statements the card covered.
+    let covered: Vec<Value>;
     match access {
         // Reads run as they are. A write never runs unchecked: files can't
         // be dry-run yet, so like procedural code it waits for the user's
@@ -851,17 +911,32 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 Some(n) => all.get(n.saturating_sub(1)).into_iter().collect(),
                 None => all.iter().collect(),
             };
+            // Each chosen statement with its number (1-based) in the file.
+            let numbered: Vec<(usize, &String)> = match statement {
+                Some(n) => all.get(n.saturating_sub(1)).map(|s| (n, s)).into_iter().collect(),
+                None => all.iter().enumerate().map(|(i, s)| (i + 1, s)).collect(),
+            };
             let writes: Vec<&str> = chosen.iter().filter(|s| !jnana_db::gate::is_plain_read(s, engine)).map(|s| s.as_str()).collect();
+            // The statements the one card covers (all the writes together).
+            covered = numbered.iter().filter(|(_, s)| !jnana_db::gate::is_plain_read(s, engine)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
                 // The question the tab would stop at, for the card to show.
                 let chosen_owned: Vec<String> = chosen.iter().map(|s| (*s).clone()).collect();
                 let early = file_first_confirm(&file, &chosen_owned, engine, cx);
                 match approve_file_writes(client, &file, &writes, engine, &reason, early.as_ref().map(|(_, r)| r.as_slice()), args, t, cx).await? {
-                    FileApproval::Stopped(reply) => return Ok(reply),
-                    // The user's Run anyway on the card that showed the
-                    // gate's question answers it: asked once.
-                    FileApproval::Approved => card_answered = early.map(|(_, r)| r),
+                    FileApproval::Stopped(reply) => {
+                        let all_chosen: Vec<Value> = numbered.iter().map(|(n, s)| statement_json(*n, s, engine)).collect();
+                        return Ok(file_stopped(client, &file, reply, &covered, all_chosen, &reason, cx));
+                    }
+                    FileApproval::Approved { question, kind, always_since } => {
+                        // The user's Run anyway on the card that showed the
+                        // gate's question answers it: asked once.
+                        if question {
+                            card_answered = early.map(|(_, r)| r);
+                        }
+                        on_card = Some((kind, always_since));
+                    }
                     FileApproval::AlwaysAllowed { kind, since } => always_allowed = Some((kind, since)),
                     FileApproval::NoCard => {}
                 }
@@ -1011,6 +1086,24 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             "since": since,
             "message": format!("Its writes ran without the approval card: the user chose Always allow your {} on this connection ({}). Jnana's own questions still ask unless the user's switches cover them.", kind.word(), super::tools::since_word(since)),
         });
+    }
+    // Shown on the card and approved there (live Oracle retest: run_file
+    // never said so), with the statements the one card covered.
+    if let Some((kind, always_since)) = &on_card {
+        out["by"] = json!("user_on_card");
+        out["approved_on_card"] = json!(true);
+        out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
+        out["card_covered"] = json!(covered);
+        if let (Some(kind), Some(since)) = (kind, always_since) {
+            out["always_allow"] = json!({
+                "on": true,
+                "kind": kind.word(),
+                "since": since,
+                "message": format!("The user approved these on the card and chose Always allow your {} on this connection ({}): from now on they run without asking. They can revoke it at any time.", kind.word(), super::tools::since_word(since)),
+            });
+        }
+    } else if always_allowed.is_none() && !covered.is_empty() {
+        out["approved_on_card"] = json!(false);
     }
     let outcome = if timed_out {
         "still running".to_string()
@@ -1538,13 +1631,23 @@ fn run_file_answer(
                 // Characters before the spot (0-based): the receipt's is;
                 // the driver's (POSITION) is 1-based.
                 let at = r.position.or_else(|| super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position).map(|p| p.saturating_sub(1)));
+                let first = r.statement.and_then(|ix| statement_line(file_text, ix, engine));
                 if let Some(at) = at {
                     let (line, column) = super::tools::line_column(&r.sql, at);
-                    e["position"] = json!({ "line": line, "column": column });
+                    e["position"] = json!({ "line": line, "column": column, "exact": true });
                     // Where that is in the file (its line, as the editor numbers it).
-                    if let Some(first) = r.statement.and_then(|ix| statement_line(file_text, ix, engine)) {
+                    if let Some(first) = first {
                         e["position"]["file_line"] = json!(first + line - 1);
                     }
+                } else if let Some(first) = first {
+                    // The database gave no spot (Oracle's ORA-00900 has
+                    // none): the statement's first line, said as such (live
+                    // Oracle retest: no file_line or position at all).
+                    e["position"] = json!({ "line": 1, "column": null, "exact": false, "file_line": first, "note": "The database didn't say where in the statement; this is the statement's first line." });
+                }
+                if let Some(first) = first {
+                    e["file_line"] = e["position"]["file_line"].clone();
+                    e["statement_line"] = json!(first);
                 }
                 v["error"] = e.clone();
                 if error.is_none() {

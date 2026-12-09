@@ -258,6 +258,13 @@ fn idle_for(running: bool, since: Option<chrono::DateTime<chrono::Local>>, now: 
 struct FirstSeen(std::collections::HashMap<gpui_kit::EntityId, chrono::DateTime<chrono::Local>>);
 impl gpui_kit::Global for FirstSeen {}
 
+/// Terminal `id` opened now (open_terminal): its idle time counts from
+/// here until something runs (live Oracle retest: a terminal opened
+/// minutes before said idle_for 0 at its first listing).
+pub(super) fn note_opened_now(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
+    cx.default_global::<FirstSeen>().0.entry(id).or_insert_with(chrono::Local::now);
+}
+
 /// When `tab` went idle (see [`idle_for`]).
 fn idle_since(tab: &Entity<TerminalTab>, cx: &mut gpui_kit::App) -> Option<chrono::DateTime<chrono::Local>> {
     let seen = *cx.default_global::<FirstSeen>().0.entry(tab.entity_id()).or_insert_with(chrono::Local::now);
@@ -375,6 +382,34 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 .collect()
         };
         let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
+        // The user's tabs on connections not in agent mode aren't listed:
+        // say how many and why (live Oracle retest: an empty list read as
+        // "the user has no tabs").
+        if let Some(ws) = &ws {
+            let off = |id: uuid::Uuid| !crate::agent_mode::AgentMode::is_on(id, cx);
+            let w = ws.read(cx);
+            let mut hidden: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+            let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+            for t in w.terminal_tabs() {
+                let id = t.read(cx).connection();
+                if off(id) && t.read(cx).agent().is_none() {
+                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().0 += 1;
+                }
+            }
+            for f in w.query_tabs() {
+                if let Some(id) = f.read(cx).connection(cx)
+                    && off(id)
+                {
+                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().1 += 1;
+                }
+            }
+            if !hidden.is_empty() {
+                out["not_listed"] = json!({
+                    "connections": hidden.iter().map(|(name, (terminals, files))| json!({ "connection": name, "terminals": terminals, "files": files })).collect::<Vec<_>>(),
+                    "message": "The user has tabs open on these connections, but agent mode is off there, so they aren't listed (you can't see or use them). open_terminal on one of them asks the user to turn agent mode on; then list_tabs lists them.",
+                });
+            }
+        }
         // 14j: sessions of yours that no socket holds, to resume.
         if resumable {
             out["resumable"] = super::resume::resumable(client, target, cx);

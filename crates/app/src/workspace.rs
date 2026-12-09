@@ -1392,6 +1392,30 @@ impl Workspace {
         }
     }
 
+    /// The status bar's "Transaction open": brings forward the query tab
+    /// whose writes `key`'s transaction holds (else the front query tab)
+    /// and opens its Commit bar. A terminal's own Commit bar is always in
+    /// view at its prompt, so a terminal in front needs nothing.
+    fn open_commit_bar(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = connection::uncommitted_tab(key, cx)
+            .or_else(|| jnana_query::txn::pending_tab(key, cx).flatten())
+            .and_then(|id| self.find_query(id));
+        if owner.is_none() && self.front_terminal().is_some() {
+            return;
+        }
+        let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
+        if self.conns.show_query(&tab) {
+            if let Some(id) = self.conns.active_id() {
+                self.point_at(id, cx);
+            }
+            self.focus_front(window, cx);
+        }
+        tab.update(cx, |tab, cx| {
+            tab.show_commit_bar(cx);
+        });
+        cx.notify();
+    }
+
     fn find_query(&self, id: EntityId) -> Option<Entity<QueryTab>> {
         self.conns.tabs().iter().flat_map(|t| t.all()).find(|q| q.entity_id() == id).cloned()
     }
@@ -1772,8 +1796,10 @@ impl Workspace {
                     state.tooltip(crate::session::latency_of(connections, t.id))
                 };
                 tip.push_str(&format!("\n{words}"));
-                // Any session of the connection with a pending commit.
-                let uncommitted = !txn::pending_sessions(t.id, cx).is_empty();
+                // Any session of the connection with a pending commit, or
+                // an open transaction holding writes with Confirm commits
+                // off (Oracle saves those on a clean disconnect).
+                let uncommitted = !txn::pending_sessions(t.id, cx).is_empty() || !connection::uncommitted_sessions(t.id, cx).is_empty();
                 Some(TabInfo {
                     id: t.id,
                     name: profile.display_name().into(),
@@ -3022,8 +3048,20 @@ impl Workspace {
                     // Writes the server holds but Jnana couldn't count say
                     // so (phase 14n), never "0 writes".
                     let text: SharedString = txn_status_text(txn.uncounted()).into();
+                    let fg = cx.theme().foreground;
+                    let me = me.clone();
                     bar.left(
                         h_flex()
+                            .id("status-transaction")
+                            .test_support()
+                            .aria_label(text.clone())
+                            // A click brings its tab forward with the Commit
+                            // bar in view (query-owner's show_commit_bar).
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(fg))
+                            .on_click(move |_, window, cx| {
+                                _ = me.update(cx, |this, cx| this.open_commit_bar(key, window, cx));
+                            })
                             .px_2()
                             .gap_1()
                             .text_xs()
