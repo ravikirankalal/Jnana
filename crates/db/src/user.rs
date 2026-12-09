@@ -75,8 +75,8 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
-    /// The server transaction check (phase 14n) failed on MySQL (no PROCESS
-    /// privilege): not asked again on this session.
+    /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
+    /// not asked again on this session.
     txn_check_off: AtomicBool,
     /// A terminal's Oracle NLS formats (parameter, value): set when it
     /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
@@ -84,6 +84,10 @@ pub struct UserSession {
     /// MySQL: the warnings the last user statement raised (its packets'
     /// count; the console's `warnings` reads them only when there are some).
     last_warnings: std::sync::atomic::AtomicU32,
+    /// MySQL: the SHOW WARNINGS rows (level, code, message) of the last
+    /// statement that counted warnings, read right after it, before any of
+    /// Jnana's follow-up queries could replace the server's list.
+    warning_rows: parking_lot::Mutex<Vec<(String, String, String)>>,
     /// MySQL: what the last terminal step returned after its result (a
     /// CALL's further result sets and closing OK, the rest of a delimited
     /// group up to its first error), in order. Replaced by every step.
@@ -197,6 +201,7 @@ impl UserSession {
             txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
+            warning_rows: parking_lot::Mutex::new(Vec::new()),
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
@@ -530,6 +535,12 @@ impl UserSession {
         self.last_warnings.load(Ordering::Relaxed)
     }
 
+    /// MySQL: the SHOW WARNINGS rows (level, code, message) read right
+    /// after the last statement that counted warnings.
+    pub(crate) fn warning_rows(&self) -> Vec<(String, String, String)> {
+        self.warning_rows.lock().clone()
+    }
+
     /// MySQL: what the last terminal step ([`UserSession::start_console`])
     /// returned after its result, in order: a CALL's further result sets
     /// and its closing OK (`Affected`), the rest of a delimited group up to
@@ -703,16 +714,17 @@ impl UserSession {
     /// whether it wrote (phase 14n), with [`session::ServerTxn::query`] on
     /// the same connection. Sent straight to the backend: it is never
     /// logged, so it shows in neither History nor Activity. `None` when it
-    /// could not tell; on MySQL a failure (no PROCESS privilege for
-    /// `information_schema.innodb_trx`) turns the check off for this
-    /// session.
+    /// could not tell, or the engine has no check an ordinary user may run
+    /// (MySQL); on MySQL/MariaDB a failure turns the check off for this
+    /// session (written to the log, never shown as the statement's output).
     async fn server_txn(&self) -> Option<session::ServerTxn> {
         if self.txn_check_off.load(Ordering::Relaxed) || !self.actor.usable() {
             return None;
         }
         let engine = self.engine();
+        let query = session::ServerTxn::query(engine, &self.server_info().version)?;
         let mut sink = stream::Sink::collect(1);
-        match self.backend().execute(session::ServerTxn::query(engine), &[], &mut sink, None).await {
+        match self.backend().execute(query, &[], &mut sink, None).await {
             Ok(Exec::Rows) => {
                 let rs = sink.into_result_set();
                 Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
@@ -726,9 +738,15 @@ impl UserSession {
             {
                 Some(session::ServerTxn::Aborted)
             }
-            _ => {
-                // Unknown this time. MySQL without PROCESS never answers.
+            other => {
+                // Unknown this time. On MySQL/MariaDB it is not asked again.
                 if engine == Engine::MySql {
+                    let why = match other {
+                        Ok(Exec::Error(e)) => e,
+                        Err(e) => format!("{e:#}"),
+                        Ok(_) => "no rows".into(),
+                    };
+                    log::info!("transaction check off for this session ({query}): {why}");
                     self.txn_check_off.store(true, Ordering::Relaxed);
                 }
                 None
@@ -747,19 +765,16 @@ impl UserSession {
             return notices;
         }
         match self.engine() {
+            // Read right after the statement (see `exec`), not now: Jnana's
+            // own follow-up queries may have replaced the server's list.
             Engine::MySql if sink.warnings() > 0 => {
-                if let Ok(rs) = self.session_rows("SHOW WARNINGS").await {
-                    for i in 0..rs.row_count() {
-                        let level = rs.cell(i, 0).unwrap_or_default();
-                        let severity = match level.to_ascii_lowercase().as_str() {
-                            "note" => "Note",
-                            "error" => "Error",
-                            _ => "Warning",
-                        };
-                        let code = rs.cell(i, 1).unwrap_or_default();
-                        let message = rs.cell(i, 2).unwrap_or_default();
-                        notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
-                    }
+                for (level, code, message) in self.warning_rows() {
+                    let severity = match level.to_ascii_lowercase().as_str() {
+                        "note" => "Note",
+                        "error" => "Error",
+                        _ => "Warning",
+                    };
+                    notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
                 }
             }
             Engine::Oracle if self.output_enabled.load(Ordering::Relaxed) => {
@@ -1226,9 +1241,10 @@ impl UserSession {
                 if *truncated { " (limit reached)" } else { "" }
             )),
             StreamOutcome::Affected(n) => Ok(format!("{n} affected")),
-            StreamOutcome::Error(e) => Err(e.clone()),
+            // Activity shows the error without the driver's POSITION line.
+            StreamOutcome::Error(e) => Err(crate::error::without_position(e).into_owned()),
             // History and Activity keep it unknown, never "failed" alone.
-            StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {e}")),
+            StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {}", crate::error::without_position(e))),
         };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
@@ -1330,6 +1346,26 @@ impl UserSession {
         };
         let failed = matches!(outcome, StreamOutcome::Error(_));
         let lost = failed && !backend.ping().await;
+        // MySQL: the statement's warnings, read now. Any query Jnana sends
+        // after it (the autocommit read, the transaction check) may replace
+        // the server's list, and a failed one puts its own error there.
+        // (As `last_warnings`: every user statement replaces them.)
+        if engine == Engine::MySql && origin == Origin::User {
+            let rows = if sink.warnings() > 0 && !lost {
+                match self.session_rows("SHOW WARNINGS").await {
+                    Ok(rs) => (0..rs.row_count())
+                        .map(|i| {
+                            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
+                            (cell(0), cell(1), cell(2))
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            *self.warning_rows.lock() = rows;
+        }
         guard.disarm();
         let _ = RUN.try_with(|r| r.statement_ended());
         let autocommit_off = self.autocommit_off();

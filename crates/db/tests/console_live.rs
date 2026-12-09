@@ -124,7 +124,12 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
 }
 
 async fn open(engine: Engine) -> (Arc<Connection>, TerminalSession, Console) {
-    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    open_as(profile(engine)).await
+}
+
+async fn open_as(p: ConnectionProfile) -> (Arc<Connection>, TerminalSession, Console) {
+    let engine = p.engine;
+    let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
     // The client's own defaults: the transcripts below are the clients'.
     let t = step("open terminal", conn.open_terminal(Borrower(9001), &ConsoleDefaults::native(engine))).await.expect("open terminal");
     assert!(t.id.is_terminal());
@@ -397,6 +402,160 @@ fn live_console() {
             oracle().await;
         }
     });
+}
+
+/// Live bug (9 Dec, Local Oracle): an agent terminal stayed on "Opening
+/// its own connection…" when its tab reopened the session right after
+/// opening it (agent mode on: a new name and access, so two opens back to
+/// back). Each open here must finish within the test's step limit.
+async fn terminal_reopens(engine: Engine) {
+    let what = engine.label();
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let agent = |read_only: bool| jnana_db::AgentSession {
+        name: "jnana live test".into(),
+        read_only,
+        ask_writes: false,
+        environment: "Local".into(),
+    };
+    let defaults = ConsoleDefaults::native(engine);
+    // Open, then at once drop it and open again (the agent's reopen).
+    let t = step("open", conn.open_terminal(Borrower(9101), &defaults)).await.expect("open");
+    drop(t);
+    let t = step("reopen", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(false)))).await.expect("reopen");
+    drop(t);
+    let t = step("reopen read only", conn.open_terminal_for(Borrower(9101), &defaults, Some(agent(true)))).await.expect("reopen");
+    let r = sql(&t, if engine == Engine::Oracle { "SELECT 1 FROM dual;" } else { "SELECT 1;" }).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{what}: the reopened terminal runs: {r:?}");
+    drop(t);
+    // Two opens at once, as overlapping reopens: both finish, distinct ids.
+    let (a, b) = step(
+        "two opens at once",
+        async {
+            tokio::join!(
+                conn.open_terminal_for(Borrower(9102), &defaults, Some(agent(false))),
+                conn.open_terminal_for(Borrower(9103), &defaults, Some(agent(true))),
+            )
+        },
+    )
+    .await;
+    let (a, b) = (a.expect("first"), b.expect("second"));
+    assert_ne!(a.id, b.id, "{what}: two terminals, two ids");
+    // An open abandoned midway (its tab reopened meanwhile) leaves nothing
+    // behind and holds up nothing.
+    let abandoned = tokio::time::timeout(Duration::from_millis(30), conn.open_terminal(Borrower(9104), &defaults)).await;
+    drop(abandoned);
+    let c = step("open after an abandoned one", conn.open_terminal(Borrower(9105), &defaults)).await.expect("open");
+    assert!(c.id != a.id && c.id != b.id, "{what}");
+    for t in [a, b, c] {
+        closes_on_drop_any(&conn, t).await;
+    }
+    for _ in 0..100 {
+        if conn.pool().terminals.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(conn.pool().terminals.is_empty(), "{what}: every terminal closed, none left over: {:?}", conn.pool().terminals);
+    conn.close().await;
+}
+
+/// Drops `t`; its connection leaves the pool's terminals.
+async fn closes_on_drop_any(conn: &Connection, t: TerminalSession) {
+    let id = t.id;
+    drop(t);
+    for _ in 0..100 {
+        if !conn.pool().terminals.iter().any(|x| x.session == id) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("terminal {id} stayed open");
+}
+
+#[test]
+fn live_console_terminal_reopens() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        terminal_reopens(Engine::Postgres).await;
+        terminal_reopens(Engine::MySql).await;
+        if oracle_up() {
+            terminal_reopens(Engine::Oracle).await;
+        }
+    });
+}
+
+/// Whether `sql` ran without an error on `t`.
+async fn runs(t: &TerminalSession, text: &str) -> bool {
+    !matches!(sql(t, text).await.outcome, Outcome::Error(_))
+}
+
+/// The local MariaDB user without the PROCESS privilege: `jnana` itself
+/// when it lacks it (the usual grant), else `jnana_noproc` (created here
+/// when `jnana` may, or by `dev/seed_mysql_noprocess.sql`). `None`: none
+/// to test with (said on stderr).
+async fn mysql_user_without_process() -> Option<ConnectionProfile> {
+    let (conn, t, _) = open(Engine::MySql).await;
+    let jnana_has_process = runs(&t, "SELECT COUNT(*) FROM information_schema.innodb_trx;").await;
+    let user = if !jnana_has_process {
+        Some("jnana")
+    } else {
+        let made = runs(&t, "CREATE USER IF NOT EXISTS 'jnana_noproc'@'%' IDENTIFIED BY 'jnana';").await
+            && runs(&t, "GRANT ALL PRIVILEGES ON shop.* TO 'jnana_noproc'@'%';").await;
+        if !made {
+            eprintln!("skipped: jnana has PROCESS and may not create jnana_noproc (run dev/seed_mysql_noprocess.sql as root)");
+        }
+        made.then_some("jnana_noproc")
+    };
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+    user.map(|u| {
+        let mut p = profile(Engine::MySql);
+        p.user = u.into();
+        p
+    })
+}
+
+/// Live bug (MariaDB 11.4, a user without PROCESS): `DROP TABLE IF EXISTS`
+/// of a missing table showed the transaction check's 1227 "Access denied;
+/// you need ... PROCESS" as its warning. Jnana's follow-up queries need no
+/// privilege beyond the user's own statement, and the warnings line shows
+/// the statement's own note.
+async fn mysql_without_process() {
+    let Some(p) = mysql_user_without_process().await else { return };
+    let (conn, t, mut c) = open_as(p).await;
+    assert!(!runs(&t, "SELECT COUNT(*) FROM information_schema.innodb_trx;").await, "the user lacks PROCESS");
+    exec(&t, &mut c, "warnings", None).await;
+    let out = exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_noproc_missing;", None).await;
+    has(&out, "Query OK, 0 rows affected, 1 warning");
+    has(&out, "Note (Code 1051): Unknown table");
+    assert!(!out.contains("1227") && !out.contains("PROCESS"), "a probe's error shown as the statement's:\n{out}");
+    // The transaction check still works (MariaDB's @@in_transaction):
+    // a raw commit; closes what the session counted.
+    exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_noproc_t;", None).await;
+    exec(&t, &mut c, "CREATE TABLE jnana_noproc_t (id int PRIMARY KEY);", None).await;
+    exec(&t, &mut c, "START TRANSACTION;", None).await;
+    let out = exec(&t, &mut c, "INSERT INTO jnana_noproc_t VALUES (1);", None).await;
+    assert!(!out.contains("1227") && !out.contains("PROCESS"), "{out}");
+    assert!(t.snapshot().txn.is_some(), "open after the INSERT");
+    exec(&t, &mut c, "commit;", None).await;
+    assert!(t.snapshot().txn.is_none(), "closed by the raw commit");
+    // A later warning still shows its own text.
+    let out = exec(&t, &mut c, "SELECT CAST('x' AS SIGNED);", None).await;
+    has(&out, "Warning (Code 1292)");
+    assert!(!out.contains("1227"), "{out}");
+    exec(&t, &mut c, "DROP TABLE jnana_noproc_t;", None).await;
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+#[test]
+fn live_console_mysql_without_process() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(mysql_without_process());
 }
 
 /// Phase 14 acceptance: several statements on one line each go to Oracle

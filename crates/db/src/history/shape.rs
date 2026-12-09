@@ -116,7 +116,9 @@ pub struct RunError {
 impl RunError {
     /// Reads the code, SQLSTATE and position from an error's text.
     pub fn parse(text: &str) -> Self {
-        let mut e = RunError { text: text.to_string(), ..Default::default() };
+        // The PostgreSQL driver's POSITION line counts below as the column
+        // ("position 15"), and is not kept in the text shown.
+        let mut e = RunError { text: crate::error::without_position(text).into_owned(), ..Default::default() };
         let first = text.lines().next().unwrap_or_default().trim();
         if let Some(i) = first.find("ORA-").or_else(|| first.find("PLS-")).or_else(|| first.find("SP2-")) {
             let code: String = first[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();

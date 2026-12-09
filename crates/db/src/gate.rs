@@ -575,7 +575,9 @@ fn verb_of(stmt: &str) -> String {
 
 /// `Some((verb, table))` for an UPDATE or DELETE with no WHERE at the top
 /// level (a WHERE inside a subquery or a CTE does not count). After a
-/// `WITH` clause, the outer statement's verb is the one checked.
+/// `WITH` clause, the outer statement's verb is the one checked. Also
+/// `("TRUNCATE", table)` for a TRUNCATE (it empties the table), on every
+/// engine.
 pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
     let tokens: Vec<_> = sql::lex(stmt, sql::LexRules::hint(stmt))
         .into_iter()
@@ -583,6 +585,15 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
         .collect();
     let text = |t: &sql::Token| &stmt[t.start..t.end];
     let first = tokens.first()?;
+    // TRUNCATE empties the whole table, as a DELETE with no WHERE would.
+    if text(first).eq_ignore_ascii_case("TRUNCATE") {
+        let rest = match tokens.get(1) {
+            Some(t) if text(t).eq_ignore_ascii_case("TABLE") => &stmt[t.end..],
+            Some(t) => &stmt[t.start..],
+            None => "",
+        };
+        return Some(("TRUNCATE".into(), first_table_name(&format!("TABLE {rest}"))));
+    }
     if first.kind != TokenKind::Keyword {
         return None;
     }
@@ -845,6 +856,18 @@ mod tests {
             Some(("UPDATE".into(), Some("shop.t".into())))
         );
         assert_eq!(unbounded_write("WITH old AS (SELECT id FROM t) DELETE FROM orders WHERE id IN (SELECT id FROM old)"), None);
+        // TRUNCATE empties the table: asked like a DELETE with no WHERE.
+        assert_eq!(unbounded_write("TRUNCATE orders"), Some(("TRUNCATE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("truncate table shop.orders"), Some(("TRUNCATE".into(), Some("shop.orders".into()))));
+        assert_eq!(unbounded_write("TRUNCATE TABLE ONLY orders RESTART IDENTITY"), Some(("TRUNCATE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("-- clear\nTRUNCATE \"Orders\""), Some(("TRUNCATE".into(), Some("Orders".into()))));
+        for engine in [Postgres, MySql, Oracle] {
+            assert_eq!(
+                eval(PLAIN, engine, Source::Typed, "TRUNCATE TABLE orders"),
+                Verdict::Confirm(vec![Reason::UnboundedWrite { verb: "TRUNCATE".into(), table: Some("orders".into()) }]),
+                "{engine:?}"
+            );
+        }
     }
 
     #[test]

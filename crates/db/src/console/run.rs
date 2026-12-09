@@ -68,10 +68,14 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
         // packets counted some. The server's list outlives statements that
         // use no tables, so reading it every time repeats old ones.
         (Meta::Warnings, _) if session.last_warnings() == 0 => String::new(),
-        (Meta::Warnings, _) => {
-            let rs = rows(session, "SHOW WARNINGS").await?;
-            (0..rs.row_count()).map(|r| format!("{} (Code {}): {}", cell(&rs, r, 0), cell(&rs, r, 1), cell(&rs, r, 2))).collect::<Vec<_>>().join("\n")
-        }
+        // The list read right after the statement: Jnana's own follow-up
+        // queries (the transaction check) may have replaced the server's.
+        (Meta::Warnings, _) => session
+            .warning_rows()
+            .iter()
+            .map(|(level, code, message)| format!("{level} (Code {code}): {message}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         (Meta::ShowUser, _) => {
             let rs = rows(session, "SELECT USER FROM dual").await?;
             format!("USER is \"{}\"", cell(&rs, 0, 0))

@@ -3,7 +3,7 @@
 //! snapshots, closed when the tab drops it.
 
 use std::sync::{Arc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{
     Borrower, CLOSE_DRAIN, Connection, ConnectionEvent, Engine, OpenSessionError, Origin, SessionEvent, SessionId,
@@ -65,16 +65,33 @@ impl Connection {
         defaults: &super::ConsoleDefaults,
         agent: Option<crate::AgentSession>,
     ) -> Result<TerminalSession, OpenSessionError> {
-        let closing = self.opening.lock().await;
-        if *closing {
-            return Err(OpenSessionError::Closed);
-        }
-        let used: Vec<SessionId> = self.terminals.read().iter().map(|s| s.id).collect();
-        let max = u8::MAX - TERMINAL_BASE;
-        let id = (1..=max).map(SessionId::terminal).find(|id| !used.contains(id)).ok_or(OpenSessionError::Limit { limit: max })?;
+        // Every wait below is bounded, and the open lock is held only for
+        // quick checks, never across the dial or a statement: an open that
+        // stalls can't hold up the next one (an agent's reopen right after
+        // an open, live bug 9 Dec: stuck on "Opening its own connection…").
+        let name = self.profile.name.clone();
+        let stage = |what: &str| log::debug!("open terminal on {name:?} for {who:?}: {what}");
+        stage("waiting for the open lock");
+        let id = {
+            let closing = bounded("the open lock", LOCK_WAIT, self.opening.lock()).await?;
+            if *closing {
+                return Err(OpenSessionError::Closed);
+            }
+            let mut opening = self.terminals_opening.lock();
+            let used: Vec<SessionId> = self.terminals.read().iter().map(|s| s.id).chain(opening.iter().copied()).collect();
+            let max = u8::MAX - TERMINAL_BASE;
+            let id = (1..=max).map(SessionId::terminal).find(|id| !used.contains(id)).ok_or(OpenSessionError::Limit { limit: max })?;
+            opening.push(id);
+            id
+        };
+        // The id is free again when this open ends, however it ends.
+        let _reserved = Reserved { conn: self, id };
+        stage(&format!("terminal {}: waiting for the transport", id.number() - TERMINAL_BASE));
         let dial = {
-            let _r = self.shared.reconnecting.lock().await;
-            self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+            let _r = bounded("a reconnect under way", LOCK_WAIT, self.shared.reconnecting.lock()).await?;
+            bounded("the transport", LOCK_WAIT, self.shared.ensure_transport(true, &|_, _| {}))
+                .await?
+                .map_err(OpenSessionError::Connect)?;
             // An agent's read-only access is set per run, not on the dial
             // (phase 9: the user types in the same terminal).
             self.shared.transport.read().dial()
@@ -82,10 +99,31 @@ impl Connection {
         let label = format!("-- connect {} {} (terminal {})", self.engine().label(), self.profile.target(), id.number() - TERMINAL_BASE);
         let mut s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
         s_tracer.agent = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
+        stage("signing in");
+        // Bounded by its own sign-in timeout.
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent);
-        let _ = user.refresh_current_schema().await;
+        stage("reading the current schema");
+        // A session that doesn't answer its first query is not kept.
+        if let Err(e) = bounded("the current schema", STEP_WAIT, user.refresh_current_schema()).await {
+            user.close(CLOSE_DRAIN, "-- disconnect: the new terminal session did not answer").await;
+            return Err(e);
+        }
+        stage("registering");
         {
+            // `close` began meanwhile: not registered; closed here.
+            let closing = match bounded("the open lock", LOCK_WAIT, self.opening.lock()).await {
+                Ok(c) => c,
+                Err(e) => {
+                    user.close(CLOSE_DRAIN, "-- disconnect: the connection is busy closing").await;
+                    return Err(e);
+                }
+            };
+            if *closing {
+                drop(closing);
+                user.close(CLOSE_DRAIN, "-- disconnect: the connection closed").await;
+                return Err(OpenSessionError::Closed);
+            }
             // Opened, then its first State, ahead of any of its events.
             let mut terminals = self.terminals.write();
             user.actor.with_snapshot(|snap| {
@@ -100,16 +138,24 @@ impl Connection {
             Vec::new()
         });
         session::start_upkeep(&user);
-        drop(closing);
+        // From here the handle closes the session if this open is dropped
+        // (the tab reopened meanwhile) or fails.
+        let terminal = TerminalSession { session: user, conn: Arc::downgrade(self) };
         if self.engine() == Engine::Oracle {
+            stage("Oracle session setup (DBMS_OUTPUT, NLS)");
             for sql in defaults.session_setup(Engine::Oracle) {
                 if let Some((param, value)) = super::nls_setting(&sql) {
-                    user.set_terminal_nls(param, value);
+                    terminal.set_terminal_nls(param, value);
                 }
             }
-            terminal_setup_on(&user, &user.backend()).await;
+            bounded("the session setup", STEP_WAIT, async {
+                terminal_setup_on(&terminal, &terminal.backend()).await;
+                Ok::<_, OpenSessionError>(())
+            })
+            .await??;
         }
-        Ok(TerminalSession { session: user, conn: Arc::downgrade(self) })
+        stage("open");
+        Ok(terminal)
     }
 
     /// The terminal connections open now.
@@ -131,6 +177,39 @@ impl Connection {
             Vec::new()
         });
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
+    }
+}
+
+/// The longest an open waits for a lock or the transport: past one other
+/// open's sign-in and its steps.
+const LOCK_WAIT: Duration = Duration::from_secs(connect::SIGN_IN_TIMEOUT.as_secs() + 2 * STEP_WAIT.as_secs());
+
+/// The longest a new session's own setup statement may take.
+const STEP_WAIT: Duration = Duration::from_secs(20);
+
+/// `f`, or a timeout error naming `what` after `limit`.
+async fn bounded<T>(what: &str, limit: Duration, f: impl std::future::Future<Output = T>) -> Result<T, OpenSessionError> {
+    tokio::time::timeout(limit, f).await.map_err(|_| {
+        log::warn!("open terminal: {what} took longer than {} s", limit.as_secs());
+        OpenSessionError::Connect(connect::ConnectError::new(
+            connect::Stage::Open { target: String::new() },
+            connect::ConnectErrorKind::Timeout,
+            "The terminal’s connection didn’t open.",
+            format!("Waiting for {what} took longer than {} s. Try again.", limit.as_secs()),
+            "",
+        ))
+    })
+}
+
+/// A terminal id an open under way holds; freed when the open ends.
+struct Reserved<'a> {
+    conn: &'a Connection,
+    id: SessionId,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.conn.terminals_opening.lock().retain(|i| *i != self.id);
     }
 }
 

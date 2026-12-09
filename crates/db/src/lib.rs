@@ -1409,6 +1409,9 @@ pub struct Connection {
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Terminal tabs' own connections (outside the pool's limit).
     pub(crate) terminals: parking_lot::RwLock<Vec<Arc<UserSession>>>,
+    /// Terminal ids taken by opens under way (not in `terminals` yet), so
+    /// two opens at once never pick the same id.
+    pub(crate) terminals_opening: parking_lot::Mutex<Vec<SessionId>>,
 }
 
 /// The session's link, for the status dot.
@@ -1520,6 +1523,7 @@ impl Connection {
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
             terminals: parking_lot::RwLock::new(Vec::new()),
+            terminals_opening: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = conn.shared.owner.set(Arc::downgrade(&conn));
         // The snapshot with S1, published as the subscription's first `Pool`.
@@ -1692,7 +1696,18 @@ impl Connection {
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
-        let _ = user.refresh_current_schema().await;
+        // Bounded: this open holds the open lock, which terminals wait on.
+        if tokio::time::timeout(Duration::from_secs(20), user.refresh_current_schema()).await.is_err() {
+            log::warn!("open session {id}: the current schema read took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Reading its current schema took longer than 20 s. Try again.",
+                "",
+            )));
+        }
         {
             // Opened, then its first State, ahead of any of its events.
             let mut sessions = self.sessions.write();

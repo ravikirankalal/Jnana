@@ -29,18 +29,59 @@ pub struct DbError {
     pub hint: Option<String>,
     /// PostgreSQL's severity (`ERROR`, `FATAL`, `PANIC`).
     pub severity: Option<String>,
+    /// Where in the statement the server says the error is: a 0-based
+    /// character offset into the statement as sent (PostgreSQL's P field,
+    /// which psql's `LINE n:` caret marks). MySQL and Oracle: `None` (the
+    /// MySQL protocol has no position; Oracle's driver drops it).
+    pub position: Option<usize>,
+}
+
+/// The line the PostgreSQL driver adds to an error's text for its P field
+/// (1-based, in characters, as the server sends it): `POSITION: 15`. Not
+/// for display: [`without_position`] drops it.
+pub(crate) const POSITION_LINE: &str = "POSITION: ";
+
+/// `text` (a failed statement's error) without the position line the
+/// PostgreSQL driver adds, for display. Other text is returned as it is.
+pub fn without_position(text: &str) -> std::borrow::Cow<'_, str> {
+    match split_position(text) {
+        (rest, Some(_)) => std::borrow::Cow::Owned(rest),
+        (_, None) => std::borrow::Cow::Borrowed(text),
+    }
+}
+
+/// `text` without its position line, and the position (0-based).
+fn split_position(text: &str) -> (String, Option<usize>) {
+    let mut position = None;
+    let kept: Vec<&str> = text
+        .split('\n')
+        .filter(|l| match l.strip_prefix(POSITION_LINE).and_then(|n| n.trim().parse::<usize>().ok()) {
+            Some(p) if position.is_none() => {
+                position = Some(p.saturating_sub(1));
+                false
+            }
+            _ => true,
+        })
+        .collect();
+    if position.is_none() {
+        return (text.to_string(), None);
+    }
+    (kept.join("\n"), position)
 }
 
 impl DbError {
     /// Reads `text`, the error a statement on `engine` failed with.
     pub fn parse(engine: Engine, text: &str) -> DbError {
+        let (text, position) = if engine == Engine::Postgres { split_position(text.trim()) } else { (text.trim().to_string(), None) };
         let text = text.trim();
         let parsed = match engine {
             Engine::Postgres => parse_pg(text),
             Engine::MySql => parse_my(text),
             Engine::Oracle => parse_ora(text),
         };
-        parsed.unwrap_or_else(|| DbError { message: text.to_string(), ..DbError::default() })
+        let mut e = parsed.unwrap_or_else(|| DbError { message: text.to_string(), ..DbError::default() });
+        e.position = position;
+        e
     }
 }
 
@@ -93,6 +134,7 @@ fn parse_pg(text: &str) -> Option<DbError> {
         detail: detail.filter(|d| !d.is_empty()),
         hint: hint.filter(|h| !h.is_empty()),
         severity: Some(severity.to_string()),
+        position: None,
     })
 }
 
@@ -173,6 +215,37 @@ mod tests {
         let e = pg(crate::SESSION_LOST);
         assert_eq!((e.sqlstate, e.code, e.message.as_str()), (None, None, crate::SESSION_LOST));
         assert_eq!(pg("ERROR: something").code, None);
+        assert_eq!(pg("ERROR 22012: division by zero").position, None);
+    }
+
+    #[test]
+    fn postgres_errors_carry_their_position() {
+        // The driver's P line (1-based): a 0-based character offset.
+        let text = "ERROR 42P01: relation \"jnana_nope\" does not exist\nPOSITION: 15";
+        let e = pg(text);
+        assert_eq!(e.position, Some(14));
+        assert_eq!(e.message, "relation \"jnana_nope\" does not exist");
+        assert_eq!(e.detail, None);
+        // After DETAIL and HINT, which keep their text.
+        let e = pg("ERROR 42703: column \"nope\" does not exist\nDETAIL: d\nHINT: h\nPOSITION: 8");
+        assert_eq!((e.position, e.detail.as_deref(), e.hint.as_deref()), (Some(7), Some("d"), Some("h")));
+        // For display, the line goes.
+        assert_eq!(without_position(text), "ERROR 42P01: relation \"jnana_nope\" does not exist");
+        assert_eq!(without_position("ERROR 22012: division by zero"), "ERROR 22012: division by zero");
+        // MySQL and Oracle report none.
+        assert_eq!(DbError::parse(Engine::MySql, "ERROR 1064 (42000): You have an error in your SQL syntax").position, None);
+        assert_eq!(DbError::parse(Engine::Oracle, "ORA-00942: table or view does not exist").position, None);
+        // Through a result, as the terminal reads it.
+        let r = StatementResult {
+            sql: "SELECT * FROM jnana_nope".into(),
+            outcome: Outcome::Error(text.into()),
+            elapsed: std::time::Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: crate::engine::StatementKind::Read,
+            warnings: 0,
+        };
+        assert_eq!(r.db_error(Engine::Postgres).and_then(|e| e.position), Some(14));
     }
 
     #[test]

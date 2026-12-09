@@ -2856,18 +2856,13 @@ async fn server_txn_state(engine: Engine) {
             ))
             .await;
             let made = matches!(&made, Gated::Ran(r) if r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))));
-            // The server check reads information_schema.innodb_trx, which
-            // needs the PROCESS privilege; without it the counted state
-            // stands and this part cannot pass.
-            let readable = gated(&admin, "SELECT COUNT(*) FROM information_schema.innodb_trx").await;
-            let readable = matches!(&readable, Gated::Ran(r) if r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))));
-            if !readable {
-                eprintln!("{what}: the test user lacks PROCESS: the server transaction check is off on this server");
-            }
-            if made && readable {
+            // The server check is MariaDB's @@in_transaction (no privilege
+            // needed): it says open or closed, not whether it wrote, so the
+            // function's write is open but not flagged as uncounted.
+            if made {
                 one(&conn, "START TRANSACTION", 0).await;
                 one(&conn, "SELECT jnana_srv_f()", 0).await;
-                assert_eq!(txn_shown(&conn), Some((0, true)), "{what}: the function's write is not counted");
+                assert_eq!(txn_shown(&conn), Some((0, false)), "{what}: open; the write is not visible to the check");
                 one(&conn, "commit;", 0).await;
                 assert_eq!(txn_shown(&conn), None, "{what}: closed");
             } else {
@@ -3076,8 +3071,15 @@ fn live_postgres_aborted_block_and_error_parts() {
         let e = r.db_error(engine).expect("an error");
         assert_eq!(e.sqlstate.as_deref(), Some("42703"), "{e:?}");
         assert!(e.hint.as_deref().is_some_and(|h| h.contains("note")), "{e:?}");
+        // The server's position: a 0-based character offset of `notes`.
+        assert_eq!(e.position, Some(7), "{e:?}");
+        assert!(!e.hint.as_deref().unwrap_or_default().contains("POSITION"), "{e:?}");
         let r = one(&conn, "SELECT * FROM jnana_no_such_table", 0).await;
         assert_eq!(r.db_error(engine).and_then(|e| e.sqlstate).as_deref(), Some("42P01"));
+        assert_eq!(r.db_error(engine).and_then(|e| e.position), Some(14));
+        // A syntax error at the end: where no name in the message points.
+        let r = one(&conn, "SELECT 1 FROM jnana_err WHERE (", 0).await;
+        assert_eq!(r.db_error(engine).and_then(|e| e.position), Some(31), "{r:?}");
         assert!(one(&conn, "SELECT 1", 0).await.db_error(engine).is_none());
         step("close", conn.close()).await;
 

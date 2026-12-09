@@ -652,19 +652,25 @@ impl ServerTxn {
     ///   BEGIN's time, a round trip or more earlier. (sqlx keeps the
     ///   ReadyForQuery status private, so the protocol's own answer is out
     ///   of reach.)
-    /// - MySQL/MariaDB: the open InnoDB transaction's modified rows, no row
-    ///   when none is open (needs the PROCESS privilege);
+    /// - MariaDB: `@@in_transaction` (1 while a transaction is open), which
+    ///   any user may read and which touches no table, so the statement's
+    ///   warnings stay. It says nothing about writes, so an open answer is
+    ///   "open, not written" (as counted);
+    /// - MySQL: not asked (`None`). Its only answers need privileges an
+    ///   ordinary user lacks (`information_schema.innodb_trx` needs PROCESS),
+    ///   and a probe must never need more than the user's own statement;
     /// - Oracle: the local transaction id, null when none is open.
-    pub fn query(engine: Engine) -> &'static str {
+    ///
+    /// `server_version`: the server's version string (MariaDB says so).
+    pub fn query(engine: Engine, server_version: &str) -> Option<&'static str> {
         match engine {
-            Engine::Postgres => {
+            Engine::Postgres => Some(
                 "SELECT CASE WHEN txid_current_if_assigned() IS NOT NULL THEN 'wrote' \
-                 WHEN now() <> statement_timestamp() THEN 'open' END"
-            }
-            Engine::MySql => {
-                "SELECT trx_rows_modified FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()"
-            }
-            Engine::Oracle => "SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID FROM dual",
+                 WHEN now() <> statement_timestamp() THEN 'open' END",
+            ),
+            Engine::MySql if server_version.to_ascii_lowercase().contains("mariadb") => Some("SELECT @@in_transaction"),
+            Engine::MySql => None,
+            Engine::Oracle => Some("SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID FROM dual"),
         }
     }
 
@@ -673,7 +679,9 @@ impl ServerTxn {
     pub fn read(engine: Engine, first: Option<&str>) -> Self {
         match (engine, first.map(str::trim)) {
             (_, None) | (_, Some("")) => ServerTxn::None,
-            (Engine::MySql, Some(modified)) => ServerTxn::Open { wrote: modified.parse::<u64>().map_or(true, |n| n > 0) },
+            // MariaDB's @@in_transaction.
+            (Engine::MySql, Some("0")) => ServerTxn::None,
+            (Engine::MySql, Some(_)) => ServerTxn::Open { wrote: false },
             (Engine::Postgres, Some("open")) => ServerTxn::Open { wrote: false },
             (Engine::Postgres | Engine::Oracle, Some(_)) => ServerTxn::Open { wrote: true },
         }
@@ -2201,10 +2209,19 @@ mod tests {
         assert_eq!(ServerTxn::read(Engine::Oracle, Some("10.3.4521")), ServerTxn::Open { wrote: true });
         assert_eq!(ServerTxn::read(Engine::Oracle, None), ServerTxn::None);
         assert_eq!(ServerTxn::read(Engine::MySql, None), ServerTxn::None);
-        assert_eq!(ServerTxn::read(Engine::MySql, Some("0")), ServerTxn::Open { wrote: false });
-        assert_eq!(ServerTxn::read(Engine::MySql, Some("15")), ServerTxn::Open { wrote: true });
+        // MariaDB's @@in_transaction.
+        assert_eq!(ServerTxn::read(Engine::MySql, Some("0")), ServerTxn::None);
+        assert_eq!(ServerTxn::read(Engine::MySql, Some("1")), ServerTxn::Open { wrote: false });
+        for engine in [Engine::Postgres, Engine::Oracle] {
+            assert!(ServerTxn::query(engine, "").is_some_and(|q| q.starts_with("SELECT")));
+        }
+        // No probe may need a privilege the user's statement didn't: MariaDB
+        // reads a session variable; MySQL is not asked.
+        assert_eq!(ServerTxn::query(Engine::MySql, "11.4.4-MariaDB-ubu2404"), Some("SELECT @@in_transaction"));
+        assert_eq!(ServerTxn::query(Engine::MySql, "8.0.36"), None);
         for engine in Engine::ALL {
-            assert!(ServerTxn::query(engine).starts_with("SELECT"));
+            let q = ServerTxn::query(engine, "11.4.4-MariaDB").unwrap_or_default().to_ascii_lowercase();
+            assert!(!q.contains("information_schema") && !q.contains("innodb_trx") && !q.contains("performance_schema"), "{q}");
         }
         let read = |sql: &str| (crate::safety::classify(sql, Engine::Postgres), TxnStep::of(sql, Engine::Postgres));
         let (c, s) = read("SELECT * FROM t");
