@@ -80,10 +80,13 @@ pub struct Settings {
     /// `ALTER SESSION SET NLS_DATE_FORMAT` / `NLS_TIMESTAMP_FORMAT` the
     /// terminal sent (empty: the server's).
     pub nls_date_format: String,
+    /// A saved terminal's old default (FF3) loads as the new one (FF).
+    #[serde(deserialize_with = "super::settings::de_timestamp_format")]
     pub nls_timestamp_format: String,
     /// `NLS_TIMESTAMP_TZ_FORMAT` (TIMESTAMP WITH TIME ZONE); a terminal
     /// opened with Jnana's formats sets it to the timestamp format plus
     /// `TZH:TZM`.
+    #[serde(deserialize_with = "super::settings::de_timestamp_tz_format")]
     pub nls_timestamp_tz_format: String,
     // mysql client startup options
     /// `--vertical`: every result as `\G` prints it.
