@@ -46,14 +46,22 @@ const MAX_LINES: usize = 200;
 pub(super) type Res = Result<Value, AgentError>;
 
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // The user's rule: a confirmation (Run anyway, Run it, a typed name)
+    // blocks the window; nothing acts there behind it.
+    if super::prompts::guarded(tool, args)
+        && let Some(prompt) = cx.update(|cx| super::prompts::open_prompt(t, cx))
+    {
+        return Err(super::prompts::refusal(&prompt));
+    }
     // 14b: async: true runs a waiting tool as a request of the session.
     if super::requests::wants_request(tool, args) {
         return super::wait_tools::start_request(client, tool, args, t, cx);
     }
-    // A run that comes to wait for the user's Run it answers after its
-    // wait_ms as a pending request, never blocking past it.
-    if tool == "run" && args.get("_request").is_none() {
-        return run_within_wait(client, args, t, cx).await;
+    // A run that comes to wait for the user's Run it (or Run anyway)
+    // answers after its wait_ms as a pending request, never blocking past
+    // it.
+    if matches!(tool, "run" | "run_file") && args.get("_request").is_none() {
+        return run_within_wait(client, tool, args, t, cx).await;
     }
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
@@ -100,7 +108,23 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
             // A write waiting for the user's Run it is stopped too: it
             // never runs.
             let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "you called stop", cx));
-            Ok(with_cancelled(stop_answer(running, shown.as_ref()), cancelled))
+            // So is a statement waiting at Jnana's question: stop is Esc.
+            let left = cx.update(|cx| {
+                tab.update(cx, |t, cx| {
+                    let asked = t.confirming();
+                    if asked {
+                        t.dismiss_confirm(cx);
+                    }
+                    asked
+                })
+            });
+            let mut out = with_cancelled(stop_answer(running, shown.as_ref()), cancelled);
+            if left {
+                out["stopped"] = json!(true);
+                out["cancelled_confirmation"] = json!(true);
+                out["message"] = json!("The statement waiting at Jnana's question (Run anyway, or Esc) was left, as Esc would: it won't run.");
+            }
+            Ok(out)
         }
         "recent_runs" => recent_runs(args, cx),
         other => match super::collab_tools::run(client, other, args, t, cx).await {
@@ -398,6 +422,10 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
         show_tab(&tab, t, cx)?;
         let title = cx.update(|cx| format!("Took over {}", tab.read(cx).title()));
         super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+        // A restored terminal opens when shown: wait_ms covers its
+        // connecting too, as for a fresh one.
+        cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        wait_open(&tab, open_wait, cx).await;
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["adopted"] = json!(true);
@@ -1020,6 +1048,12 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
     }
     let mut out = cx.update(|cx| read(&tab, Some(last), cx));
+    // The user's rule: the run stopped at Jnana's question (Run anyway, or
+    // Esc). It waits for the answer (the request says needs_user past
+    // wait_ms); nothing after that statement runs, whatever they answer.
+    if !timed_out && cx.update(|cx| tab.read(cx).confirming()) {
+        out = super::prompts::wait_for_confirm(&tab, &sql, args, out, cx).await;
+    }
     if let Some(asked) = dry_undone {
         out["dry_run_undone"] = json!(true);
         if asked {
@@ -1039,7 +1073,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if timed_out {
         out["next"] = json!(STILL_RUNNING_NEXT);
     }
-    if approved {
+    // A confirmation's outcome (declined, no_answer, confirmed, failed)
+    // stands; the card's approval is said beside it.
+    if approved && out.get("confirmation").is_some() {
+        out["approved"] = json!(true);
+    } else if approved {
         approved_outcome(&mut out);
     }
     // A write that waits for Commit isn't saved: say so, or "approved"
@@ -1065,7 +1103,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
     }
-    if cx.update(|cx| tab.read(cx).confirming()) {
+    if cx.update(|cx| tab.read(cx).confirming()) && out.get("confirmation").is_none() {
         out["waiting_for_user"] = json!("The user is asked to confirm this in Jnana. Call read_terminal later to see what they chose.");
     }
     Ok(out)
@@ -1307,9 +1345,9 @@ fn approved_outcome(out: &mut Value) {
 /// when it comes (its statement wait answers `timed_out` on its own);
 /// past `wait_ms` while the user is still asked to Run it, the request to
 /// collect, so an approval never blocks the call past its wait.
-async fn run_within_wait(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
-    let pending = super::wait_tools::start_request(client, "run", args, t, cx)?;
+    let pending = super::wait_tools::start_request(client, tool, args, t, cx)?;
     let id = pending["request"].as_str().unwrap_or_default().to_string();
     let begun = Instant::now();
     loop {
@@ -1336,7 +1374,11 @@ fn needs_user(id: &str, asking: bool) -> Value {
         "request": id,
         "status": if asking { "needs_user" } else { "pending" },
         "pending": true,
-        "message": if asking { "It waits for the user's Run it in Jnana. Nothing ran yet." } else { "It goes on in Jnana." },
+        "message": if asking {
+            "It waits for the user's answer in Jnana (Run it, or Run anyway). The statement it stopped at hasn't run; wait collects the answer, with what ran before it and the statements after it (not_run: they never run unless you call again)."
+        } else {
+            "It goes on in Jnana."
+        },
         "next": "wait { request } or check later; stop cancels it",
     })
 }
@@ -1564,7 +1606,7 @@ pub(super) fn block_json(b: &Block) -> Value {
 /// What an agent does with an input that wasn't ended.
 const INCOMPLETE_NEXT: &str = "add ; (or a / line after a PL/SQL block)";
 
-fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
+pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
     let t = tab.read(cx);
     json!({
         "terminal": t.title().to_string(),

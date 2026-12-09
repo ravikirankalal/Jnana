@@ -32,7 +32,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "table_read" => table_read(client, args, t, cx).await,
         "table_mark" => table_mark(client, args, t, cx).await,
         "table_edit" => table_edit(client, args, t, cx).await,
-        "table_review" => table_review(client, args, t, cx),
+        "table_review" => table_review(client, args, t, cx).await,
         _ => return None,
     })
 }
@@ -43,6 +43,15 @@ const NO_TABLE_TAB: &str = "ask the user to open the table from the sidebar (ask
 /// A table tab the agent may use (one the user has open on a connection in
 /// agent mode, or one it opened), in front and counted as the agent's.
 fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
+    let tab = table_tab_to_read(client, args, t, cx)?;
+    cx.update(|cx| super::claim_file(client, &tab, cx))?;
+    Ok(tab)
+}
+
+/// A table tab to read or query, in front: reading never takes it from
+/// the user (list_tabs keeps opened_by the user); only marking and editing
+/// do. Its connection must not be another agent's (connection_busy).
+fn table_tab_to_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     if args.get("file").is_none_or(Value::is_null) {
         return Err(bad_args("file", "\"file\" is required: the table tab's id or title (see list_tabs)"));
     }
@@ -51,7 +60,9 @@ fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         return Err(bad_args("file", "that tab isn't a table tab (list_tabs: kind table); use open_file for a query tab").hint(NO_TABLE_TAB));
     }
     show(&tab, t, cx)?;
-    cx.update(|cx| super::claim_file(client, &tab, cx))?;
+    if let Some(connection) = cx.update(|cx| tab.read(cx).connection(cx)) {
+        cx.update(|cx| super::check_hold(client, connection, cx))?;
+    }
     Ok(tab)
 }
 
@@ -94,19 +105,61 @@ fn rows_json(tab: &Entity<QueryTab>, offset: usize, max: usize, cx: &mut AsyncAp
         match c.agent_rows(offset.saturating_add(max), cx) {
             None => json!({ "rows": [], "returned": 0, "shown": 0 }),
             Some(r) => {
+                // The rows hold the new values of unsaved edits; `pending`
+                // marks those rows.
                 let rows: Vec<Vec<Option<String>>> = r.rows.into_iter().skip(offset).collect();
+                let pending_rows: Vec<bool> = r.pending.into_iter().skip(offset).collect();
                 let mut out = json!({
                     "sql": c.table_sql(),
                     "columns": r.columns,
+                    "types": r.types,
+                    "keys": r.keys,
+                    "not_null": r.not_null,
                     "offset": offset,
                     "rows": rows,
+                    "pending": pending_rows,
                     "empty": r.empty,
                     "unsaved_changes": c.agent_pending(cx),
+                    "pending_changes": pending_json(&c.agent_pending_changes(cx)),
+                    "last_review": c.agent_last_review().map(|r| review_json(&r)),
                 });
                 page(&mut out, offset, r.shown, r.truncated, c.query().limit);
                 out
             }
         }
+    })
+}
+
+/// Unsaved changes as the agent reads them: kind, row (in the tab, 0-based),
+/// column, old → new.
+fn pending_json(changes: &[jnana_query::PendingChange]) -> Value {
+    json!(changes
+        .iter()
+        .map(|p| json!({
+            "kind": match p.kind {
+                jnana_query::PendingKind::Update => "update",
+                jnana_query::PendingKind::Delete => "delete",
+                jnana_query::PendingKind::Insert => "insert",
+            },
+            "row": p.row,
+            "column": p.column,
+            "old": p.old,
+            "new": p.new,
+        }))
+        .collect::<Vec<_>>())
+}
+
+/// How the user's last Review ended: applied, discarded or cancelled, when
+/// (IST), and the rows written.
+fn review_json(r: &jnana_query::ReviewOutcome) -> Value {
+    json!({
+        "outcome": match r.outcome {
+            jnana_query::ReviewResult::Applied => "applied",
+            jnana_query::ReviewResult::Discarded => "discarded",
+            jnana_query::ReviewResult::Cancelled => "cancelled",
+        },
+        "at": r.at.format("%H:%M:%S").to_string(),
+        "rows_written": r.rows_written,
     })
 }
 
@@ -204,7 +257,7 @@ fn cells_arg(args: &Value) -> Result<Vec<(usize, String, Option<String>)>, Agent
 }
 
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let tab = table_tab(client, args, t, cx)?;
+    let tab = table_tab_to_read(client, args, t, cx)?;
     if let Some(answer) = super::tools::gate_tab(client, &tab, args, t, cx).await? {
         return Ok(answer);
     }
@@ -246,7 +299,7 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
 }
 
 async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let tab = table_tab(client, args, t, cx)?;
+    let tab = table_tab_to_read(client, args, t, cx)?;
     ensure_rows(&tab, t, cx).await?;
     let offset = args.get("offset").and_then(Value::as_u64).map_or(0, |n| n as usize);
     Ok(rows_json(&tab, offset, max_rows(args), cx))
@@ -305,7 +358,8 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         Ok(pending) => {
             finish(&tab, ix, Some("unsaved".into()), cx);
             calm_strip_table(client, &tab, step, cx);
-            Ok(json!({ "step": step, "unsaved_changes": pending, "hint": "Nothing is written yet. Call table_review so the user can apply them." }))
+            let changes = cx.update(|cx| pending_json(&controls.read(cx).agent_pending_changes(cx)));
+            Ok(json!({ "step": step, "unsaved_changes": pending, "pending_changes": changes, "hint": "Nothing is written yet. Call table_review so the user can apply them." }))
         }
         Err(e) => {
             finish(&tab, ix, Some("failed".into()), cx);
@@ -314,17 +368,41 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     }
 }
 
-fn table_review(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+async fn table_review(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let pending = cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_pending(cx));
     let (step, ix) = begin_step(client, &tab, &format!("Asked you to review {pending} changes"), &reason, STRIP, AgentState::Waiting("Asked you to review its changes".into()), cx)?;
     let controls = cx.update(|cx| tab.read(cx).results_controls().clone());
+    let before = cx.update(|cx| controls.read(cx).agent_last_review());
     let r = cx.update_window(t.window, |_, window, cx| controls.update(cx, |c, cx| c.agent_review(window, cx))).map_err(window_gone)?;
     super::collab_tools::front(t, true, cx);
-    finish(&tab, ix, None, cx);
-    r.map_err(tab_refusal)?;
-    Ok(json!({ "step": step, "status": "the user reviews them now; table_read shows unsaved_changes 0 once applied or discarded" }))
+    r.map_err(|e| {
+        finish(&tab, ix, Some("failed".into()), cx);
+        tab_refusal(e)
+    })?;
+    // wait_ms: wait for the user's Apply, Discard or Cancel.
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(0));
+    let begun = Instant::now();
+    let mut ended = None;
+    while begun.elapsed() < wait {
+        let now = cx.update(|cx| controls.read(cx).agent_last_review());
+        if now.is_some() && now != before {
+            ended = now;
+            break;
+        }
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+    let outcome = ended.as_ref().map(review_json);
+    finish(&tab, ix, outcome.as_ref().and_then(|o| o["outcome"].as_str().map(str::to_string)), cx);
+    Ok(match outcome {
+        Some(o) => json!({ "step": step, "status": o["outcome"], "review": o, "unsaved_changes": cx.update(|cx| controls.read(cx).agent_pending(cx)) }),
+        None => json!({
+            "step": step,
+            "status": "reviewing",
+            "message": "The user reviews them now. Call table_review again with wait_ms, or table_read: its last_review says applied, discarded or cancelled.",
+        }),
+    })
 }
 
 /// The strip at rest after a table step.
@@ -383,8 +461,8 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "table_review",
-            "description": "Opens Review on a table tab's unsaved changes: the user sees the statements and applies them in one transaction, or not. Read table_read later for the outcome.",
-            "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
+            "description": "Opens Review on a table tab's unsaved changes: the user sees the statements and applies them in one transaction, discards them, or cancels. With wait_ms it waits for that answer: status applied, discarded or cancelled, with review (outcome, at, rows_written); else status reviewing, and table_read's last_review says how it ended.",
+            "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason, "wait_ms": { "type": "integer", "description": "How long to wait for the user's answer (default 0: answer at once)." } }, "required": ["file"] },
         }),
     ]
 }
@@ -442,5 +520,19 @@ mod tests {
         assert_eq!(rows_arg(&json!({ "rows": [0, 2] })).unwrap(), vec![0, 2]);
         assert_eq!(cells_arg(&json!({ "cells": [{ "row": 1, "column": "a", "value": null }] })).unwrap(), vec![(1, "a".to_string(), None)]);
         assert!(filters_arg(&json!({ "filters": [{ "column": "a", "op": "=", "value": 1 }] })).unwrap().is_some());
+    }
+
+    /// table_read and table_edit echo each unsaved change, old → new.
+    #[test]
+    fn pending_changes_say_old_and_new() {
+        let changes = [
+            jnana_query::PendingChange { kind: jnana_query::PendingKind::Update, row: Some(2), column: Some("note".into()), old: Some("a".into()), new: None },
+            jnana_query::PendingChange { kind: jnana_query::PendingKind::Delete, row: Some(4), column: None, old: None, new: None },
+        ];
+        let v = pending_json(&changes);
+        assert_eq!(v[0], json!({ "kind": "update", "row": 2, "column": "note", "old": "a", "new": null }));
+        assert_eq!(v[1]["kind"], "delete");
+        let r = review_json(&jnana_query::ReviewOutcome::new(jnana_query::ReviewResult::Cancelled, 0));
+        assert_eq!((r["outcome"].as_str(), r["rows_written"].as_u64()), (Some("cancelled"), Some(0)));
     }
 }

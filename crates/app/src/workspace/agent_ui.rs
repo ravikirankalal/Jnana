@@ -251,6 +251,11 @@ impl Workspace {
             )
             .children(finished_row);
         let empty = entries.is_empty();
+        // What the list holds, to know it grew: a file run adds its
+        // statements (queries) and outcome to its one entry, so counting
+        // entries alone missed them with a query tab in front.
+        let mut size = activity_size(&entries);
+        let entries_len = entries.len();
         let mut rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
         // A write waiting for the user's OK (phase 10): answered here, or,
         // when it needs the connection's name, in its terminal.
@@ -262,9 +267,10 @@ impl Workspace {
         // Like a log: new rows come into view while the user is at the
         // bottom (or on first showing it); scrolled up to read, their
         // place is kept.
+        size += rows.len().saturating_sub(entries_len);
         let scroll = &self.agent_activity_scroll;
-        let before = self.agent_activity_seen.replace(Some((connection, rows.len())));
-        if follows_new_rows(before, connection, rows.len(), scroll.offset().y, scroll.max_offset().y) {
+        let before = self.agent_activity_seen.replace(Some((connection, size)));
+        if follows_new_rows(before, connection, size, scroll.offset().y, scroll.max_offset().y) {
             scroll.scroll_to_bottom();
         }
         v_flex()
@@ -489,8 +495,14 @@ fn follows_new_rows(before: Option<(Uuid, usize)>, connection: Uuid, rows: usize
     }
 }
 
-/// How near the end still counts as at the bottom (a fraction of a row).
-const AT_BOTTOM_SLACK: f32 = 8.;
+/// How near the end still counts as at the bottom: within about a row.
+const AT_BOTTOM_SLACK: f32 = 48.;
+
+/// How much the Activity list holds: an entry, and each line it grows by
+/// in place (a file run's statements, its outcome, its SQL).
+fn activity_size(entries: &[Entry]) -> usize {
+    entries.iter().map(|e| 1 + e.queries.len() + usize::from(e.outcome.is_some()) + usize::from(e.sql.is_some())).sum()
+}
 
 #[cfg(test)]
 mod tests {

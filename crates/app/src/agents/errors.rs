@@ -57,11 +57,14 @@ pub enum Code {
     Connecting,
     /// Edits wait unsaved in a table tab; the call would drop them.
     UnsavedChanges,
+    /// A confirmation (Run anyway, Run it, a typed name) blocks Jnana's
+    /// window: nothing acts there until the user answers it.
+    UserPromptOpen,
 }
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 21] = [
+    pub const ALL: [Code; 22] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,
@@ -83,6 +86,7 @@ impl Code {
         Code::NoFile,
         Code::Connecting,
         Code::UnsavedChanges,
+        Code::UserPromptOpen,
     ];
 
     /// The word an agent reads (snake_case).
@@ -109,6 +113,7 @@ impl Code {
             Code::NoFile => "no_file",
             Code::Connecting => "connecting",
             Code::UnsavedChanges => "unsaved_changes",
+            Code::UserPromptOpen => "user_prompt_open",
         }
     }
 
@@ -135,11 +140,14 @@ pub struct AgentError {
     /// `connection_busy` from a session that left: when its hold frees
     /// (IST), unless that agent resumes.
     pub frees_at: Option<String>,
+    /// More fields of the refusal (`user_prompt_open`: `prompt`, `request`,
+    /// `next`), merged into its JSON.
+    pub extra: Option<Value>,
 }
 
 /// A refusal with `code` and `message`; add a hint with [`AgentError::hint`].
 pub fn err(code: Code, message: impl Into<String>) -> AgentError {
-    AgentError { code, message: message.into(), hint: None, retry_after_ms: None, frees_at: None }
+    AgentError { code, message: message.into(), hint: None, retry_after_ms: None, frees_at: None, extra: None }
 }
 
 /// A missing or invalid argument: `bad_args`, the hint naming `arg`.
@@ -206,7 +214,20 @@ impl AgentError {
         if let Some(at) = &self.frees_at {
             v["frees_at"] = json!(at);
         }
+        if let Some(Value::Object(extra)) = &self.extra {
+            for (k, x) in extra {
+                if v.get(k).is_none() {
+                    v[k] = x.clone();
+                }
+            }
+        }
         v
+    }
+
+    /// More fields for its JSON (`extra`).
+    pub fn with(mut self, extra: Value) -> Self {
+        self.extra = Some(extra);
+        self
     }
 
     /// The JSON text, as the MCP error result carries it.
@@ -229,6 +250,12 @@ impl AgentError {
                         hint: v.get("hint").and_then(Value::as_str).map(str::to_string),
                         retry_after_ms: v.get("retry_after_ms").and_then(Value::as_u64),
                         frees_at: v.get("frees_at").and_then(Value::as_str).map(str::to_string),
+                        extra: {
+                            let known = ["code", "message", "hint", "retry_after_ms", "frees_at"];
+                            let rest: serde_json::Map<String, Value> =
+                                v.as_object().into_iter().flatten().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, x)| (k.clone(), x.clone())).collect();
+                            (!rest.is_empty()).then_some(Value::Object(rest))
+                        },
                     },
                     _ => err(Code::Internal, v.to_string()),
                 }
@@ -298,6 +325,7 @@ mod tests {
                 "no_file",
                 "connecting",
                 "unsaved_changes",
+                "user_prompt_open",
             ]
         );
         for code in Code::ALL {

@@ -73,9 +73,10 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         let why = format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it");
         return match rules.access {
             AgentAccess::ReadOnly => refuse(Code::ReadOnly, "your access here is read only: ask_to_run it so the user runs it".into()),
-            AgentAccess::AskWrites if rules.production => Verdict { needs: "typed_name", why: Some(format!("{why}. On Production the user types the connection's name to run it.")), ..ok("", None) },
-            AgentAccess::AskWrites => Verdict { needs: "approval", why: Some(format!("{why}. The run asks the user to Run it, or Esc.")), ..ok("", None) },
-            _ => Verdict { needs: "confirm", why: Some(format!("{why}. The run asks the user to Run it, or Esc.")), ..ok("", None) },
+            // The approval card's Run it, on every access that may write
+            // (read_write too): `approval`, as the card says.
+            _ if rules.production => Verdict { needs: "typed_name", why: Some(format!("{why}. On Production the user types the connection's name to run it.")), ..ok("", None) },
+            _ => Verdict { needs: "approval", why: Some(format!("{why}. The run asks the user to Run it, or Esc.")), ..ok("", None) },
         };
     }
     match kind {
@@ -312,9 +313,39 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
 
 fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
-    let rules = rules_of(client, args, t, cx)?;
-    let statements = check_sql(args, &sql, rules)?;
+    // As statements of a file (run_file): that file's connection.
+    let in_file = args.get("file").is_some_and(|f| !f.is_null());
+    let mut args = args.clone();
+    if in_file && str_arg(&args, "connection").is_none() {
+        let file = super::file_tools::readable_file(client, &args, t, cx)?;
+        let connection = cx.update(|cx| file.read(cx).connection(cx)).ok_or_else(|| err(Code::NoAccess, "that file has no connection"))?;
+        args["connection"] = json!(connection.to_string());
+    }
+    let rules = rules_of(client, &args, t, cx)?;
+    let mut statements = check_sql(&args, &sql, rules)?;
+    if in_file {
+        for s in &mut statements {
+            in_file_verdict(s, rules.production);
+        }
+    }
     Ok(json!({ "statements": statements, "access": rules.access.word(), "production": rules.production, "confirms_commits": rules.confirms_commits }))
+}
+
+/// A statement's verdict when run_file runs it: a write that is allowed
+/// can't be dry-run (files can't be yet), so the user's Run it on the
+/// approval card in the agent's terminal, on every access that writes
+/// (typed name on Production). Reads and refusals stay as they are.
+fn in_file_verdict(s: &mut Value, production: bool) {
+    let writes = matches!(s["kind"].as_str(), Some("write" | "ddl"));
+    if !writes || s["allowed"] != json!(true) {
+        return;
+    }
+    s["needs"] = json!(if production { "typed_name" } else { "approval" });
+    s["why"] = json!(format!(
+        "{}: run_file asks the user to Run it (or Esc) on the approval card in your terminal on this connection{}",
+        super::file_tools::FILE_NO_DRY_RUN,
+        if production { "; on Production they type the connection's name" } else { "" }
+    ));
 }
 
 /// `batch`'s look ahead (14h): the run steps' statements that would be
@@ -352,11 +383,12 @@ pub(super) fn batch_refusal(refused: &[Value]) -> AgentError {
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "check",
-        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing, confirm: the run stops at Jnana's question (an UPDATE or DELETE with no WHERE, or a statement that commits by itself) until the user answers Run anyway or Esc, approval: the user's Run it, typed_name: Production, where the user types the connection's name, or ask_to_run: outside your access, so the user runs it), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest).",
+        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing, confirm: the run stops at Jnana's question (an UPDATE or DELETE with no WHERE or a TRUNCATE; a statement that commits by itself only when Confirm commits is on or a transaction is open) until the user answers Run anyway or Esc, and nothing after it runs: the answer lists not_run, approval: the user's Run it on the card (PL/SQL, DO blocks and procedure calls on every access, writes on ask_writes), typed_name: Production, where the user types the connection's name, or ask_to_run: outside your access, so the user runs it), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest). With file, it checks them as run_file would run them there: files can't be dry-run yet, so every write in a file needs approval (the user's Run it on the card in your terminal), on read_write too.",
         "inputSchema": { "type": "object", "properties": {
             "sql": { "type": "string" },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections." },
             "terminal": { "type": ["integer", "string"], "description": "A terminal (its handle like t1, id or title); its connection's rules apply. Default: your latest." },
+            "file": { "type": ["integer", "string"], "description": "A file tab (handle like f1, id, path or title): check the statements as run_file would run them there." },
             "name": super::names::schema(),
         }, "required": ["sql"] },
     })]
@@ -365,6 +397,24 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write in a file can't be dry-run yet: approval, on read_write too.
+    #[test]
+    fn a_file_s_writes_need_approval() {
+        let mut w = json!({ "kind": "write", "allowed": true, "needs": "nothing" });
+        in_file_verdict(&mut w, false);
+        assert_eq!(w["needs"], "approval");
+        assert!(w["why"].as_str().unwrap().starts_with("files can't be dry-run yet"));
+        let mut prod = json!({ "kind": "ddl", "allowed": true, "needs": "confirm" });
+        in_file_verdict(&mut prod, true);
+        assert_eq!(prod["needs"], "typed_name");
+        let mut read = json!({ "kind": "read", "allowed": true, "needs": "nothing" });
+        in_file_verdict(&mut read, false);
+        assert_eq!(read["needs"], "nothing", "reads run as they are");
+        let mut refused = json!({ "kind": "write", "allowed": false, "needs": "ask_to_run" });
+        in_file_verdict(&mut refused, false);
+        assert_eq!(refused["needs"], "ask_to_run", "read only still refuses");
+    }
 
     fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
         Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, production, confirms_commits, confirm_unbounded: true, gate: idle() }
@@ -451,7 +501,7 @@ mod tests {
         let ora = |access| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access, production: false, confirms_commits: false, confirm_unbounded: true, gate: idle() };
         let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\n  COMMIT;\nEND;\n/";
         let v = verdict(block, ora(AgentAccess::ReadWrite));
-        assert_eq!((v.allowed, v.needs), (true, "confirm"));
+        assert_eq!((v.allowed, v.needs), (true, "approval"), "the card's Run it, on read_write too");
         let why = v.why.unwrap();
         assert!(why.starts_with("A PL/SQL block can't be dry-run: running it twice could repeat its side effects or commit inside it."), "{why}");
         assert!(why.contains("The run asks the user to Run it, or Esc"), "{why}");

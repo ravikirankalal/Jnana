@@ -10,6 +10,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_db::AgentAccess;
 use jnana_query::{QueryTab, SaveOutcome, TextFormat, Tone};
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::errors::{AgentError, Code, bad_args, busy, client_gone, err, still_opening, window_gone};
+use super::prompts::Registered;
 use super::tools::{Res, own_terminal, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
@@ -540,6 +542,50 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(save_answer(step, saved, error, path, scratch))
 }
 
+/// Why a file's writes go without a dry run, on the approval card.
+pub(super) const FILE_NO_DRY_RUN: &str = "files can't be dry-run yet";
+
+/// The writes of a file run wait for the user's Run it on the approval
+/// card in the agent's terminal on the file's connection (no dry run:
+/// [`FILE_NO_DRY_RUN`]). `None`: approved, run the file; else the answer
+/// (declined, no answer, cancelled), and nothing ran.
+#[allow(clippy::too_many_arguments)]
+async fn approve_file_writes(
+    client: ClientId,
+    file: &Entity<QueryTab>,
+    writes: &[&str],
+    engine: jnana_db::Engine,
+    reason: &str,
+    args: &Value,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<Option<Value>, AgentError> {
+    let connection = cx.update(|cx| file.read(cx).connection(cx)).ok_or_else(file_connection_gone)?;
+    let terminal = cx.update(|cx| Hub::global(cx).read(cx).session_terminals_on(client, connection, cx).into_iter().next());
+    let Some(terminal) = terminal else {
+        return Err(err(Code::NeedsUser, "this file writes, and a write from a file waits for the user's Run it on the approval card in your terminal on this connection; you have none open")
+            .hint("open_terminal on this connection, then call run_file again (or run the writes there with run)"));
+    };
+    let sql = writes.iter().map(|w| terminated_for(w, engine)).collect::<Vec<_>>().join("\n");
+    let mut a = args.clone();
+    a["_no_dry_run"] = json!(FILE_NO_DRY_RUN);
+    match super::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {
+        super::approval::Approval::Stopped(reply) => Ok(Some(reply)),
+        _ => Ok(None),
+    }
+}
+
+/// A statement as the approval card shows it: ended (`;`, or a PL/SQL
+/// block's `/` line on Oracle).
+fn terminated_for(stmt: &str, engine: jnana_db::Engine) -> String {
+    let s = stmt.trim_end();
+    if engine == jnana_db::Engine::Oracle && super::check_tools::procedural_kind(s, engine).is_some() {
+        format!("{s}\n/")
+    } else {
+        super::object_tools::terminated(s)
+    }
+}
+
 /// `release_file { file }`: the file tab is the user's again.
 fn release_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     if args.get("file").is_none_or(Value::is_null) {
@@ -580,22 +626,23 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
     match access {
-        Some((AgentAccess::ReadWrite, _)) => {}
-        // Ask before writes (#85): reads run here; a write waits for the
-        // user's OK in the agent's terminal, where the card is.
-        Some((AgentAccess::AskWrites, engine)) => {
+        // Reads run as they are. A write never runs unchecked: files can't
+        // be dry-run yet, so like procedural code it waits for the user's
+        // Run it on the approval card in the agent's terminal there, on
+        // Read and write as on Ask before writes.
+        Some((AgentAccess::ReadWrite | AgentAccess::AskWrites, engine)) => {
             let text = cx.update(|cx| file.read(cx).sql(cx));
             let all = jnana_db::sql::split_statements(&text, engine);
             let chosen: Vec<&String> = match statement {
                 Some(n) => all.get(n.saturating_sub(1)).into_iter().collect(),
                 None => all.iter().collect(),
             };
-            if chosen.iter().any(|s| !jnana_db::gate::is_plain_read(s, engine)) {
-                return Err(err(
-                    Code::ReadOnly,
-                    "on this connection each write waits for the user's OK, which they give in your terminal: run the write there with run (it shows them a dry run and waits). run_file runs only reads here.",
-                )
-                .hint("your access asks before writes here; run the write with run in your terminal"));
+            let writes: Vec<&str> = chosen.iter().filter(|s| !jnana_db::gate::is_plain_read(s, engine)).map(|s| s.as_str()).collect();
+            if !writes.is_empty() {
+                let reason = str_arg(args, "reason").unwrap_or("").to_string();
+                if let Some(reply) = approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
+                    return Ok(reply);
+                }
             }
         }
         _ => {
@@ -677,75 +724,55 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     })
     .map_err(window_gone)?;
     sleep(cx, LOOK).await;
-    cx.update_window(t.window, |_, window, cx| {
-        file.update(cx, |f, cx| {
-            // History keeps the agent's reason with the run's name ("Why").
-            f.set_next_run_reason(Some(reason.clone()));
-            match statement {
-                Some(n) => f.run_statement_number(n, window, cx),
-                None => f.run_script(window, cx),
-            }
-        })
-    })
-    .map_err(window_gone)?;
-    let begun = Instant::now();
-    // A run clears the tab's Messages when it starts, so the count before
-    // says nothing: it ended once it was seen running and stopped, or it
-    // never started (a confirmation the user declined).
-    let mut started = false;
-    let timed_out = loop {
-        sleep(cx, Duration::from_millis(100)).await;
-        let running = cx.update(|cx| file.read(cx).is_running());
-        started |= running;
-        if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
-            break false;
-        }
-        if begun.elapsed() > wait {
-            break true;
-        }
-    };
     let _ = before;
-    let out = cx.update(|cx| {
-        let f = file.read(cx);
-        let messages: Vec<Value> = f
-            .messages()
-            .iter()
-            .map(|m| {
-                json!({
-                    "tone": match m.tone { Tone::Success => "ok", Tone::Error => "error", Tone::Warning => "warning", Tone::Unknown => "unknown", _ => "info" },
-                    "title": m.title,
-                    "body": m.body,
-                })
-            })
-            .collect();
-        let error_text = f.messages().iter().find(|m| m.tone == Tone::Error).map(|m| m.body.clone().unwrap_or_else(|| m.title.clone()));
-        let (receipts, shown_ix) = f.output_receipts(cx);
-        let result = f.shown_results().map(|grid| {
-            let g = grid.read(cx).delegate();
-            let rows = g.export_rows();
-            let n = rows.len().min(RESULT_ROWS);
-            let shown = rows.only(&(0..n).collect::<Vec<_>>());
-            let empty = (g.row_count() == 0).then(|| g.empty_text().title);
-            json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
+    // The user's rule: a statement Jnana asks about (no WHERE, DROP or
+    // TRUNCATE, one that commits by itself) stops the file there. What
+    // comes before it runs, statement by statement; it runs alone behind
+    // the tab's confirmation; nothing after it runs, whatever the answer.
+    let named_text = cx.update(|cx| file.read(cx).sql(cx));
+    let statements = jnana_db::sql::split_statements(&named_text, engine);
+    let stop_at = match statement {
+        Some(n) => statements.get(n - 1).and_then(|s| file_first_confirm(&file, std::slice::from_ref(s), engine, cx)).map(|_| n),
+        None => file_first_confirm(&file, &statements, engine, cx).map(|i| i + 1),
+    };
+    let segments: Vec<Option<usize>> = match (statement, stop_at) {
+        (Some(n), _) => vec![Some(n)],
+        (None, None) => vec![None],
+        (None, Some(k)) => (1..=k).map(Some).collect(),
+    };
+    let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
+    let mut all = FileRun::default();
+    for which in segments {
+        let confirm = (which.is_some() && which == stop_at).then(|| Registered {
+            request: request.clone(),
+            tab: name.clone(),
+            statement: which.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
+            file: true,
         });
-        let ran: Vec<Ran> = receipts
-            .iter()
-            .map(|r| Ran {
-                statement: r.statement,
-                sql: r.sql.clone(),
-                elapsed_ms: r.elapsed.as_millis() as u64,
-                body: r.body,
-                rows: r.rows,
-                affected: r.affected,
-            })
-            .collect();
-        let named_now = f.sql(cx);
-        run_file_answer(step, timed_out, &ran, shown_ix, result, error_text.as_deref(), messages, &named_now, engine)
+        let one = run_once(&file, which, &reason, confirm, wait, t, cx).await?;
+        let stop = one.timed_out || one.error_text.is_some() || one.asked.is_some_and(|a| a != Asked::Confirmed);
+        all.add(one);
+        if stop {
+            break;
+        }
+    }
+    let timed_out = all.timed_out;
+    let out = cx.update(|cx| {
+        let named_now = file.read(cx).sql(cx);
+        run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, engine)
     });
     let mut out = out;
+    if let Some(k) = stop_at {
+        let not_run: Vec<String> = if statement.is_some() { Vec::new() } else { statements.iter().skip(k).cloned().collect() };
+        file_confirm_outcome(&mut out, k, statements.get(k - 1).map_or("", String::as_str), all.asked, not_run);
+    }
     out["naming"] = names_json(&answers, &jnana_named);
     let outcome = if timed_out {
         "still running".to_string()
+    } else if out["status"] == json!("declined") {
+        "cancelled at the confirmation".to_string()
+    } else if out["status"] == json!("no_answer") {
+        "waits for the user".to_string()
     } else if out["failed"].as_u64().unwrap_or(0) > 0 {
         "failed".to_string()
     } else {
@@ -764,6 +791,231 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     finish(&file, ix, Some(outcome), cx);
     calm_strip(client, &file, step, cx);
     Ok(out)
+}
+
+/// How the user answered the file tab's confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// Run anyway: the statement ran.
+    Confirmed,
+    /// Cancel (Esc): it didn't run.
+    Declined,
+    /// Still open after the wait.
+    Unanswered,
+}
+
+/// What one or more runs of a file tab left: receipts in order, Messages,
+/// the last result shown, the first error.
+#[derive(Default)]
+struct FileRun {
+    timed_out: bool,
+    ran: Vec<Ran>,
+    shown_ix: usize,
+    result: Option<Value>,
+    error_text: Option<String>,
+    messages: Vec<Value>,
+    asked: Option<Asked>,
+}
+
+impl FileRun {
+    /// Adds the next run's: its receipts after these, its result shown.
+    fn add(&mut self, next: FileRun) {
+        let offset = self.ran.len();
+        self.timed_out |= next.timed_out;
+        if next.result.is_some() || !next.ran.is_empty() {
+            self.shown_ix = offset + next.shown_ix;
+            self.result = next.result.or(self.result.take());
+        }
+        self.ran.extend(next.ran);
+        self.error_text = self.error_text.take().or(next.error_text);
+        self.messages.extend(next.messages);
+        self.asked = next.asked.or(self.asked);
+    }
+}
+
+/// The first of `statements` (index) that the tab's gate asks about before
+/// it runs (no WHERE, DROP or TRUNCATE, one that commits by itself), as the
+/// gate folds the transaction through them.
+fn first_confirm(statements: &[String], engine: jnana_db::Engine, mode: jnana_db::gate::Mode, prefs: jnana_db::gate::GatePrefs, state: jnana_db::gate::GateState) -> Option<usize> {
+    (0..statements.len()).find(|&i| {
+        matches!(
+            jnana_db::gate::evaluate(mode, engine, prefs, state, jnana_db::gate::Source::Typed, &statements[..=i], ""),
+            jnana_db::gate::Verdict::Confirm(_)
+        )
+    })
+}
+
+/// [`first_confirm`] for `file`'s connection and session now.
+fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jnana_db::Engine, cx: &mut AsyncApp) -> Option<usize> {
+    let (mode, state) = cx.update(|cx| {
+        let f = file.read(cx);
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let mode = jnana_db::gate::Mode::of(registry.profile(f.connection(cx)?)?);
+        let txn = f.session_key(cx).and_then(|k| registry.txn(k));
+        let state = match txn {
+            Some(t) => jnana_db::gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+            None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
+        };
+        Some((mode, state))
+    })?;
+    first_confirm(statements, engine, mode, jnana_db::gate::prefs(), state)
+}
+
+/// Runs file statement `which` (or the whole script) and waits for it, as
+/// the tab shows it. `confirm`: the statement waits behind the tab's own
+/// confirmation; while it is open the window is blocked (the request says
+/// needs_user), and the user's answer is `asked`.
+async fn run_once(file: &Entity<QueryTab>, which: Option<usize>, reason: &str, confirm: Option<Registered>, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+    cx.update_window(t.window, |_, window, cx| {
+        file.update(cx, |f, cx| {
+            // History keeps the agent's reason with the run's name ("Why").
+            f.set_next_run_reason(Some(reason.to_string()));
+            match which {
+                Some(n) => f.run_statement_number(n, window, cx),
+                None => f.run_script(window, cx),
+            }
+        })
+    })
+    .map_err(window_gone)?;
+    let mut begun = Instant::now();
+    let mut asked = None;
+    // A run clears the tab's Messages when it starts, so the count before
+    // says nothing: it ended once it was seen running and stopped, or it
+    // never started (a confirmation the user declined).
+    let mut started = false;
+    let timed_out = loop {
+        sleep(cx, Duration::from_millis(100)).await;
+        let running = cx.update(|cx| file.read(cx).is_running());
+        started |= running;
+        // The tab's confirmation is up: wait for the user's answer.
+        if !started
+            && asked.is_none()
+            && let Some(r) = confirm.clone()
+            && cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false)
+        {
+            super::prompts::register(file.entity_id(), r, cx);
+            let open = Instant::now();
+            loop {
+                sleep(cx, Duration::from_millis(100)).await;
+                let dialog = cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false);
+                if cx.update(|cx| file.read(cx).is_running()) || !dialog || open.elapsed() > CONFIRM_WAIT {
+                    break;
+                }
+            }
+            super::prompts::unregister(file.entity_id(), cx);
+            sleep(cx, Duration::from_millis(100)).await;
+            let running = cx.update(|cx| file.read(cx).is_running());
+            let dialog = cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false);
+            asked = Some(match (running, dialog) {
+                (true, _) => Asked::Confirmed,
+                (false, true) => Asked::Unanswered,
+                (false, false) => Asked::Declined,
+            });
+            if asked != Some(Asked::Confirmed) {
+                break false;
+            }
+            started = true;
+            begun = Instant::now();
+            continue;
+        }
+        if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
+            break false;
+        }
+        if begun.elapsed() > wait {
+            break true;
+        }
+    };
+    Ok(cx.update(|cx| {
+        let f = file.read(cx);
+        let messages: Vec<Value> = f
+            .messages()
+            .iter()
+            .map(|m| {
+                json!({
+                    "tone": match m.tone { Tone::Success => "ok", Tone::Error => "error", Tone::Warning => "warning", Tone::Unknown => "unknown", _ => "info" },
+                    "title": m.title,
+                    "body": m.body,
+                })
+            })
+            .collect();
+        let error_text = f.messages().iter().find(|m| m.tone == Tone::Error).map(|m| m.body.clone().unwrap_or_else(|| m.title.clone()));
+        let (receipts, shown_ix) = f.output_receipts(cx);
+        let grid_json = |grid: &Entity<gpui_kit::component::table::TableState<jnana_query::ResultsGrid>>| {
+            let g = grid.read(cx).delegate();
+            let rows = g.export_rows();
+            let n = rows.len().min(RESULT_ROWS);
+            let shown = rows.only(&(0..n).collect::<Vec<_>>());
+            let empty = (g.row_count() == 0).then(|| g.empty_text().title);
+            json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
+        };
+        let result = f.shown_results().map(|grid| grid_json(&grid));
+        let ran: Vec<Ran> = receipts
+            .iter()
+            .map(|r| Ran {
+                statement: r.statement,
+                sql: r.sql.clone(),
+                elapsed_ms: r.elapsed.as_millis() as u64,
+                body: r.body,
+                rows: r.rows,
+                affected: r.affected,
+                error_text: r.error_text.clone(),
+                position: r.error.as_ref().and_then(|e| e.position),
+                result: r.grid.as_ref().map(grid_json),
+            })
+            .collect();
+        // A declined statement left nothing of this run on the tab.
+        let declined = matches!(asked, Some(Asked::Declined | Asked::Unanswered));
+        FileRun {
+            timed_out,
+            ran: if declined { Vec::new() } else { ran },
+            shown_ix,
+            result: if declined { None } else { result },
+            error_text: if declined { None } else { error_text },
+            messages: if declined { Vec::new() } else { messages },
+            asked,
+        }
+    }))
+}
+
+/// How long a file run waits for the user's answer to the tab's
+/// confirmation, as for an approval card.
+const CONFIRM_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// `run_file`'s answer when statement `k` (1-based) needed the tab's
+/// confirmation: `confirmation` (the statement, the user's answer), the
+/// statements after it (`not_run`: they never run unless the agent calls
+/// again), and `status` declined or no_answer when it didn't run.
+fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Asked>, mut not_run: Vec<String>) {
+    let answer = match asked {
+        Some(Asked::Confirmed) => "run_anyway",
+        Some(Asked::Declined) => "esc",
+        Some(Asked::Unanswered) => "none",
+        // An earlier statement stopped the file: it was never asked.
+        None => "not_reached",
+    };
+    if asked != Some(Asked::Confirmed) {
+        not_run.insert(0, sql.to_string());
+    }
+    out["confirmation"] = json!({ "statement": k, "sql": sql, "answer": answer });
+    let rest = if not_run.is_empty() { String::new() } else { " The statements in not_run didn't run: call run_file again for them (statement: N).".to_string() };
+    match asked {
+        Some(Asked::Declined) => {
+            out["status"] = json!("declined");
+            out["message"] = json!(format!("Statement {k} needed the user's confirmation, and they cancelled it.{rest}"));
+        }
+        Some(Asked::Unanswered) => {
+            out["status"] = json!("no_answer");
+            out["message"] = json!(format!("Statement {k} waits for the user's confirmation in Jnana; it hasn't run.{rest}"));
+        }
+        Some(Asked::Confirmed) => {
+            out["confirmed"] = json!(true);
+            if !rest.is_empty() {
+                out["message"] = json!(format!("The user confirmed statement {k}, and it ran.{rest}"));
+            }
+        }
+        None => {}
+    }
+    out["not_run"] = json!(not_run);
 }
 
 /// `run_file`'s `transaction`, as run's: the file session's open one, with
@@ -790,6 +1042,12 @@ struct Ran {
     body: &'static str,
     rows: Option<usize>,
     affected: Option<u64>,
+    /// Its own error (each failed statement's, not only the first), as
+    /// text without POSITION, and the position (0-based) in its SQL.
+    error_text: Option<String>,
+    position: Option<usize>,
+    /// Its own result grid, cut as in run.
+    result: Option<Value>,
 }
 
 /// The name above file statement `ix` (0-based) in `text`, if it has one.
@@ -842,10 +1100,13 @@ fn run_file_answer(
                 "error" => "failed",
                 _ => "done",
             };
+            // Its own error when the receipt has one; else the tab's (the
+            // first error).
+            let own_error = r.error_text.as_deref().or(if error.is_none() { error_text } else { None });
             let message = match (r.body, r.rows, r.affected) {
                 ("rows", Some(n), _) => Some(format!("{n} row{}", if n == 1 { "" } else { "s" })),
                 ("affected", _, Some(n)) => Some(format!("{n} row{} changed", if n == 1 { "" } else { "s" })),
-                ("error", _, _) => error_text.map(|t| jnana_db::error::without_position(t).lines().next().unwrap_or_default().to_string()),
+                ("error", _, _) => own_error.map(|t| jnana_db::error::without_position(t).lines().next().unwrap_or_default().to_string()),
                 _ => None,
             };
             let mut v = json!({
@@ -859,18 +1120,23 @@ fn run_file_answer(
                 "elapsed_ms": r.elapsed_ms,
             });
             if r.body == "error"
-                && error.is_none()
-                && let Some(text) = error_text
+                && let Some(text) = own_error
             {
                 let mut e = file_error(text);
-                if let Some(at) = super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position) {
+                // The receipt's position is 0-based; the driver's line 1-based.
+                let at = r.position.map(|p| p + 1).or_else(|| super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position));
+                if let Some(at) = at {
                     let (line, column) = super::tools::line_column(&r.sql, at);
                     e["position"] = json!({ "line": line, "column": column });
                 }
                 v["error"] = e.clone();
-                error = Some(e);
+                if error.is_none() {
+                    error = Some(e);
+                }
             }
-            if i == shown && r.body == "rows" {
+            if let Some(rows) = &r.result {
+                v["result"] = rows.clone();
+            } else if i == shown && r.body == "rows" {
                 v["result"] = result.clone().unwrap_or(Value::Null);
             }
             v
@@ -945,7 +1211,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run one by one, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them.Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too): Run it or Esc on the approval card in your terminal on this connection (open_terminal there first), status declined, no_answer or cancelled when nothing ran. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
@@ -1016,7 +1282,7 @@ mod tests {
     /// A failed file statement: status failed and run's error shape.
     #[test]
     fn run_file_says_a_sql_error() {
-        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None }];
+        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None, error_text: None, position: None, result: None }];
         let text = "ERROR 42601: syntax error at or near \"SELEC\"\nPOSITION: 1";
         let out = run_file_answer(4, false, &ran, 0, None, Some(text), vec![], "-- jnana: Typo\nSELEC 1;\n", Engine::Postgres);
         assert_eq!((out["status"].as_str(), out["failed"].as_u64()), (Some("failed"), Some(1)));
@@ -1031,8 +1297,8 @@ mod tests {
     #[test]
     fn run_file_lists_every_statement() {
         let ran = [
-            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0) },
-            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None },
+            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0), error_text: None, position: None, result: None },
+            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: None },
         ];
         let text = "-- jnana: Nothing\nUPDATE t SET a = 1 WHERE false;\n-- jnana: Answer\nSELECT 42;\n";
         let shown = json!({ "rows": 1, "tsv": "42" });
@@ -1043,11 +1309,74 @@ mod tests {
         assert_eq!(out["names"], json!(["Nothing", "Answer"]));
     }
 
+    /// Each failed statement carries its own error and position (from its
+    /// receipt), and each result its own rows.
+    #[test]
+    fn run_file_gives_each_statement_its_own_error_and_rows() {
+        let rows = json!({ "rows": 1, "tsv": "1" });
+        let ran = [
+            Ran { statement: Some(0), sql: "SELECT 1".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: Some(rows.clone()) },
+            Ran { statement: Some(1), sql: "SELECT nope".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42703: column \"nope\" does not exist".into()), position: Some(7), result: None },
+            Ran { statement: Some(2), sql: "SELEC 2".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42601: syntax error at or near \"SELEC\"".into()), position: Some(0), result: None },
+        ];
+        let text = "SELECT 1;\nSELECT nope;\nSELEC 2;\n";
+        let out = run_file_answer(2, false, &ran, 0, None, Some("tab-level text"), vec![], text, Engine::Postgres);
+        assert_eq!(out["statements"][0]["result"], rows);
+        assert_eq!(out["statements"][1]["error"]["sqlstate"], "42703");
+        assert_eq!(out["statements"][1]["error"]["position"], json!({ "line": 1, "column": 8 }));
+        assert_eq!(out["statements"][2]["error"]["sqlstate"], "42601", "the second error too");
+        assert_eq!(out["error"]["sqlstate"], "42703", "the first error on the answer");
+        assert_eq!(out["failed"], 2);
+    }
+
     #[test]
     fn a_file_run_s_transaction_names_the_file() {
         assert_eq!(file_transaction(None, 7), json!({ "open": false }));
         let t = file_transaction(Some(json!({ "open": true, "next": "wait_transaction" })), 7);
         assert_eq!((t["file"].as_u64(), t["next_args"]["file"].as_u64()), (Some(7), Some(7)));
+    }
+
+    /// The approval card shows a file's writes ended, a PL/SQL block with
+    /// its / line.
+    #[test]
+    fn a_file_s_writes_show_ended_on_the_card() {
+        assert_eq!(super::terminated_for("UPDATE t SET a = 1", Engine::Postgres), "UPDATE t SET a = 1;");
+        assert_eq!(super::terminated_for("BEGIN NULL; END;", Engine::Oracle), "BEGIN NULL; END;\n/");
+        assert_eq!(super::FILE_NO_DRY_RUN, "files can't be dry-run yet");
+    }
+
+    /// The user's rule: a file stops at the first statement the gate asks
+    /// about; what comes before runs, nothing after it does.
+    #[test]
+    fn a_file_stops_at_the_first_statement_jnana_asks_about() {
+        use jnana_db::gate::{GatePrefs, GateState, Mode};
+        let mode = Mode { read_only: false, confirm_commits: true, production: false };
+        let prefs = GatePrefs { confirm_unbounded_writes: true };
+        let idle = GateState::idle(jnana_db::Epoch::FIRST);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let file = s(&["SELECT 1", "UPDATE t SET a = 1 WHERE id = 2", "UPDATE t SET a = 1", "SELECT 2"]);
+        assert_eq!(super::first_confirm(&file, Engine::Postgres, mode, prefs, idle), Some(2), "no WHERE");
+        let ddl = s(&["SELECT 1", "DROP TABLE x"]);
+        assert_eq!(super::first_confirm(&ddl, Engine::MySql, mode, prefs, idle), Some(1), "commits by itself on a confirm-commits connection");
+        assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, mode, prefs, idle), None);
+    }
+
+    /// Esc on the file's confirmation: that statement and the rest are
+    /// not_run; Run anyway leaves only the rest.
+    #[test]
+    fn a_declined_file_statement_and_the_rest_are_not_run() {
+        let mut out = json!({ "status": "ok" });
+        super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Declined), vec!["SELECT 2".into()]);
+        assert_eq!(out["status"], "declined");
+        assert_eq!(out["not_run"], json!(["DROP TABLE x", "SELECT 2"]));
+        assert_eq!(out["confirmation"], json!({ "statement": 2, "sql": "DROP TABLE x", "answer": "esc" }));
+        let mut out = json!({ "status": "ok" });
+        super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Confirmed), vec!["SELECT 2".into()]);
+        assert_eq!((out["status"].as_str(), out["confirmed"].as_bool()), (Some("ok"), Some(true)));
+        assert_eq!(out["not_run"], json!(["SELECT 2"]));
+        let mut out = json!({});
+        super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Unanswered), vec![]);
+        assert_eq!(out["status"], "no_answer");
     }
 
     #[test]

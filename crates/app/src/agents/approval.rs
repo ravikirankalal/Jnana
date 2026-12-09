@@ -96,6 +96,13 @@ fn raised_from(before: Option<AgentAccess>) -> Option<AgentAccess> {
 /// Whether request `id` is waiting for the user's answer on a card.
 pub(super) fn request_awaits_user(id: &str, cx: &gpui_kit::App) -> bool {
     cx.try_global::<Waits>().is_some_and(|w| w.0.values().any(|w| w.cancelled.is_none() && w.request.as_deref() == Some(id)))
+        // Or a confirmation its run stopped at (Run anyway, a file's dialog).
+        || super::prompts::request_waits(id, cx)
+}
+
+/// The request whose approval card waits on terminal `tab`, if one does.
+pub(super) fn waiting_request(tab: gpui_kit::EntityId, cx: &gpui_kit::App) -> Option<String> {
+    cx.try_global::<Waits>()?.0.get(&tab).filter(|w| w.cancelled.is_none())?.request.clone()
 }
 
 /// Why the approval on `tab` was cancelled, if it was (taken once).
@@ -177,8 +184,11 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         return Ok(Approval::NotNeeded);
     }
     let (check, txn_open, engine) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some(), tab.read(cx).engine()));
+    // A caller that can't dry-run what it runs (a file's writes) says why:
+    // asked always, like procedural code.
+    let forced = args.get("_no_dry_run").and_then(Value::as_str).map(str::to_string);
     // Procedural code may write whatever its statements say: asked always.
-    if !check.writes && procedural_reason(sql, engine).is_none() {
+    if !check.writes && forced.is_none() && procedural_reason(sql, engine).is_none() {
         return Ok(Approval::NotNeeded);
     }
     // 14e: inside an open transaction the dry run uses a savepoint; only
@@ -186,7 +196,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     // A procedural block or procedure call is never dry-run (its dry run
     // would run it for real), and always waits for the user's Run it, also
     // on Read and write.
-    let procedural = procedural_reason(sql, engine);
+    let procedural = forced.or_else(|| procedural_reason(sql, engine));
     let no_dry_run = procedural.clone().or_else(|| savepoint_aware(check.no_dry_run, txn_open, sql, engine));
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.

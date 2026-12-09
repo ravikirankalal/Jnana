@@ -72,6 +72,8 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
     }
     let mut results = Vec::with_capacity(steps.len());
     let mut failed = false;
+    // The step that stopped at the user's question, if one did.
+    let mut waits = None;
     for (i, step) in steps.iter().enumerate() {
         let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| bad_args(&format!("steps[{i}].tool"), format!("step {i}: \"tool\" is required")))?.to_string();
         if tool == "batch" {
@@ -80,6 +82,15 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
         let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &step_args, t, cx));
         match call.await {
+            // The user's rule: a step that waits for the user (Run it, Run
+            // anyway), or that they declined, ends the batch there,
+            // whatever stop_on_error says; the steps after it never run.
+            Ok(v) if step_stops_batch(&v) => {
+                failed = true;
+                waits = Some(i);
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "waits_for_user": step_waits(&v), "result": v }));
+                break;
+            }
             // A statement that failed or was refused fails its step, so a
             // script doesn't go on from a wrong result.
             Ok(v) if step_failed(&v) => {
@@ -102,7 +113,38 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         }
     }
     let ran = results.len();
-    Ok(json!({ "results": results, "ran": ran, "of": steps.len(), "failed": failed }))
+    let mut out = json!({ "results": results, "ran": ran, "of": steps.len(), "failed": failed });
+    if let Some(at) = waits {
+        out["stopped_at_step"] = json!(at);
+        out["not_run_steps"] = json!((at + 1..steps.len()).collect::<Vec<_>>());
+        out["message"] = json!(format!(
+            "Step {at} stopped at a question for the user (or they declined it); the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
+        ));
+    }
+    Ok(out)
+}
+
+/// list_tabs' `opened_by` for a file tab: `you` (yours), `jnana` (the
+/// scratch it opens by itself on connect), else `the user`.
+fn opened_by(yours: bool, scratch: bool) -> &'static str {
+    match (yours, scratch) {
+        (true, _) => "you",
+        (false, true) => "jnana",
+        (false, false) => "the user",
+    }
+}
+
+/// Whether a step's answer `v` waits for the user's answer (Run it, Run
+/// anyway): its request to collect.
+fn step_waits(v: &Value) -> bool {
+    matches!(v["status"].as_str(), Some("needs_user" | "no_answer")) || v["pending"] == json!(true)
+}
+
+/// Whether a batch ends at step answer `v`, whatever stop_on_error says:
+/// it waits for the user, the user declined it, or it stopped at a
+/// confirmation with statements left unrun.
+fn step_stops_batch(v: &Value) -> bool {
+    step_waits(v) || v["status"] == json!("declined") || v["not_run"].as_array().is_some_and(|n| !n.is_empty())
 }
 
 fn bring_to_front(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -292,7 +334,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     json!({
                         "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
                         "kind": kind,
-                        "opened_by": if yours { "you" } else { "the user" },
+                        // The scratch Jnana opens by itself on connect.
+                        "opened_by": opened_by(yours, kind == "scratch"),
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
                         // A scratch's tab shows its first query's name:
@@ -873,6 +916,26 @@ mod close_tests {
         assert!(super::step_failed(&errored) && !super::not_run(&errored));
         let fine = json!({ "status": "ok", "blocks": [{ "error": null }] });
         assert!(!super::step_failed(&fine));
+    }
+
+    /// The user's rule: a step that waits at a confirmation (or that they
+    /// declined) ends the batch, even with stop_on_error false; a step
+    /// that ran with nothing left behind doesn't.
+    #[test]
+    fn a_step_waiting_for_the_user_ends_the_batch() {
+        assert!(super::step_stops_batch(&json!({ "request": "r3", "status": "needs_user", "pending": true })));
+        assert!(super::step_stops_batch(&json!({ "status": "declined", "not_run": ["SELECT 1;"] })));
+        assert!(super::step_stops_batch(&json!({ "status": "confirmed", "not_run": ["SELECT 1;"] })), "statements left behind");
+        assert!(super::step_waits(&json!({ "status": "no_answer" })));
+        assert!(!super::step_stops_batch(&json!({ "status": "confirmed", "not_run": [] })));
+        assert!(!super::step_stops_batch(&json!({ "status": "ok", "blocks": [] })));
+    }
+
+    #[test]
+    fn the_scratch_jnana_opened_is_listed_as_jnana_s() {
+        assert_eq!(super::opened_by(false, true), "jnana");
+        assert_eq!(super::opened_by(false, false), "the user");
+        assert_eq!(super::opened_by(true, true), "you");
     }
 
     /// 14k: close_terminal is refused while a statement runs or a

@@ -27,6 +27,7 @@ mod object_tools;
 mod result_tools;
 mod table_tools;
 mod peer;
+mod prompts;
 mod resume;
 mod requests;
 pub mod sessions;
