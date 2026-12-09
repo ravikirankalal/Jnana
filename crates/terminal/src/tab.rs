@@ -115,6 +115,13 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 const RUN_TICK: Duration = Duration::from_millis(100);
 /// How often the open transaction's age repaints.
 const TXN_TICK: Duration = Duration::from_secs(1);
+/// How long the terminal's own connection may take to open (or its
+/// connection to connect first) before it fails with the reason; a wait
+/// for the keychain doesn't count. Under the agent tools' 30 s so an
+/// agent's `open_terminal` gets the failure, not a silent `connected: false`.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+/// How often a connect in progress is checked.
+const CONNECT_TICK: Duration = Duration::from_millis(500);
 
 /// One step of an input, with the file it came from.
 #[derive(Debug, Clone)]
@@ -215,6 +222,10 @@ pub struct TerminalTab {
     focus: FocusHandle,
     scroll: ScrollHandle,
     link: Link,
+    /// When the current connect began (reset while the keychain waits),
+    /// and the watch that fails it past [`CONNECT_TIMEOUT`].
+    connect_since: Option<Instant>,
+    connect_watch: Option<Task<()>>,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
@@ -357,6 +368,8 @@ impl TerminalTab {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             link: Link::Closed,
+            connect_since: None,
+            connect_watch: None,
             running: None,
             spool: None,
             cwd,
@@ -544,6 +557,7 @@ impl TerminalTab {
                 registry.update(cx, |r, cx| r.connect(id, cx));
             }
             self.link = Link::Waiting;
+            self.watch_connect(cx);
             cx.notify();
             return;
         };
@@ -571,7 +585,68 @@ impl TerminalTab {
             });
         });
         self.link = Link::Opening(task);
+        self.watch_connect(cx);
         cx.notify();
+    }
+
+    /// Starts the clock on a connect (waiting for the connection, or
+    /// opening the terminal's own) and the watch over it: a connection
+    /// that is connected while the terminal still waits opens the terminal
+    /// (a missed status event), and a connect past [`CONNECT_TIMEOUT`]
+    /// fails with its reason, so a run waiting on it ends and focus, a run
+    /// or `open_now` tries again.
+    fn watch_connect(&mut self, cx: &mut Context<Self>) {
+        self.connect_since = Some(Instant::now());
+        if self.connect_watch.is_some() {
+            return;
+        }
+        self.connect_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CONNECT_TICK).await;
+                let go_on = this.update(cx, |t, cx| t.check_connect(cx)).unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+            _ = this.update(cx, |t, _| t.connect_watch = None);
+        }));
+    }
+
+    /// One look at a connect in progress; whether to keep watching.
+    fn check_connect(&mut self, cx: &mut Context<Self>) -> bool {
+        let waiting = matches!(self.link, Link::Waiting);
+        if !waiting && !matches!(self.link, Link::Opening(_)) {
+            self.connect_since = None;
+            return false;
+        }
+        let (keychain, connected) = {
+            let registry = ConnectionRegistry::global(cx).read(cx);
+            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some())
+        };
+        // The keychain prompt waits for the user: no deadline until it's
+        // answered.
+        if keychain {
+            self.connect_since = Some(Instant::now());
+            return true;
+        }
+        if waiting && connected {
+            self.ensure_open(cx);
+            return true;
+        }
+        let since = *self.connect_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < CONNECT_TIMEOUT {
+            return true;
+        }
+        let name = self.connection_name(cx);
+        let message = connect_timeout_text(&name, waiting, CONNECT_TIMEOUT);
+        log::warn!("terminal on {name}: {message}");
+        // Dropping the opening task drops its result too (a session that
+        // opens late is closed).
+        self.link = Link::Failed(message);
+        self.connect_since = None;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        false
     }
 
     /// What the terminal's session is set up with when it opens: the
@@ -994,7 +1069,18 @@ impl TerminalTab {
 
     /// Opens the terminal's connection now (an agent's terminal is not
     /// focused by the user, so it opens without waiting for that).
+    /// How long the running block has run, as its running time shows it
+    /// (the wall clock since it started); `None` when nothing runs.
+    pub fn running_elapsed(&self) -> Option<Duration> {
+        self.running.as_ref().map(|r| r.started.elapsed())
+    }
+
+    /// A connect that failed (or timed out) is tried again: an agent's
+    /// `open_terminal` on a dead terminal reconnects it.
     pub fn open_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
         self.ensure_open(cx);
     }
 
@@ -1438,9 +1524,16 @@ impl TerminalTab {
             _ => {
                 let id = running.block;
                 let elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
+                let sent = running.handle.is_some();
                 self.running = None;
+                // Stopped while still waiting for the connection: say so,
+                // not just "Cancelled.".
+                let unsent = (!sent && self.session().is_none()).then(|| not_connected_text(&self.connection_name(cx), self.open_error()));
                 if let Some(b) = self.block_mut(id) {
                     b.elapsed = elapsed;
+                    if let Some(text) = unsent {
+                        b.lines.push(Line::new(LineKind::Refused, text));
+                    }
                 }
                 self.end_block(id, Mark::Cancelled, cx);
             }
@@ -1667,16 +1760,18 @@ impl TerminalTab {
 
     fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
         let name = self.connection_name(cx);
+        let engine = self.engine;
+        let truncates = c.reasons.iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { verb, .. } if is_truncate(verb)));
         let mut lines: Vec<Line> = c
             .reasons
             .iter()
+            // TRUNCATE's own line already says whether it can be rolled back.
+            .filter(|r| !(truncates && matches!(r, jnana_db::Reason::ImplicitCommit { verb, .. } if is_truncate(verb))))
             .map(|r| {
                 Line::new(
                     LineKind::Note,
                     match r {
-                        jnana_db::Reason::UnboundedWrite { verb, table } => {
-                            format!("{verb} has no WHERE: it changes every row of {}.", table.as_deref().unwrap_or("the table"))
-                        }
+                        jnana_db::Reason::UnboundedWrite { verb, table } => unbounded_text(verb, table.as_deref(), engine),
                         jnana_db::Reason::ImplicitCommit { verb, .. } => format!("{verb} commits at once on {name}; it can't be rolled back."),
                         jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
                     },
@@ -2419,9 +2514,77 @@ fn keychain_line(waits: bool, connected: bool, held: bool) -> Option<&'static st
     (waits && !connected && !held).then_some(jnana_connections::KEYCHAIN_WAIT)
 }
 
+fn is_truncate(verb: &str) -> bool {
+    verb.eq_ignore_ascii_case("TRUNCATE")
+}
+
+/// The gate's line for a write with no WHERE. TRUNCATE empties the table,
+/// and only PostgreSQL can take it back (until COMMIT).
+fn unbounded_text(verb: &str, table: Option<&str>, engine: Engine) -> String {
+    let table = table.unwrap_or("the table");
+    if is_truncate(verb) {
+        let undo = match engine {
+            Engine::Postgres => "It can be undone until COMMIT.",
+            Engine::MySql | Engine::Oracle => "It can't be rolled back.",
+        };
+        format!("TRUNCATE empties {table}: every row goes. {undo}")
+    } else {
+        format!("{verb} has no WHERE: it changes every row of {table}.")
+    }
+}
+
+/// Why a connect failed after `after`: `waiting` while the connection
+/// itself was connecting, else the terminal's own connection; ends with how
+/// to try again.
+fn connect_timeout_text(name: &str, waiting: bool, after: Duration) -> String {
+    let s = after.as_secs();
+    if waiting {
+        format!("{name} didn't connect within {s} s. Focus the prompt or run again to retry.")
+    } else {
+        format!("the terminal's own connection to {name} didn't open within {s} s (no answer from the server). Focus the prompt or run again to retry.")
+    }
+}
+
+/// A run stopped while the terminal's connection hadn't opened: what it
+/// says above "Cancelled." (`failed`: why the connect failed, if it did).
+fn not_connected_text(name: &str, failed: Option<&str>) -> String {
+    match failed {
+        Some(why) => format!("Not run: the terminal's connection to {name} didn't open: {why}"),
+        None => format!("Not run: the terminal's connection to {name} hadn't opened yet."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_says_it_empties_the_table_and_whether_it_can_be_undone() {
+        assert_eq!(unbounded_text("TRUNCATE", Some("orders"), Engine::Postgres), "TRUNCATE empties orders: every row goes. It can be undone until COMMIT.");
+        assert_eq!(unbounded_text("truncate", Some("orders"), Engine::MySql), "TRUNCATE empties orders: every row goes. It can't be rolled back.");
+        assert_eq!(unbounded_text("TRUNCATE", None, Engine::Oracle), "TRUNCATE empties the table: every row goes. It can't be rolled back.");
+        assert_eq!(unbounded_text("DELETE", Some("orders"), Engine::Postgres), "DELETE has no WHERE: it changes every row of orders.");
+    }
+
+    #[test]
+    fn a_connect_that_hangs_fails_with_why_and_how_to_retry() {
+        let own = connect_timeout_text("Local Oracle", false, CONNECT_TIMEOUT);
+        assert_eq!(
+            own,
+            "the terminal's own connection to Local Oracle didn't open within 25 s (no answer from the server). Focus the prompt or run again to retry."
+        );
+        assert!(connect_timeout_text("Local Oracle", true, CONNECT_TIMEOUT).starts_with("Local Oracle didn't connect within 25 s."));
+        assert!(CONNECT_TIMEOUT < Duration::from_secs(30), "under the agent tools' open wait");
+    }
+
+    #[test]
+    fn a_run_stopped_before_the_connection_opened_says_so() {
+        assert_eq!(not_connected_text("Local Oracle", None), "Not run: the terminal's connection to Local Oracle hadn't opened yet.");
+        assert_eq!(
+            not_connected_text("Local Oracle", Some("timed out")),
+            "Not run: the terminal's connection to Local Oracle didn't open: timed out"
+        );
+    }
 
     #[test]
     fn the_keychain_wait_shows_only_while_connecting_waits_for_it() {

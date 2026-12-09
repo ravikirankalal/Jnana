@@ -653,11 +653,13 @@ impl Block {
         }
     }
 
-    /// Keeps the database's error when the statement failed; a statement
-    /// that ran leaves the block's last error as it was.
+    /// Keeps the database's error when the statement failed. The block's
+    /// first failure stays: after it PostgreSQL fails every statement of
+    /// the aborted transaction with 25P02, which would hide the cause (a
+    /// dry run's duplicate key, 23505).
     pub fn record_error(&mut self, r: &jnana_db::StatementResult, engine: jnana_db::Engine) {
-        if let Some(e) = r.db_error(engine) {
-            self.db_error = Some(e);
+        if self.db_error.is_none() {
+            self.db_error = r.db_error(engine);
         }
     }
 
@@ -827,6 +829,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dry_run_keeps_the_duplicate_key_not_the_aborted_transaction() {
+        let pg = jnana_db::Engine::Postgres;
+        let mut b = Block::new(1, "shop=#".into(), "dry run".into());
+        let ok = |sql: &str| result(sql, jnana_db::Outcome::Affected(1));
+        let aborted = "ERROR 25P02: current transaction is aborted, commands ignored until end of transaction block";
+        for r in [
+            ok("SAVEPOINT jnana_dry"),
+            ok("INSERT INTO t VALUES (1)"),
+            result(
+                "INSERT INTO t VALUES (1)",
+                jnana_db::Outcome::Error("ERROR 23505: duplicate key value violates unique constraint \"t_pkey\"\nDETAIL: Key (id)=(1) already exists.".into()),
+            ),
+            result("INSERT INTO t VALUES (2)", jnana_db::Outcome::Error(aborted.into())),
+            result("UPDATE t SET id = 3", jnana_db::Outcome::Error(aborted.into())),
+            ok("ROLLBACK TO SAVEPOINT jnana_dry"),
+        ] {
+            b.record_error(&r, pg);
+        }
+        let e = b.db_error.expect("the failure is kept");
+        assert_eq!(e.sqlstate.as_deref(), Some("23505"));
+        assert_eq!(e.detail.as_deref(), Some("Key (id)=(1) already exists."));
+    }
+
+    #[test]
     fn a_failed_postgres_statement_keeps_its_sqlstate() {
         let pg = jnana_db::Engine::Postgres;
         let mut b = Block::new(1, "shop=>".into(), "SELECT * FROM nope;".into());
@@ -840,6 +866,15 @@ mod tests {
         assert_eq!(e.hint.as_deref(), Some("Check the schema."));
         // A later statement that ran keeps the error; nothing is saved.
         b.record_error(&result("SELECT 1", jnana_db::Outcome::Affected(0)), pg);
+        assert_eq!(b.db_error.as_ref().and_then(|e| e.sqlstate.as_deref()), Some("42P01"));
+        // The driver's position line isn't part of what's kept as text.
+        let mut c = Block::new(2, "shop=>".into(), "SELECT nope;".into());
+        c.record_error(&result("SELECT nope", jnana_db::Outcome::Error("ERROR 42703: column \"nope\" does not exist\nPOSITION: 8".into())), pg);
+        let e = c.db_error.expect("kept");
+        assert_eq!(e.message, "column \"nope\" does not exist");
+        assert_eq!(e.position, Some(7));
+        // A later failure doesn't replace the first.
+        b.record_error(&result("SELECT 2", jnana_db::Outcome::Error("ERROR 22012: division by zero".into())), pg);
         assert_eq!(b.db_error.as_ref().and_then(|e| e.sqlstate.as_deref()), Some("42P01"));
         let saved = serde_json::to_string(&b).unwrap();
         assert!(!saved.contains("42P01"));

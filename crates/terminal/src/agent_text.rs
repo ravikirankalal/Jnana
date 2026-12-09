@@ -41,11 +41,56 @@ impl Block {
     }
 }
 
-/// A rule under a header: dashes, with `+`, `|` or spaces between columns
-/// (psql, mysql, SQL*Plus).
+/// A rule's dash: ASCII (mysql, SQL*Plus) or the box line Jnana's psql
+/// tables use (`──┼──`).
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '─' | '═')
+}
+
+/// A rule under a header: dashes, with `+`, `|`, box joints or spaces
+/// between columns (psql, mysql, SQL*Plus).
 fn is_rule(line: &str) -> bool {
     let t = line.trim_end();
-    t.chars().filter(|c| *c == '-').count() >= 3 && t.chars().all(|c| matches!(c, '-' | '+' | '|' | ' '))
+    t.chars().filter(|c| is_dash(*c)).count() >= 3
+        && t.chars().all(|c| is_dash(c) || matches!(c, '+' | '|' | ' ' | '┼' | '│' | '╪' | '┬' | '┴' | '├' | '┤' | '┌' | '┐' | '└' | '┘'))
+}
+
+/// A character's terminal columns, as the console aligns tables (wide CJK
+/// and emoji take two).
+fn char_cols(c: char) -> usize {
+    let u = c as u32;
+    let wide = (0x1100..=0x115F).contains(&u)
+        || (0x2E80..=0xA4CF).contains(&u)
+        || (0xAC00..=0xD7A3).contains(&u)
+        || (0xF900..=0xFAFF).contains(&u)
+        || (0xFE30..=0xFE4F).contains(&u)
+        || (0xFF00..=0xFF60).contains(&u)
+        || (0xFFE0..=0xFFE6).contains(&u)
+        || (0x1F300..=0x1F64F).contains(&u)
+        || (0x1F900..=0x1F9FF).contains(&u)
+        || (0x20000..=0x3FFFD).contains(&u);
+    if wide { 2 } else { 1 }
+}
+
+fn cols(s: &str) -> usize {
+    s.chars().map(char_cols).sum()
+}
+
+/// `line` split at display columns `from` and `to`: before, the cell, after.
+fn split_cols(line: &str, from: usize, to: usize) -> (String, String, String) {
+    let (mut before, mut mid, mut after) = (String::new(), String::new(), String::new());
+    let mut at = 0;
+    for c in line.chars() {
+        if at < from {
+            before.push(c);
+        } else if at < to {
+            mid.push(c);
+        } else {
+            after.push(c);
+        }
+        at += char_cols(c);
+    }
+    (before, mid, after)
 }
 
 /// The line that closes a result: "(3 rows)", "3 rows in set (0.00 sec)",
@@ -99,12 +144,13 @@ fn sections(lines: &[&str]) -> Vec<Section> {
     out
 }
 
-/// The char ranges of the runs of `-` in a rule.
+/// The column ranges of the runs of dashes in a rule (every rule
+/// character takes one column).
 fn dash_runs(rule: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = None;
     for (k, c) in rule.chars().chain(std::iter::once(' ')).enumerate() {
-        match (c == '-', from) {
+        match (is_dash(c), from) {
             (true, None) => from = Some(k),
             (false, Some(s)) => {
                 out.push((s, k));
@@ -128,35 +174,36 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
     let mut any = false;
     // Right to left, so the columns to the left keep their places.
     for &(from, to) in s.columns.iter().rev().filter(|(a, b)| b - a > CELL_CHARS) {
-        // What each line's cell becomes, then the column's new width.
-        let mut cells: Vec<Option<(String, bool, bool)>> = Vec::with_capacity(s.end - s.start);
+        // What each line's cell becomes, then the column's new width. The
+        // cells are cut at display columns (an emoji takes two), as the
+        // console aligned them.
+        let mut cells: Vec<Option<(String, Option<char>, bool)>> = Vec::with_capacity(s.end - s.start);
         for line in &lines[s.start..s.end] {
-            let chars: Vec<char> = line.chars().collect();
-            if chars.len() <= from {
+            if cols(line) <= from {
                 cells.push(None);
                 continue;
             }
-            let seg: String = chars[from..to.min(chars.len())].iter().collect();
+            let (_, seg, after) = split_cols(line, from, to);
             if is_rule(line) {
-                cells.push(Some((String::new(), true, false)));
+                cells.push(Some((String::new(), Some(seg.chars().find(|c| is_dash(*c)).unwrap_or('-')), false)));
                 continue;
             }
+            // The padding goes first (psql centres a header over the whole
+            // column), so a header keeps its name.
             let lead = seg.len() - seg.trim_start().len();
             let (value, was_cut) = cut(seg.trim(), CELL_CHARS);
             any |= was_cut;
-            cells.push(Some((format!("{}{value}", " ".repeat(lead.min(1))), false, to < chars.len())));
+            cells.push(Some((format!("{}{value}", " ".repeat(lead.min(1))), None, !after.is_empty())));
         }
-        let width = cells.iter().flatten().filter(|c| !c.1).map(|c| c.0.chars().count() + 1).max().unwrap_or(1).min(to - from);
+        let width = cells.iter().flatten().filter(|c| c.1.is_none()).map(|c| cols(&c.0) + 1).max().unwrap_or(1).min(to - from);
         for (line, cell) in lines[s.start..s.end].iter_mut().zip(cells) {
             let Some((text, rule, more)) = cell else { continue };
-            let chars: Vec<char> = line.chars().collect();
-            let before: String = chars[..from].iter().collect();
-            let after: String = chars[to.min(chars.len())..].iter().collect();
-            let mid = if rule {
-                "-".repeat(width)
+            let (before, _, after) = split_cols(line, from, to);
+            let mid = if let Some(dash) = rule {
+                dash.to_string().repeat(width)
             } else if more {
                 // A column with more after it is padded to the new width.
-                format!("{text}{}", " ".repeat(width.saturating_sub(text.chars().count())))
+                format!("{text}{}", " ".repeat(width.saturating_sub(cols(&text))))
             } else {
                 text
             };
@@ -214,6 +261,74 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::Table;
+    use jnana_db::{Column, Engine, Outcome, ResultSet, StatementKind, StatementResult};
+
+    /// A block as the terminal records a result: the console's own lines
+    /// (psql's box rules, centred headers), as `take_result` adds them.
+    fn real_block(engine: Engine, sql: &str, column: &str, values: Vec<String>) -> Block {
+        let rows = ResultSet { columns: vec![Column::new(column, "text")], cells: values.into_iter().map(|v| Some(v.into())).collect(), truncated: false };
+        let table = Table::from_result(&rows);
+        let r = StatementResult {
+            sql: sql.into(),
+            outcome: Outcome::Rows(rows),
+            elapsed: std::time::Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: StatementKind::Read,
+            warnings: 0,
+        };
+        let mut b = Block::new(1, "shop=>".into(), sql.into());
+        let mut prev = None;
+        // Jnana's defaults, as a new tab starts (psql's unicode lines).
+        let console = jnana_db::console::Console::new_with(engine, &jnana_db::console::ConsoleDefaults::jnana(engine));
+        for l in console.format_lines(&r, false) {
+            let role = l.role;
+            b.lines.push(crate::messages::result_line(l, false, prev));
+            prev = Some(role);
+        }
+        b.table = Some(table);
+        b
+    }
+
+    #[test]
+    fn a_real_psql_block_of_2000_rows_keeps_its_footer() {
+        let b = real_block(Engine::Postgres, "SELECT generate_series(1, 2000) AS n", "n", (1..=2000).map(|i| i.to_string()).collect());
+        assert!(b.lines.iter().any(|l| l.text.contains('─')), "psql's rule is a box line: {:?}", b.lines[1].text);
+        let out = b.agent_output(200);
+        let got: Vec<&str> = out.text.split('\n').collect();
+        assert_eq!(got.len(), 200);
+        assert_eq!(got.last().map(|l| l.trim()), Some("(2000 rows)"), "the footer stays");
+        assert_eq!(got[got.len() - 2], "…");
+        let note = out.note.expect("a note");
+        assert!(note.starts_with("showing ") && note.contains(" of 2000 rows; add LIMIT/OFFSET"), "{note}");
+    }
+
+    #[test]
+    fn a_real_psql_wide_value_keeps_its_column_name() {
+        let b = real_block(Engine::Postgres, "SELECT repeat('x', 5000) AS long_text", "long_text", vec!["x".repeat(5000)]);
+        let out = b.agent_output(200);
+        let got: Vec<&str> = out.text.split('\n').collect();
+        assert_eq!(got[0].trim(), "long_text", "the header keeps its name: {:?}", &got[0][..got[0].len().min(80)]);
+        assert!(got[0].len() <= CELL_CHARS + 20);
+        assert!(got[1].chars().all(|c| c == '─') && got[1].chars().count() <= CELL_CHARS + 20, "the box rule shrinks");
+        assert!(got[2].ends_with("…(5000 chars)"), "{}", &got[2][got[2].len() - 30..]);
+        assert_eq!(got[3].trim(), "(1 row)");
+    }
+
+    #[test]
+    fn an_emoji_takes_two_columns_when_a_column_is_cut() {
+        // psql box table: a narrow emoji column before a wide one.
+        let long = "z".repeat(800);
+        let header = format!(" e  │ {:<800}", "v");
+        let rule = format!("────┼{}", "─".repeat(801));
+        let row = format!(" 😀 │ {long}");
+        let lines = [header.as_str(), rule.as_str(), row.as_str(), "(1 row)"];
+        let out = agent_output(&lines, Some(1), 200);
+        let got: Vec<&str> = out.text.split('\n').collect();
+        assert_eq!(got[2], format!(" 😀 │ {}…(800 chars)", "z".repeat(CELL_CHARS)), "the cut starts after the bar");
+        assert!(got[0].starts_with(" e  │ v"));
+    }
 
     fn psql_series(n: usize) -> Vec<String> {
         let mut v = vec![" generate_series ".to_string(), "-----------------".to_string()];
