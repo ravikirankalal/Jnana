@@ -452,6 +452,10 @@ pub struct QueryTab {
     /// (headless tests have no database).
     #[cfg(any(test, feature = "test-support"))]
     test_continue: Option<Box<dyn FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>)>>,
+    /// Answers this tab's runs instead of a database (see
+    /// [`QueryTab::simulate`]).
+    #[cfg(any(test, feature = "test-support"))]
+    simulated: Option<test_support::SimulatedRuns>,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
@@ -685,6 +689,8 @@ impl QueryTab {
             run_requests: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             test_continue: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated: None,
             connection,
             number,
             title: SharedString::default(),
@@ -1789,7 +1795,12 @@ impl QueryTab {
             return;
         };
         let connections = ConnectionRegistry::global(cx);
-        if connections.read(cx).connection(id).is_none() {
+        // A test's simulated runs need no server connection.
+        #[cfg(any(test, feature = "test-support"))]
+        let simulated = self.simulated.is_some();
+        #[cfg(not(any(test, feature = "test-support")))]
+        let simulated = false;
+        if !simulated && connections.read(cx).connection(id).is_none() {
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
@@ -1835,6 +1846,11 @@ impl QueryTab {
                 self.start_checked(next, window, cx);
                 return;
             }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(runs) = self.simulated.clone() {
+            self.start_simulated(kind, runs, window, cx);
+            return;
         }
         let statement = match kind {
             RunKind::Numbered(ix) | RunKind::Range(ix, _) => Some(ix),

@@ -1266,4 +1266,87 @@ mod confirmation_stop {
         assert_eq!(receipts[0].output, ["hello", "world"]);
         assert_eq!(receipts[0].notices.len(), 2);
     }
+
+    /// A file tab on a simulated session (no server) whose runs `simulate`
+    /// answers: an UPDATE without WHERE asks until sent with the yes; every
+    /// other script runs, one result per statement. Returns what each run
+    /// sent: (script, statement, confirmed).
+    #[allow(clippy::type_complexity)]
+    fn simulated_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>, bool)>>>) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        cx.update(|cx| {
+            crate::txn::Transactions::ensure(cx);
+            jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), FILE.into(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(move |script: &str, statement: Option<usize>, confirmed: bool| {
+                log.borrow_mut().push((script.to_string(), statement, confirmed));
+                if script.contains("UPDATE") && !confirmed {
+                    return Some(Gated::confirm_for_test(vec![unbounded()], 9));
+                }
+                let mut events = Vec::new();
+                for (i, s) in jnana_db::sql::split_statements(script, Engine::Postgres).iter().enumerate() {
+                    let sql = s.trim().trim_end_matches(';').trim();
+                    if sql.starts_with("UPDATE") {
+                        events.extend(affected(i, sql, 9));
+                    } else {
+                        events.extend(rows(i, sql, &[("?column?", "int4")], &[&[Some("1")]], false));
+                    }
+                }
+                Some(Gated::Ran(events))
+            }))
+        });
+        vcx.run_until_parked();
+        (tab, vcx, sent)
+    }
+
+    #[gpui_kit::test]
+    fn a_simulated_range_stops_at_the_question_and_sends_it_alone(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statements(1..=5, window, cx));
+        vcx.run_until_parked();
+        // Statements 1-2 ran as one run; statement 3 was sent alone and asks.
+        {
+            let sent = sent.borrow();
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent[0].0.contains("SELECT 2") && !sent[0].0.contains("UPDATE"), "{sent:?}");
+            assert_eq!(sent[0].1, Some(0));
+            assert_eq!((sent[1].1, sent[1].2), (Some(2), false));
+            assert!(sent[1].0.contains("UPDATE") && !sent[1].0.contains("SELECT"), "{sent:?}");
+        }
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!(info.statement, Some(2));
+        click(&mut vcx, "ok");
+        let sent = sent.borrow().clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!((sent[2].1, sent[2].2), (Some(2), true), "sent again with the yes");
+        assert!(!sent.iter().any(|s| s.0.contains("SELECT 4")), "nothing after it runs");
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
+        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_confirmed(3, vec![unbounded()], window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
+        let sent = sent.borrow().clone();
+        assert_eq!(sent.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(2), false), (Some(2), true)]);
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0[0].affected), Some(9));
+    }
 }

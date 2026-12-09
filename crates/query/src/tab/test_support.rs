@@ -18,6 +18,11 @@ use std::time::Duration;
 
 use super::QueryTab;
 
+/// What answers a simulated tab's runs ([`QueryTab::simulate`]): the
+/// script as sent, the file statement it starts at (0-based), and whether
+/// it is sent with the user's yes; `None` fails the run.
+pub type SimulatedRuns = std::rc::Rc<dyn Fn(&str, Option<usize>, bool) -> Option<Gated<Vec<StreamEvent>>>>;
+
 impl QueryTab {
     /// The tab's run waits for a query connection of `connection` (every
     /// one busy), statement `statement` (0-based); nothing is granted until
@@ -201,6 +206,119 @@ impl QueryTab {
             self.apply_stream_event(engine, event, row_limit, window, cx);
         }
         self.complete_run(1, window, cx);
+    }
+
+    /// From now on this tab's runs are answered by `runs` instead of a
+    /// database: every way of starting one (⌘↵, the gutter,
+    /// [`QueryTab::run_statements`], [`QueryTab::run_statement_confirmed`],
+    /// [`QueryTab::run_statement_number`], Run file) goes the usual way up
+    /// to sending, including a file run's stop at its first question,
+    /// which the tab works out from its connection's profile and
+    /// transaction, as a real run does. Then `runs` gets the script as it
+    /// would be sent, the file statement it starts at (0-based; `None` for
+    /// a selection or the table query), and whether it is sent with the
+    /// user's yes (after the question, or an answer given before). Its
+    /// `Gated` is the session's answer:
+    /// - `Ran(events)`: the events are shown as they would stream;
+    /// - `Refused`: Messages say why;
+    /// - `NeedsConfirmation`: the real question opens, unless an answer
+    ///   given before covers it; yes calls `runs` again with `true`;
+    /// - `None`: the run fails with "Not simulated".
+    ///
+    /// The tab needs a connection with a profile (its engine), for
+    /// example one with `Connections::simulate_session`; no session or
+    /// pool lease is taken, and `-- jnana:` names aren't written.
+    pub fn simulate(&mut self, runs: SimulatedRuns) {
+        self.simulated = Some(runs);
+    }
+
+    /// Starts a run of `kind` answered by `runs` (see [`Self::simulate`]).
+    pub(super) fn start_simulated(&mut self, kind: super::RunKind, runs: SimulatedRuns, window: &mut Window, cx: &mut Context<Self>) {
+        use super::RunKind;
+        let engine = self.engine(cx).unwrap_or(Engine::Postgres);
+        let (script, total, base) = if kind == RunKind::Table {
+            let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
+            (sql, 1, None)
+        } else {
+            let editor = self.editor.read(cx);
+            let text = editor.value().to_string();
+            if text.trim().is_empty() {
+                return;
+            }
+            let selection = editor.selected_range();
+            let cursor = editor.cursor();
+            let (ran, script) =
+                super::run_text(kind, &text, selection.clone(), cursor, engine, |ix| self.statements.get(ix).map(|s| s.range().clone()));
+            let base = match kind {
+                RunKind::Statement if !selection.is_empty() => None,
+                RunKind::Statement => ran.as_ref().and_then(|r| self.statements.starting_at(r.start)),
+                RunKind::Numbered(ix) | RunKind::Range(ix, _) => ran.as_ref().map(|_| ix),
+                RunKind::Script => Some(0),
+                RunKind::Table => None,
+            };
+            let total = jnana_db::sql::split_statements(&script, engine).len();
+            if total == 0 {
+                self.next_run_source = None;
+                self.messages = vec![super::Message::new(super::Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
+                self.output_kind = super::OutputKind::Messages;
+                cx.notify();
+                return;
+            }
+            (script, total, base)
+        };
+        self.run_simulated(script, total, kind, base, engine, runs, false, window, cx);
+    }
+
+    /// Sends one simulated run (`confirmed`: with the user's yes), as
+    /// `launch` and `finish_gated` do.
+    #[allow(clippy::too_many_arguments)]
+    fn run_simulated(
+        &mut self,
+        script: String,
+        total: usize,
+        kind: super::RunKind,
+        base: Option<usize>,
+        engine: Engine,
+        runs: SimulatedRuns,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_script = Some(script.clone());
+        self.run_notice = None;
+        self.next_run_source = None;
+        self.begin_outputs(total);
+        self.run_kind = Some(kind);
+        self.run_base = base;
+        self.file_marks = matches!(kind, super::RunKind::Script | super::RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
+        match runs(&script, base, confirmed) {
+            Some(Gated::Ran(events)) => {
+                let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+                for event in events {
+                    self.apply_stream_event(engine, event, row_limit, window, cx);
+                }
+                self.complete_run(total, window, cx);
+            }
+            Some(Gated::Refused(refusal)) => {
+                self.show_refusal(&refusal, cx);
+                self.complete_run(total, window, cx);
+            }
+            Some(Gated::NeedsConfirmation(confirmation)) => {
+                cx.emit(super::QueryTabEvent::RunningChanged);
+                cx.notify();
+                let statement = if total == 1 { base } else { None };
+                let sql = script.clone();
+                let send: std::rc::Rc<dyn Fn(&mut Self, jnana_db::ConfirmToken, &mut Window, &mut Context<Self>)> =
+                    std::rc::Rc::new(move |this, _token, window, cx| {
+                        this.run_simulated(script.clone(), total, kind, base, engine, runs.clone(), true, window, cx);
+                    });
+                self.gate_asks(confirmation, statement, sql, send, window, cx);
+            }
+            None => {
+                self.messages.push(super::Message::new(super::Tone::Error, "Not simulated", Some(script)));
+                self.complete_run(total, window, cx);
+            }
+        }
     }
 
     /// What each run of this tab asked for, oldest first: a table query's
