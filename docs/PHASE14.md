@@ -83,8 +83,8 @@ Build order:
 | 14m | shell-owner | Agents at full speed in the background: hold a macOS activity while agents are connected (App Nap) |
 | 14n | db-owner (+ terminal-owner for the display) | The transaction state comes from the server, not from statement text |
 | 14l | shell-owner + query-owner (drafts) + terminal-owner (blocks) | A connection's tabs come back when it is reopened, in the same run or at launch, all kinds of tab |
-| 14o | shell-owner + terminal-owner + db-owner (test token) | Transparent agency at blocking confirmations: a run stops at Run anyway, Run it or a typed name; `user_prompt_open`; `not_run` (5695665, 7e0c4a5, 58283ef) |
-| 14p | shell-owner + query-owner | File and table tabs for agents: `run_file` per statement, `release_file`, `wait_transaction { file }`, table tools with pending changes and the Review outcome (3201c65, cfb79b1, 5695665) |
+| 14o | shell-owner + terminal-owner + query-owner + db-owner (test token) | Transparent agency at blocking confirmations: a run stops at Run anyway, Run it or a typed name, in terminals and file tabs; `user_prompt_open`; `not_run` (5695665, 7e0c4a5, 58283ef, 9c91815, 1630aed) |
+| 14p | shell-owner + query-owner | File and table tabs for agents: `run_file` per statement, `release_file`, `wait_transaction { file }`, `explain`/`export` on a file statement, versions for `read_file`/`edit_file`, table tools with pending changes and the Review outcome (3201c65, cfb79b1, 5695665, 9c91815, 1630aed) |
 
 ## 14a: the Commit hand-off (E1)
 
@@ -508,3 +508,9 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
 - **Attention, ask-once (5c9db8d).** Jnana sends no osascript notification. macOS gets the dock bounce, once per pending request or approval; system notifications remain on Linux (`notify-send`).
 - **A busy holder that left (10c3dc0, 8d22996).** `connection_busy`, `list_connections` and the Activity line say when the holder left and when the hold frees ("frees HH:MM IST unless that agent resumes"). The error JSON has `frees_at`, and the hint says to Release or wait until then.
 - **From the db side (89612ce, 605f87e).** An implicit-commit verb (DDL and the like) asks when a transaction is open, not only when Confirm commits is on: "{VERB} commits by itself: it would commit the open transaction (N writes) first." (or "writes not counted"). An agent's terminal open times each stage (sign-in 30 s, setup 20 s, schema read 20 s) and a failed or abandoned open closes its session.
+- **File tabs on the query API (9c91815, 1630aed).**
+  - **Confirmations without line parsing.** The query tab has `confirming()` and `confirm_answer`, and the terminal has `pending_confirm` and `confirm_answer`; the app reads those. A file run stops at its question: the statements before it run, the question waits, and the rest are `not_run`. The tab adds the message "Stopped after statement N" (or "Statement N wasn't run" after Esc or Cancel). An answer the user gave before isn't asked twice. An end-to-end test covers the stop (with `ConfirmToken::for_test`).
+  - **What the server said.** Notices, warnings and Oracle DBMS_OUTPUT lines go to the tab's Messages and into the statement's receipt. db-owner is adding DBMS_OUTPUT on for Oracle query tabs (approved by the user for Phase 14); the Messages side is built.
+  - **Export and explain.** `export` answers `{status, exported_rows, path, bytes, block}` with `status` `done`, `empty` (a warning), `failed` or `running`, and is refused with `transaction_open` while a file's transaction is open (the agent's terminal can't see its uncommitted rows). `explain` and `export` take `file` + `statement`.
+  - **Editing a file.** `read_file` gives a `version`, `since_version`/`changed_since` and `user_typing`; `edit_file` takes `expect_version`, answers `version`, `written`, `added` and `name_lines_added`, with a per-name result in `names`.
+  - **Small answers.** `list_tabs` shows a file's `transaction`; `describe` gives a NULL column default as JSON `null`; `check` notes on Oracle that LIMIT runs as FETCH FIRST (the block says `ran_as`).
