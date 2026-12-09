@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, Agents</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; display: flex; overflow: hidden; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <nav aria-label="Preferences" style="flex: none; width: 200px; box-sizing: border-box; padding: 12px 8px; background: #EFEFEA; border-right: 1px solid #DADAD2; display: flex; flex-direction: column; gap: 2px">
+    <div style="padding: 0 8px 8px; font-weight: 600">Preferences</div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="9"><button type="button" style="{{n.style}}">{{n.label}}</button></sc-for>
+  </nav>
+  <main style="flex: 1; min-width: 0; box-sizing: border-box; padding: 20px 28px; display: flex; flex-direction: column; gap: 20px">
+    <div>
+      <div style="font-size: 15px; font-weight: 600">Agents › Always allow</div>
+      <div style="color: #5B616C">What runs without asking, per connection. Yours and each agent’s are separate. Production never appears here: it asks every time.</div>
+    </div>
+
+    <section aria-label="Yours" style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg><span style="font-weight: 600">Yours</span><span style="color: #5B616C">Set with Always allow on your own Commit bar or Jnana’s questions.</span></div>
+      <div role="table" aria-label="Your Always allow" style="border: 1px solid #DADAD2; border-radius: 8px; overflow: hidden">
+        <div role="row" style="{{s.headRow}}"><span style="{{s.cConn}}">Connection</span><sc-for list="{{youHead}}" as="h" hint-placeholder-count="4"><span style="{{s.cSw}}">{{h}}</span></sc-for><span style="{{s.cBtn}}"></span></div>
+        <sc-for list="{{you}}" as="r" hint-placeholder-count="2">
+          <div role="row" style="{{s.row}}">
+            <span style="{{s.cConn}}"><span>{{r.conn}}</span><span style="{{s.sub}}">{{r.env}}</span></span>
+            <sc-for list="{{r.kinds}}" as="k" hint-placeholder-count="4"><span style="{{s.cSw}}"><span role="switch" aria-checked="{{k.aria}}" aria-label="{{k.label}}" style="{{k.sw}}"><span style="{{k.knob}}"></span></span><span style="{{k.text}}">{{k.word}}</span></span></sc-for>
+            <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Take back</button></span>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+
+    <section aria-label="Agents" style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="font-weight: 600">Agents</span><span style="color: #5B616C">One agent on one connection, each kind on its own. Edits and deletes still dry-run first.</span></div>
+      <div role="table" aria-label="Agents’ Always allow" style="border: 1px solid #DADAD2; border-radius: 8px; overflow: hidden">
+        <div role="row" style="{{s.headRow}}"><span style="{{s.cConn}}">Agent, connection</span><sc-for list="{{agentHead}}" as="h" hint-placeholder-count="4"><span style="{{s.cSw}}">{{h}}</span></sc-for><span style="{{s.cBtn}}"></span></div>
+        <sc-for list="{{agents}}" as="r" hint-placeholder-count="3">
+          <div style="{{r.wrap}}">
+            <div role="row" style="{{s.rowIn}}">
+              <span style="{{s.cConn}}"><span style="display: flex; align-items: center; gap: 6px; font-weight: 500"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{r.caret}}"></path></svg>{{r.agent}}</span><span style="{{s.sub}}">{{r.conn}}</span></span>
+              <sc-for list="{{r.kinds}}" as="k" hint-placeholder-count="4"><span style="{{s.cSw}}"><span role="switch" aria-checked="{{k.aria}}" aria-label="{{k.label}}" style="{{k.sw}}"><span style="{{k.knob}}"></span></span><span style="{{k.text}}">{{k.word}}</span></span></sc-for>
+              <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Take back</button></span>
+            </div>
+            <sc-if value="{{r.open}}" hint-placeholder-val="{{ false }}">
+              <div style="{{s.cover}}">
+                <div style="font-weight: 500">Jnana’s questions for Claude Code on Staging Postgres</div>
+                <div style="{{s.sub}}">Off: Jnana asks with Run anyway, even when the kind is always allowed. A switch needs its kind on.</div>
+                <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; padding-top: 6px">
+                  <sc-for list="{{cover}}" as="c" hint-placeholder-count="8">
+                    <div style="display: flex; align-items: center; gap: 10px; min-height: 26px">
+                      <sc-if value="{{c.can}}" hint-placeholder-val="{{ true }}"><span role="switch" aria-checked="false" aria-label="{{c.q}}" style="{{s.swOff}}"><span style="{{s.knobOff}}"></span></span></sc-if>
+                      <sc-if value="{{c.incl}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin: 0 7px"><path d="M20 6 9 17l-5-5"></path></svg></sc-if>
+                      <sc-if value="{{c.never}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin: 0 7px"><rect width="14" height="10" x="5" y="11" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg></sc-if>
+                      <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 17px"><span style="{{c.qStyle}}">{{c.q}}</span><span style="{{s.sub}}">{{c.by}}</span></span>
+                    </div>
+                  </sc-for>
+                </div>
+              </div>
+            </sc-if>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+
+    <div style="display: flex; align-items: flex-start; gap: 12px; padding: 8px 12px; border: 1px solid #DADAD2; border-radius: 8px">
+      <div style="flex: 1"><div style="font-weight: 500">Claude Code: agent mode without asking</div><div style="{{s.sub}}">Allowed clients. Turns agent mode on for Claude Code on every connection except Production. What it may run without asking is set above.</div></div>
+      <span role="switch" aria-checked="false" aria-label="Agent mode without asking for Claude Code" style="{{s.swOff}}"><span style="{{s.knobOff}}"></span></span>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const navBase = 'height: 28px; padding: 0 8px; border: 0; border-radius: 6px; text-align: left; font: 13px Inter, sans-serif; color: #1E222B; background: transparent;';
+  const nav = ['General', 'Editor', 'Results', 'History', 'Terminal', 'Agents', 'Scripts', 'Keyboard shortcuts', 'About']
+    .map((label) => ({ label, style: navBase + (label === 'Agents' ? ' background: rgba(45,86,200,0.12); font-weight: 500;' : '') }));
+  const swOn = (c) => 'flex: none; position: relative; display: inline-block; width: 28px; height: 16px; border-radius: 8px; background: ' + c + ';';
+  const swOff = 'flex: none; position: relative; display: inline-block; width: 28px; height: 16px; border-radius: 8px; background: #DADAD2;';
+  const knobOn = 'position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF;';
+  const knobOff = 'position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF;';
+  const cell = 'display: flex; align-items: center; gap: 8px; min-width: 0;';
+  const s = {
+    headRow: 'display: flex; align-items: center; gap: 12px; padding: 6px 10px 6px 14px; line-height: 16px; background: #EFEFEA; font-size: 12px; color: #5B616C;',
+    row: 'display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 4px 10px 4px 14px; border-top: 1px solid #DADAD2;',
+    rowIn: 'display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 4px 10px 4px 14px;',
+    cConn: 'display: flex; flex-direction: column; width: 170px; flex: none; line-height: 18px;',
+    cSw: cell + ' width: 150px; flex: none;',
+    cBtn: cell + ' flex: 1; justify-content: flex-end;',
+    sub: 'font-size: 12px; line-height: 17px; color: #5B616C;',
+    cover: 'margin: 0 10px 10px 14px; padding: 10px 12px; border-radius: 6px; border: 1px solid #DADAD2; background: #FBFBF9;',
+    btnSm: 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; font: 500 12.5px Inter, sans-serif;',
+    swOff, knobOff
+  };
+  const kindsOf = (flags, names, who, conn, col) => flags.map((since, i) => ({
+    sw: since ? swOn(col) : swOff, knob: since ? knobOn : knobOff, aria: since ? 'true' : 'false',
+    label: names[i] + ', ' + who + ' on ' + conn, word: since || 'Asks',
+    text: 'font-size: 12px; color: ' + (since ? col : '#5B616C') + ';'
+  }));
+  const youNames = ['My commits', 'Commits by themselves', 'Writes on every row', 'DROP'];
+  const youHead = ['My commits', 'Statements that commit by themselves', 'UPDATE or DELETE on every row', 'DROP'];
+  const you = [
+    { conn: 'Staging Postgres', env: 'Staging', kinds: kindsOf(['Since 15:08', '', '', ''], youNames, 'you', 'Staging Postgres', '#1E222B') },
+    { conn: 'Local Oracle', env: 'Local', kinds: kindsOf(['Since 5 Dec', 'Since 5 Dec', '', ''], youNames, 'you', 'Local Oracle', '#1E222B') }
+  ];
+  const agentNames = ['Edits', 'Deletes', 'Schema changes', 'Commits'];
+  const agentHead = ['Edits · UPDATE, INSERT, MERGE', 'Deletes · DELETE, TRUNCATE', 'Schema · CREATE, ALTER, DROP; covers DDL that commits by itself', 'Commits · its own transactions'];
+  const agent = (a, conn, flags, open, i) => ({ agent: a, conn, open,
+    caret: open ? 'm6 9 6 6 6-6' : 'm9 18 6-6-6-6',
+    wrap: 'border-top: 1px solid #DADAD2;' + (open ? ' background: rgba(45,86,200,0.04);' : ''),
+    kinds: kindsOf(flags, agentNames, a, conn, '#2D56C8') });
+  const agents = [
+    agent('Claude Code', 'Staging Postgres', ['Since 16:58', 'Since 17:20', '', 'Since 17:04'], true, 0),
+    agent('Codex', 'QA MariaDB · Staging', ['', '', '', 'Since yesterday'], false, 1)
+  ];
+  const q = (q, by, can) => ({ q, by, can: can === true, incl: can === 'incl', never: !can, qStyle: can ? '' : 'color: #5B616C;' });
+  const cover = [
+    q('UPDATE or MERGE on every row', 'Covered by Edits when on', true),
+    q('DELETE on every row, TRUNCATE', 'Covered by Deletes when on', true),
+    q('DROP (Run anyway)', 'Covered by Schema when on', true),
+    q('Statements that commit by themselves', 'Included in Schema: no switch of its own', 'incl'),
+    q('PL/SQL, DO blocks, procedure calls', 'Always ask: they can’t be dry-run', false),
+    q('A transaction with your writes in it', 'Always asks: it’s yours too', false),
+    q('Closing or reconnecting with a transaction open', 'Always asks: you started it', false),
+    q('Production, with its name typed', 'Always asks', false)
+  ];
+  return { nav, s, you, youHead, agents, agentHead, cover };
+}
+}
+</script>
+</body>
+</html>

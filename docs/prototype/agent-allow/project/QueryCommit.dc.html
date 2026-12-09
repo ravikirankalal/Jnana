@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Query tab commit strip</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; box-sizing: border-box; padding: 24px; display: flex; flex-direction: column; gap: 24px; overflow: hidden; background: #E5E5DF; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <sc-for list="{{panes}}" as="p" hint-placeholder-count="3">
+    <section aria-label="{{p.aria}}" style="{{s.pane}}">
+      <div style="{{s.tabRow}}">
+        <span style="{{s.tabOn}}">{{p.tab}}</span>
+        <span style="flex: 1"></span><span style="{{s.tabConn}}">Staging Postgres</span>
+      </div>
+      <div style="{{p.stripStyle}}">
+        <span style="flex: 1">{{p.who}}</span>
+        <sc-for list="{{p.chips}}" as="c" hint-placeholder-count="1"><span style="{{c.style}}">{{c.text}}</span></sc-for>
+        <span style="font-size: 12px; color: #5B616C">Confirm commits on</span>
+      </div>
+      <div style="{{s.editor}}"><span style="color: #9A9EA6; margin-right: 16px">1</span>{{p.sql}}</div>
+      <div style="{{s.outBar}}"><span style="{{s.outTabOn}}">Messages</span><span style="{{s.outTab}}">Result</span><span style="flex: 1"></span><span style="font-size: 12px; color: #5B616C">{{p.outRight}}</span></div>
+      <sc-if value="{{p.strip}}" hint-placeholder-val="{{ true }}">
+        <div role="alert" style="{{s.strip}}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8F5A0D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+          <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><b style="font-weight: 600">Not committed yet.</b> {{p.strip.text}}</span>
+          <button type="button" style="{{s.outline}}">Roll back</button>
+          <button type="button" style="{{s.outline}}">{{p.strip.always}}</button>
+          <button type="button" style="{{s.warn}}">Commit</button>
+          <div role="tooltip" style="{{s.tip}}">{{p.strip.tip}}</div>
+        </div>
+      </sc-if>
+      <div style="{{s.msgs}}">
+        <sc-for list="{{p.msgs}}" as="m" hint-placeholder-count="3"><div style="{{m.style}}"><span style="width: 44px; flex: none; color: #5B616C">{{m.time}}</span><span>{{m.text}}</span></div></sc-for>
+      </div>
+    </section>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const b = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 500 12.5px Inter, sans-serif; white-space: nowrap;';
+  const s = {
+    pane: 'flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: visible; border: 1px solid #DADAD2; border-radius: 8px; background: #F7F7F4;',
+    tabRow: 'flex: none; display: flex; align-items: stretch; height: 34px; background: #EFEFEA; border-bottom: 1px solid #DADAD2; border-radius: 8px 8px 0 0; font-size: 12.5px;',
+    tabOn: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #F7F7F4; border-right: 1px solid #DADAD2; font-weight: 500;',
+    tabConn: 'display: flex; align-items: center; padding: 0 14px; color: #5B616C; font-size: 12px;',
+    editor: "flex: none; padding: 10px 16px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 20px;",
+    outBar: 'flex: none; display: flex; align-items: stretch; height: 30px; padding: 0 8px; background: #EFEFEA; border-top: 1px solid #DADAD2; border-bottom: 1px solid #DADAD2; font-size: 12.5px;',
+    outTabOn: 'display: flex; align-items: center; padding: 0 10px; font-weight: 500; box-shadow: inset 0 -2px 0 #2D56C8;',
+    outTab: 'display: flex; align-items: center; padding: 0 10px; color: #5B616C;',
+    strip: 'position: relative; flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; box-sizing: border-box; background: rgba(143,90,13,0.12); border-bottom: 1px solid #DADAD2; font-size: 12.5px;',
+    tip: 'position: absolute; right: 78px; bottom: 38px; width: 340px; padding: 8px 10px; border-radius: 6px; border: 1px solid #DADAD2; background: #FBFBF9; box-shadow: 0 8px 24px rgba(30,34,43,0.14); font-size: 12px; line-height: 17px; z-index: 2;',
+    msgs: 'flex: 1; min-height: 0; padding: 6px 16px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px;',
+    outline: b + ' border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B;',
+    warn: b + ' border: 1px solid #8F5A0D; background: #8F5A0D; color: #FFFFFF;'
+  };
+  const stripBase = 'flex: none; display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 3px 16px; box-sizing: border-box; border-bottom: 1px solid #DADAD2;';
+  const agentStrip = stripBase + ' background: rgba(45,86,200,0.07);';
+  const youStrip = stripBase + ' background: #EFEFEA;';
+  const chipBase = 'flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 12px; font-weight: 500;';
+  const agentChip = (text) => ({ text, style: chipBase + ' border: 1px solid rgba(45,86,200,0.35); background: rgba(45,86,200,0.12); color: #2D56C8;' });
+  const youChip = (text) => ({ text, style: chipBase + ' border: 1px solid #DADAD2; background: #E5E5DF; color: #1E222B;' });
+  const m = (time, text, accent) => ({ time, text, style: 'display: flex; gap: 8px;' + (accent ? ' color: #2D56C8;' : '') });
+  const panes = [
+    { aria: 'Claude Code’s transaction waiting for you', tab: 'orders_on_hold.sql · Claude Code', who: 'Claude Code is editing this tab. Watch it here; your edits win.', stripStyle: agentStrip, chips: [],
+      sql: "update orders set status = 'on_hold' where customer_id = 4410 and status = 'pending';", outRight: 'Claude Code ran it · 2.1 ms',
+      strip: { text: 'Claude Code’s UPDATE changed 3 rows in Staging Postgres (pid 41822).', always: 'Always allow Claude Code’s commits',
+        tip: 'Commit this, and let Claude Code commit its own transactions on Staging Postgres without asking. Your own commits still ask.' },
+      msgs: [m('14:50', 'UPDATE 3 · Claude Code · Allowed by you')] },
+    { aria: 'Your own transaction waiting for you', tab: 'price_fix.sql', who: 'Your tab. Confirm commits asks before each commit on this connection.', stripStyle: youStrip, chips: [],
+      sql: "update products set price = 12.50 where sku = 'TEA-200';", outRight: 'You ran it · 1.4 ms',
+      strip: { text: 'Your UPDATE changed 1 row in Staging Postgres (pid 41907).', always: 'Always allow my commits',
+        tip: 'Commit this, and commit your own transactions on Staging Postgres without asking. Claude Code’s commits still ask.' },
+      msgs: [m('15:08', 'UPDATE 1 · You')] },
+    { aria: 'After both Always allows', tab: 'price_fix.sql', who: 'Your tab.', stripStyle: youStrip,
+      chips: [youChip('Your commits: always allowed'), agentChip('Claude Code: edits, commits')],
+      sql: "update products set price = 9.90 where sku = 'TEA-210';", outRight: 'You ran it · 1.2 ms', strip: null,
+      msgs: [m('15:08', 'Committed · You chose Always allow my commits on Staging Postgres'), m('15:12', 'UPDATE 1 · You'), m('15:12', 'Committed automatically · your Always allow · 15:12', true), m('15:13', 'Claude Code: committed automatically · Always allow for Claude Code · 15:13', true)] }
+  ];
+  return { s, panes };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent page</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.main}}">
+    <aside aria-label="Agent" style="{{s.aside}}">
+      <div style="{{s.head}}">
+        <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 600">Agent</span><span style="{{s.muted}}">Local Postgres</span></div>
+        <div style="display: flex; align-items: flex-start; gap: 10px">
+          <span style="{{st.mark}}"></span>
+          <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{st.title}}</div><div style="{{s.muted}}">{{st.detail}}</div></div>
+          <sc-if value="{{st.show}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.btnPrimary}}">Show it</button></sc-if>
+        </div>
+        <sc-if value="{{pulse}}" hint-placeholder-val="{{ true }}">
+          <div style="display: flex; align-items: center; gap: 10px">
+            <div role="img" aria-label="{{pulse.aria}}" style="{{s.rail}}">
+              <sc-for list="{{pulse.ticks}}" as="k" hint-placeholder-count="30"><span style="{{k.style}}"></span></sc-for>
+            </div>
+            <span style="{{s.small}}">{{pulse.label}}</span>
+          </div>
+        </sc-if>
+        <sc-if value="{{hold}}" hint-placeholder-val="{{ true }}">
+          <div style="{{s.holdRow}}">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>
+            <div style="flex: 1; min-width: 0"><div>{{hold.line}}</div><div style="{{s.holdSub}}">{{hold.sub}}</div></div>
+            <button type="button" style="{{hold.btn}}" aria-label="Release Local Postgres from Claude Code" title="Release Local Postgres from Claude Code" aria-expanded="{{hold.open}}" aria-haspopup="dialog"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg></button>
+          </div>
+        </sc-if>
+        <sc-if value="{{pop}}" hint-placeholder-val="{{ false }}">
+          <div role="dialog" aria-label="Release Local Postgres" style="{{s.pop}}">
+            <div style="font-weight: 600">Release Local Postgres from Claude Code?</div>
+            <div style="display: flex; flex-direction: column; gap: 6px">
+              <sc-for list="{{pop.lines}}" as="l" hint-placeholder-count="3">
+                <div style="display: flex; gap: 8px; align-items: flex-start"><span style="{{l.dot}}"></span><span style="{{l.style}}">{{l.text}}</span></div>
+              </sc-for>
+            </div>
+            <div style="display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px"><button type="button" style="{{s.btnFocus}}">Cancel</button><button type="button" style="{{s.btnDanger}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg>Release connection</button></div>
+          </div>
+        </sc-if>
+      </div>
+      <div style="{{s.actHead}}"><span style="font-weight: 600">Activity</span><span style="{{s.muted}}">by who ran it</span></div>
+      <div style="{{s.list}}">
+        <sc-for list="{{acts}}" as="a" hint-placeholder-count="6">
+          <div style="{{a.style}}">
+            <span style="{{a.iconStyle}}">{{a.icon}}</span>
+            <div style="flex: 1; min-width: 0">
+              <div style="{{a.headStyle}}">{{a.head}}</div>
+              <sc-if value="{{a.sql}}" hint-placeholder-val="{{ true }}"><div style="{{s.sql}}">{{a.sql}}</div></sc-if>
+              <div style="{{a.subStyle}}">{{a.sub}}</div>
+            </div>
+            <span style="{{s.out}}">{{a.out}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </aside>
+    <section aria-label="retest.sql" style="{{s.right}}">
+      <div style="{{s.tabs}}"><span style="{{s.tabOn}}">retest.sql</span><span style="{{s.tabOff}}">Claude Code, Terminal 1</span><span style="flex: 1"></span></div>
+      <div style="{{strip.style}}">
+        <span style="{{strip.whoStyle}}">{{strip.who}}</span><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{strip.text}}</span>
+        <sc-if value="{{strip.chip}}" hint-placeholder-val="{{ true }}"><span style="{{strip.chipStyle}}"><span style="{{strip.chipDot}}"></span>{{strip.chip}}</span></sc-if>
+        <sc-if value="{{strip.more}}" hint-placeholder-val="{{ true }}"><button type="button" aria-label="More for Claude Code" style="{{s.btnIcon}}">⋯</button></sc-if>
+      </div>
+      <div style="{{s.editor}}">
+        <sc-for list="{{code}}" as="c" hint-placeholder-count="6"><div style="display: flex; gap: 18px"><span style="{{s.ln}}">{{c.n}}</span><span style="{{c.style}}">{{c.t}}</span></div></sc-for>
+      </div>
+      <div style="{{s.outBar}}"><span style="{{s.outOn}}">Messages</span><span style="{{s.outOff}}">Results</span><span style="flex: 1"></span><span style="{{s.small}}; align-self: center; padding-right: 4px">Statement 2 of 3</span></div>
+      <sc-if value="{{txn}}" hint-placeholder-val="{{ true }}">
+        <div style="{{s.txnStrip}}"><b style="font-weight: 600">Not committed yet.</b><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{txn}}</span><button type="button" style="{{s.btn}}">Roll back</button><button type="button" style="{{s.btnWarn}}">Commit</button></div>
+      </sc-if>
+      <div style="{{s.msgs}}"><sc-for list="{{msgs}}" as="m" hint-placeholder-count="2"><div style="display: flex; gap: 12px"><span style="{{s.small}}">{{m.time}}</span><span>{{m.text}}</span></div></sc-for></div>
+    </section>
+  </div>
+  <div style="{{s.status}}">
+    <span>PostgreSQL 16.14</span><span>shop</span><span>public</span><span>postgres</span>
+    <sc-if value="{{txn}}" hint-placeholder-val="{{ true }}"><span style="{{s.ochre}}">Transaction open</span></sc-if>
+    <span style="{{s.pill}}"><span style="{{bar.dot}}"></span>{{bar.text}}<button type="button" style="{{s.btnXs}}">Disconnect</button></span>
+    <span style="flex: 1"></span><span>Saved</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"scene":{"editor":"enum","options":["active","confirm","after"],"default":"active"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const scene = this.props.scene ?? 'active';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', popover: '#1E2128',
+      primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)', green: '#6CC3A9', ochre: '#E0AE5C',
+      red: '#F07C72', redTint: 'rgba(240,124,114,0.10)', redHover: 'rgba(240,124,114,0.20)', redLine: 'rgba(240,124,114,0.55)',
+      warnTint: 'rgba(224,174,92,0.16)', kw: '#8EA8F5', cm: '#9AA0AB', shadow: '0 8px 24px rgba(0,0,0,0.45)', faint: '#3A3F4A'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', popover: '#FBFBF9',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)', green: '#2E8070', ochre: '#8F5A0D',
+      red: '#B3362F', redTint: 'rgba(179,54,47,0.08)', redHover: 'rgba(179,54,47,0.16)', redLine: 'rgba(179,54,47,0.55)',
+      warnTint: 'rgba(143,90,13,0.12)', kw: '#2D56C8', cm: '#5B616C', shadow: '0 8px 24px rgba(30,34,43,0.14)', faint: '#DADAD2'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const b = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 500 12.5px ' + sans + '; white-space: nowrap;';
+    const after = scene === 'after';
+
+    // Pulse rail: 30 slots of 10 s, newest on the right.
+    const steps = [0, 0, 1, 0, 2, 1, 0, 0, 3, 1, 0, 0, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 3, 1, 0, 1, 2];
+    const ticks = steps.map((n, i) => ({ style: 'flex: none; width: 4px; border-radius: 1px; align-self: flex-end; height: ' + (n ? 4 + n * 4 : 2) + 'px; background: ' + (n ? (after ? t.mutedFg : (i >= 28 ? t.primary : t.mutedFg)) : t.faint) + ';' + (n && !after && i < 28 ? ' opacity: 0.7;' : '') }));
+    const pulse = { ticks, aria: '20 steps in the last 5 minutes', label: after ? 'No steps since 15:20' : '20 steps in 5 min' };
+
+    const st = after
+      ? { title: 'No agent holds Local Postgres', detail: 'You released it at 15:20. Claude Code’s next call asks again.', mark: 'flex: none; width: 8px; height: 8px; margin-top: 6px; box-sizing: border-box; border-radius: 50%; border: 1px solid ' + t.mutedFg + ';', show: false }
+      : { title: 'Claude Code is active', detail: 'Last step 4 s ago · Ran statement 2 of retest.sql', mark: 'flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: ' + t.green + ';', show: false };
+
+    const open = scene === 'confirm';
+    const hold = after ? null : {
+      line: 'Holds Local Postgres since 14:31',
+      sub: '2 terminals, 1 file, a transaction open (DELETE, 3 rows)',
+      open: open ? 'true' : 'false',
+      // Kit: Button::new("release").icon(IconName::Unplug).danger().outline().small() — square, icon only, tooltip. Open = its hover tint.
+      btn: 'flex: none; box-sizing: border-box; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid ' + (open ? t.red : t.redLine) + '; background: ' + (open ? t.redHover : t.redTint) + '; color: ' + t.red + ';'
+    };
+    const line = (text, strong) => ({ text, style: strong ? 'color: ' + t.fg + ';' : 'color: ' + t.mutedFg + ';', dot: 'flex: none; width: 4px; height: 4px; margin-top: 8px; border-radius: 50%; background: ' + t.mutedFg + ';' });
+    const pop = open ? { lines: [
+      line('Its 2 terminals and retest.sql become yours. Nothing in them is closed.', true),
+      line('The open transaction stays open, now yours: Commit or Roll back it in retest.sql.', true),
+      line('Claude Code is told you released it; its next call has to ask for the connection again.', false)
+    ] } : null;
+
+    const A = (o) => ({ icon: '◫', sql: '', out: '', style: 'display: flex; gap: 8px; padding: 6px 8px; border-radius: 6px;', iconStyle: 'flex: none; width: 16px; font-size: 11px; color: ' + t.primary + ';', headStyle: 'font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;', subStyle: 'font-size: 12px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;', ...o });
+    let acts = [
+      A({ head: 'Ran statement 2 of retest.sql', sql: 'DELETE FROM jnana_q', sub: 'Step 20 · Repeat of the stop test', out: '3 rows' }),
+      A({ head: 'Rows left in jnana_q', sql: 'SELECT id, name FROM jnana_q ORDER BY id', sub: 'Step 19 · Check what jnana_q holds', out: '0 rows' }),
+      A({ head: 'Edited lines 1–4 of retest.sql', sub: 'Step 18 · Remove the already-run CREATE', out: '−4 +0' }),
+      A({ head: 'Refill jnana_q with three rows', sql: 'INSERT INTO jnana_q VALUES (1, …)', sub: 'Step 17 · Put the 3 test rows back', out: 'INSERT 0 3' })
+    ];
+    if (after) {
+      acts = [A({ icon: '●', iconStyle: 'flex: none; width: 16px; font-size: 9px; color: ' + t.mutedFg + ';', head: 'You released Local Postgres from Claude Code',
+        sub: '15:20 · Its 2 terminals and retest.sql are yours; the transaction is still open', subStyle: 'font-size: 12px; color: ' + t.fg + '; white-space: normal;',
+        style: 'display: flex; gap: 8px; padding: 6px 8px; border-radius: 6px; background: ' + t.muted + ';' })].concat(acts);
+    }
+
+    const strip = after
+      ? { who: 'Yours', text: 'Claude Code released this file at 15:20. Its edits stay; undo them with ⌘Z.', chip: '', more: false }
+      : { who: 'Claude Code', text: 'is working in this file with you.', chip: 'Active · 4 s ago', more: true };
+    strip.style = 'flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; box-sizing: border-box; border-bottom: 1px solid ' + t.border + '; background: ' + (after ? t.chrome : t.agentTint) + '; font-size: 13px;';
+    strip.whoStyle = 'flex: none; font-weight: 500; color: ' + (after ? t.fg : t.primary) + ';';
+    strip.chipStyle = 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; color: ' + t.fg + '; font-size: 12px;';
+    strip.chipDot = 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';';
+
+    const C = (n, tx, kind) => ({ n, t: tx, style: 'white-space: pre; color: ' + (kind === 'c' ? t.cm : kind === 'k' ? t.kw : t.fg) + ';' + (kind === 'c' ? ' font-style: italic;' : '') });
+    const code = [C(1, '-- jnana: Mark row 1 of jnana_q', 'c'), C(2, "UPDATE jnana_q SET name = name || '!' WHERE id = 1;", 'k'), C(3, '-- jnana: Delete every row of jnana_q', 'c'), C(4, 'DELETE FROM jnana_q;', 'k'), C(5, '-- jnana: Count rows left in jnana_q', 'c'), C(6, 'SELECT count(*) FROM jnana_q;', 'k')];
+    const bar = after
+      ? { text: 'Claude Code connected · holds no connection', dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.mutedFg + ';' }
+      : { text: 'Claude Code · active on Local Postgres', dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';' };
+
+    const s = {
+      root: 'width: 1280px; height: 800px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      main: 'flex: 1; min-height: 0; display: flex;',
+      aside: 'position: relative; flex: none; width: 400px; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      head: 'position: relative; flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-bottom: 1px solid ' + t.border + ';',
+      muted: 'font-size: 12.5px; color: ' + t.mutedFg + ';',
+      small: 'font-size: 12px; color: ' + t.mutedFg + '; white-space: nowrap;',
+      rail: 'flex: 1; display: flex; align-items: flex-end; gap: 2px; height: 18px; padding-left: 18px;',
+      holdSub: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      holdRow: 'display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid ' + t.border + ';',
+      pop: 'position: absolute; left: 60px; right: 14px; top: 196px; z-index: 3; display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + ';',
+      actHead: 'flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px;',
+      list: 'flex: 1; min-height: 0; overflow: hidden; padding: 0 6px; display: flex; flex-direction: column; gap: 2px;',
+      sql: 'font-family: ' + mono + '; font-size: 11.5px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      out: 'flex: none; font-size: 12px; color: ' + t.mutedFg + ';',
+      right: 'flex: 1; min-width: 0; display: flex; flex-direction: column;',
+      tabs: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      tabOn: 'display: flex; align-items: center; padding: 0 14px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.ochre + ';',
+      tabOff: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
+      editor: 'flex: none; padding: 12px 16px; font-family: ' + mono + '; font-size: 12.5px; line-height: 22px;',
+      ln: 'width: 16px; text-align: right; color: ' + t.mutedFg + ';',
+      outBar: 'flex: none; display: flex; align-items: stretch; height: 32px; padding: 0 8px; margin-top: auto; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      outOn: 'display: flex; align-items: center; padding: 0 10px; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.primary + ';',
+      outOff: 'display: flex; align-items: center; padding: 0 10px; color: ' + t.mutedFg + ';',
+      txnStrip: 'flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px; background: ' + t.warnTint + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      msgs: 'flex: none; height: 120px; padding: 10px 16px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px;',
+      status: 'flex: none; display: flex; align-items: center; gap: 16px; height: 30px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      ochre: 'color: ' + t.ochre + ';',
+      pill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 2px 0 8px; border-radius: 5px; background: ' + t.sel + '; color: ' + t.fg + ';',
+      btn: b + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      btnFocus: b + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; outline: 2px solid ' + t.primary + '; outline-offset: 1px;',
+      btnPrimary: b + ' border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
+      btnWarn: b + ' border: 1px solid ' + t.ochre + '; background: ' + t.ochre + '; color: ' + t.onPrimary + ';',
+      btnDanger: b + ' display: inline-flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; border: 1px solid ' + t.red + '; background: ' + t.red + '; color: ' + t.onPrimary + ';',
+      btnXs: 'height: 20px; margin-left: 4px; padding: 0 7px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 11.5px ' + sans + ';',
+      btnIcon: 'flex: none; width: 26px; height: 24px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 600 13px ' + sans + '; line-height: 1;'
+    };
+    return { t, s, st, pulse, hold, pop, acts, strip, code, bar,
+      txn: 'DELETE changed 3 rows in Local Postgres (pid 41822).',
+      msgs: [{ time: '15:19:42', text: 'DELETE affected 3 rows in 14.7 ms' }, { time: '15:19:42', text: 'Transaction open. Nothing is committed until you choose Commit.' }] };
+  }
+}
+</script>
+</body>
+</html>

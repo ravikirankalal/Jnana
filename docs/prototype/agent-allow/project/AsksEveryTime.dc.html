@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Questions that ask every time</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; box-sizing: border-box; padding: 24px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr 1fr; gap: 24px; overflow: hidden; background: #E5E5DF; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+
+  <section aria-label="Terminal, DROP question" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">Claude Code, Terminal 1</span><span style="flex: 1"></span><span style="{{s.tabConn}}">Staging Postgres</span></div>
+    <div style="{{s.body}}">
+      <div style="{{s.run}}"><span style="{{s.who}}">jnana@shop</span><span style="color: #9A9EA6">❯</span><span>drop table orders_archive_2023;</span></div>
+      <div style="{{s.bar}}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8F5A0D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+        <div style="flex: 1; min-width: 0"><div>Jnana asks before running this.</div><div style="{{s.note}}">Run anyway sends it as typed; Esc leaves it. Claude Code’s schema changes don’t cover DROP here; that’s a switch in Preferences › Agents.</div><div style="{{s.wait}}">Claude Code is waiting; the rest of its input is not run</div></div>
+        <button type="button" style="{{s.outline}}">Cancel</button><button type="button" style="{{s.warn}}">Run anyway</button>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Terminal, PL/SQL block" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">Claude Code, Terminal 1</span><span style="flex: 1"></span><span style="{{s.tabConn}}">Local Oracle</span></div>
+    <div style="{{s.body}}">
+      <div style="{{s.card}}">
+        <div style="display: flex; align-items: center; gap: 8px; padding: 10px 14px 6px; flex-wrap: wrap"><span style="{{s.tag}}">Real run</span><span style="font-size: 14px; font-weight: 600">Run this block for real?</span><span style="font-size: 12px; color: #5B616C">Claude Code asks before it runs procedural code</span></div>
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 0 14px 10px">
+          <div style="display: flex; gap: 8px"><span style="{{s.label}}">Statement</span><span style="{{s.mono}}">begin archive_orders(2023); end;<br>/</span></div>
+          <div style="display: flex; gap: 8px"><span style="{{s.label}}">Dry run</span><span>None: a PL/SQL block can’t be dry-run. Read it before you run it.</span></div>
+        </div>
+        <div style="{{s.foot}}"><span style="flex: 1">PL/SQL, DO blocks and procedure calls ask every time, so there’s no Always allow.</span><button type="button" style="{{s.outline}}">Don’t run</button><button type="button" style="{{s.primary}}">Allow</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Terminal, shared transaction" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">Claude Code, Terminal 1</span><span style="flex: 1"></span><span style="{{s.tabConn}}">Staging Postgres</span></div>
+    <div style="{{s.body}}">
+      <div style="{{s.run}}"><span style="{{s.you}}">You</span><span style="{{s.who}}">jnana@shop</span><span style="color: #9A9EA6">❯</span><span>update customers set tier = 'gold' where id = 4410;</span></div>
+      <div style="{{s.run}}"><span style="{{s.agent}}">Claude Code</span><span style="{{s.who}}">jnana@shop</span><span style="color: #9A9EA6">❯</span><span>update orders set status = 'on_hold' …</span></div>
+      <div style="{{s.bar}}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8F5A0D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+        <div style="flex: 1; min-width: 0"><div>2 writes changed 4 rows in Staging Postgres.</div><div style="{{s.note}}">Your own write is in this transaction too, so it waits for you, even when Claude Code’s commits are always allowed.</div></div>
+        <button type="button" style="{{s.outline}}">Roll back</button><button type="button" style="{{s.warn}}">Commit</button>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Query tab, closing with a transaction open" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">orders_on_hold.sql</span><span style="flex: 1"></span><span style="{{s.tabConn}}">Staging Postgres</span></div>
+    <div style="position: relative; flex: 1; background: #F7F7F4">
+      <div style="padding: 12px 16px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #5B616C">update orders set status = 'on_hold'<br>&nbsp;where customer_id = 4410 and status = 'pending';</div>
+      <div style="position: absolute; inset: 0; background: rgba(30,34,43,0.18)"></div>
+      <div role="dialog" aria-label="Transaction open" style="{{s.dialog}}">
+        <div style="font-size: 14px; font-weight: 600">Transaction open on pid 41822 of Staging Postgres</div>
+        <div style="color: #5B616C">Claude Code’s UPDATE changed 3 rows. Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:32.</div>
+        <div style="display: flex; gap: 8px; padding-top: 8px"><button type="button" style="{{s.outlineFocus}}">Cancel</button><span style="flex: 1"></span><button type="button" style="{{s.outline}}">Roll back</button><button type="button" style="{{s.warn}}">Commit</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Query tab, statement that commits by itself" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">archive.sql</span><span style="flex: 1"></span><span style="{{s.tabConn}}">Local Oracle</span></div>
+    <div style="position: relative; flex: 1; background: #F7F7F4">
+      <div style="padding: 12px 16px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #5B616C">alter table orders add (hold_reason varchar2(80));</div>
+      <div style="position: absolute; inset: 0; background: rgba(30,34,43,0.18)"></div>
+      <div role="dialog" aria-label="Commits immediately" style="{{s.dialog}}">
+        <div style="font-size: 14px; font-weight: 600">ALTER TABLE commits immediately on Oracle and can’t be rolled back.</div>
+        <div style="color: #5B616C">Claude Code asked to run it in this tab. Its schema changes aren’t always allowed on Local Oracle, so Jnana asks.</div>
+        <div style="display: flex; gap: 8px; padding-top: 8px"><span style="flex: 1"></span><button type="button" style="{{s.outlineFocus}}">Cancel</button><button type="button" style="{{s.warn}}">Run</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="Terminal, Commit bar on Production" style="{{s.pane}}">
+    <div style="{{s.tabRow}}"><span style="{{s.tabOn}}">Claude Code, Terminal 1</span><span style="flex: 1"></span><span style="{{s.tabConnRed}}">Shop prod</span></div>
+    <div style="{{s.body}}">
+      <div style="{{s.run}}"><span style="{{s.agent}}">Claude Code</span><span style="{{s.who}}">app@shop</span><span style="color: #9A9EA6">❯</span><span>update orders set status = 'on_hold' …</span></div>
+      <div style="{{s.barRed}}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#B3362F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+        <div style="flex: 1; min-width: 0"><div>UPDATE changed 3 rows in Shop prod (Production).</div><div style="{{s.note}}">Production asks every time, so Always allow is off here.</div><div style="{{s.wait}}">Claude Code is waiting for your Commit or Roll back</div></div>
+        <button type="button" style="{{s.outline}}">Roll back</button><button type="button" disabled title="Production asks every time" style="{{s.alwaysOff}}">Always allow Claude Code’s commits</button><button type="button" style="{{s.warn}}">Commit</button>
+      </div>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const b = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 500 12.5px Inter, sans-serif; white-space: nowrap;';
+  const s = {
+    pane: 'display: flex; flex-direction: column; overflow: hidden; border: 1px solid #DADAD2; border-radius: 8px; background: #F7F7F4;',
+    tabRow: 'flex: none; display: flex; align-items: stretch; height: 34px; background: #EFEFEA; border-bottom: 1px solid #DADAD2; font-size: 12.5px;',
+    tabOn: 'display: flex; align-items: center; padding: 0 14px; background: #F7F7F4; border-right: 1px solid #DADAD2; font-weight: 500;',
+    tabConn: 'display: flex; align-items: center; padding: 0 14px; color: #5B616C; font-size: 12px;',
+    body: 'flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px;',
+    run: "display: flex; align-items: center; gap: 8px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; white-space: nowrap; overflow: hidden;",
+    who: 'font-family: Inter, sans-serif; font-size: 12px; color: #5B616C;',
+    you: 'font-family: Inter, sans-serif; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: #E5E5DF; color: #5B616C;',
+    agent: 'font-family: Inter, sans-serif; font-size: 11.5px; padding: 0 6px; border-radius: 4px; background: rgba(45,86,200,0.12); color: #2D56C8;',
+    bar: 'display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid #DADAD2; background: rgba(143,90,13,0.12);',
+    tabConnRed: 'display: flex; align-items: center; padding: 0 14px; color: #B3362F; font-size: 12px;',
+    barRed: 'display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border-radius: 6px; border: 1px solid #DADAD2; background: rgba(179,54,47,0.08);',
+    alwaysOff: b + ' border: 1px dashed #DADAD2; background: transparent; color: #5B616C; opacity: 0.75; cursor: not-allowed;',
+    note: 'font-size: 12px; line-height: 18px; color: #5B616C;',
+    wait: 'margin-top: 4px; font-size: 12px; line-height: 18px; font-weight: 500; color: #2D56C8;',
+    card: 'border-radius: 8px; border: 1px solid rgba(143,90,13,0.55); background: rgba(143,90,13,0.06);',
+    tag: 'padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 18px; background: #8F5A0D; color: #FFFFFF;',
+    label: 'flex: none; width: 80px; color: #5B616C;',
+    mono: "font-family: 'JetBrains Mono', monospace; font-size: 12.5px;",
+    foot: 'display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid rgba(143,90,13,0.55); font-size: 12px; color: #5B616C;',
+    dialog: 'position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 440px; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 16px; border-radius: 10px; border: 1px solid #DADAD2; background: #FBFBF9; box-shadow: 0 8px 24px rgba(30,34,43,0.14);',
+    outline: b + ' border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B;',
+    outlineFocus: b + ' border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; outline: 2px solid #2D56C8; outline-offset: 1px;',
+    primary: b + ' border: 1px solid #2D56C8; background: #2D56C8; color: #FFFFFF;',
+    warn: b + ' border: 1px solid #8F5A0D; background: #8F5A0D; color: #FFFFFF;'
+  };
+  return { s };
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-09T12:00:00Z" },
+  "title": "Jnana: Allow and Always allow (Approved — 9 Dec 2026)",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1280, "h": 800, "title": "RunAsk: Don’t run · Always allow Claude Code’s edits · Allow, on the card and in Activity (light)" },
+    "RunAskDark.dc.html": { "x": 1360, "y": 0, "w": 1280, "h": 800, "title": "RunAsk, dark" },
+    "RunProd.dc.html": { "x": 0, "y": 1120, "w": 1280, "h": 800, "title": "RunProd: Production, Always allow disabled with its reason (light)" },
+    "CommitAsk.dc.html": { "x": 1360, "y": 1120, "w": 1280, "h": 800, "title": "CommitAsk: terminal Commit bar and Activity, Always allow Claude Code’s commits (light)" },
+    "QueryCommit.dc.html": { "x": 0, "y": 2240, "w": 1280, "h": 1040, "title": "QueryCommit: the agent’s commit, your own commit, then both always allowed (light)" },
+    "Allowed.dc.html": { "x": 1360, "y": 2240, "w": 1280, "h": 800, "title": "Allowed: the chip, per-kind switches, auto-run lines; a delete still asks (light)" },
+    "AllowedDark.dc.html": { "x": 0, "y": 3700, "w": 1280, "h": 800, "title": "Allowed, dark" },
+    "Prefs.dc.html": { "x": 1360, "y": 3700, "w": 1280, "h": 1040, "title": "Preferences › Agents › Always allow: yours, agents’, and which of Jnana’s questions each kind covers (light)" },
+    "AsksEveryTime.dc.html": { "x": 0, "y": 5160, "w": 1280, "h": 1040, "title": "Jnana’s questions and the ones that always ask (light)" },
+    "EntryPoints.dc.html": { "x": 1360, "y": 5160, "w": 1280, "h": 1040, "title": "Every place these appear and are taken back (light)" },
+    "Scene.dc.html": { "x": 0, "y": 6620, "w": 1280, "h": 800, "title": "Component: Agent page with its terminal" },
+    "GateAsk.dc.html": { "x": 1360, "y": 6620, "w": 1280, "h": 800, "title": "GateAsk: a delete on every row, not covered by Claude Code’s deletes, asks with Run anyway (light)" }
+  },
+  "order": ["Main.dc.html", "RunAskDark.dc.html", "RunProd.dc.html", "CommitAsk.dc.html", "QueryCommit.dc.html", "Allowed.dc.html", "AllowedDark.dc.html", "Prefs.dc.html", "AsksEveryTime.dc.html", "EntryPoints.dc.html", "Scene.dc.html", "GateAsk.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "t4", "t5", "t6", "plan", "bold", "review", "open"],
+  "notes": {
+    "t1": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "Run prompts" },
+    "t2": { "kind": "title1", "x": 0, "y": 820, "w": 240, "maxW": 2640, "text": "Production and commit prompts" },
+    "t3": { "kind": "title1", "x": 0, "y": 1940, "w": 240, "maxW": 2640, "text": "Your commits and the agent’s, and what Always allow looks like" },
+    "t4": { "kind": "title1", "x": 0, "y": 3400, "w": 240, "maxW": 2640, "text": "Seeing it and taking it back" },
+    "t5": { "kind": "title1", "x": 0, "y": 4860, "w": 240, "maxW": 2640, "text": "Jnana’s questions, and entry points" },
+    "t6": { "kind": "title1", "x": 0, "y": 6320, "w": 240, "maxW": 2640, "text": "The component, and Jnana’s question on the card" },
+    "plan": { "x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Approved — 9 Dec 2026. Allow and Always allow, as the user decided.\n\nAgreed: four kinds, each always-allowed on its own (edits: UPDATE, INSERT, MERGE; deletes: DELETE, TRUNCATE; schema: CREATE, ALTER, DROP; commits); one agent on one connection.\n\nOwner in every name. An agent’s prompt offers “Always allow Claude Code’s <kind>”; your own Commit bar or strip offers “Always allow my commits”. The two never cover each other. A transaction holding both your writes and the agent’s always asks.\n\nJnana’s questions. Off Production, a kind can also cover its questions, each by its own switch in Preferences › Agents (off by default): every-row UPDATE/MERGE by edits, every-row DELETE and TRUNCATE by deletes, DROP by schema. Statements that commit by themselves (DDL) need no switch: always allowing an agent’s schema changes covers them. Always ask: Production’s typed name, the close/reconnect guard, a transaction with your writes, and PL/SQL, DO blocks and procedure calls (they can’t be dry-run, so nothing shows what they would do before they run). The question cards never offer Always allow themselves: the most destructive case shouldn’t be the easiest to allow.\n\nYours. Preferences shows a Yours table per connection: my commits, statements that commit by themselves, every-row writes, DROP. Production never appears.\n\nTokens: Jnana’s light and dark values only; Inter and JetBrains Mono as in the app." },
+    "bold": { "x": 2720, "y": 1120, "w": 560, "fill": "blue", "text": "The one bold idea: what you allowed is a chip, coloured by its owner. The agent’s is the agent’s blue (“Claude Code: edits, commits”), yours is neutral like your Activity lines (“Your commits: always allowed”). Both sit on the tab’s strip, open their switches, and match the two tables in Preferences. Everything else is drawn as the app draws it today." },
+    "review": { "x": 2720, "y": 2240, "w": 560, "fill": "green", "text": "Design review (frontend-design pass), what changed and why\n\n• The Always allow button was blue-tinted and fought the primary button. It is now a plain outline; the label carries it. Blue is kept for state (the chip, the Always allowed tag), not for an action.\n• Generic “Always allow edits” became “Always allow Claude Code’s edits” / “Always allow my commits”: the owner is the point, and the user asked for the two to be separate.\n• Blue text lines were overused (the user’s choice, the from-now-on line). Only the “Committed automatically” lines and the tag stay blue: they are what happened without asking.\n• Tooltips cut to two sentences.\n• Preferences dropped Access by environment from this view (unchanged, it diluted the table) and gained Yours plus the coverage panel.\n• Kept: Jnana’s tokens, the app’s card and bar shapes, one chip per owner." },
+    "open": { "x": 2720, "y": 3700, "w": 560, "fill": "green", "text": "Decisions (the user, approved — 9 Dec 2026)\n\n1. Jnana’s questions are covered only by their own switch in Preferences, off by default, never from the question card. PL/SQL, the guard, your-writes transactions and Production always ask.\n2. Schema covers statements that commit by themselves: no separate switch. DROP keeps its own.\n3. Names as drawn: Allow on an agent’s card (Production keeps Run it with the typed name); Commit; “Always allow Claude Code’s <kind>” and “Always allow my commits”.\n4. Yours: my commits, statements that commit by themselves, every-row writes, DROP, per connection, off Production.\n5. The client switch is “Agent mode without asking”." }
+  },
+  "designSystems": []
+}
