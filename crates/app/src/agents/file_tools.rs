@@ -783,6 +783,20 @@ async fn approve_file_writes(
     })
 }
 
+/// Where MySQL's / MariaDB's "near '…' at line N" points in `sql` (bytes
+/// before it): the quoted text found in the statement (live MariaDB
+/// retest: the position said the database didn't say where).
+pub(super) fn near_offset(message: &str, sql: &str) -> Option<usize> {
+    let start = message.find("near '")? + "near '".len();
+    let rest = &message[start..];
+    let end = rest.rfind("' at line").unwrap_or(rest.len());
+    let snippet = &rest[..end];
+    if snippet.is_empty() {
+        return None;
+    }
+    sql.find(snippet).or_else(|| sql.find(snippet.lines().next()?.trim_end()))
+}
+
 /// Whether autosave's write is pending for `tab` (`save_state` Pending).
 pub(super) fn saving(tab: &QueryTab, cx: &gpui_kit::App) -> bool {
     tab.save_state(cx) == Some(jnana_query::SaveState::Pending)
@@ -935,17 +949,40 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 Some(n) => all.get(n.saturating_sub(1)).map(|s| (n, s)).into_iter().collect(),
                 None => all.iter().enumerate().map(|(i, s)| (i + 1, s)).collect(),
             };
-            let writes: Vec<&str> = chosen.iter().filter(|s| !jnana_db::gate::is_plain_read(s, engine)).map(|s| s.as_str()).collect();
-            // The statements the one card covers (all the writes together).
-            covered = numbered.iter().filter(|(_, s)| !jnana_db::gate::is_plain_read(s, engine)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            // A statement no server can parse (`SELEC 1`) is no write to
+            // ask about: the server's error comes back (live MariaDB retest).
+            let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::unparsable(s, engine);
+            // The question the tab would stop at, for the card to show.
+            let chosen_owned: Vec<String> = chosen.iter().map(|s| (*s).clone()).collect();
+            let early = file_first_confirm(&file, &chosen_owned, engine, cx);
+            // The run stops at that statement, so the card covers the writes
+            // up to it and no further: the statements after it never run in
+            // this call (live MariaDB retest: the card covered writes past
+            // the question).
+            let upto = early.as_ref().map_or(chosen.len(), |(i, _)| i + 1);
+            let writes: Vec<&str> = chosen.iter().take(upto).filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // The statements the one card covers (the writes together).
+            covered = numbered.iter().take(upto).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
-                // The question the tab would stop at, for the card to show.
-                let chosen_owned: Vec<String> = chosen.iter().map(|s| (*s).clone()).collect();
-                let early = file_first_confirm(&file, &chosen_owned, engine, cx);
                 match approve_file_writes(client, &file, &writes, engine, &reason, early.as_ref().map(|(_, r)| r.as_slice()), args, t, cx).await? {
                     FileApproval::Stopped(reply) => {
-                        let all_chosen: Vec<Value> = numbered.iter().map(|(n, s)| statement_json(*n, s, engine)).collect();
+                        // Every statement, each with why it didn't run.
+                        let all_chosen: Vec<Value> = numbered
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (n, s))| {
+                                let mut v = statement_json(*n, s, engine);
+                                v["why"] = json!(if i >= upto {
+                                    "after the statement Jnana asks about: never runs in this call"
+                                } else if asks(s) {
+                                    "on the card the user answered"
+                                } else {
+                                    "the card comes before anything in the file runs"
+                                });
+                                v
+                            })
+                            .collect();
                         return Ok(file_stopped(client, &file, reply, &covered, all_chosen, &reason, cx));
                     }
                     FileApproval::Approved { question, kind, always_since } => {
@@ -1074,6 +1111,10 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
         let not_run: Vec<String> = if statement.is_some() { Vec::new() } else { statements.iter().enumerate().skip(k).filter(|(ix, _)| !ran_ix(*ix)).map(|(_, s)| s.clone()).collect() };
         file_confirm_outcome(&mut out, k, statements.get(k - 1).map_or("", String::as_str), all.asked, ran_ix(k - 1), not_run);
+    } else {
+        // No statement Jnana asks about: said, never left out (live
+        // MariaDB retest: no confirmation at all).
+        out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": "Jnana had no question about any statement that ran." });
     }
     out["naming"] = names_json(&answers, &jnana_named);
     // Confirm commits held the agent's COMMIT (never sent behind the
@@ -1148,6 +1189,11 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         });
         let id = file.entity_id().as_u64();
         out["transaction"] = file_transaction(txn, id);
+        // Writes that ran and left nothing open: saved at once (autocommit).
+        let wrote = out["statements"].as_array().is_some_and(|ss| {
+            ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::safety::is_write(q, engine)))
+        });
+        super::tools::say_autocommit(&mut out, wrote, engine);
     }
     finish(&file, ix, Some(outcome), cx);
     calm_strip(client, &file, step, cx);
@@ -1649,7 +1695,11 @@ fn run_file_answer(
                 let mut e = file_error(text);
                 // Characters before the spot (0-based): the receipt's is;
                 // the driver's (POSITION) is 1-based.
-                let at = r.position.or_else(|| super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position).map(|p| p.saturating_sub(1)));
+                let at = r
+                    .position
+                    .or_else(|| super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position).map(|p| p.saturating_sub(1)))
+                    // MySQL / MariaDB say where by its text: "near 'SELEC 1'".
+                    .or_else(|| near_offset(text, &r.sql));
                 let first = r.statement.and_then(|ix| statement_line(file_text, ix, engine));
                 if let Some(at) = at {
                     let (line, column) = super::tools::line_column(&r.sql, at);
@@ -1758,7 +1808,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, esc, none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too): Allow (or Run anyway when it shows Jnana's question) or Esc on the approval card in your terminal on this connection (open_terminal there first), status declined, no_answer or cancelled when nothing ran. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, esc, none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too), on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Don't run or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
@@ -1776,6 +1826,14 @@ mod tests {
     use super::{Code, edit_args, file_in};
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn mysql_near_text_gives_the_position() {
+        let m = "ERROR 1064 (42000): You have an error in your SQL syntax; check the manual that corresponds to your MariaDB server version for the right syntax to use near 'SELEC 1' at line 1";
+        assert_eq!(super::near_offset(m, "SELEC 1"), Some(0));
+        assert_eq!(super::near_offset(m, "-- x\nSELEC 1"), Some(5));
+        assert_eq!(super::near_offset("near '' at line 1", "x"), None);
+    }
 
     #[test]
     fn files_stay_in_the_folder() {

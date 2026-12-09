@@ -152,6 +152,33 @@ async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> O
 }
 
 /// The reply when the user didn't say run.
+/// Statement verbs any engine Jnana speaks accepts (PostgreSQL, MySQL /
+/// MariaDB, Oracle), with the client words its terminals take.
+const KNOWN_VERBS: &[&str] = &[
+    "SELECT", "WITH", "VALUES", "TABLE", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "PRAGMA", "HELP", "FETCH", "INSERT", "UPDATE", "DELETE",
+    "MERGE", "REPLACE", "UPSERT", "CALL", "EXEC", "EXECUTE", "DO", "LOAD", "COPY", "LOCK", "UNLOCK", "HANDLER", "IMPORT", "REFRESH",
+    "NOTIFY", "LISTEN", "UNLISTEN", "PREPARE", "DEALLOCATE", "ANALYZE", "ANALYSE", "CHECKPOINT", "SECURITY", "CHECKSUM", "CHECK",
+    "FLUSH", "KILL", "INSTALL", "UNINSTALL", "XA", "BINLOG", "CACHE", "CHANGE", "PURGE", "RESET", "SHUTDOWN", "BACKUP", "RESTORE",
+    "ASSOCIATE", "DISASSOCIATE", "BEGIN", "DECLARE", "START", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE", "END", "ABORT", "SET", "USE",
+    "DISCARD", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "COMMENT", "GRANT", "REVOKE", "REINDEX", "CLUSTER", "VACUUM",
+    "FLASHBACK", "AUDIT", "NOAUDIT", "OPTIMIZE", "REPAIR", "REASSIGN", "SECURITY", "CLOSE", "MOVE", "OPEN", "GET", "SIGNAL", "RESIGNAL",
+    "INSTALL", "STOP", "SHUTDOWN", "RETURN", "PERFORM", "RAISE", "ADMINISTER", "NOAUDIT", "COMPUTE",
+];
+
+/// A statement no engine can parse because its first word is no statement
+/// verb at all (`SELEC 1`): it is never treated as a write that needs the
+/// user's card; the server's syntax error comes back instead (live MariaDB
+/// retest: a write card for `SELEC 1`, kind null). A statement Jnana can't
+/// read a first word from at all (an executable comment, a label) is not
+/// called unparsable: it stays a write.
+pub(super) fn unparsable(stmt: &str, engine: jnana_db::Engine) -> bool {
+    if !jnana_db::safety::is_write(stmt, engine) {
+        return false;
+    }
+    let first = jnana_db::sql::first_keyword(stmt);
+    !first.is_empty() && !KNOWN_VERBS.contains(&first.as_str())
+}
+
 /// What the agent asked for, for a card that ended without running it:
 /// the write, its kind, and its dry run when there was one.
 struct Asked<'a> {
@@ -251,6 +278,15 @@ pub(super) async fn approve(
     if !check.writes && forced.is_none() && procedural_reason(sql, engine).is_none() {
         return Ok(Approval::NotNeeded);
     }
+    // Its only "writes" are statements no server can parse: no card, the
+    // server's syntax error comes back.
+    if forced.is_none() && procedural_reason(sql, engine).is_none() {
+        let statements = jnana_db::sql::split_statements(sql, engine);
+        let writes: Vec<&String> = statements.iter().filter(|s| jnana_db::safety::is_write(s, engine)).collect();
+        if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine)) {
+            return Ok(Approval::NotNeeded);
+        }
+    }
     // 14e: inside an open transaction the dry run uses a savepoint; only
     // what a savepoint can't undo goes without one.
     // A procedural block or procedure call is never dry-run (its dry run
@@ -295,8 +331,15 @@ pub(super) async fn approve(
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.
     if access == Some(AgentAccess::ReadWrite) && procedural.is_none() {
-        if no_dry_run.is_some() {
-            return Ok(Approval::Allowed { how: "without asking · Read and write here".into(), dry: None });
+        if let Some(why) = &no_dry_run {
+            // Said plainly (live MariaDB retest: a DROP ran with nothing
+            // said about why no dry run or question came first).
+            let dry = json!({
+                "status": "not_possible",
+                "why": why,
+                "message": format!("Jnana didn't dry-run it: {why}."),
+            });
+            return Ok(Approval::Allowed { how: "without asking · Read and write here".into(), dry: Some(dry) });
         }
         let (dry, at, said) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
             Ok(done) => done,
@@ -622,6 +665,14 @@ mod tests {
     use super::*;
 
     use jnana_db::Engine::{MySql, Oracle, Postgres};
+
+    #[test]
+    fn a_statement_with_no_verb_gets_no_card() {
+        assert!(unparsable("SELEC 1", MySql));
+        assert!(!unparsable("SELECT 1", MySql), "a read");
+        assert!(!unparsable("DELETE FROM t", Postgres), "a known write");
+        assert!(!unparsable("DROP TABLE t", Oracle), "DDL");
+    }
 
     /// Live retest 3: on read_write the real run's answer says its dry run
     /// (own step and block, rows_would_change) and why numbers skip one.

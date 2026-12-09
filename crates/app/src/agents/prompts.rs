@@ -176,32 +176,53 @@ pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, args: &Value, mu
     }
     let since = out["blocks"].as_array().and_then(|b| b.first()).and_then(|b| b["block"].as_u64()).map(|id| id.saturating_sub(1));
     let now = cx.update(|cx| super::tools::read(tab, since, cx));
-    let esc = cx.update(|cx| tab.read(cx).confirm_answer(block)) == Some(jnana_terminal::ConfirmAnswer::Esc);
+    let (answer, by) = cx.update(|cx| (tab.read(cx).confirm_answer(block), tab.read(cx).confirm_by(block)));
     out["blocks"] = now["blocks"].clone();
-    confirm_outcome(&mut out, &waiting, not_run, unanswered, esc);
+    confirm_outcome(&mut out, &waiting, not_run, unanswered, answer, by);
     out
 }
 
+/// How the question was answered, in the agents' words.
+fn by_word(by: jnana_terminal::ConfirmBy) -> &'static str {
+    match by {
+        jnana_terminal::ConfirmBy::Click => "button",
+        jnana_terminal::ConfirmBy::Key => "key",
+        jnana_terminal::ConfirmBy::Esc => "esc",
+        jnana_terminal::ConfirmBy::OtherRun => "other_run",
+        jnana_terminal::ConfirmBy::Agent => "agent",
+    }
+}
+
 /// The answer of a run that stopped at a confirmation: `status` declined
-/// (Esc), no_answer (still open after the wait), or the statement's own
-/// outcome once confirmed; `confirmation` and `not_run` either way.
-pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<String>, unanswered: bool, esc: bool) {
-    let answer = if unanswered {
-        "none"
-    } else if esc {
-        "esc"
-    } else {
-        "run_anyway"
+/// (Esc, or the question was left), no_answer (still open after the wait),
+/// or the statement's own outcome once Run anyway ran it; `confirmation`
+/// (with `by`, how it was answered) and `not_run` either way. Only a
+/// recorded Run anyway reads as run_anyway (terminal-owner's audit: a
+/// question closed by another run read as run_anyway).
+pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<String>, unanswered: bool, answer: Option<jnana_terminal::ConfirmAnswer>, by: Option<jnana_terminal::ConfirmBy>) {
+    use jnana_terminal::{ConfirmAnswer, ConfirmBy};
+    let word = match (unanswered, answer) {
+        (true, _) => "none",
+        (false, Some(ConfirmAnswer::RunAnyway)) => "run_anyway",
+        (false, Some(ConfirmAnswer::Esc)) => "esc",
+        (false, None) => "left",
     };
-    out["confirmation"] = json!({ "statement": waiting, "answer": answer });
+    out["confirmation"] = json!({ "statement": waiting, "answer": word, "by": by.map(by_word) });
     out["not_run"] = json!(not_run);
-    let rest = if not_run.is_empty() { String::new() } else { format!(" The {} after it didn't run: call again for them.", if not_run.len() == 1 { "statement" } else { "statements" }) };
+    let rest = if not_run.is_empty() { String::new() } else { if not_run.len() == 1 { " The statement after it didn't run: call again for it.".to_string() } else { format!(" The {} statements after it didn't run: call again for them.", not_run.len()) } };
     if unanswered {
         out["status"] = json!("no_answer");
         out["message"] = json!(format!("Jnana's question on this statement is still open in the terminal; it hasn't run.{rest}"));
-    } else if esc {
+    } else if word == "esc" || word == "left" {
         out["status"] = json!("declined");
-        out["message"] = json!(format!("The user pressed Esc on Jnana's question: this statement didn't run.{rest}"));
+        let how = match (word, by) {
+            ("left", _) => "Jnana's question closed without an answer",
+            (_, Some(ConfirmBy::OtherRun)) => "The user ran something else while Jnana asked, which left the question",
+            (_, Some(ConfirmBy::Agent)) => "Your stop left Jnana's question",
+            (_, Some(ConfirmBy::Click)) => "The user chose Cancel on Jnana's question",
+            _ => "The user pressed Esc on Jnana's question",
+        };
+        out["message"] = json!(format!("{how}: this statement didn't run.{rest}"));
     } else {
         let failed = out["blocks"].as_array().and_then(|bs| bs.iter().find(|b| !b["error"].is_null())).map(|b| b["error"].clone());
         match failed {
@@ -216,6 +237,7 @@ pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<Strin
     if let Some(o) = out.as_object_mut() {
         o.remove("waiting_for_user");
     }
+    super::tools::split_names(out);
 }
 
 #[cfg(test)]
@@ -225,23 +247,33 @@ mod tests {
     #[test]
     fn esc_declines_and_lists_the_rest() {
         let mut out = json!({ "blocks": [], "waiting_for_user": "x" });
-        confirm_outcome(&mut out, "DROP TABLE x;", vec!["SELECT 1;".into()], false, true);
+        use jnana_terminal::{ConfirmAnswer, ConfirmBy};
+        confirm_outcome(&mut out, "DROP TABLE x;", vec!["SELECT 1;".into()], false, Some(ConfirmAnswer::Esc), Some(ConfirmBy::Esc));
         assert_eq!(out["status"], "declined");
         assert_eq!(out["confirmation"]["answer"], "esc");
+        assert_eq!(out["confirmation"]["by"], "esc");
         assert_eq!(out["not_run"], json!(["SELECT 1;"]));
         assert!(out.get("waiting_for_user").is_none());
+        // Left by another run: never run_anyway.
+        let mut out = json!({ "blocks": [] });
+        confirm_outcome(&mut out, "DROP TABLE x;", vec![], false, Some(ConfirmAnswer::Esc), Some(ConfirmBy::OtherRun));
+        assert_eq!((out["status"].as_str(), out["confirmation"]["by"].as_str()), (Some("declined"), Some("other_run")));
+        let mut out = json!({ "blocks": [] });
+        confirm_outcome(&mut out, "DROP TABLE x;", vec![], false, None, None);
+        assert_eq!((out["status"].as_str(), out["confirmation"]["answer"].as_str()), (Some("declined"), Some("left")));
     }
 
     #[test]
     fn run_anyway_reports_the_statement_s_outcome() {
+        use jnana_terminal::{ConfirmAnswer, ConfirmBy};
         let mut out = json!({ "blocks": [{ "error": null }] });
-        confirm_outcome(&mut out, "DELETE FROM t;", vec![], false, false);
+        confirm_outcome(&mut out, "DELETE FROM t;", vec![], false, Some(ConfirmAnswer::RunAnyway), Some(ConfirmBy::Click));
         assert_eq!((out["status"].as_str(), out["confirmation"]["answer"].as_str()), (Some("confirmed"), Some("run_anyway")));
         let mut out = json!({ "blocks": [{ "error": { "code": "db_error" } }] });
-        confirm_outcome(&mut out, "DELETE FROM t;", vec![], false, false);
+        confirm_outcome(&mut out, "DELETE FROM t;", vec![], false, Some(ConfirmAnswer::RunAnyway), Some(ConfirmBy::Key));
         assert_eq!(out["status"], "failed");
         let mut out = json!({ "blocks": [] });
-        confirm_outcome(&mut out, "DELETE FROM t;", vec![], true, false);
+        confirm_outcome(&mut out, "DELETE FROM t;", vec![], true, None, None);
         assert_eq!(out["status"], "no_answer");
     }
 

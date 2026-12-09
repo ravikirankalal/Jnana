@@ -307,6 +307,20 @@ fn no_open_transaction() -> Value {
     json!({ "open": false })
 }
 
+/// A run that wrote and left no transaction open (and ended none itself):
+/// the session commits each statement by itself (MySQL / MariaDB by
+/// default, PostgreSQL outside BEGIN), so each write was saved at once.
+/// Said on `transaction` (live MariaDB retest: nothing said so).
+pub(super) fn say_autocommit(out: &mut Value, wrote: bool, engine: jnana_db::Engine) {
+    let txn = &out["transaction"];
+    // Oracle never autocommits a session: only its DDL commits by itself.
+    if engine == jnana_db::Engine::Oracle || !wrote || txn["open"] != json!(false) || txn.get("ended").is_some_and(|e| !e.is_null()) {
+        return;
+    }
+    out["transaction"]["autocommit"] = json!(true);
+    out["transaction"]["message"] = json!("The session commits each statement by itself (autocommit), so every write here was saved at once: there is nothing to commit or roll back.");
+}
+
 /// A COMMIT (`ending` "committed") or ROLLBACK ("rolled_back") that ran
 /// with no transaction open: nothing ended.
 fn nothing_to_end(ending: &str) -> Value {
@@ -1132,6 +1146,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Approved on the card: the write's kind, and since when when the card's
     // Always allow was chosen.
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
+    // Ran without asking under Read and write access.
+    let mut read_write = false;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
@@ -1157,6 +1173,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_ran = true;
                 dry_said = dry;
                 mark.approved = Some(how);
+                read_write = true;
             }
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.
@@ -1314,6 +1331,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         out["dry_run"] = dry;
     }
     out["names"] = json!(names);
+    split_names(&mut out);
     out["named_by"] = super::names::named_by_json(&named);
     name_incomplete(&mut out, &names);
     let jnana = mark_named_by(&mut out, &named);
@@ -1356,6 +1374,31 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         {
             out["transaction"] = nothing_to_end(ending);
         }
+        // Writes that ran with no transaction left open: autocommit.
+        let engine = cx.update(|cx| tab.read(cx).engine());
+        let wrote = out["blocks"].as_array().is_some_and(|bs| {
+            bs.iter().any(|b| b["status"] == "ok" && b["statements"].as_array().is_some_and(|ss| ss.iter().filter_map(Value::as_str).any(|s| jnana_db::safety::is_write(s, engine))))
+        });
+        if wrote && out.get("transaction").is_none_or(Value::is_null) {
+            out["transaction"] = no_open_transaction();
+        }
+        say_autocommit(&mut out, wrote, engine);
+    }
+    // Read and write access ran it without a question: said plainly, with
+    // its kind and whether it commits by itself.
+    if read_write {
+        let engine = cx.update(|cx| tab.read(cx).engine());
+        let kind = jnana_db::AllowKind::of_script(&sql, engine);
+        let commits = jnana_db::sql::split_statements(&sql, engine).iter().any(|s| jnana_db::safety::implicit_commit(s, engine));
+        out["by"] = json!("read_write");
+        out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
+        out["commits_by_itself"] = json!(commits);
+        out["read_write"] = json!(format!(
+            "Read and write access here: your {} run without asking{}.{}",
+            kind.map_or("writes", jnana_db::AllowKind::word),
+            if out.get("dry_run").is_some_and(|d| d["status"] == "not_possible") { " (this one couldn't be dry-run first)" } else { ", after a dry run" },
+            if commits { " It commits by itself (DDL on MySQL/MariaDB and Oracle): anything open before it was committed too." } else { "" }
+        ));
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -1864,6 +1907,23 @@ fn needs_user(id: &str, asking: bool) -> Value {
         },
         "next": "wait { request } or check later; stop cancels it",
     })
+}
+
+/// `names` apart by what ran (live MariaDB retest: `names` listed the name
+/// of a statement that never ran): `names_written`, those of the blocks
+/// that ran, and `names_not_run`, the rest (only when there are any).
+pub(super) fn split_names(out: &mut Value) {
+    let ran: Vec<Value> = out["blocks"].as_array().map(|bs| bs.iter().map(|b| b["name"].clone()).filter(|n| !n.is_null()).collect()).unwrap_or_default();
+    let Some(all) = out["names"].as_array().cloned() else { return };
+    let not_run: Vec<Value> = all.into_iter().filter(|n| !n.is_null() && !ran.contains(n)).collect();
+    if not_run.is_empty() {
+        if let Some(o) = out.as_object_mut() {
+            o.remove("names_not_run");
+        }
+        return;
+    }
+    out["names_written"] = json!(ran);
+    out["names_not_run"] = json!(not_run);
 }
 
 /// needs_user's details (live Oracle retest: it named nothing): the

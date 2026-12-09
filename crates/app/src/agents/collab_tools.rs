@@ -395,15 +395,22 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
             let w = ws.read(cx);
             let mut hidden: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
             let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+            // Only the user's: yours are listed above (live MariaDB retest:
+            // your resumed file counted as the user's).
+            let my_files = Hub::global(cx).read(cx).files(client);
+            let my_terminals = Hub::global(cx).read(cx).terminals(client);
             for t in w.terminal_tabs() {
                 let id = t.read(cx).connection();
-                if off(id) && t.read(cx).agent().is_none() {
+                if off(id) && t.read(cx).agent().is_none() && !my_terminals.contains(&t) {
                     hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().0 += 1;
                 }
             }
             for f in w.query_tabs() {
                 if let Some(id) = f.read(cx).connection(cx)
                     && off(id)
+                    && !my_files.contains(&f)
+                    // The connection's scratch is Jnana's, not the user's.
+                    && !f.read(cx).is_scratch()
                 {
                     hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().1 += 1;
                 }
