@@ -3,6 +3,7 @@
 //! `run` of a write first runs it as a dry run (rolled back), then waits in
 //! the agent's terminal for Run it or Don't run. Reads run at once.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
@@ -30,9 +31,10 @@ pub(super) enum Approval {
     /// The user said run it: run it now, marked `how` ("approved by you",
     /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
     /// confirms commits: one step, no Commit bar after).
-    /// `always`: the user chose Always allow, so this connection's access
-    /// is now Read and write (their standing choice, said in the answer).
-    Approved { how: String, commit: bool, always: bool },
+    /// `always`: the user chose Always allow and this connection's access
+    /// changed from that one to Read and write (their standing choice,
+    /// said in this answer only); `None` when nothing changed.
+    Approved { how: String, commit: bool, always: Option<AgentAccess> },
     /// Read and write access: its dry run passed and it runs without a
     /// question, still marked as a write ("without asking").
     Allowed(String),
@@ -40,16 +42,86 @@ pub(super) enum Approval {
     Stopped(Value),
 }
 
-/// Waits for the answer to the card on `tab`; `None`: no answer in time.
+/// The approvals waiting on each terminal: the request they answer (a run
+/// that waits as a request), and why one was cancelled (its terminal
+/// closed, Stop, agent mode off, the agent left). A cancelled approval
+/// never runs, there or on a later or reopened terminal.
+#[derive(Default)]
+struct Waits(HashMap<gpui_kit::EntityId, Wait>);
+impl gpui_kit::Global for Waits {}
+
+#[derive(Default)]
+struct Wait {
+    request: Option<String>,
+    cancelled: Option<String>,
+}
+
+/// Cancels the approval waiting on `tab`, if one is (`why`: "the terminal
+/// was closed"): its card goes and its run answers `cancelled`. The
+/// requests it answered, for the caller's answer (`cancelled_requests`);
+/// `None` when nothing was waiting.
+pub(crate) fn cancel_approvals(tab: &Entity<TerminalTab>, why: &str, cx: &mut gpui_kit::App) -> Option<Vec<String>> {
+    let id = tab.entity_id();
+    let waiting = tab.read(cx).awaits_approval();
+    let waits = cx.default_global::<Waits>();
+    let known = waits.0.get(&id).map(|w| w.cancelled.is_some());
+    // Nothing waits, or it was cancelled already.
+    if known == Some(true) || (known.is_none() && !waiting) {
+        return None;
+    }
+    let wait = waits.0.entry(id).or_default();
+    wait.cancelled = Some(why.to_string());
+    let requests: Vec<String> = wait.request.iter().cloned().collect();
+    tab.update(cx, |t, cx| t.withdraw_approval(cx));
+    Some(requests)
+}
+
+/// The access Always allow changed, from `before` to Read and write:
+/// `None` when it was Read and write already (nothing changed).
+fn raised_from(before: Option<AgentAccess>) -> Option<AgentAccess> {
+    before.filter(|a| *a != AgentAccess::ReadWrite)
+}
+
+/// Whether request `id` is waiting for the user's answer on a card.
+pub(super) fn request_awaits_user(id: &str, cx: &gpui_kit::App) -> bool {
+    cx.try_global::<Waits>().is_some_and(|w| w.0.values().any(|w| w.cancelled.is_none() && w.request.as_deref() == Some(id)))
+}
+
+/// Why the approval on `tab` was cancelled, if it was (taken once).
+fn take_cancelled(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Option<String> {
+    cx.update(|cx| cx.default_global::<Waits>().0.remove(&tab.entity_id()).and_then(|w| w.cancelled))
+}
+
+/// The answer of a run whose approval was cancelled.
+fn cancelled_answer(why: &str) -> Value {
+    json!({ "status": "cancelled", "message": format!("The approval was cancelled: {why}. Nothing ran, and it won't run later.") })
+}
+
+/// Waits for the answer to the card on `tab`; `None`: no answer in time,
+/// or the approval was cancelled.
 async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Option<ApprovalAnswer> {
     let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
+    let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
+    let id = tab.entity_id();
+    cx.update(|cx| {
+        cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None });
+    });
+    let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
     let begun = Instant::now();
     loop {
+        if cancelled(cx) {
+            return None;
+        }
         if let Some(a) = cx.update(|cx| tab.read(cx).approval_answer()) {
+            cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
             return Some(a);
         }
         if begun.elapsed() > wait || !cx.update(|cx| tab.read(cx).awaits_approval()) {
-            return cx.update(|cx| tab.read(cx).approval_answer());
+            let a = cx.update(|cx| tab.read(cx).approval_answer());
+            if !cancelled(cx) {
+                cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
+            }
+            return if cancelled(cx) { None } else { a };
         }
         sleep(cx, POLL).await;
     }
@@ -58,6 +130,9 @@ async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> O
 /// The reply when the user didn't say run.
 fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str, cx: &mut AsyncApp) -> Approval {
     set_state(tab, AgentState::Idle, cx);
+    if let Some(why) = take_cancelled(tab, cx) {
+        return Approval::Stopped(cancelled_answer(&why));
+    }
     match answer {
         Some(_) => Approval::Stopped(json!({ "status": "declined", "message": format!("The user chose Don't run at the {what}. Nothing ran.") })),
         None => {
@@ -108,7 +183,11 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         if no_dry_run.is_some() {
             return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
-        let (dry, at) = dry_run_at(client, args, tab, sql, reason, None, t, cx).await?;
+        let (dry, at) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
+            Ok(done) => done,
+            // Still running: the real run never starts.
+            Err(running) => return Ok(Approval::Stopped(running)),
+        };
         if let DryRun::Failed(message) = dry {
             set_state(tab, AgentState::Idle, cx);
             return Ok(Approval::Stopped(at.answer(&message)));
@@ -135,7 +214,11 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     let dry = match no_dry_run {
         Some(why) => DryRun::NotPossible(why),
         // On Production the dry run's block says the user allowed it.
-        None => dry_run(client, args, tab, sql, reason, production.then_some("you said Dry run"), t, cx).await?,
+        None => match dry_run(client, args, tab, sql, reason, production.then_some("you said Dry run"), t, cx).await? {
+            Ok(dry) => dry,
+            // Still running: no card, the real run never starts.
+            Err(running) => return Ok(Approval::Stopped(running)),
+        },
     };
     cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(Some(dry.clone()))));
     // The real run. On Production it commits in the same step, unless a
@@ -153,16 +236,22 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
             commit: commits && confirms_commits,
-            always: false,
+            always: None,
         }),
         // Off Production only (the card offers it there): this connection
         // becomes Read and write; writes still dry-run first.
         Some(ApprovalAnswer::RunAlways) => {
             let id = cx.update(|cx| tab.read(cx).connection());
+            // The access as it is now (the user may have changed it while
+            // the card waited): only a real change is said, once.
+            let before = cx.update(|cx| {
+                let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned();
+                profile.map(|p| AppPrefs::global(cx).prefs().agents.access_to(&p))
+            });
             cx.update(|cx| AppPrefs::update(cx, move |p| {
                 p.agents.per_connection.insert(id, AgentAccess::ReadWrite);
             }));
-            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false, always: true })
+            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false, always: raised_from(before) })
         }
         other => Ok(stopped(tab, other, "real run", cx)),
     }
@@ -243,8 +332,19 @@ async fn dry_run(
     said: Option<&str>,
     t: &Target,
     cx: &mut AsyncApp,
-) -> Result<DryRun, AgentError> {
-    Ok(dry_run_at(client, args, tab, sql, reason, said, t, cx).await?.0)
+) -> Result<Result<DryRun, Value>, AgentError> {
+    Ok(dry_run_at(client, args, tab, sql, reason, said, t, cx).await?.map(|(dry, _)| dry))
+}
+
+/// The answer while the dry run in `block` is still running: the real run
+/// never starts before it ends.
+fn still_running(block: u64) -> Value {
+    json!({
+        "status": "running",
+        "block": block,
+        "message": "The dry run is still running, so the real run hasn't started. Nothing else ran.",
+        "next": "wait, read_terminal, or stop",
+    })
 }
 
 /// [`dry_run`], and where it failed when it did.
@@ -258,13 +358,20 @@ async fn dry_run_at(
     said: Option<&str>,
     t: &Target,
     cx: &mut AsyncApp,
-) -> Result<(DryRun, FailedAt), AgentError> {
+) -> Result<Result<(DryRun, FailedAt), Value>, AgentError> {
     let (engine, open) = cx.update(|cx| (tab.read(cx).engine(), tab.read(cx).txn(cx).is_some()));
     let body = sql.trim().trim_end_matches(';').trim();
     let a = dry_run_args(args, sql, reason, said, engine, open)?;
     let names: Vec<String> = serde_json::from_value(a["_names"].clone()).unwrap_or_default();
     let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
-    Ok(match out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64()) {
+    let last = out["blocks"].as_array().and_then(|b| b.last()).and_then(|b| b["block"].as_u64());
+    // Still running (its wait ran out): not a failure, and never runnable.
+    if let Some(id) = last
+        && cx.update(|cx| tab.read(cx).dry_run_running(id))
+    {
+        return Ok(Err(still_running(id)));
+    }
+    Ok(Ok(match last {
         Some(id) => cx.update(|cx| {
             let tab = tab.read(cx);
             let dry = tab.dry_run_outcome(id, body);
@@ -286,7 +393,7 @@ async fn dry_run_at(
             (dry, at)
         }),
         None => (DryRun::Failed("The dry run didn't finish.".into()), FailedAt::default()),
-    })
+    }))
 }
 
 /// Where a failed dry run stopped: the agent's statement (1-based, of how
@@ -469,6 +576,36 @@ mod tests {
         assert_eq!(at.answer("ERROR: oops")["message"], "The dry run failed, so nothing was run: ERROR: oops");
         let one = failed_at("UPDATE t SET a = 1 WHERE id = 2", Postgres, Some("UPDATE t SET a = 1 WHERE id = 2"), &["Set a".into()], &[]);
         assert_eq!(one.answer("ERROR: x")["message"], "The dry run failed (Set a), so nothing was run: ERROR: x");
+    }
+
+    /// Always allow on a connection already Read and write changes
+    /// nothing, so nothing is said; from any other access it says the
+    /// true before.
+    #[test]
+    fn always_allow_says_only_a_real_change() {
+        assert_eq!(raised_from(Some(AgentAccess::ReadWrite)), None);
+        assert_eq!(raised_from(Some(AgentAccess::AskWrites)), Some(AgentAccess::AskWrites));
+        assert_eq!(raised_from(None), None);
+    }
+
+    /// A cancelled approval answers cancelled: nothing ran, nothing will.
+    #[test]
+    fn a_cancelled_approval_never_runs() {
+        let a = cancelled_answer("its terminal was closed");
+        assert_eq!(a["status"], "cancelled");
+        assert!(a["message"].as_str().unwrap().contains("its terminal was closed. Nothing ran, and it won't run later"));
+    }
+
+    /// A dry run still running is neither failed nor runnable: the answer
+    /// says so and what to do.
+    #[test]
+    fn a_dry_run_still_running_is_not_a_failure() {
+        let a = still_running(7);
+        assert_eq!(a["status"], "running");
+        assert_eq!(a["block"], 7);
+        assert_eq!(a["next"], "wait, read_terminal, or stop");
+        assert!(a["message"].as_str().unwrap().contains("the real run hasn't started"));
+        assert_ne!(a["status"], "dry_run_failed");
     }
 
     /// PostgreSQL's position: never "POSITION: 15" in the message, and

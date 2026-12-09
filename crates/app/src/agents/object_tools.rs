@@ -251,10 +251,12 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 /// can't: it commits by itself (DDL on Oracle and MySQL…), it is
 /// transaction control, or (PostgreSQL) it can't run in a transaction.
 pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentError> {
-    let refuse = |why: String| {
+    // None of these has a dry run outside a transaction either (check says
+    // so): the hint says run, not dry_run.
+    let refuse = |why: String, no_dry_run: &str| {
         Some(
             err(Code::TransactionOpen, format!("A transaction is open here, and {why}, so a dry run would end or break it."))
-                .hint("commit or roll back first (or wait_transaction for the user), then dry_run it"),
+                .hint(format!("commit or roll back first (or wait_transaction for the user); then run it (it can't be dry-run: {no_dry_run})")),
         )
     };
     if jnana_db::commits_implicitly(sql, engine) {
@@ -263,13 +265,13 @@ pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentE
             Engine::MySql => "MySQL",
             Engine::Postgres => "PostgreSQL",
         };
-        return refuse(format!("{} commits it on {engine_name}", jnana_db::gate::implicit_commit_verb(sql)));
+        return refuse(format!("{} commits it on {engine_name}", jnana_db::gate::implicit_commit_verb(sql)), "it commits by itself");
     }
     if jnana_db::safety::classify(sql, engine) == jnana_db::StatementClass::Transaction {
-        return refuse("this statement starts, ends or marks a transaction itself".into());
+        return refuse("this statement starts, ends or marks a transaction itself".into(), "it is transaction control");
     }
     if let Some(verb) = jnana_db::safety::outside_transaction_verb(sql, engine) {
-        return refuse(format!("{verb} can't run inside a transaction on PostgreSQL"));
+        return refuse(format!("{verb} can't run inside a transaction on PostgreSQL"), "it can't run inside a transaction");
     }
     None
 }
@@ -440,6 +442,9 @@ mod tests {
             assert_eq!(e.code, Code::TransactionOpen, "{sql}");
             assert!(e.message.contains(why), "{sql}: {}", e.message);
             assert!(e.hint.as_deref().is_some_and(|h| h.contains("wait_transaction")), "{sql}");
+            // check says it has no dry run: the hint never says dry_run it.
+            let hint = e.hint.as_deref().unwrap();
+            assert!(hint.contains("then run it (it can't be dry-run") && !hint.contains("dry_run it"), "{sql}: {hint}");
         }
         for (sql, engine) in [
             ("UPDATE orders SET status = 'x' WHERE id = 1", Engine::Postgres),

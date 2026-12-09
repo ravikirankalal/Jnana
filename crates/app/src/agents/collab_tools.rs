@@ -333,14 +333,30 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     if running {
         cx.update(|cx| tab.update(cx, |tb, cx| tb.cancel(cx)));
     }
+    // SAFETY: a write waiting for the user's Run it never outlives its
+    // terminal; the answer says which requests went.
+    let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "its terminal was closed", cx));
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.close_terminal(&tab, window, cx))).map_err(window_gone)?;
-    Ok(json!({ "closed": title, "rolled_back": writes.is_some() }))
+    Ok(close_answer(&title, writes.is_some(), cancelled))
+}
+
+/// `close_terminal`'s answer; `cancelled`: the approvals waiting there,
+/// now cancelled (their requests listed).
+fn close_answer(title: &str, rolled_back: bool, cancelled: Option<Vec<String>>) -> Value {
+    let mut out = json!({ "closed": title, "rolled_back": rolled_back });
+    if let Some(requests) = cancelled {
+        out["cancelled_approval"] = json!(true);
+        out["cancelled_requests"] = json!(requests);
+        out["message"] = json!("A write waiting for the user's Run it was cancelled with the terminal; it won't run.");
+    }
+    out
 }
 
 /// The answers of a step that never ran its statement: its dry run
-/// failed, or the user declined or didn't answer.
-const NOT_RUN: [&str; 3] = ["dry_run_failed", "declined", "no_answer"];
+/// failed or is still running, the user declined or didn't answer, or its
+/// approval was cancelled (terminal closed, stop, agent mode off).
+const NOT_RUN: [&str; 5] = ["dry_run_failed", "running", "declined", "no_answer", "cancelled"];
 
 /// Whether a step's answer `v` never ran its statement.
 fn not_run(v: &Value) -> bool {
@@ -804,8 +820,18 @@ mod tests {
 #[cfg(test)]
 mod close_tests {
     use super::super::errors::Code;
-    use super::{close_refusal, idle_for};
+    use super::{close_answer, close_refusal, idle_for};
     use serde_json::json;
+
+    /// Closing a terminal with an approval waiting lists its request.
+    #[test]
+    fn close_lists_the_cancelled_requests() {
+        let out = close_answer("Oracle 2", false, Some(vec!["r1".into()]));
+        assert_eq!((out["cancelled_approval"].as_bool(), out["cancelled_requests"][0].as_str()), (Some(true), Some("r1")));
+        let plain = close_answer("Oracle 2", true, None);
+        assert!(plain.get("cancelled_requests").is_none());
+        assert_eq!(plain["rolled_back"], true);
+    }
 
     /// A batch step whose dry run failed (or that the user declined) never
     /// ran: it fails the batch, marked not_run.
@@ -813,7 +839,7 @@ mod close_tests {
     fn a_step_that_never_ran_fails_the_batch() {
         let dry_failed = json!({ "status": "dry_run_failed", "message": "The dry run failed, so nothing was run: ORA-00942" });
         assert!(super::step_failed(&dry_failed) && super::not_run(&dry_failed));
-        for status in ["declined", "no_answer"] {
+        for status in ["running", "declined", "no_answer"] {
             assert!(super::step_failed(&json!({ "status": status })), "{status}");
         }
         let errored = json!({ "status": "error", "blocks": [{ "error": { "code": "db_error" } }] });

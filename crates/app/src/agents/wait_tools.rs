@@ -291,6 +291,9 @@ pub(super) fn start_request(client: ClientId, tool: &str, args: &Value, t: &Targ
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         o.remove("async");
+        // Its approval knows the request, so closing the terminal can say
+        // which request it cancelled.
+        o.insert("_request".into(), json!(id));
     }
     let (tool, t2, rid) = (tool.to_string(), t.clone(), id.clone());
     cx.spawn(async move |cx| {

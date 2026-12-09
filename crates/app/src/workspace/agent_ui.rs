@@ -53,6 +53,8 @@ impl Workspace {
     /// and question end.
     pub(super) fn end_agent_mode(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         for tab in self.terminals_of(connection) {
+            // Its write waiting for Run it is cancelled: it never runs.
+            crate::agents::cancel_approvals(&tab, "agent mode was turned off", cx);
             tab.update(cx, |t, cx| {
                 if t.agent().is_some() {
                     t.cancel(cx);

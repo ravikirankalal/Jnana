@@ -50,6 +50,11 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     if super::requests::wants_request(tool, args) {
         return super::wait_tools::start_request(client, tool, args, t, cx);
     }
+    // A run that comes to wait for the user's Run it answers after its
+    // wait_ms as a pending request, never blocking past it.
+    if tool == "run" && args.get("_request").is_none() {
+        return run_within_wait(client, args, t, cx).await;
+    }
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
         "open_terminal" => open_terminal(client, args, t, cx).await,
@@ -85,7 +90,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
                 sleep(cx, POLL).await;
             }
             let shown = block.and_then(|id| cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
-            Ok(stop_answer(running, shown.as_ref()))
+            // A write waiting for the user's Run it is stopped too: it
+            // never runs.
+            let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "you called stop", cx));
+            Ok(with_cancelled(stop_answer(running, shown.as_ref()), cancelled))
         }
         "recent_runs" => recent_runs(args, cx),
         other => match super::collab_tools::run(client, other, args, t, cx).await {
@@ -402,10 +410,11 @@ fn with_open_wait(mut answer: Value) -> Value {
 
 /// The run's answer when the user chose Always allow on its approval card:
 /// the connection's access is now Read and write, by the user's choice.
-/// Every other approval is for that one write only.
-pub(super) fn access_changed() -> Value {
+/// Every other approval is for that one write only. `from`: the access
+/// before (said once, on the run where it changed).
+pub(super) fn access_changed(from: jnana_db::AgentAccess) -> Value {
     json!({
-        "from": "ask_writes",
+        "from": from,
         "to": "read_write",
         "by": "user",
         "message": "The user chose Always allow on this write's approval, so your access on this connection is now read_write (writes still dry-run first). A plain Run it approves only that one write.",
@@ -769,8 +778,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Ask before writes (#85): a write shows its dry run and waits for the
     // user's OK in the agent's own terminal.
     let mut approved = false;
-    // The user chose Always allow on this write's card (never the agent).
-    let mut raised = false;
+    // The user chose Always allow on this write's card (never the agent),
+    // and the access it had before, when that changed it.
+    let mut raised = None;
     let mut dry_ran = false;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
@@ -917,12 +927,13 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             out["note"] = json!("The dry run stopped at Jnana's question for this statement (no WHERE, or one that commits by itself), so it was undone and nothing changed. The real run asks the user the same question.");
         }
     }
-    if raised {
-        out["access_changed"] = access_changed();
+    if let Some(from) = raised {
+        out["access_changed"] = access_changed(from);
     }
     out["step"] = json!(step);
     out["names"] = json!(names);
     out["named_by"] = super::names::named_by_json(&named);
+    name_incomplete(&mut out, &names);
     let jnana = mark_named_by(&mut out, &named);
     cx.update(|cx| remember_jnana_named(tab.entity_id(), jnana, cx));
     out["timed_out"] = json!(timed_out);
@@ -930,7 +941,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         out["next"] = json!(STILL_RUNNING_NEXT);
     }
     if approved {
-        out["status"] = json!("approved");
+        approved_outcome(&mut out);
     }
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
@@ -1059,6 +1070,20 @@ pub(super) fn aborted_transaction(mut open: Value) -> Value {
 /// 14c: the blocks of an answer whose name Jnana generated say
 /// `named_by: jnana` (the terminal records every name given with a run
 /// as the agent's).
+/// An incomplete block (no statement ran, so the terminal gave it no
+/// name) keeps the name the agent gave: the first of `names` no other
+/// block of the answer has.
+fn name_incomplete(out: &mut Value, names: &[String]) {
+    let Some(blocks) = out.get_mut("blocks").and_then(Value::as_array_mut) else { return };
+    let taken: Vec<String> = blocks.iter().filter_map(|b| b["name"].as_str().map(str::to_string)).collect();
+    let mut free = names.iter().filter(|n| !taken.contains(n));
+    for b in blocks.iter_mut().filter(|b| b["status"] == "incomplete" && b["name"].is_null()) {
+        if let Some(name) = free.next() {
+            b["name"] = json!(name);
+        }
+    }
+}
+
 pub(super) fn mark_named_by(out: &mut Value, named: &[(String, super::names::NamedBy)]) -> Vec<u64> {
     let mut jnana = Vec::new();
     let Some(blocks) = out.get_mut("blocks").and_then(Value::as_array_mut) else { return jnana };
@@ -1131,6 +1156,69 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         if b["status"] == json!("running") {
             out["next"] = json!("read_terminal to see it end: the server is still answering the cancel");
         }
+    }
+    out
+}
+
+/// An approved run's status is its outcome: `approved` when it worked,
+/// `failed` with the first error when a statement failed (the user's OK
+/// is `approved: true` either way).
+fn approved_outcome(out: &mut Value) {
+    out["approved"] = json!(true);
+    let error = out["blocks"].as_array().and_then(|bs| bs.iter().find(|b| !b["error"].is_null())).map(|b| b["error"].clone());
+    match error {
+        Some(e) => {
+            out["status"] = json!("failed");
+            out["error"] = e;
+        }
+        None => out["status"] = json!("approved"),
+    }
+}
+
+/// `run` as a request of the session that it collects itself: its answer
+/// when it comes (its statement wait answers `timed_out` on its own);
+/// past `wait_ms` while the user is still asked to Run it, the request to
+/// collect, so an approval never blocks the call past its wait.
+async fn run_within_wait(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
+    let pending = super::wait_tools::start_request(client, "run", args, t, cx)?;
+    let id = pending["request"].as_str().unwrap_or_default().to_string();
+    let begun = Instant::now();
+    loop {
+        let found = cx.update(|cx| {
+            let hub = Hub::global(cx);
+            let token = hub.read(cx).session_token(client).ok_or_else(client_gone)?;
+            hub.update(cx, |h, _| h.requests.take(&id, &token))
+        })?;
+        if let super::requests::Found::Done(answer) = found {
+            return answer;
+        }
+        if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
+            return Ok(needs_user(&id, true));
+        }
+        sleep(cx, POLL).await;
+    }
+}
+
+/// A run's answer when its wait ran out while it waits for the user
+/// (`asking`) or still goes on in Jnana: its request to collect.
+fn needs_user(id: &str, asking: bool) -> Value {
+    json!({
+        "request": id,
+        "status": if asking { "needs_user" } else { "pending" },
+        "pending": true,
+        "message": if asking { "It waits for the user's Run it in Jnana. Nothing ran yet." } else { "It goes on in Jnana." },
+        "next": "wait { request } or check later; stop cancels it",
+    })
+}
+
+/// `stop`'s answer with the approval it cancelled, if one waited.
+fn with_cancelled(mut out: Value, cancelled: Option<Vec<String>>) -> Value {
+    if let Some(requests) = cancelled {
+        out["stopped"] = json!(true);
+        out["cancelled_approval"] = json!(true);
+        out["cancelled_requests"] = json!(requests);
+        out["message"] = json!("The write waiting for the user's Run it was cancelled; it won't run.");
     }
     out
 }
@@ -1943,8 +2031,47 @@ mod tests {
 
     #[test]
     fn always_allow_is_said_in_the_answer() {
-        let a = access_changed();
+        let a = access_changed(jnana_db::AgentAccess::AskWrites);
         assert_eq!((a["from"].as_str(), a["to"].as_str(), a["by"].as_str()), (Some("ask_writes"), Some("read_write"), Some("user")));
         assert!(a["message"].as_str().unwrap().contains("A plain Run it approves only that one write"));
+        assert_eq!(access_changed(jnana_db::AgentAccess::ReadOnly)["from"], "read_only", "the true before");
+    }
+
+    #[test]
+    fn an_incomplete_block_keeps_the_agent_s_name() {
+        let mut out = json!({ "blocks": [{ "name": "Orders", "status": "done" }, { "name": null, "status": "incomplete" }] });
+        name_incomplete(&mut out, &["Orders".into(), "Fix note".into()]);
+        assert_eq!(out["blocks"][1]["name"], "Fix note");
+        let mut none = json!({ "blocks": [{ "name": null, "status": "incomplete" }] });
+        name_incomplete(&mut none, &[]);
+        assert!(none["blocks"][0]["name"].is_null());
+    }
+
+    #[test]
+    fn an_approved_run_that_failed_says_failed() {
+        let mut out = json!({ "blocks": [{ "error": null }, { "error": { "code": "ORA-12899", "message": "value too large" } }] });
+        approved_outcome(&mut out);
+        assert_eq!(out["status"], "failed");
+        assert_eq!(out["approved"], true);
+        assert_eq!(out["error"]["code"], "ORA-12899");
+        let mut ok = json!({ "blocks": [{ "error": null }] });
+        approved_outcome(&mut ok);
+        assert_eq!((ok["status"].as_str(), ok["approved"].as_bool()), (Some("approved"), Some(true)));
+    }
+
+    #[test]
+    fn a_run_waiting_for_the_user_answers_as_a_request() {
+        let v = needs_user("r1", true);
+        assert_eq!((v["request"].as_str(), v["status"].as_str(), v["pending"].as_bool()), (Some("r1"), Some("needs_user"), Some(true)));
+        assert!(v["next"].as_str().unwrap().contains("stop cancels it"));
+        assert_eq!(needs_user("r2", false)["status"], "pending");
+    }
+
+    #[test]
+    fn stop_says_the_approval_it_cancelled() {
+        let out = with_cancelled(json!({ "stopped": false }), Some(vec!["r1".into()]));
+        assert_eq!((out["stopped"].as_bool(), out["cancelled_requests"][0].as_str()), (Some(true), Some("r1")));
+        let none = with_cancelled(json!({ "stopped": false }), None);
+        assert!(none.get("cancelled_requests").is_none());
     }
 }

@@ -194,6 +194,9 @@ impl Workspace {
     /// are forgotten (an agent's `close_terminal`, 14k, too).
     pub(crate) fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.terminals.iter().position(|(_, t)| t == tab) else { return };
+        // An agent's write waiting for the user never runs once its
+        // terminal is gone (the agent's close says which; none left here).
+        crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
         let (connection, _) = self.terminals.remove(ix);
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());

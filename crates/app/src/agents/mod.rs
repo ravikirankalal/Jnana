@@ -465,6 +465,9 @@ impl Hub {
             let (terminals, files): (Vec<_>, Vec<_>) =
                 (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
             for tab in terminals {
+                // Its write waiting for Run it is cancelled: never run for
+                // an agent that left (it hears so when it resumes).
+                approval::cancel_approvals(&tab, "the agent disconnected", cx);
                 tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
             }
             for file in files {
@@ -800,6 +803,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
 }
 
 pub use resume::retag;
+pub(crate) use approval::cancel_approvals;
 
 /// The user released `connection` (the strip's Release or the Agent
 /// page's, 14i): no agent holds it, and the holder's terminals there are
