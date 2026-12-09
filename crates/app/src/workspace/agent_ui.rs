@@ -28,6 +28,8 @@ impl Workspace {
         for (connection, tab) in self.terminals.clone() {
             let mode = available.then(|| AgentMode::is_on(connection, cx));
             tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
+            // Always allow follows Preferences (chips, automatic commits).
+            crate::agents::allow::sync_tab(&tab, cx);
         }
         // Agent mode went off: the page shows again by default next time.
         self.agent_page_closed.retain(|c| AgentMode::is_on(*c, cx));
@@ -249,6 +251,7 @@ impl Workspace {
                     .children(stop)
                     .children(release),
             )
+            .children(self.render_allow_chip(connection, &agent, cx))
             .children(finished_row);
         let empty = entries.is_empty();
         // What the list holds, to know it grew: a file run adds its
@@ -306,6 +309,61 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Canvas agent-allow (Scene): what the agent may run without asking
+    /// here, as the agent's blue chip ("Always allowed: edits, commits")
+    /// with Take back. The chip opens the same switches as the strip's,
+    /// and Preferences › Agents. None when nothing is allowed (and never
+    /// on Production: the stored check says no there).
+    fn render_allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+        let theme = cx.theme().clone();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
+        let prefs = jnana_ui::AppPrefs::global(cx).prefs().agents.clone();
+        let on: Vec<jnana_db::AllowKind> = jnana_db::AllowKind::ALL.into_iter().filter(|k| prefs.allowed(agent, &profile, *k).is_some()).collect();
+        if on.is_empty() {
+            return None;
+        }
+        let words = on.iter().map(|k| k.word()).collect::<Vec<_>>().join(", ");
+        let (menu_agent, back_agent) = (agent.to_string(), agent.to_string());
+        let since: Vec<(jnana_db::AllowKind, Option<String>)> =
+            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
+        let chip = Button::new("agent-allow-chip")
+            .ghost()
+            .xsmall()
+            .label(format!("Always allowed: {words}"))
+            .text_color(theme.primary)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (kind, at) in since.clone() {
+                    let label = match &at {
+                        Some(at) => format!("{} without asking · {} · since {at}", capitalized(kind.word()), kind.verbs()),
+                        None => format!("{} without asking · {} · asks each time", capitalized(kind.word()), kind.verbs()),
+                    };
+                    let agent = menu_agent.clone();
+                    let was = at.is_some();
+                    menu = menu.item(PopupMenuItem::new(label).checked(was).on_click(move |_, _, cx| {
+                        crate::agents::allow::set_agent_kind(&agent, connection, kind, !was, cx);
+                    }));
+                }
+                menu.separator().item(PopupMenuItem::new("Preferences › Agents…").on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx)))
+            });
+        Some(
+            h_flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(jnana_ui::tokens::agent_line(cx))
+                .bg(jnana_ui::tokens::agent_tint(cx))
+                .child(chip)
+                .child(div().flex_1())
+                .child(Button::new("agent-allow-take-back").outline().xsmall().label("Take back").on_click(move |_, _, cx| {
+                    crate::agents::allow::take_back_agent(&back_agent, connection, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// The waiting write's Activity line: the step, "Wants to update",
     /// the statement, its dry run, and Don't run / Run it (or Go to it,
     /// where the name must be typed in the terminal).
@@ -313,22 +371,52 @@ impl Workspace {
         let theme = cx.theme().clone();
         let dry_ask = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
         let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
+        // Jnana's own question on the card (no WHERE, DROP, a commit by
+        // itself): the same words here, answered with Run anyway, never
+        // Always allow (board GateAsk).
+        let question = w.question.clone().filter(|_| !dry_ask);
         let title = if dry_ask { format!("Asks to dry-run {verb}") } else { format!("Wants to {verb}") };
+        let heading = question.as_ref().map(|q| q.title.clone());
         let sub = w.step.map_or_else(|| title.clone(), |n| format!("Step {n} · {title}"));
-        let (decline, run, go) = (tab.clone(), tab.clone(), tab);
+        let line = question.as_ref().map_or_else(|| w.line.clone(), |q| q.description.clone());
+        let run_label: SharedString = match &question {
+            Some(q) => q.ok.clone().into(),
+            None if dry_ask => "Dry run".into(),
+            None => "Allow".into(),
+        };
+        let asks_question = question.is_some();
+        // Canvas agent-allow: the card's Always allow, here too, for the
+        // statement's one kind (none for mixed kinds or procedural code, a
+        // question, the dry-run ask, or Production, which asks every time).
+        let agent = tab.read(cx).agent_name().unwrap_or("The agent").to_string();
+        let always_kind = (!dry_ask && !asks_question && !w.needs_name).then(|| jnana_db::AllowKind::of_script(&w.sql, tab.read(cx).engine())).flatten();
+        let production_note = (w.needs_name && !dry_ask).then_some("Production asks every time; no Always allow.");
+        let (decline, run, go, always_tab) = (tab.clone(), tab.clone(), tab.clone(), tab);
         let buttons = h_flex()
             .gap_1p5()
             .pt_1()
+            .flex_wrap()
             .child(Button::new("agent-write-decline").outline().xsmall().label("Don't run").on_click(cx.listener(move |_, _, _, cx| {
                 decline.update(cx, |t, cx| t.answer_approval(false, cx));
             })))
+            .children(always_kind.map(|kind| {
+                Button::new("agent-write-always")
+                    .outline()
+                    .xsmall()
+                    .label(format!("Always allow {}", crate::agents::allow::owned_kind(Some(&agent), kind)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        always_tab.update(cx, |t, cx| t.answer_always(cx));
+                    }))
+            }))
             .map(|d| {
                 if w.needs_name && !dry_ask {
                     d.child(Button::new("agent-write-go").primary().xsmall().label("Type its name in the terminal").on_click(cx.listener(move |this, _, window, cx| {
                         this.select_terminal(&go, window, cx);
                     })))
                 } else {
-                    d.child(Button::new("agent-write-run").primary().xsmall().label(if dry_ask { "Dry run" } else { "Run it" }).on_click(cx.listener(move |_, _, _, cx| {
+                    let button = Button::new("agent-write-run").xsmall().label(run_label.clone());
+                    let button = if asks_question { button.warning() } else { button.primary() };
+                    d.child(button.on_click(cx.listener(move |_, _, _, cx| {
                         run.update(cx, |t, cx| t.answer_approval(true, cx));
                     })))
                 }
@@ -356,10 +444,12 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .children(heading.map(|h| div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(h)))
                     .child(div().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(w.sql.split_whitespace().collect::<Vec<_>>().join(" ")))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(sub))
-                    .child(div().text_xs().text_color(theme.foreground).child(w.line))
-                    .child(buttons),
+                    .child(div().text_xs().text_color(theme.foreground).child(line))
+                    .child(buttons)
+                    .children(production_note.map(|n| div().pt_1().text_xs().text_color(theme.muted_foreground).child(n))),
             )
             .child(div().flex_none().text_xs().text_color(theme.warning).child("waiting"))
             .into_any_element()
@@ -500,6 +590,12 @@ const AT_BOTTOM_SLACK: f32 = 48.;
 
 /// How much the Activity list holds: an entry, and each line it grows by
 /// in place (a file run's statements, its outcome, its SQL).
+/// "edits" → "Edits".
+fn capitalized(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 fn activity_size(entries: &[Entry]) -> usize {
     entries.iter().map(|e| 1 + e.queries.len() + usize::from(e.outcome.is_some()) + usize::from(e.sql.is_some())).sum()
 }

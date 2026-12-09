@@ -157,6 +157,14 @@ pub enum QueryTabEvent {
     ConfirmOpened,
     /// The user answered it (or an earlier answer covered it).
     ConfirmAnswered(ConfirmAnswer),
+    /// Always allow on the commit strip (phase 14): from now on the commits
+    /// of `agent` (`None`: the user's own) on `connection` go without
+    /// asking. The tab commits this transaction itself; the app keeps the
+    /// choice.
+    AlwaysAllowCommits { connection: Uuid, agent: Option<String> },
+    /// The agent strip's allowance chip: open the switches per kind for
+    /// `agent` on `connection`.
+    OpenAllowances { connection: Uuid, agent: Option<String> },
 }
 
 /// Which output the lower pane shows.
@@ -194,6 +202,21 @@ struct ConfirmStop {
     prefix: bool,
 }
 
+/// An agent's own COMMIT (or END) that Confirm commits held back
+/// ([`QueryTab::held_commit`]): it wasn't sent, and neither were the
+/// statements after it; the transaction waits for the user's Commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCommit {
+    /// The file statement (0-based) that commits.
+    pub statement: usize,
+    /// Its SQL.
+    pub sql: String,
+    /// How many statements of the run come after it (none of them ran).
+    pub rest: usize,
+    /// Messages says so (once, when the run ends).
+    told: bool,
+}
+
 /// What the tab's open confirmation asks about ([`QueryTab::confirming`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfirmInfo {
@@ -215,6 +238,9 @@ pub enum ConfirmAnswer {
     /// An answer given before ([`QueryTab::run_statement_confirmed`])
     /// covered it; the tab didn't ask.
     AnsweredBefore,
+    /// The writer's Always allow covers this question (phase 14): the tab
+    /// didn't ask, and Messages says so.
+    AlwaysAllowed,
 }
 
 /// What a run of `kind` sends from the editor's `text`: the range it marks
@@ -471,6 +497,26 @@ pub struct QueryTab {
     /// The connection the wait was granted, for the action that waited
     /// (taken as soon as it runs again).
     granted: Option<(Uuid, Lease)>,
+    /// Who started the current (or last) run: `None` the user, else the
+    /// agent's name (its strip's). Its writes, its questions and its
+    /// commits are answered by that one's Always allow.
+    run_by: Option<String>,
+    /// The last run wrote on a connection that confirms commits: once its
+    /// writes are tied to the transaction, Jnana checks whether the
+    /// writer's Always allow commits it.
+    auto_commit_due: bool,
+    /// The transaction Jnana committed under an Always allow, and whose
+    /// (`None` yours): its Committed line says so.
+    auto_committing: Option<(TxnId, Option<String>)>,
+    /// The agent's own COMMIT in the current (or last) run that Confirm
+    /// commits held back.
+    held_commit: Option<HeldCommit>,
+    /// The agent whose own COMMIT in the current run is sent under its
+    /// Always allow: the Committed line says so.
+    commit_allowed_for: Option<String>,
+    /// Who wrote the open transaction, as last seen: a rollback Jnana makes
+    /// by itself (time ran out, the session ended) names an agent's writes.
+    txn_writers: Vec<Option<String>>,
     /// The query connection of a run that came back asking for a yes,
     /// kept until it is answered: yes sends the run again on it.
     confirm_lease: Option<Lease>,
@@ -726,6 +772,12 @@ impl QueryTab {
             waiting: None,
             granted: None,
             confirm_lease: None,
+            run_by: None,
+            auto_commit_due: false,
+            auto_committing: None,
+            held_commit: None,
+            commit_allowed_for: None,
+            txn_writers: Vec::new(),
             last_session: None,
             explain_run: None,
             last_script: None,
@@ -1547,6 +1599,14 @@ impl QueryTab {
         self.confirm_answer
     }
 
+    /// The agent's own COMMIT (or END) the current (or last) run held
+    /// back under Confirm commits: not sent, nor anything after it; its
+    /// transaction waits for the user's Commit. Cleared when a new run
+    /// starts.
+    pub fn held_commit(&self) -> Option<&HeldCommit> {
+        self.held_commit.as_ref()
+    }
+
     /// What the gate would ask about first among `statements` on this
     /// tab's connection now (index), folding the transaction through them,
     /// as the session's gate does.
@@ -1765,6 +1825,14 @@ impl QueryTab {
             self.confirm_stop = None;
             self.append_outputs = false;
             self.confirm_answer = None;
+            self.held_commit = None;
+            self.commit_allowed_for = None;
+        }
+        // Who runs it: an agent gives a reason for each of its runs
+        // ([`Self::set_next_run_reason`]) and works under its strip; the
+        // rest (the continuation of a stopped file run included) keep it.
+        if self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
+            self.run_by = self.next_run_reason.as_ref().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
         }
         // An earlier answer is for this statement's run only.
         if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
@@ -1829,6 +1897,47 @@ impl QueryTab {
             cx.notify();
             return;
         };
+        // Confirm commits holds an agent's own COMMIT (or END) too, as in its
+        // terminal: unless its commits are always allowed here, it isn't
+        // sent, nor anything after it; the statements before it run and
+        // their transaction waits for the user's Commit. Messages says so.
+        if self.held_commit.is_none()
+            && let Some(agent) = self.run_by.clone()
+            && let Some((first, last)) = match kind {
+                RunKind::Script => self.statements.len().checked_sub(1).map(|last| (0, last)),
+                RunKind::Range(first, last) => Some((first, last)),
+                RunKind::Numbered(ix) => Some((ix, ix)),
+                RunKind::Statement | RunKind::Table => None,
+            }
+            && let Some(engine) = self.engine(cx)
+        {
+            let text = self.editor.read(cx).value().to_string();
+            let commit = (first..=last).find_map(|ix| {
+                let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
+                (jnana_db::AllowKind::of_statement(sql, engine) == Some(jnana_db::AllowKind::Commits)).then(|| (ix, sql.trim().to_string()))
+            });
+            if let Some((at, sql)) = commit {
+                match self.agent_commit_held(&agent, id, cx) {
+                    Some(true) => {
+                        self.held_commit = Some(HeldCommit { statement: at, sql, rest: last - at, told: false });
+                        if at == first {
+                            // Nothing before it: nothing runs.
+                            self.next_run_reason = None;
+                            self.messages.clear();
+                            self.tell_held_commit(cx);
+                            cx.emit(QueryTabEvent::RunningChanged);
+                            cx.notify();
+                            return;
+                        }
+                        let before = if at - 1 == first { RunKind::Numbered(first) } else { RunKind::Range(first, at - 1) };
+                        self.start_checked(before, window, cx);
+                        return;
+                    }
+                    Some(false) => self.commit_allowed_for = Some(agent),
+                    None => {}
+                }
+            }
+        }
         // The user's rule: a file run stops at the first statement the gate
         // asks about (no WHERE, one that commits by itself). The statements
         // before it run; it runs alone behind the question; nothing after
@@ -2238,6 +2347,11 @@ impl QueryTab {
                 }
             }
             None => {}
+        }
+        // The agent's COMMIT that Confirm commits held back, once the
+        // statements before it are done.
+        if self.confirm_stop.is_none() {
+            self.tell_held_commit(cx);
         }
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);

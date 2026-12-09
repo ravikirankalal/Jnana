@@ -13,6 +13,7 @@
 //!   access is.
 
 mod activity;
+pub(crate) mod allow;
 mod approval;
 mod attention;
 pub mod bridge;
@@ -238,6 +239,7 @@ impl Hub {
             t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx);
             t.set_agent_holds(holds, cx);
         });
+        allow::sync_tab(tab, cx);
         sessions::save(&self.sessions);
         cx.notify();
     }
@@ -444,6 +446,11 @@ impl Hub {
     /// The session whose open terminals include `tab`.
     pub(crate) fn live_session_of(&self, tab: &Entity<TerminalTab>) -> Option<String> {
         self.live.iter().find(|(_, l)| l.terminals.iter().any(|w| w.entity_id() == tab.entity_id())).map(|(token, _)| token.clone())
+    }
+
+    /// The session whose files include the tab with entity `id`.
+    pub(crate) fn live_session_of_file(&self, id: gpui_kit::EntityId) -> Option<String> {
+        self.live.iter().find(|(_, l)| l.files.iter().any(|w| w.entity_id() == id)).map(|(token, _)| token.clone())
     }
 
     /// Session `token`'s terminals open on `connection`.
@@ -788,6 +795,27 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                         {
                             out.insert("resumed".into(), resumed);
                         }
+                        // A transaction of this session that Jnana rolled
+                        // back by itself since the last answer is said on
+                        // this one (never silent), taken once.
+                        if let Ok(Value::Object(out)) = &mut result {
+                            let lost = cx.update(|cx| {
+                                let token = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client));
+                                token.map(|tk| wait_tools::take_lost(&tk, cx)).unwrap_or_default()
+                            });
+                            if !lost.is_empty() {
+                                out.insert("transaction_lost".into(), Value::Array(lost));
+                            }
+                            // The user's Always allow choices since its last
+                            // answer: what now runs without asking, or asks again.
+                            let changed = cx.update(|cx| {
+                                let name = Hub::try_global(cx).and_then(|h| h.read(cx).client_name(client));
+                                name.map(|n| allow::take_notices(&n, cx)).unwrap_or_default()
+                            });
+                            if !changed.is_empty() {
+                                out.insert("always_allow_changed".into(), Value::Array(changed));
+                            }
+                        }
                         let _ = reply.send(reply_line(&id, result));
                     })
                     .detach();
@@ -931,6 +959,8 @@ pub fn holds_terminal(tab: &Entity<TerminalTab>, cx: &App) -> bool {
 /// A terminal that remembers an agent (reopened, or re-tagged): its strip
 /// offers Release only while that session holds the connection (14i).
 pub fn sync_holds(tab: &Entity<TerminalTab>, cx: &mut App) {
+    // Its agent's Always allow, for the chips and automatic commits.
+    allow::sync_tab(tab, cx);
     // Before the agents service starts, the strip keeps what it remembers.
     if tab.read(cx).last_agent().is_none() || Hub::try_global(cx).is_none() {
         return;

@@ -890,11 +890,31 @@ impl TerminalTab {
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
         // Writes the parser couldn't count wait for Commit too (phase 14n).
         let txn = self.txn(cx).filter(|t| confirms && (t.writes > 0 || t.uncounted))?;
-        let marked = if self.is_production(cx) { format!("{name} (Production)") } else { name };
+        let production = self.is_production(cx);
+        let marked = if production { format!("{name} (Production)") } else { name.clone() };
+        // Always allow, named by whose writes the transaction holds (the
+        // agent's or yours; both always ask, so neither is offered).
+        let (agent, you) = self.txn_writers();
+        let always = super::commit_always(agent, you);
         Some((
             under,
             bar(false, prompt::commit_gate_text(&verb(&txn), txn.rows, txn.uncounted, &marked), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
                 .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
+                .when_some(always, |d, whose| {
+                    let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
+                    d.child(
+                        Button::new("terminal-commit-always")
+                            .label(label)
+                            .small()
+                            .outline()
+                            .disabled(production)
+                            .tooltip(tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.emit(TerminalEvent::AlwaysAllowCommits { agent: whose.clone() });
+                                this.end_transaction(true, window, cx);
+                            })),
+                    )
+                })
                 .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                 .into_any_element(),
         ))
@@ -1179,6 +1199,26 @@ impl TerminalTab {
         };
         if let Some(how) = agent.and_then(|a| a.approved.clone()) {
             parts.push(div().flex_none().text_color(theme.foreground).child(format!("· {how}")).into_any_element());
+        }
+        // Ran without asking: the Always allowed tag (outlined, the agent's
+        // blue: a state, not an action), then whose allowance it was.
+        if let Some(how) = agent.and_then(|a| a.always_allowed.clone()) {
+            parts.push(
+                div()
+                    .flex_none()
+                    .px(rems(0.375))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.4))
+                    .text_color(theme.primary)
+                    .text_size(theme.font_size * 0.85)
+                    .child("Always allowed")
+                    .into_any_element(),
+            );
+            let rest = how.strip_prefix("Always allowed").map(|r| r.trim_start_matches([' ', '·']).to_string()).unwrap_or(how);
+            if !rest.is_empty() {
+                parts.push(div().flex_none().text_color(theme.muted_foreground).child(format!("· {rest}")).into_any_element());
+            }
         }
         if let Some(step) = agent.and_then(|a| a.step) {
             parts.push(
@@ -1535,6 +1575,8 @@ impl TerminalTab {
                 .text_sm()
                 .when(copy.gone, |d| d.child(div().flex_none().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground)))
                 .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                // What you always allow here: the agent's chip, then yours.
+                .children(if connected { self.render_allow_chips(cx) } else { Vec::new() })
                 .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
                 .when(self.running.is_some() && self.agent.is_some(), |d| {
                     d.child(

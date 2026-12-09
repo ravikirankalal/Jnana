@@ -42,9 +42,10 @@ pub enum DryRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Run,
-    /// Run it, and from now on let the agent write on this connection
-    /// (off Production only).
-    RunAlways,
+    /// Run it, and from now on let the agent run this kind (its edits,
+    /// deletes or schema changes) on this connection without asking (off
+    /// Production only; the app stores it).
+    RunAlways(jnana_db::AllowKind),
     DontRun,
 }
 
@@ -121,7 +122,8 @@ fn title_and_button(kind: ApprovalKind, production: bool, question: Option<&Appr
         (ApprovalKind::Real { .. }, _, Some(q)) => (q.title.clone(), q.ok.clone()),
         (ApprovalKind::Real { commits: true }, true, None) => ("Run it for real on Production?".into(), "Run and commit".into()),
         (ApprovalKind::Real { .. }, true, None) => ("Run it for real on Production?".into(), "Run it".into()),
-        (ApprovalKind::Real { .. }, false, None) => ("Run this write for real?".into(), "Run it".into()),
+        // Off Production, the agent's card says Allow (canvas v11).
+        (ApprovalKind::Real { .. }, false, None) => ("Run this write for real?".into(), "Allow".into()),
     }
 }
 
@@ -163,14 +165,6 @@ pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<S
 fn cancelled_line(why: &str, time: &str) -> String {
     let why = why.trim().trim_end_matches('.');
     format!("Not run. Cancelled: {why} · {time}")
-}
-
-/// Whether the approval card offers Always allow: off Production, on the
-/// real run, and only where the agent still asks before writes (`asks`:
-/// `None` for a guest run in the user's terminal, whose access the card
-/// can't see). On read and write it already writes without asking.
-fn offers_always(production: bool, dry_ask: bool, asks: Option<bool>) -> bool {
-    !production && !dry_ask && asks.unwrap_or(true)
 }
 
 /// What [`TerminalTab::dry_run_outcome`] says of a dry run still running
@@ -415,17 +409,20 @@ impl TerminalTab {
         if self.collab.approval.is_none() || (run && !self.can_run_approved(cx)) {
             return;
         }
+        let always = match self.collab.approval.as_ref().map(|a| self.always_offer_for(a, cx)) {
+            Some(super::allow::AlwaysOffer::Offer(kind)) if always => Some(kind),
+            _ => None,
+        };
         let Some(a) = self.collab.approval.take() else { return };
-        let always = always && a.confirm_name.is_none() && matches!(a.kind, ApprovalKind::Real { .. }) && self.agent.as_ref().is_none_or(|g| g.ask_writes);
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,
-            (true, true) => ApprovalAnswer::RunAlways,
-            (true, false) => ApprovalAnswer::Run,
+            (true, Some(kind)) => ApprovalAnswer::RunAlways(kind),
+            (true, None) => ApprovalAnswer::Run,
         });
-        if always {
+        if let Some(kind) = always {
             let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer(AnswerLine { text: format!("Always allow · from now on {agent} writes on {name} without asking, after a dry run · {}", now()), declined: false });
+            self.add_answer(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
@@ -437,6 +434,15 @@ impl TerminalTab {
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
+    }
+
+    /// What the card offers as Always allow for approval `a`: the kind its
+    /// statement is (one kind only), off Production, never on the dry-run
+    /// question or Jnana's question.
+    pub(super) fn always_offer_for(&self, a: &Approval, cx: &App) -> super::allow::AlwaysOffer {
+        let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine());
+        let production = a.confirm_name.is_some() || self.is_production(cx);
+        super::allow::always_offer(production, matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
     }
 
     /// The user's answers after block `id` (`None`: before the first).
@@ -554,6 +560,12 @@ impl TerminalTab {
         }
         let body = v_flex().gap(rems(0.375)).px(rems(0.875)).pb(rems(0.625)).children(rows);
         let ok = self.can_run_approved(cx);
+        let offer = self.always_offer_for(a, cx);
+        let always_kind = match offer {
+            super::allow::AlwaysOffer::Offer(k) => Some((k, false)),
+            super::allow::AlwaysOffer::Disabled(k) => Some((k, true)),
+            super::allow::AlwaysOffer::Hidden => None,
+        };
         let footer = h_flex()
             .gap_2()
             .items_center()
@@ -564,7 +576,10 @@ impl TerminalTab {
             .when(dry_ask, |d| d.border_dashed())
             .text_size(theme.font_size * 0.92)
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(format!("{name} waits for your answer. Esc is Don't run.")))
+            .child(div().flex_1().min_w_0().child(match offer {
+                super::allow::AlwaysOffer::Disabled(_) => "Production asks every time, so Always allow is off here. Esc is Don't run.".to_string(),
+                _ => format!("{name} waits for your answer. Esc is Don't run."),
+            }))
             .when_some(a.step, |d, step| {
                 d.child(
                     Button::new("approval-step")
@@ -575,20 +590,29 @@ impl TerminalTab {
                 )
             })
             .child(Button::new("approval-decline").outline().small().label("Don't run").on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
-            // Off Production: Always allow changes this connection's access.
-            .when(offers_always(production, dry_ask, self.agent.as_ref().map(|a| a.ask_writes)), |d| {
+            // Always allow <Agent>'s <kind>: a plain outline (the label
+            // carries it); on Production shown disabled, with its reason.
+            .when_some(always_kind, |d, (kind, off)| {
+                let (label, tip) = super::allow::always_copy(&name, kind, &connection, off);
                 d.child(
                     Button::new("approval-always")
                         .outline()
                         .small()
-                        .label("Always allow")
-                        .tooltip(format!("Run it, and let {name} write on {connection} from now on (each write still dry-runs first). Change it in Preferences › Agents."))
+                        .label(label)
+                        .disabled(off)
+                        .tooltip(tip)
                         .on_click(cx.listener(|this, _, _, cx| this.answer_always(cx))),
                 )
             })
             .child({
                 let b = Button::new("approval-run").small().label(button).disabled(!ok);
-                let b = if production && !dry_ask { b.danger() } else { b.primary() };
+                let b = if production && !dry_ask {
+                    b.danger()
+                } else if a.question.is_some() && !dry_ask {
+                    b.warning()
+                } else {
+                    b.primary()
+                };
                 b.on_click(cx.listener(|this, _, _, cx| this.answer_approval(true, cx)))
             });
         Some(
@@ -693,6 +717,8 @@ mod tests {
             dry_run: true,
             approved: None,
             added: added.iter().map(|s| s.to_string()).collect(),
+            always_allowed: None,
+            confirmed: None,
         });
         b
     }
@@ -747,16 +773,6 @@ mod tests {
     }
 
     #[test]
-    fn always_allow_shows_only_where_the_agent_still_asks() {
-        use super::offers_always;
-        assert!(offers_always(false, false, Some(true)), "ask before writes");
-        assert!(!offers_always(false, false, Some(false)), "already read and write (procedural code still asks)");
-        assert!(offers_always(false, false, None), "a guest run: the app decides");
-        assert!(!offers_always(true, false, Some(true)), "never on Production");
-        assert!(!offers_always(false, true, Some(true)), "never on the dry-run question");
-    }
-
-    #[test]
     fn the_real_run_card_asks_the_gate_s_question_and_its_run_answers_it() {
         use super::{answer_text, title_and_button, ApprovalKind, ApprovalQuestion};
         let q = ApprovalQuestion {
@@ -772,8 +788,9 @@ mod tests {
         // The dry-run question never takes it.
         assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
         // Without a question, the card's own words stay.
-        assert_eq!(title_and_button(real, false, None), ("Run this write for real?".to_string(), "Run it".to_string()));
-        assert_eq!(answer_text(true, real, None, None), "You chose Run it");
+        // Off Production the agent's card says Allow (canvas v11).
+        assert_eq!(title_and_button(real, false, None), ("Run this write for real?".to_string(), "Allow".to_string()));
+        assert_eq!(answer_text(true, real, None, None), "You chose Allow");
         assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Run and commit · you typed prod");
         assert_eq!(answer_text(true, real, Some("prod"), None), "Run it · you typed prod");
     }

@@ -11,6 +11,7 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod allow;
 mod approval;
 mod write_rows;
 mod collab;
@@ -26,7 +27,8 @@ mod view;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
-pub use last_agent::{LastAgent, RolledBackWhen};
+pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
+pub use allow::{AgentAllowance, TabAllowances};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
@@ -84,6 +86,15 @@ pub enum TerminalEvent {
     /// The user released the agent on the strip (14i, 14l): the terminal
     /// forgot it; the app drops the agent's hold on the connection.
     AgentReleased,
+    /// The Commit bar's Always allow: commit now, and from now on the
+    /// commits of `agent` (by name), or yours (`None`), on this connection
+    /// don't ask. The app stores it; the tab has already committed.
+    AlwaysAllowCommits { agent: Option<String> },
+    /// A switch in the chip's menu: always allow `kind` for `agent` (by
+    /// name), or for you (`None`, commits), on this connection, or not.
+    SetAllowed { agent: Option<String>, kind: jnana_db::AllowKind, on: bool },
+    /// The chip menu's "Preferences › Agents…".
+    OpenAgentPrefs,
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -306,6 +317,9 @@ pub struct TerminalTab {
     /// The agent waiting on this terminal's transaction for the user's
     /// Commit or Roll back (14a): the Commit bar says so.
     commit_waiter: Option<SharedString>,
+    /// What the user always allows on this connection (the app keeps it
+    /// current; empty on Production).
+    allowances: allow::TabAllowances,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -421,6 +435,7 @@ impl TerminalTab {
             agent_connected: false,
             memory: last_agent::AgentMemory::default(),
             commit_waiter: None,
+            allowances: allow::TabAllowances::default(),
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -709,10 +724,24 @@ impl TerminalTab {
         if !mine {
             return;
         }
-        if let RegistryEvent::TxnEnded(key, _) = e
+        if let RegistryEvent::TxnEnded(key, ending) = e
             && Some(*key) == self.session_key()
         {
             self.console.txn_ended();
+            // Rolled back without the user (auto rollback, a lost session,
+            // the server): a visible line where the Commit bar was, never a
+            // bar that just goes.
+            if let jnana_connections::TxnEnding::RolledBack { cause, statements, rows_changed, .. } = ending
+                && *cause != jnana_db::RollbackCause::User
+            {
+                let limit = ConnectionRegistry::global(cx).read(cx).profile(self.connection).and_then(|p| p.auto_rollback);
+                let after = self.txn_block.and_then(|b| self.blocks.iter().rev().find(|x| x.id >= b)).or(self.blocks.last()).map(|b| b.id);
+                let at = chrono::Local::now().format("%H:%M").to_string();
+                self.memory.note_auto_rolled_back(after, *cause, *statements, *rows_changed, limit, &at);
+                self.commit_waiter = None;
+                self.save(cx);
+                cx.notify();
+            }
             self.txn_block = None;
         }
         // The registry can learn of the transaction after the block ends.
@@ -1057,6 +1086,13 @@ impl TerminalTab {
         self.memory.rolled_back.as_ref().map(|r| (r.when, r.writes))
     }
 
+    /// The rolled-back note in full: why, the writes and row changes it
+    /// undid, when, and its line. For `RolledBackWhen::Automatically`, the
+    /// agent's answer and resume say `transaction_lost`.
+    pub fn rolled_back_note(&self) -> Option<&RolledBack> {
+        self.memory.rolled_back.as_ref()
+    }
+
     /// Whether the agent is connected now (its strip says "is working").
     pub fn agent_connected(&self) -> bool {
         self.agent.is_some() && self.agent_connected
@@ -1340,6 +1376,33 @@ impl TerminalTab {
     /// How the question on block `block` was answered, once it was.
     pub fn confirm_answer(&self, block: u64) -> Option<ConfirmAnswer> {
         self.last_confirm.filter(|(b, _)| *b == block).map(|(_, a)| a)
+    }
+
+    /// Whether the gate's question `reasons` on the agent's block `id` is
+    /// the one the user answered Run anyway to on its card.
+    fn answered_on_card(&self, id: u64, reasons: &[jnana_db::Reason]) -> bool {
+        self.blocks
+            .iter()
+            .find(|b| b.id == id && b.run_by == block::RunBy::Agent)
+            .and_then(|b| b.agent.as_ref())
+            .and_then(|a| a.confirmed.as_deref())
+            .is_some_and(|answered| same_reasons(answered, reasons))
+    }
+
+    /// Whether a block since the open transaction began starts it on
+    /// purpose (BEGIN, START TRANSACTION): such a transaction never commits
+    /// by itself.
+    fn began_txn(&self) -> bool {
+        let Some(from) = self.txn_block else { return false };
+        self.blocks.iter().filter(|b| b.id >= from).flat_map(|b| b.statements.iter()).any(|s| begins_txn(s))
+    }
+
+    /// Whose writes the open transaction holds, from the blocks since it
+    /// opened: (the agent's, by its name; yours). Dry runs (rolled back)
+    /// don't count.
+    pub fn txn_writers(&self) -> (Option<String>, bool) {
+        let Some(from) = self.txn_block else { return (None, false) };
+        writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
     }
 
     /// Run anyway, after the gate asked.
@@ -1664,6 +1727,16 @@ impl TerminalTab {
         if let Some(command) = self.settings_queue.pop_front() {
             self.launch_as(command, true, window, cx);
             return;
+        }
+        // Always allow my commits: your own statements' transaction commits
+        // when your input ends, on a visible line. Not a transaction you
+        // began yourself (BEGIN, START TRANSACTION): that one is yours to end.
+        if mark == Mark::Ok
+            && self.allowances.your_commits
+            && self.blocks.iter().find(|b| b.id == id).is_some_and(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted))
+            && !self.began_txn()
+        {
+            self.commit_automatically(window, cx);
         }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
@@ -2305,6 +2378,24 @@ async fn run_sql(
                 Some(Flow::Stop)
             }
         },
+        // The user already answered this very question on the agent's card
+        // (Run anyway): it runs past it, once, and says so.
+        Gated::NeedsConfirmation(c) if !had_token && this.read_with(cx, |t, _| t.answered_on_card(id, &c.reasons)).ok()? => {
+            push(this, id, vec![Line::muted(CARD_ANSWERED)], Mark::Ok, cx)?;
+            Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
+        }
+        // The user always allows what this question asks about, for this
+        // agent (each by its own switch): it runs past, on a visible line.
+        Gated::NeedsConfirmation(c) if !had_token && let Some(line) = this.read_with(cx, |t, _| t.covered_past(id, &c.reasons)).ok()? => {
+            this.update(cx, |t, _| {
+                if let Some(b) = t.block_mut(id) {
+                    b.allowed_past = Some(line.clone());
+                }
+            })
+            .ok()?;
+            push(this, id, vec![Line::muted(line)], Mark::Ok, cx)?;
+            Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
+        }
         Gated::NeedsConfirmation(c) => {
             let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
             push(this, id, lines, Mark::Refused, cx)?;
@@ -2316,6 +2407,77 @@ async fn run_sql(
             Some(Flow::Stop)
         }
     }
+}
+
+/// The muted line of a run that went past Jnana's question because the
+/// user answered it on the agent's card.
+pub const CARD_ANSWERED: &str = "Run anyway: you answered Jnana's question on the card.";
+
+/// A statement that opens a transaction on purpose.
+fn begins_txn(stmt: &str) -> bool {
+    // A PL/SQL block ("BEGIN UPDATE …; END;") is not one: only BEGIN alone
+    // or BEGIN WORK / TRANSACTION / ISOLATION ….
+    let words: Vec<String> = stmt.split_whitespace().take(2).map(|w| w.trim_end_matches(';').to_ascii_uppercase()).collect();
+    match (words.first().map(String::as_str), words.get(1).map(String::as_str)) {
+        (Some("BEGIN"), None | Some("" | "WORK" | "TRANSACTION" | "ISOLATION" | "READ")) => true,
+        (Some("START" | "SET"), Some("TRANSACTION")) => true,
+        _ => false,
+    }
+}
+
+/// Which Always allow the Commit bar offers for a transaction written by
+/// `agent` and/or `you`: `Some(Some(name))` the agent's commits,
+/// `Some(None)` yours, `None` when both wrote (it always asks) or no one
+/// did.
+fn commit_always(agent: Option<String>, you: bool) -> Option<Option<String>> {
+    match (agent, you) {
+        (Some(name), false) => Some(Some(name)),
+        (None, true) => Some(None),
+        _ => None,
+    }
+}
+
+/// The Commit bar's Always allow button and its tooltip, for the agent's
+/// commits (`agent`) or yours, on `connection`.
+fn commit_always_copy(agent: Option<&str>, connection: &str, production: bool) -> (String, String) {
+    let label = match agent {
+        Some(a) => format!("Always allow {a}'s commits"),
+        None => "Always allow my commits".to_string(),
+    };
+    let tip = match (production, agent) {
+        (true, _) => "Production asks every time. Always allow never covers it, for writes or commits.".to_string(),
+        (false, Some(a)) => format!(
+            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Always allow my commits). A transaction with your writes in it still waits for you."
+        ),
+        (false, None) => format!(
+            "Commit this, and commit your own transactions on {connection} without asking. An agent's commits are separate. A transaction with an agent's writes in it still waits for you."
+        ),
+    };
+    (label, tip)
+}
+
+/// Who wrote in `blocks`: (the agent, by name, and whether you did). A
+/// block counts when one of its statements writes; the agent's dry runs
+/// never do. A statement you ran from the agent's ask (assisted) is yours.
+fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db::Engine) -> (Option<String>, bool) {
+    let (mut agent, mut you) = (None, false);
+    for b in blocks {
+        if b.agent.as_ref().is_some_and(|a| a.dry_run) || !b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine)) {
+            continue;
+        }
+        match b.run_by {
+            block::RunBy::Agent => agent = agent.or_else(|| b.agent.as_ref().map(|a| a.name.clone())),
+            block::RunBy::You | block::RunBy::Assisted => you = true,
+            block::RunBy::Jnana => {}
+        }
+    }
+    (agent, you)
+}
+
+/// Whether `answered` (the reasons the card showed) is exactly the gate's
+/// question `asked`, in any order.
+fn same_reasons(answered: &[jnana_db::Reason], asked: &[jnana_db::Reason]) -> bool {
+    answered.len() == asked.len() && asked.iter().all(|r| answered.contains(r)) && answered.iter().all(|r| asked.contains(r))
 }
 
 /// psql `\watch`: the statement again every `every`, until Esc.
@@ -2672,6 +2834,68 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_commit_bar_offers_always_allow_to_the_only_writer() {
+        assert_eq!(commit_always(Some("Claude Code".into()), false), Some(Some("Claude Code".into())));
+        assert_eq!(commit_always(None, true), Some(None));
+        assert_eq!(commit_always(Some("Claude Code".into()), true), None, "both wrote: it always asks");
+        assert_eq!(commit_always(None, false), None);
+        assert_eq!(commit_always_copy(Some("Claude Code"), "Staging", false).0, "Always allow Claude Code's commits");
+        assert_eq!(commit_always_copy(None, "Staging", false).0, "Always allow my commits");
+        assert!(commit_always_copy(None, "Staging", true).1.starts_with("Production asks every time."));
+    }
+
+    #[test]
+    fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
+        let pg = Engine::Postgres;
+        let block = |id: u64, sql: &str, by: block::RunBy, dry: bool| {
+            let mut b = crate::Block::new(id, "shop=>".into(), sql.into());
+            b.statements = vec![sql.into()];
+            b.run_by = by;
+            if by == block::RunBy::Agent {
+                b.agent = Some(block::BlockAgent {
+                    name: "Claude Code".into(),
+                    reason: "r".into(),
+                    step: None,
+                    from_history: false,
+                    dry_run: dry,
+                    approved: None,
+                    added: Vec::new(),
+                    always_allowed: None,
+                    confirmed: None,
+                });
+            }
+            b
+        };
+        let agent = block(1, "UPDATE t SET a = 1 WHERE id = 1", block::RunBy::Agent, false);
+        let dry = block(2, "UPDATE t SET a = 2 WHERE id = 1", block::RunBy::Agent, true);
+        let read = block(3, "SELECT 1", block::RunBy::You, false);
+        let mine = block(4, "DELETE FROM t WHERE id = 9", block::RunBy::You, false);
+        assert_eq!(writers([&agent, &read].into_iter(), pg), (Some("Claude Code".into()), false));
+        assert_eq!(writers([&dry, &mine].into_iter(), pg), (None, true), "a dry run never counts");
+        assert_eq!(writers([&agent, &mine].into_iter(), pg), (Some("Claude Code".into()), true));
+    }
+
+    #[test]
+    fn a_card_answer_goes_past_only_the_same_question() {
+        let every = jnana_db::Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("jnana_q".into()) };
+        let analyze = jnana_db::Reason::AnalyzeRuns { verb: "DELETE".into() };
+        assert!(same_reasons(std::slice::from_ref(&every), std::slice::from_ref(&every)));
+        assert!(same_reasons(&[every.clone(), analyze.clone()], &[analyze.clone(), every.clone()]), "any order");
+        assert!(!same_reasons(std::slice::from_ref(&every), &[every.clone(), analyze.clone()]), "a reason the card didn't show still asks");
+        assert!(!same_reasons(&[], std::slice::from_ref(&analyze)));
+    }
+
+    #[test]
+    fn only_a_transaction_begun_on_purpose_waits_for_you() {
+        for s in ["BEGIN", "begin;", "BEGIN WORK", "START TRANSACTION", "SET TRANSACTION READ WRITE", "BEGIN ISOLATION LEVEL SERIALIZABLE"] {
+            assert!(begins_txn(s), "{s}");
+        }
+        for s in ["BEGIN UPDATE t SET a = 1; END;", "BEGIN NULL; END;", "UPDATE t SET a = 1", "COMMIT"] {
+            assert!(!begins_txn(s), "{s}");
+        }
+    }
 
     #[test]
     fn a_question_says_how_many_statements_after_it_were_not_run() {

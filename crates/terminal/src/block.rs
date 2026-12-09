@@ -362,6 +362,12 @@ pub struct Block {
     /// (`statements` keeps them as typed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ran_as: Vec<RanAs>,
+    /// Jnana's question this block ran past without asking, because the
+    /// user always allows it (the muted line it shows): "Run without
+    /// asking · DROP is always allowed for Claude Code's schema changes ·
+    /// since 17:20". The agent's answer says `by: "always_allow"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_past: Option<String>,
 }
 
 /// A block's query name and who gave it.
@@ -559,6 +565,15 @@ pub struct BlockAgent {
     /// BEGIN, preview SELECT and ROLLBACK): drawn faint, "added by Jnana".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
+    /// A write that ran without asking because the user always allows it
+    /// ("Always allowed · Claude Code's edits since 16:58"): the head
+    /// draws the Always allowed tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_allowed: Option<String>,
+    /// The gate's reasons the user already answered Run anyway to on the
+    /// agent's card: the run goes past exactly that question. Not saved.
+    #[serde(skip)]
+    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -663,6 +678,7 @@ impl Block {
             name: None,
             db_error: None,
             ran_as: Vec::new(),
+            allowed_past: None,
         }
     }
 
@@ -952,7 +968,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new() });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, confirmed: None });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);

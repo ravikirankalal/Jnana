@@ -317,6 +317,26 @@ impl Workspace {
                 self.release_agent_on(connection, cx);
                 self.persist_session(cx);
             }
+            // Canvas agent-allow: the Commit bar's Always allow (it
+            // committed already), and the chips' switches. Stored, said in
+            // Activity, told to the agent (agents::allow).
+            TerminalEvent::AlwaysAllowCommits { agent } => {
+                let connection = tab.read(cx).connection();
+                match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, jnana_db::AllowKind::Commits, true, cx),
+                    None => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, true, cx),
+                }
+            }
+            TerminalEvent::SetAllowed { agent, kind, on } => {
+                let connection = tab.read(cx).connection();
+                match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, *kind, *on, cx),
+                    // Yours on the chip: only commits.
+                    None if *kind == jnana_db::AllowKind::Commits => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, *on, cx),
+                    None => {}
+                }
+            }
+            TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

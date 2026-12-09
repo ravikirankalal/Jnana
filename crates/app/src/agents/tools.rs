@@ -853,6 +853,39 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if let Some(answer) = gate(client, connection, args, t, cx).await? {
         return Ok(answer);
     }
+    // Confirm commits holds the agent's own COMMIT too (never run behind
+    // the user's back): unless its commits are always allowed here, a
+    // COMMIT at the end isn't sent, and its transaction waits for the
+    // user's Commit; one in the middle refuses the run.
+    let (sql, held_commit, commit_allowed) = {
+        let engine = cx.update(|cx| tab.read(cx).engine());
+        let rule = cx.update(|cx| {
+            let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
+            let agent = Hub::global(cx).read(cx).client_name(client)?;
+            let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, &profile, jnana_db::AllowKind::Commits).map(str::to_string);
+            Some((profile.confirms_commits(), agent, since))
+        });
+        // Held either way: when its commits are always allowed, the tab's
+        // own automatic commit sends it after the run, tagged and with its
+        // visible line ("Committed automatically · Always allow for …").
+        match rule {
+            Some((true, agent, since)) => match hold_commit(&sql, engine) {
+                HeldCommit::None => (sql, None, None),
+                HeldCommit::AtEnd { rest, commit } => (rest, Some(commit), since.map(|s| (agent, s))),
+                HeldCommit::InMiddle(commit) => return Err(commit_in_middle(&commit, &agent)),
+            },
+            _ => (sql, None, None),
+        }
+    };
+    if sql.trim().is_empty()
+        && let Some(commit) = &held_commit
+    {
+        if let Some((agent, since)) = &commit_allowed {
+            return Ok(commit_now(&tab, commit, agent, since, t, cx).await);
+        }
+        let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        return Ok(held_commit_answer(commit, txn));
+    }
     // Phase 12: one name per statement (board AgentNames); 14c: Jnana's
     // for those left out. explain and dry_run named theirs on the
     // statement itself and pass `_names` (and `_named_by`).
@@ -909,6 +942,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // and the access it had before, when that changed it.
     let mut raised = None;
     let mut dry_ran = false;
+    let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
@@ -918,15 +952,34 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     };
     let mut sql = sql;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
-        match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
+        // Jnana's own question about it (no WHERE, DROP, a commit by
+        // itself), shown on the card: its Run anyway answers it, and the
+        // terminal goes past exactly that question once (`confirmed`).
+        let reasons = cx.update(|cx| terminal_question(&tab, &sql, cx));
+        let question = reasons.as_deref().and_then(jnana_query::confirmation_question).map(|(title, description, ok)| jnana_terminal::ApprovalQuestion {
+            title,
+            description,
+            ok: ok.to_string(),
+        });
+        match super::approval::approve(client, args, &tab, &sql, &reason, question, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
             // Writes that run without a question still read as writes.
             super::approval::Approval::Allowed(how) => {
                 dry_ran = true;
                 mark.approved = Some(how);
             }
-            super::approval::Approval::Approved { how, commit, always } => {
+            // The user's Always allow: the block says so, and so does the
+            // answer (`by: "always_allow"`), never silent.
+            super::approval::Approval::AlwaysAllowed { how, kind, since } => {
+                dry_ran = true;
+                mark.always_allowed = Some(how);
+                always_allowed = Some((kind, since));
+            }
+            super::approval::Approval::Approved { how, commit, always, question_shown } => {
                 approved = true;
+                if question_shown {
+                    mark.confirmed = reasons.clone();
+                }
                 raised = always;
                 mark.approved = Some(how);
                 if commit {
@@ -960,6 +1013,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // run or an approved write says so after it.
     let tag = if mark.dry_run {
         Some("dry run")
+    } else if always_allowed.is_some() {
+        // Canvas agent-allow: Activity says it ran by the user's choice.
+        Some("Always allowed by you")
     } else if approved {
         Some("approved")
     } else {
@@ -1106,7 +1162,158 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if cx.update(|cx| tab.read(cx).confirming()) && out.get("confirmation").is_none() {
         out["waiting_for_user"] = json!("The user is asked to confirm this in Jnana. Call read_terminal later to see what they chose.");
     }
+    if let Some((kind, since)) = &always_allowed {
+        out["by"] = json!("always_allow");
+        out["always_allowed"] = json!({
+            "kind": kind.word(),
+            "since": since,
+            "message": format!("It ran without asking: the user chose Always allow your {} on this connection ({}). They can take it back at any time.", kind.word(), since_word(since)),
+        });
+    }
+    // The COMMIT that Confirm commits held: with the agent's commits always
+    // allowed (and the run done, nothing asked), the tab commits by
+    // itself; otherwise not run, and the transaction waits for the user.
+    if let Some(commit) = &held_commit {
+        let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running()) && out.get("confirmation").is_none();
+        match &commit_allowed {
+            Some((agent, since)) if settled => {
+                let done = commit_now(&tab, commit, agent, since, t, cx).await;
+                out["commit"] = done["commit"].clone();
+                if let Some(txn) = done.get("transaction") {
+                    out["transaction"] = txn.clone();
+                }
+                if let Some(not_run) = done.get("not_run") {
+                    out["not_run"] = not_run.clone();
+                }
+            }
+            _ => {
+                let held = held_commit_answer(commit, out.get("transaction").cloned());
+                out["commit"] = held["commit"].clone();
+                out["not_run"] = held["not_run"].clone();
+            }
+        }
+    }
     Ok(out)
+}
+
+/// The agent's held COMMIT under its commits' Always allow: the tab's own
+/// automatic commit (its block tagged "Always allowed", the line
+/// "Committed automatically · Always allow for …"). When the tab won't
+/// (your writes are in it too, a failed transaction, running), it waits
+/// for the user like any held COMMIT.
+async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since: &str, t: &Target, cx: &mut AsyncApp) -> Value {
+    cx.update(|cx| super::allow::sync_tab(tab, cx));
+    let started = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.commit_automatically(window, cx))).unwrap_or(false);
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    if !started {
+        let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        let mut held = held_commit_answer(commit, txn);
+        held["commit"]["message"] = json!(format!(
+            "Your commits are always allowed here, but this transaction can't commit by itself (it holds the user's writes too, or it failed), so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction."
+        ));
+        return held;
+    }
+    let begun = Instant::now();
+    while cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < OPEN_TIMEOUT {
+        sleep(cx, POLL).await;
+    }
+    let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+    let committed = txn.is_none();
+    let mut v = json!({
+        "commit": {
+            "status": if committed { "committed" } else { "failed" },
+            "by": "always_allow",
+            "message": if committed {
+                format!("Committed without asking: the user chose Always allow {agent}'s commits on this connection ({}). The terminal says \"Committed automatically\".", since_word(since))
+            } else {
+                "The automatic COMMIT didn't end the transaction; it is still open and waits for the user.".to_string()
+            },
+        },
+    });
+    v["transaction"] = txn.unwrap_or_else(|| json!({ "open": false, "ended": "committed" }));
+    v
+}
+
+/// The gate's first question about the agent's `sql` in terminal `tab`
+/// (what the terminal would stop at), for the approval card to show.
+fn terminal_question(tab: &Entity<TerminalTab>, sql: &str, cx: &App) -> Option<Vec<jnana_db::Reason>> {
+    let t = tab.read(cx);
+    let engine = t.engine();
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let mode = jnana_db::gate::Mode::of(registry.profile(t.connection())?);
+    let state = match t.session_key().and_then(|k| registry.txn(k)) {
+        Some(x) => jnana_db::gate::GateState { epoch: x.epoch, txn: Some(x.id), open: Some((x.writes.len(), x.uncounted())) },
+        None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
+    };
+    let statements = jnana_db::sql::split_statements(sql, engine);
+    super::file_tools::first_confirm(&statements, engine, mode, jnana_db::gate::prefs(), state).map(|(_, r)| r)
+}
+
+/// The agent's COMMIT under Confirm commits.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum HeldCommit {
+    /// None in its input.
+    None,
+    /// At the end: what runs without it, and the COMMIT itself.
+    AtEnd { rest: String, commit: String },
+    /// Before other statements: the run is refused.
+    InMiddle(String),
+}
+
+/// Finds the agent's COMMIT (or END) statements in `sql`.
+pub(super) fn hold_commit(sql: &str, engine: jnana_db::Engine) -> HeldCommit {
+    let ranges = jnana_db::sql::split_with_ranges(sql, engine);
+    let stmts: Vec<(std::ops::Range<usize>, &str)> = ranges.into_iter().filter_map(|r| sql.get(r.clone()).map(|s| (r, s))).filter(|(_, s)| !s.trim().is_empty()).collect();
+    let is_commit = |s: &str| jnana_db::AllowKind::of_statement(s, engine) == Some(jnana_db::AllowKind::Commits);
+    let Some(first) = stmts.iter().position(|(_, s)| is_commit(s)) else { return HeldCommit::None };
+    // Only COMMITs from the first one on: they are held together.
+    if stmts[first..].iter().all(|(_, s)| is_commit(s)) {
+        let cut = stmts[first].0.start;
+        let commit = stmts[first..].iter().map(|(_, s)| s.trim()).collect::<Vec<_>>().join("; ");
+        return HeldCommit::AtEnd { rest: sql[..cut].trim_end().to_string(), commit };
+    }
+    HeldCommit::InMiddle(stmts[first].1.trim().to_string())
+}
+
+/// The refusal of a COMMIT before other statements under Confirm commits.
+fn commit_in_middle(commit: &str, agent: &str) -> AgentError {
+    err(
+        Code::NeedsUser,
+        format!("Confirm commits is on for this connection, so your {commit} isn't run: the user commits with the Commit bar. Nothing ran."),
+    )
+    .hint(format!("Send the statements before the COMMIT on their own, then call wait_transaction for the user's Commit (or the user can choose Always allow {agent}'s commits there)."))
+}
+
+/// The answer part for a COMMIT that Confirm commits held.
+pub(super) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Value {
+    let mut v = json!({
+        "commit": {
+            "status": "waits_for_user",
+            "message": format!("Confirm commits is on for this connection, so your {commit} wasn't run: the transaction waits for the user's Commit or Roll back. Call wait_transaction to hear how it ends."),
+            "next": "wait_transaction",
+        },
+        "not_run": [commit],
+    });
+    if let Some(txn) = transaction {
+        v["transaction"] = txn;
+    }
+    v
+}
+
+/// "since 16:58" or "since 5 December", from a stored RFC 3339 time.
+pub(super) fn since_word(stamp: &str) -> String {
+    format!("since {}", since_clock(stamp))
+}
+
+/// "16:58" today, else "5 December", from a stored RFC 3339 time.
+pub(crate) fn since_clock(stamp: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(stamp) {
+        Ok(at) => {
+            let at = at.with_timezone(&chrono::Local);
+            if at.date_naive() == chrono::Local::now().date_naive() { at.format("%H:%M").to_string() } else { at.format("%-d %B").to_string() }
+        }
+        Err(_) => stamp.to_string(),
+    }
 }
 
 /// What the agent hears about a transaction its run left open: nothing is
@@ -1608,6 +1815,12 @@ pub(super) fn block_json(b: &Block) -> Value {
         "elapsed_ms": b.elapsed.as_millis() as u64,
         "rows_changed": b.rows_changed(),
     });
+    // Canvas agent-allow: run without asking by the user's Always allow
+    // (the write, or Jnana's question it went past), never silent.
+    let always = b.agent.as_ref().and_then(|a| a.always_allowed.clone());
+    if always.is_some() || b.allowed_past.is_some() {
+        out["always_allowed"] = json!({ "by": "always_allow", "write": always, "question": b.allowed_past });
+    }
     // The input ended without a terminator: its last statement didn't run.
     // The terminal's own text (the block doesn't say its engine: any of them).
     let unended = |t: &str| [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
@@ -1756,6 +1969,27 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live bug: an agent's `UPDATE …; COMMIT;` committed with Confirm
+    /// commits on. The COMMIT at the end is held (not run, waits for the
+    /// user); one in the middle refuses the run; none: nothing held.
+    #[test]
+    fn confirm_commits_holds_the_agent_s_commit() {
+        let pg = Engine::Postgres;
+        assert_eq!(
+            hold_commit("update t set a = 1 where id = 4;\ncommit;", pg),
+            HeldCommit::AtEnd { rest: "update t set a = 1 where id = 4;".into(), commit: "commit".into() }
+        );
+        assert_eq!(hold_commit("COMMIT", pg), HeldCommit::AtEnd { rest: String::new(), commit: "COMMIT".into() });
+        assert_eq!(hold_commit("update t set a = 1 where id = 4; end;", pg), HeldCommit::AtEnd { rest: "update t set a = 1 where id = 4;".into(), commit: "end".into() });
+        assert_eq!(hold_commit("update t set a = 1 where id = 4; commit; select 1;", pg), HeldCommit::InMiddle("commit".into()));
+        assert_eq!(hold_commit("update t set a = 1 where id = 4; rollback;", pg), HeldCommit::None);
+        let held = held_commit_answer("commit", None);
+        assert_eq!(held["commit"]["status"], "waits_for_user");
+        assert_eq!(held["not_run"], json!(["commit"]), "what didn't run is listed as not run");
+        let e = commit_in_middle("commit", "Claude Code");
+        assert!(e.message.contains("Nothing ran"), "{}", e.message);
+    }
 
     /// 14k: reuse first, adopt before adding, more only on purpose.
     #[test]

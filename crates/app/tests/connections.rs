@@ -128,7 +128,7 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
     let tab_id = tab.entity_id();
     cx.update(|cx| {
         Transactions::ensure(cx).update(cx, |t, cx| {
-            let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0 };
+            let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0, by: None };
             t.record(SessionKey::first(connection), run, cx)
         })
     });

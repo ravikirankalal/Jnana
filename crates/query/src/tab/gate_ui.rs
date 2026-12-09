@@ -204,6 +204,23 @@ impl QueryTab {
             send(self, confirmation.token, window, cx);
             return;
         }
+        // The writer's Always allow covers this question (Preferences ›
+        // Agents; never on Production): it runs without the dialog, and
+        // Messages says so.
+        let covered = self
+            .connection(cx)
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).cloned())
+            .is_some_and(|p| crate::allow::question_covered(&p, self.run_by.as_deref(), &confirmation.reasons, cx));
+        if covered {
+            let (title, body) = crate::allow::covered_line(self.run_by.as_deref(), &confirmation.reasons);
+            self.answer_confirmation(ConfirmAnswer::AlwaysAllowed, cx);
+            self.append_outputs = self.confirm_stop.is_some_and(|s| !s.prefix);
+            send(self, confirmation.token, window, cx);
+            // After the send: a fresh run clears Messages, an appended one
+            // keeps them.
+            self.messages.push(messages::Message::new(messages::Tone::Info, title, body));
+            return;
+        }
         self.confirming = Some(super::ConfirmInfo { statement, sql, reasons: confirmation.reasons.clone() });
         let this = cx.entity().downgrade();
         let declined = this.clone();
@@ -244,6 +261,8 @@ impl QueryTab {
             self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, false));
             self.output_kind = OutputKind::Messages;
         }
+        // An agent's COMMIT after it was held back too.
+        self.tell_held_commit(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
     }

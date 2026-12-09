@@ -16,11 +16,18 @@ pub struct LastAgent {
     pub session: Option<String>,
 }
 
-/// Why a terminal's open transaction ended while it was away.
+/// Why a terminal's open transaction ended without the user's Roll back:
+/// while it was away, or (`Automatically`) under the user's eyes, by Jnana
+/// or the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RolledBackWhen {
     ConnectionClosed,
     JnanaQuit,
+    /// Rolled back while open, for this cause (never `User`): the auto
+    /// rollback time ran out, the session ended, the server rolled it back,
+    /// or a statement in it failed. The agent's answer says
+    /// `transaction_lost`.
+    Automatically(jnana_db::RollbackCause),
 }
 
 /// The faint line after the last block: "Rolled back when the connection
@@ -29,12 +36,42 @@ pub(crate) fn rolled_back_text(when: RolledBackWhen, writes: usize) -> String {
     let base = match when {
         RolledBackWhen::ConnectionClosed => "Rolled back when the connection closed",
         RolledBackWhen::JnanaQuit => "Rolled back when Jnana quit",
+        RolledBackWhen::Automatically(cause) => return auto_rolled_back_text(cause, writes, 0, None, ""),
     };
     match writes {
         0 => base.to_string(),
         1 => format!("{base} (1 write)"),
         n => format!("{base} ({n} writes)"),
     }
+}
+
+/// The line where the Commit bar was, when the transaction was rolled back
+/// without the user: "Rolled back automatically · left open 5 minutes · 1
+/// row change undone · 15:58". `limit`: the auto-rollback time (Timeout).
+pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str) -> String {
+    use jnana_db::RollbackCause as C;
+    let why = match cause {
+        C::Timeout => match limit.map(|d| d.as_secs()) {
+            Some(s) if s >= 60 && s % 60 == 0 => format!("left open {}", plural(s / 60, "minute")),
+            Some(s) if s > 0 => format!("left open {}", plural(s, "second")),
+            _ => "left open too long".to_string(),
+        },
+        C::SessionLost => "the connection's session ended".to_string(),
+        C::Server => "the server rolled it back".to_string(),
+        C::Failed => "a statement in it failed".to_string(),
+        C::User => "you rolled it back".to_string(),
+    };
+    let undone = match (rows, writes) {
+        (0, 0) => None,
+        (0, w) => Some(format!("{} undone", plural(w as u64, "write"))),
+        (r, _) => Some(format!("{} undone", plural(r, "row change"))),
+    };
+    let at = Some(at.to_string()).filter(|a| !a.is_empty());
+    ["Rolled back automatically".to_string()].into_iter().chain(Some(why)).chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
+}
+
+fn plural(n: u64, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
 }
 
 /// What the agent strip says (canvas AgentStrip): the lead in the
@@ -67,10 +104,14 @@ pub(crate) fn release_tooltip(connection: &str) -> String {
 
 /// A rolled-back note, drawn after block `after` (`None`: before the first).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RolledBack {
+pub struct RolledBack {
     pub after: Option<u64>,
     pub when: RolledBackWhen,
     pub writes: usize,
+    /// The row changes it undid (known for `Automatically`, else 0).
+    pub rows: u64,
+    /// When ("15:58"), for `Automatically`.
+    pub at: Option<String>,
     pub text: String,
 }
 
@@ -151,7 +192,19 @@ impl AgentMemory {
     }
 
     pub fn note_rolled_back(&mut self, after: Option<u64>, when: RolledBackWhen, writes: usize) {
-        self.rolled_back = Some(RolledBack { after, when, writes, text: rolled_back_text(when, writes) });
+        self.rolled_back = Some(RolledBack { after, when, writes, rows: 0, at: None, text: rolled_back_text(when, writes) });
+    }
+
+    /// Rolled back without the user while open (never `User`).
+    pub fn note_auto_rolled_back(&mut self, after: Option<u64>, cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str) {
+        self.rolled_back = Some(RolledBack {
+            after,
+            when: RolledBackWhen::Automatically(cause),
+            writes,
+            rows,
+            at: Some(at.to_string()),
+            text: auto_rolled_back_text(cause, writes, rows, limit, at),
+        });
     }
 }
 
@@ -213,11 +266,18 @@ mod tests {
         assert_eq!(rolled_back_text(RolledBackWhen::JnanaQuit, 0), "Rolled back when Jnana quit");
         assert_eq!(rolled_back_text(RolledBackWhen::ConnectionClosed, 1), "Rolled back when the connection closed (1 write)");
         assert_eq!(rolled_back_text(RolledBackWhen::JnanaQuit, 2), "Rolled back when Jnana quit (2 writes)");
+        use jnana_db::RollbackCause as C;
+        let five = Some(std::time::Duration::from_secs(300));
+        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, five, "15:58"), "Rolled back automatically · left open 5 minutes · 1 row change undone · 15:58");
+        assert_eq!(auto_rolled_back_text(C::SessionLost, 2, 7, None, "15:58"), "Rolled back automatically · the connection's session ended · 7 row changes undone · 15:58");
+        assert_eq!(auto_rolled_back_text(C::Server, 1, 0, None, "09:01"), "Rolled back automatically · the server rolled it back · 1 write undone · 09:01");
+        assert_eq!(auto_rolled_back_text(C::Failed, 0, 0, None, "09:01"), "Rolled back automatically · a statement in it failed · 09:01");
+        assert_eq!(auto_rolled_back_text(C::Timeout, 1, 1, Some(std::time::Duration::from_secs(90)), "1:00"), "Rolled back automatically · left open 90 seconds · 1 row change undone · 1:00");
         let mut m = AgentMemory::default();
         m.note_rolled_back(Some(4), RolledBackWhen::JnanaQuit, 2);
         assert_eq!(
             m.rolled_back,
-            Some(RolledBack { after: Some(4), when: RolledBackWhen::JnanaQuit, writes: 2, text: "Rolled back when Jnana quit (2 writes)".into() })
+            Some(RolledBack { after: Some(4), when: RolledBackWhen::JnanaQuit, writes: 2, rows: 0, at: None, text: "Rolled back when Jnana quit (2 writes)".into() })
         );
     }
 

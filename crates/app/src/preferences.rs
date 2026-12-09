@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod agents;
+mod always_allow;
 mod history;
 mod names;
 mod suggestions;
@@ -70,6 +71,12 @@ struct PreferencesView {
 
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
     open_at(Section::Shortcuts, window, cx);
+}
+
+/// Preferences opened at Agents (Always allow: the chips' "Preferences ›
+/// Agents…").
+pub fn open_agent_preferences(window: &mut Window, cx: &mut App) {
+    open_at(Section::Agents, window, cx);
 }
 
 /// Preferences opened at About (the title bar's mark opens it).

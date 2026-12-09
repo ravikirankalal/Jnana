@@ -299,7 +299,7 @@ fn open_txn(ui: &Ui, cx: &mut TestAppContext, key: SessionKey, txn: u64, tab: &E
     let tab_id = tab.entity_id();
     cx.update(|cx| {
         jnana_query::txn::Transactions::ensure(cx).update(cx, |t, cx| {
-            let run = jnana_query::txn::RunWrites { statements: vec![UPDATE.into()], marks: vec![0], tab: Some(tab_id), returned_rows: 0 };
+            let run = jnana_query::txn::RunWrites { statements: vec![UPDATE.into()], marks: vec![0], tab: Some(tab_id), returned_rows: 0, by: None };
             t.record(key, run, cx)
         })
     });

@@ -34,10 +34,17 @@ pub(super) enum Approval {
     /// `always`: the user chose Always allow and this connection's access
     /// changed from that one to Read and write (their standing choice,
     /// said in this answer only); `None` when nothing changed.
-    Approved { how: String, commit: bool, always: Option<AgentAccess> },
+    /// `question_shown`: the card showed the gate's own question (the
+    /// caller's `question`), so its Run anyway answers that question too.
+    Approved { how: String, commit: bool, always: Option<AgentAccess>, question_shown: bool },
     /// Read and write access: its dry run passed and it runs without a
     /// question, still marked as a write ("without asking").
     Allowed(String),
+    /// The user's Always allow for this agent's `kind` here (canvas
+    /// agent-allow): its dry run passed (none for a file) and it runs
+    /// without a question, marked "Always allowed" (`how`), and its answer
+    /// says `by: "always_allow"`. `since`: when the user chose it.
+    AlwaysAllowed { how: String, kind: jnana_db::AllowKind, since: String },
     /// Declined or not answered: the agent's reply, nothing ran.
     Stopped(Value),
 }
@@ -87,11 +94,6 @@ fn call_key(args: &Value) -> String {
     }
 }
 
-/// The access Always allow changed, from `before` to Read and write:
-/// `None` when it was Read and write already (nothing changed).
-fn raised_from(before: Option<AgentAccess>) -> Option<AgentAccess> {
-    before.filter(|a| *a != AgentAccess::ReadWrite)
-}
 
 /// Whether request `id` is waiting for the user's answer on a card.
 pub(super) fn request_awaits_user(id: &str, cx: &gpui_kit::App) -> bool {
@@ -166,7 +168,21 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
 /// run it"). Off Production: the dry run runs at once, then the real run
 /// waits for Run it. On Production: Dry run (a click) first, then the
 /// real run waits for the name, and commits in the same step.
-pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, t: &Target, cx: &mut AsyncApp) -> Result<Approval, AgentError> {
+/// `question`: the gate's own question about `sql` (what the tab would ask:
+/// no WHERE, DROP, a commit by itself), shown on the real-run card so its
+/// answer is the answer to that question (asked once, with Run anyway and
+/// never Always allow).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn approve(
+    client: ClientId,
+    args: &Value,
+    tab: &Entity<TerminalTab>,
+    sql: &str,
+    reason: &str,
+    question: Option<jnana_terminal::ApprovalQuestion>,
+    t: &Target,
+    cx: &mut AsyncApp,
+) -> Result<Approval, AgentError> {
     let (access, production, confirms_commits, name) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
@@ -198,6 +214,38 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     // on Read and write.
     let procedural = forced.or_else(|| procedural_reason(sql, engine));
     let no_dry_run = procedural.clone().or_else(|| savepoint_aware(check.no_dry_run, txn_open, sql, engine));
+    // Always allow (canvas agent-allow): the user's choice for this agent's
+    // kind of write here, never on Production (the stored check says so)
+    // and never for procedural code (it has no kind). Edits and deletes
+    // still dry-run first; a file's writes can't, and run as the user chose.
+    let always = cx.update(|cx| {
+        let agent = tab.read(cx).agent_name()?.to_string();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(tab.read(cx).connection()).cloned()?;
+        let kind = jnana_db::AllowKind::of_script(sql, engine)?;
+        let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, &profile, kind)?.to_string();
+        Some((agent, kind, since))
+    });
+    if let Some((agent, kind, since)) = always
+        && procedural_reason(sql, engine).is_none()
+    {
+        let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
+        let file = args.get("_no_dry_run").is_some();
+        if !file && no_dry_run.is_none() {
+            let (dry, at) = match dry_run_at(client, args, tab, sql, reason, None, t, cx).await? {
+                Ok(done) => done,
+                Err(running) => return Ok(Approval::Stopped(running)),
+            };
+            if let DryRun::Failed(message) = dry {
+                set_state(tab, AgentState::Idle, cx);
+                return Ok(Approval::Stopped(at.answer(&message)));
+            }
+        }
+        if file || no_dry_run.is_none() {
+            return Ok(Approval::AlwaysAllowed { how, kind, since });
+        }
+        // Not a file, and it can't be dry-run (inside a transaction, what a
+        // savepoint can't undo): it still asks.
+    }
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.
     if access == Some(AgentAccess::ReadWrite) && procedural.is_none() {
@@ -252,6 +300,14 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     })
     .map_err(window_gone)?
     .map_err(tab_refusal)?;
+    // The gate's question on the same card, right after it is asked. A
+    // card that refuses it shows only the write: its Run it then answers
+    // the write alone, and the tab still asks its question.
+    let question_shown = match question {
+        Some(q) => cx.update(|cx| tab.update(cx, |tab, cx| tab.set_approval_question(q, cx))).is_ok()
+            && cx.update(|cx| tab.read(cx).approval_summary().is_some_and(|s| s.question.is_some())),
+        None => false,
+    };
     let wanted = wants(&dry, &title);
     set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
@@ -260,21 +316,24 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
             commit: commits && confirms_commits,
             always: None,
+            question_shown,
         }),
         // Off Production only (the card offers it there): this connection
         // becomes Read and write; writes still dry-run first.
-        Some(ApprovalAnswer::RunAlways) => {
+        // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
+        // offers it off Production only, never with Jnana's question): this
+        // one runs, and from now on that kind runs without asking (after a
+        // dry run). Stored per agent and connection; the access level stays.
+        Some(ApprovalAnswer::RunAlways(kind)) => {
             let id = cx.update(|cx| tab.read(cx).connection());
-            // The access as it is now (the user may have changed it while
-            // the card waited): only a real change is said, once.
-            let before = cx.update(|cx| {
-                let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned();
-                profile.map(|p| AppPrefs::global(cx).prefs().agents.access_to(&p))
-            });
-            cx.update(|cx| AppPrefs::update(cx, move |p| {
-                p.agents.per_connection.insert(id, AgentAccess::ReadWrite);
-            }));
-            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false, always: raised_from(before) })
+            let agent_name = agent.clone();
+            cx.update(|cx| super::allow::set_agent_kind(&agent_name, id, kind, true, cx));
+            Ok(Approval::Approved {
+                how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
+                commit: false,
+                always: None,
+                question_shown,
+            })
         }
         other => Ok(stopped(tab, other, "real run", cx)),
     }
@@ -599,16 +658,6 @@ mod tests {
         assert_eq!(at.answer("ERROR: oops")["message"], "The dry run failed, so nothing was run: ERROR: oops");
         let one = failed_at("UPDATE t SET a = 1 WHERE id = 2", Postgres, Some("UPDATE t SET a = 1 WHERE id = 2"), &["Set a".into()], &[]);
         assert_eq!(one.answer("ERROR: x")["message"], "The dry run failed (Set a), so nothing was run: ERROR: x");
-    }
-
-    /// Always allow on a connection already Read and write changes
-    /// nothing, so nothing is said; from any other access it says the
-    /// true before.
-    #[test]
-    fn always_allow_says_only_a_real_change() {
-        assert_eq!(raised_from(Some(AgentAccess::ReadWrite)), None);
-        assert_eq!(raised_from(Some(AgentAccess::AskWrites)), Some(AgentAccess::AskWrites));
-        assert_eq!(raised_from(None), None);
     }
 
     /// A cancelled approval answers cancelled: nothing ran, nothing will.

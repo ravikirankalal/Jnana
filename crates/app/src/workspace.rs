@@ -1053,6 +1053,13 @@ impl Workspace {
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)
                 }
+                // Canvas agent-allow: the commit strip's Always allow (the
+                // tab committed already) and the chip's Preferences link.
+                QueryTabEvent::AlwaysAllowCommits { connection, agent } => match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, *connection, jnana_db::AllowKind::Commits, true, cx),
+                    None => crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx),
+                },
+                QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
                 _ => {}
             }
             // A run that finished out of sight marks its tab until it is seen.

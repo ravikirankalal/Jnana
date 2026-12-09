@@ -106,37 +106,8 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
         },
     ));
 
-    // Connections set on their own (the approval card's Always allow).
-    let own: Vec<(uuid::Uuid, String, AgentAccess)> = {
-        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        prefs
-            .per_connection
-            .iter()
-            .filter_map(|(id, a)| registry.profile(*id).map(|p| (*id, p.display_name(), *a)))
-            .collect()
-    };
-    let own = (!own.is_empty()).then(|| {
-        v_flex()
-            .gap_1()
-            .child(note("Set on their own, with Always allow when an agent asked to write:"))
-            .child(v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(own.into_iter().enumerate().map(
-                |(i, (id, name, access))| {
-                    h_flex()
-                        .gap_3()
-                        .pl_3p5()
-                        .pr_2()
-                        .py_1p5()
-                        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
-                        .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(access.label()))
-                        .child(Button::new(SharedString::from(format!("agents-own-reset-{i}"))).outline().small().label("Reset").on_click(move |_, _, cx| {
-                            AppPrefs::update(cx, move |p| {
-                                p.agents.per_connection.remove(&id);
-                            });
-                        }))
-                },
-            )))
-    });
+    // Canvas agent-allow (Prefs): Always allow replaces "Set on their own".
+    let always_allow = super::always_allow::render(cx);
 
     // Phase 9 decision 9: when Jnana comes to the front for an agent.
     let front_now = prefs.bring_to_front;
@@ -269,6 +240,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
     v_flex()
         .gap_5()
         .child(header)
+        .child(always_allow)
         .child(
             h_flex()
                 .items_start()
@@ -283,8 +255,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                                 .gap_2()
                                 .child(section("Access by environment", cx))
                                 .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
-                                .child(access)
-                                .children(own),
+                                .child(access),
                         )
                         .child(front)
                         .child(one_per_connection)
@@ -350,7 +321,7 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
 }
 
 /// Phase 14: the client's Always allow switch (canvas PrefsAgents):
-/// "Always allowed", tinted, when on. Turning it off leaves agent mode on
+/// "Agent mode without asking", tinted when on. Turning it off leaves agent mode on
 /// where it is on; removing the client ends it too.
 fn always_row(i: usize, c: &AllowedClient, cx: &App) -> AnyElement {
     let theme = cx.theme();
@@ -384,7 +355,7 @@ fn always_row(i: usize, c: &AllowedClient, cx: &App) -> AnyElement {
             div().flex_none().pt_0p5().child(
                 Switch::new(SharedString::from(format!("agents-always-{i}")))
                     .checked(on)
-                    .accessibility_label(format!("Always allow {}", c.name))
+                    .accessibility_label(format!("{}: agent mode without asking", c.name))
                     .on_change(move |on: &bool, _, cx| {
                         let (on, n, p) = (*on, name.clone(), path.clone());
                         AppPrefs::update(cx, move |prefs| {
@@ -396,11 +367,14 @@ fn always_row(i: usize, c: &AllowedClient, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-const ALWAYS_NOTE: &str = "Agent mode on every connection except Production, without asking, after restarts too.";
+/// Canvas agent-allow (Prefs): renamed so it isn't mistaken for Always allow
+/// of writes and commits, which is set per connection above.
+const ALWAYS_NOTE: &str = "Turns agent mode on for it on every connection except Production, after restarts too. What it may run without asking is set in Always allow.";
 
-/// The switch's label: "Always allowed" when on.
+/// The switch's label, on or off.
 fn always_label(on: bool) -> &'static str {
-    if on { "Always allowed" } else { "Always allow" }
+    let _ = on;
+    "Agent mode without asking"
 }
 
 #[cfg(test)]
@@ -415,7 +389,7 @@ mod tests {
     }
 
     /// Phase 14: the switch sets Always allow for that client only, and
-    /// reads "Always allowed" when on.
+    /// reads "Agent mode without asking".
     #[test]
     fn the_always_allow_switch_is_per_client() {
         let client = |name: &str, path: &str| AllowedClient { name: name.into(), path: path.into(), allowed_at: String::new(), last_seen: None, always_allow: false };
@@ -425,7 +399,7 @@ mod tests {
         assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
         assert!(!prefs.always_allows("Claude Code", "/opt/claude"), "same name, other program");
         assert!(!crate::agents::turn_on::set_always_allow(&mut prefs, "Cursor", "/x", true), "not an allowed client");
-        assert_eq!((always_label(true), always_label(false)), ("Always allowed", "Always allow"));
+        assert_eq!((always_label(true), always_label(false)), ("Agent mode without asking", "Agent mode without asking"));
         crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", false);
         assert!(!prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
         // Remove ends it: the entry is gone.

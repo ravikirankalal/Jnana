@@ -6,7 +6,11 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
-use gpui_kit::{AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+};
 use jnana_ui::AppIcon;
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
@@ -144,8 +148,41 @@ impl QueryTab {
 
     pub(super) fn render_agent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let strip = self.agent_strip.as_ref()?;
-        let theme = cx.theme();
+        // Always allow (phase 14): what the agent, and the user, are always
+        // allowed on this connection; each chip opens its switches.
+        let connection = self.connection(cx);
+        let profile = connection.and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned());
+        let agent_kinds = profile.as_ref().and_then(|p| crate::allow::allowed_kinds(p, Some(&strip.agent), cx));
+        let yours = profile.as_ref().is_some_and(|p| crate::allow::allowed_kinds(p, None, cx).is_some());
         let step = strip.step;
+        let chip = |id: &'static str, text: String, agent: Option<String>, tinted: bool, cx: &mut Context<Self>| {
+            let theme = cx.theme();
+            div()
+                .id(id)
+                .test_support()
+                .flex_none()
+                .h(rems(1.4667))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(theme.radius)
+                .border_1()
+                .text_size(rems(0.8))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .when(tinted, |d| d.border_color(theme.primary.opacity(0.35)).bg(theme.primary.opacity(0.12)).text_color(theme.primary))
+                .when(!tinted, |d| d.border_color(theme.border).bg(theme.muted).text_color(theme.foreground))
+                .hover(|s| s.opacity(0.85))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what is always allowed here").build(window, cx))
+                .child(SharedString::from(text))
+                .when_some(connection, |d, connection| {
+                    d.on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::OpenAllowances { connection, agent: agent.clone() })))
+                })
+                .into_any_element()
+        };
+        let agent_chip = agent_kinds.map(|kinds| chip("query-agent-allowed", format!("{}: {kinds}", strip.agent), Some(strip.agent.clone()), true, cx));
+        let your_chip = yours.then(|| chip("query-you-allowed", "Your commits: always allowed".to_string(), None, false, cx));
+        let theme = cx.theme();
         Some(
             h_flex()
                 .id("query-agent-strip")
@@ -165,6 +202,8 @@ impl QueryTab {
                 .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
                 .child(div().min_w_0().truncate().child(SharedString::from(strip.text.clone())))
                 .child(div().flex_1())
+                .children(your_chip)
+                .children(agent_chip)
                 .children(step.map(|s| {
                     Button::new("query-agent-step")
                         .outline()

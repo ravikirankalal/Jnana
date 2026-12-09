@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, AsyncApp, Entity, Global};
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Global};
 use jnana_connections::{ConnectionRegistry, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::RollbackCause;
 use jnana_terminal::{RunBy, TerminalTab};
@@ -135,10 +135,122 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                     rows_changed,
                 },
             };
+            if let TxnEnding::RolledBack { cause, .. } = *ending
+                && ended.ended_by == "jnana"
+            {
+                note_lost(*key, cause, &ended, t, cx);
+            }
             cx.default_global::<Txns>().ended.insert(*key, ended);
         }
         _ => {}
     }
+}
+
+/// Transactions of agents' sessions that Jnana (or the server) rolled
+/// back by itself, per session token, for the agent's next answer
+/// (`transaction_lost`, taken once). Never silent: Activity says it too.
+#[derive(Default)]
+struct LostTxns(HashMap<String, Vec<Value>>);
+impl Global for LostTxns {}
+
+/// Why Jnana rolled a transaction back by itself, as the lines say it.
+pub(super) fn rollback_why(cause: RollbackCause) -> &'static str {
+    match cause {
+        RollbackCause::Timeout => "it was left open too long",
+        RollbackCause::SessionLost => "the connection's session ended",
+        RollbackCause::Server => "the server rolled it back",
+        RollbackCause::Failed => "a statement in it failed",
+        RollbackCause::User => "you rolled it back",
+    }
+}
+
+/// "1 row change undone", "3 row changes undone", "2 writes undone".
+fn undone_words(writes: Option<usize>, rows: u64) -> String {
+    match (rows, writes) {
+        (1, _) => "1 row change undone".into(),
+        (0, Some(1)) => "1 write undone".into(),
+        (0, Some(n)) if n > 0 => format!("{n} writes undone"),
+        (0, _) => "nothing to undo".into(),
+        (n, _) => format!("{n} row changes undone"),
+    }
+}
+
+/// The agent's `transaction_lost` entry for a rollback Jnana did.
+fn lost_json(where_: &str, handle: Option<String>, cause: RollbackCause, e: &Ended, at: &str) -> Value {
+    json!({
+        "where": where_,
+        "handle": handle,
+        "status": "rolled_back",
+        "ended_by": "jnana",
+        "why": rollback_why(cause),
+        "writes": e.writes,
+        "rows_changed": e.rows_changed,
+        "at": at,
+        "message": format!("Jnana rolled back the open transaction by itself ({}): {}. Nothing in it is saved; run the writes again if they are still wanted.", rollback_why(cause), undone_words(e.writes, e.rows_changed)),
+    })
+}
+
+/// A rollback Jnana did on session `key`: an Activity line on its
+/// connection ("Rolled back automatically · the connection's session ended
+/// · 1 row change undone · 15:58") and, when the session was an agent's
+/// terminal or file, its `transaction_lost` for the agent's next answer.
+fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &mut App) {
+    let at = chrono::Local::now().format("%H:%M").to_string();
+    let terminal = terminal_of(key, t, cx);
+    let file = terminal.is_none().then(|| file_of(key, t, cx)).flatten();
+    let hub = Hub::try_global(cx);
+    let (token, where_, handle, connection, by_agent) = if let Some(tab) = &terminal {
+        let token = hub.as_ref().and_then(|h| h.read(cx).session_of_terminal(tab, cx));
+        let handle = token.as_deref().and_then(|tk| hub.as_ref().and_then(|h| h.read(cx).handle_in(tk, super::handles::Kind::Terminal, tab.entity_id().as_u64())));
+        let r = tab.read(cx);
+        (token, r.title().to_string(), handle, Some(r.connection()), r.last_agent().is_some() || r.agent().is_some())
+    } else if let Some(file) = &file {
+        let token = hub.as_ref().and_then(|h| h.read(cx).live_session_of_file(file.entity_id()));
+        let handle = token.as_deref().and_then(|tk| hub.as_ref().and_then(|h| h.read(cx).handle_in(tk, super::handles::Kind::File, file.entity_id().as_u64())));
+        let f = file.read(cx);
+        (token.clone(), super::file_tools::name_of(file, cx), handle, f.connection(cx), token.is_some())
+    } else {
+        return;
+    };
+    if !by_agent && token.is_none() {
+        return;
+    }
+    if let Some(connection) = connection {
+        let steps = AgentSteps::global(cx);
+        let entry = crate::agent_steps::Entry {
+            step: None,
+            by: RunBy::Jnana,
+            title: "Rolled back automatically".into(),
+            reason: format!("{} · {} · {} · {at}", where_, rollback_why(cause), undone_words(e.writes, e.rows_changed)),
+            tab: terminal.as_ref().map(Entity::downgrade),
+            block: None,
+            file: file.as_ref().map(Entity::downgrade),
+            outcome: Some("rolled back".into()),
+            name: None,
+            sql: None,
+            tag: None,
+            queries: Vec::new(),
+        };
+        steps.update(cx, |s, cx| {
+            s.push(connection, entry, cx);
+        });
+    }
+    if let Some(token) = token {
+        let lost = lost_json(&where_, handle, cause, e, &at);
+        cx.default_global::<LostTxns>().0.entry(token).or_default().push(lost);
+    }
+}
+
+/// The file tab whose own session is `key`.
+fn file_of(key: SessionKey, t: &Target, cx: &App) -> Option<Entity<jnana_query::QueryTab>> {
+    let ws = t.startup.read(cx).workspace()?;
+    ws.read(cx).all_query_tabs().into_iter().find(|q| q.read(cx).session_key(cx) == Some(key))
+}
+
+/// The rollbacks Jnana did on session `token`'s transactions since its
+/// last answer (taken once), for `transaction_lost` on the next one.
+pub(super) fn take_lost(token: &str, cx: &mut App) -> Vec<Value> {
+    cx.try_global::<LostTxns>().is_some_and(|l| l.0.contains_key(token)).then(|| cx.default_global::<LostTxns>().0.remove(token).unwrap_or_default()).unwrap_or_default()
 }
 
 /// The terminal whose session is `key`.
@@ -287,9 +399,19 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits.
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
-    set_waiter(&tab, Some(agent), cx);
-    let answer = watch_transaction(client, key, txn, wait, cx).await;
+    // Its commits always allowed here (and only its writes in it): the tab
+    // commits by itself, with its visible line, instead of waiting.
+    cx.update(|cx| super::allow::sync_tab(&tab, cx));
+    let auto = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.commit_automatically(window, cx))).unwrap_or(false);
+    if !auto {
+        set_waiter(&tab, Some(agent), cx);
+    }
+    let mut answer = watch_transaction(client, key, txn, wait, cx).await;
     set_waiter(&tab, None, cx);
+    if auto {
+        answer["by"] = json!("always_allow");
+        answer["message"] = json!("Committed without asking: the user chose Always allow your commits on this connection. The terminal says \"Committed automatically\".");
+    }
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {
             Some("committed") => "committed",
@@ -446,6 +568,23 @@ mod tests {
         assert_eq!(ended_by(Some(RollbackCause::User), false), "user");
         assert_eq!(ended_by(Some(RollbackCause::SessionLost), false), "jnana");
         assert_eq!(ended_by(Some(RollbackCause::Timeout), true), "jnana");
+    }
+
+    /// A rollback Jnana did by itself is told: what was undone and why,
+    /// never a silent `transaction: null`.
+    #[test]
+    fn a_rollback_jnana_did_is_told_with_what_was_undone() {
+        assert_eq!(undone_words(Some(1), 1), "1 row change undone");
+        assert_eq!(undone_words(Some(2), 5), "5 row changes undone");
+        assert_eq!(undone_words(Some(2), 0), "2 writes undone");
+        assert_eq!(undone_words(None, 0), "nothing to undo");
+        let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", writes: Some(1), rows_changed: 1 };
+        let v = lost_json("Terminal 1", Some("t1".into()), RollbackCause::Timeout, &e, "15:58");
+        assert_eq!(v["ended_by"], "jnana");
+        assert_eq!(v["why"], "it was left open too long");
+        assert_eq!(v["handle"], "t1");
+        assert!(v["message"].as_str().unwrap().contains("1 row change undone"), "{v}");
+        assert_eq!(rollback_why(RollbackCause::SessionLost), "the connection's session ended");
     }
 
     #[test]

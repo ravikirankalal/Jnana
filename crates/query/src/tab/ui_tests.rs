@@ -944,6 +944,39 @@ fn the_commit_bar_shows_under_an_agent_strip_after_an_uncounted_write(cx: &mut T
     commit_bar_shows_with_an_agent_strip(cx, true);
 }
 
+/// Always allow (phase 14, canvas QueryCommit): the strip offers it for a
+/// transaction that is one writer's, named for that writer, and never
+/// when the user's and an agent's writes are both in it.
+#[gpui_kit::test]
+fn the_commit_strip_offers_always_allow_for_one_writer_only(cx: &mut TestAppContext) {
+    let id = confirming_connection_with_txn(cx, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "UPDATE orders SET status = 'paid' WHERE id = 7;".into(), false, window, cx));
+    let key = jnana_connections::SessionKey::new(id, jnana_db::SessionId::FIRST);
+    let me = tab.entity_id();
+    let record = |cx: &mut VisualTestContext, by: Option<&str>| {
+        let run = crate::txn::RunWrites {
+            statements: vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()],
+            tab: Some(me),
+            by: by.map(str::to_string),
+            ..Default::default()
+        };
+        cx.update(|_, cx| crate::txn::Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx)));
+        cx.run_until_parked();
+    };
+    let always = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("commit-strip-commit").is_some(), "the strip shows");
+            window.try_find("commit-strip-always").map(|b| b.label().unwrap_or_default().to_string())
+        })
+    };
+    assert_eq!(always(cx), None, "no run tied to it yet: no Always allow");
+    record(cx, Some("Claude"));
+    assert_eq!(always(cx).as_deref(), Some("Always allow Claude’s commits"));
+    record(cx, None);
+    assert_eq!(always(cx), None, "the user's write too: Commit only");
+}
+
 // ---------------------------------------------------------------------------
 // Phase 14 QA: unsaved grid edits survive a re-query; the agent's view of them
 // ---------------------------------------------------------------------------
@@ -1273,9 +1306,22 @@ mod confirmation_stop {
     /// sent: (script, statement, confirmed).
     #[allow(clippy::type_complexity)]
     fn simulated_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>, bool)>>>) {
+        simulated_tab_with(cx, FILE, false)
+    }
+
+    /// [`simulated_tab`] with its own file text, on a connection that
+    /// confirms commits or not.
+    #[allow(clippy::type_complexity)]
+    fn simulated_tab_with(
+        cx: &mut TestAppContext,
+        text: &str,
+        confirm_commits: bool,
+    ) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>, bool)>>>) {
         setup(cx);
-        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let mut profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        profile.confirm_commits = confirm_commits;
         let id = profile.id;
+        let text = text.to_string();
         cx.update(|cx| {
             crate::txn::Transactions::ensure(cx);
             jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
@@ -1284,7 +1330,7 @@ mod confirmation_stop {
         cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
         cx.run_until_parked();
         let (handle, tab) = cx
-            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), FILE.into(), false, window, cx))))
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
             .expect("open the test window");
         let mut vcx = VisualTestContext::from_window(handle, cx);
         let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1356,6 +1402,98 @@ mod confirmation_stop {
         assert_eq!(ok, "Run anyway");
         click(&mut vcx, "cancel");
         assert_eq!(sent.borrow().len(), 1, "cancelled: nothing more was sent");
+    }
+
+    /// Always allow (phase 14): a question the writer's Always allow covers
+    /// runs without the dialog, says so in Messages, and the answer is
+    /// AlwaysAllowed. The user's own (Yours) and an agent's are separate.
+    #[gpui_kit::test]
+    fn a_covered_question_runs_without_asking_and_says_so(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        let id = tab.read_with(&vcx, |t, cx| t.connection(cx)).expect("its connection");
+        // The agent's Always allow doesn't cover the user's own run.
+        vcx.update(|_, cx| {
+            jnana_ui::AppPrefs::update(cx, |p| {
+                p.agents.set_allowed("Claude Code", id, jnana_db::AllowKind::Edits, true, "2026-12-09T15:00:00+05:30");
+                assert!(p.agents.set_question("Claude Code", id, jnana_db::CoveredQuestion::EveryRowEdit, true, "2026-12-09T15:00:00+05:30"));
+            })
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "the user's own run still asks");
+        click(&mut vcx, "cancel");
+        // The agent's run, under its strip, is covered.
+        tab.update(&mut vcx, |t, cx| {
+            t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+            t.set_next_run_reason(Some("Mark every order".into()));
+        });
+        sent.borrow_mut().clear();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AlwaysAllowed));
+        assert_eq!(sent.borrow().iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(2), false), (Some(2), true)]);
+        let line = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title.starts_with("Ran without asking")).map(|m| (m.title.clone(), m.body.clone())));
+        let (title, body) = line.expect("Messages says it wasn't asked");
+        assert!(title.starts_with("Ran without asking · Always allow for Claude Code · "), "{title}");
+        assert_eq!(body.as_deref(), Some("Not asked: Run UPDATE on every row of orders?"));
+        // Yours covers the user's own.
+        vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_you_allowed(id, jnana_db::YourAllow::EveryRowWrites, true, "2026-12-09T15:00:00+05:30")));
+        tab.update(&mut vcx, |t, cx| t.set_agent_strip(None, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AlwaysAllowed));
+        assert!(titles(&tab, &vcx).iter().any(|t| t.starts_with("Ran without asking · your Always allow · ")), "{:?}", titles(&tab, &vcx));
+    }
+
+    /// Confirm commits holds an agent's own COMMIT in a file run: what comes
+    /// before it runs, it and what follows aren't sent, and Messages says
+    /// so. The user's own COMMIT runs; the agent's runs under its Always
+    /// allow for commits.
+    #[gpui_kit::test]
+    fn confirm_commits_holds_an_agents_own_commit(cx: &mut TestAppContext) {
+        const TEXT: &str = "SELECT 1;\nINSERT INTO t VALUES (1);\nCOMMIT;\nSELECT 4;\n";
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, TEXT, true);
+        let id = tab.read_with(&vcx, |t, cx| t.connection(cx)).expect("its connection");
+        let as_agent = |tab: &Entity<QueryTab>, vcx: &mut VisualTestContext| {
+            tab.update(vcx, |t, cx| {
+                t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+                t.set_next_run_reason(Some("Add the order".into()));
+            })
+        };
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        {
+            let sent = sent.borrow();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].0.contains("INSERT") && !sent[0].0.contains("COMMIT") && !sent[0].0.contains("SELECT 4"), "{sent:?}");
+        }
+        let held = tab.read_with(&vcx, |t, _| t.held_commit().cloned()).expect("the COMMIT is held");
+        assert_eq!((held.statement, held.sql.trim_end_matches(';'), held.rest), (2, "COMMIT", 1));
+        assert!(titles(&tab, &vcx).contains(&"Not run: Claude Code’s COMMIT · waits for your Commit".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+        // The COMMIT alone: nothing is sent.
+        sent.borrow_mut().clear();
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        assert_eq!(tab.read_with(&vcx, |t, _| t.held_commit().map(|h| (h.statement, h.rest))), Some((2, 0)));
+        // The user's own COMMIT runs.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
+        // The agent's, under its Always allow for commits.
+        vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed("Claude Code", id, jnana_db::AllowKind::Commits, true, "2026-12-09T15:00:00+05:30")));
+        sent.borrow_mut().clear();
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(sent.borrow()[0].0.contains("COMMIT"));
+        assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
     }
 
     #[gpui_kit::test]

@@ -159,8 +159,11 @@ pub(super) fn extra(statements: usize, sent: usize, commands: &[String]) -> Agen
         [one] => format!(" ({one} takes no name: commands such as BEGIN, COMMIT, SET and \\d never do)"),
         many => format!(" ({} take no name: commands such as BEGIN, COMMIT, SET and \\d never do)", many.join(", ")),
     };
-    err(Code::NamesExtra, format!("{sent} names for {what}{why}: give at most one name per statement, in order"))
-        .hint("argument: name; leave a name out and Jnana names that statement")
+    let hint = match commands {
+        [] => "argument: name; leave a name out and Jnana names that statement".to_string(),
+        cmds => format!("leave {} unnamed: name only the other statements, in order (argument: name); leave a name out and Jnana names that statement", cmds.join(", ")),
+    };
+    err(Code::NamesExtra, format!("{sent} names for {what}{why}: give at most one name per statement, in order")).hint(hint)
 }
 
 /// The statements of `sql` that take no name (commands: BEGIN, COMMIT,

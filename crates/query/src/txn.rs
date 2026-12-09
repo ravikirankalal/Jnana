@@ -109,6 +109,9 @@ pub struct OpenTxn<T: TxnView = TxnInfo> {
     tab: Option<EntityId>,
     marks: Vec<usize>,
     returned_rows: u64,
+    /// Who made its writes, in order of their first write: `None` is the
+    /// user, `Some(name)` an agent (phase 14, Always allow).
+    writers: Vec<Option<String>>,
 }
 
 /// An open transaction as the app shows it.
@@ -116,7 +119,22 @@ pub type PendingCommit = OpenTxn<TxnInfo>;
 
 impl<T: TxnView> OpenTxn<T> {
     fn new(info: T, confirms: bool) -> Self {
-        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0 }
+        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0, writers: Vec::new() }
+    }
+
+    /// Who made its writes, as the runs that made them said (`None` is the
+    /// user). Empty when no run of a query tab was tied to it.
+    pub fn writers(&self) -> &[Option<String>] {
+        &self.writers
+    }
+
+    /// The one writer of all its writes, when there is exactly one: the
+    /// user (`Some(None)`) or one agent. `None` with both, or none known.
+    pub fn sole_writer(&self) -> Option<Option<&str>> {
+        match self.writers.as_slice() {
+            [one] => Some(one.as_deref()),
+            _ => None,
+        }
     }
 
     /// The transaction, for Commit and Roll back.
@@ -190,6 +208,9 @@ impl<T: TxnView> OpenTxn<T> {
 
     fn adopt(&mut self, run: RunWrites) {
         self.returned_rows += run.returned_rows;
+        if !self.writers.contains(&run.by) {
+            self.writers.push(run.by.clone());
+        }
         if self.tab.is_none() || self.tab == run.tab {
             self.tab = run.tab;
             for mark in run.marks {
@@ -214,6 +235,8 @@ pub struct RunWrites {
     /// Rows the writes returned (DELETE … RETURNING), which the session
     /// does not count as changed.
     pub returned_rows: u64,
+    /// Who ran it: `None` the user, `Some(name)` an agent.
+    pub by: Option<String>,
 }
 
 impl RunWrites {
@@ -1173,6 +1196,7 @@ mod tests {
             marks: marks.to_vec(),
             tab: Some(tab(tab_id)),
             returned_rows: 0,
+            by: None,
         }
     }
 

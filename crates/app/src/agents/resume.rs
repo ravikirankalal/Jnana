@@ -35,7 +35,7 @@ fn lost_of(tab: &TerminalTab) -> Option<Lost> {
     tab.rolled_back().map(|(when, writes)| {
         let at = match when {
             RolledBackWhen::JnanaQuit => super::started_at(),
-            RolledBackWhen::ConnectionClosed => Utc::now(),
+            RolledBackWhen::ConnectionClosed | RolledBackWhen::Automatically(_) => Utc::now(),
         };
         Lost { when, writes, at }
     })
@@ -51,6 +51,7 @@ fn lost_note(lost: &Lost, handle: &str, connection: &str) -> String {
     match lost.when {
         RolledBackWhen::JnanaQuit => format!("Jnana restarted at {}: {what}", ist(lost.at)),
         RolledBackWhen::ConnectionClosed => format!("{connection} was closed (reopened at {}): {what}", ist(lost.at)),
+        RolledBackWhen::Automatically(cause) => format!("Jnana rolled it back by itself ({}): {what}", super::wait_tools::rollback_why(cause)),
     }
 }
 
