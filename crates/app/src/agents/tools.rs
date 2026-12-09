@@ -1215,6 +1215,12 @@ pub(super) fn db_error_of(lines: &[&str]) -> Option<jnana_db::DbError> {
     (e.code.is_some() || e.detail.is_some() || e.hint.is_some()).then_some(e)
 }
 
+/// The hint for an Oracle error that a `::` cast in `input` caused.
+fn cast_hint(input: &str, lines: &[&str]) -> Option<&'static str> {
+    let oracle_cast_error = lines.iter().any(|l| l.contains("ORA-00923") || l.contains("ORA-00911"));
+    (oracle_cast_error && input.contains("::")).then_some("Oracle has no :: cast: use CAST(x AS type)")
+}
+
 /// The PostgreSQL driver's `POSITION: 15` line, which
 /// [`jnana_db::error::without_position`] drops from what is shown.
 fn is_position_line(text: &str) -> bool {
@@ -1287,6 +1293,11 @@ pub(super) fn block_json(b: &Block) -> Value {
             // what its lines say (psql's lines have no SQLSTATE).
             if let Some(parts) = b.db_error.clone().or_else(|| db_error_of(&texts)) {
                 add_error_parts(&mut e, &parts);
+            }
+            // PostgreSQL's x::type on Oracle fails as a missing FROM or an
+            // invalid character: say what to write instead.
+            if let Some(hint) = cast_hint(&b.input, &texts) {
+                e["hint"] = json!(hint);
             }
             // Where in the statement: the server's position on the failed
             // statement, else psql's LINE n: and caret.
@@ -1867,6 +1878,16 @@ mod tests {
 
     /// An input with no terminator: incomplete, in the terminal's words,
     /// with what to add.
+    #[test]
+    fn a_postgres_cast_on_oracle_says_what_to_write() {
+        let mut b = Block::new(5, "ORA>".into(), "select '1'::int from dual;".into());
+        b.mark = jnana_terminal::Mark::Error;
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, "ORA-00923: FROM keyword not found where expected"));
+        assert_eq!(block_json(&b)["error"]["hint"], "Oracle has no :: cast: use CAST(x AS type)");
+        assert_eq!(cast_hint("select 1 from dual", &["ORA-00911: invalid character"]), None, "no :: in the input");
+        assert_eq!(cast_hint("select a::text", &["ERROR: column a does not exist"]), None, "not Oracle's error");
+    }
+
     /// What db sent in place of a statement is in the answer.
     #[test]
     fn a_rewritten_statement_says_what_was_sent() {

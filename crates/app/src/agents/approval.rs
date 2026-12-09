@@ -91,15 +91,20 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         return Ok(Approval::NotNeeded);
     }
     let (check, txn_open, engine) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some(), tab.read(cx).engine()));
-    if !check.writes {
+    // Procedural code may write whatever its statements say: asked always.
+    if !check.writes && procedural_reason(sql, engine).is_none() {
         return Ok(Approval::NotNeeded);
     }
     // 14e: inside an open transaction the dry run uses a savepoint; only
     // what a savepoint can't undo goes without one.
-    let no_dry_run = savepoint_aware(check.no_dry_run, txn_open, sql, engine);
+    // A procedural block or procedure call is never dry-run (its dry run
+    // would run it for real), and always waits for the user's Run it, also
+    // on Read and write.
+    let procedural = procedural_reason(sql, engine);
+    let no_dry_run = procedural.clone().or_else(|| savepoint_aware(check.no_dry_run, txn_open, sql, engine));
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.
-    if access == Some(AgentAccess::ReadWrite) {
+    if access == Some(AgentAccess::ReadWrite) && procedural.is_none() {
         if no_dry_run.is_some() {
             return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
@@ -174,6 +179,16 @@ fn wants(dry: &DryRun, title: &str) -> String {
         },
         _ => format!("It wants to write in {title}"),
     }
+}
+
+/// Why `sql` is never dry-run because it holds procedural code (a PL/SQL
+/// or DO block, a procedure call), shown on the approval card.
+fn procedural_reason(sql: &str, engine: jnana_db::Engine) -> Option<String> {
+    jnana_db::sql::split_with_ranges(sql, engine)
+        .into_iter()
+        .filter_map(|r| sql.get(r))
+        .find_map(|stmt| super::check_tools::procedural_kind(stmt, engine))
+        .map(|what| format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it"))
 }
 
 /// Why `sql` goes without a dry run, if it does: inside an open

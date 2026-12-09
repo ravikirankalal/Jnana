@@ -82,9 +82,10 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         match call.await {
             // A statement that failed or was refused fails its step, so a
             // script doesn't go on from a wrong result.
-            Ok(v) if v["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| !b["error"].is_null())) => {
+            Ok(v) if step_failed(&v) => {
                 failed = true;
-                results.push(json!({ "step": i, "tool": tool, "ok": false, "result": v }));
+                let not_run = not_run(&v);
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "not_run": not_run, "result": v }));
                 if stop_on_error {
                     break;
                 }
@@ -335,6 +336,22 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.close_terminal(&tab, window, cx))).map_err(window_gone)?;
     Ok(json!({ "closed": title, "rolled_back": writes.is_some() }))
+}
+
+/// The answers of a step that never ran its statement: its dry run
+/// failed, or the user declined or didn't answer.
+const NOT_RUN: [&str; 3] = ["dry_run_failed", "declined", "no_answer"];
+
+/// Whether a step's answer `v` never ran its statement.
+fn not_run(v: &Value) -> bool {
+    v["status"].as_str().is_some_and(|s| NOT_RUN.contains(&s))
+}
+
+/// Whether a batch step's answer `v` fails the batch: a statement failed
+/// or was refused, or the step never ran (a script doesn't go on from a
+/// wrong result, or from one that isn't there).
+fn step_failed(v: &Value) -> bool {
+    not_run(v) || v["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| !b["error"].is_null()))
 }
 
 /// Whether `close_terminal` may close a terminal now (14k).
@@ -789,6 +806,21 @@ mod close_tests {
     use super::super::errors::Code;
     use super::{close_refusal, idle_for};
     use serde_json::json;
+
+    /// A batch step whose dry run failed (or that the user declined) never
+    /// ran: it fails the batch, marked not_run.
+    #[test]
+    fn a_step_that_never_ran_fails_the_batch() {
+        let dry_failed = json!({ "status": "dry_run_failed", "message": "The dry run failed, so nothing was run: ORA-00942" });
+        assert!(super::step_failed(&dry_failed) && super::not_run(&dry_failed));
+        for status in ["declined", "no_answer"] {
+            assert!(super::step_failed(&json!({ "status": status })), "{status}");
+        }
+        let errored = json!({ "status": "error", "blocks": [{ "error": { "code": "db_error" } }] });
+        assert!(super::step_failed(&errored) && !super::not_run(&errored));
+        let fine = json!({ "status": "ok", "blocks": [{ "error": null }] });
+        assert!(!super::step_failed(&fine));
+    }
 
     /// 14k: close_terminal is refused while a statement runs or a
     /// transaction is open, unless force; force never on Production.

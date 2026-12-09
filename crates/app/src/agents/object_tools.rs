@@ -222,6 +222,9 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     if open && let Some(refusal) = in_transaction_refusal(&sql, engine) {
         return Err(refusal);
     }
+    if let Some(refusal) = procedural_refusal(&sql, engine) {
+        return Err(refusal);
+    }
     // Phase 14: the agent mode gate first, so its answer comes back as is.
     let connection = cx.update(|cx| tab.read(cx).connection());
     if let Some(answer) = super::tools::gate(client, connection, args, t, cx).await? {
@@ -276,6 +279,16 @@ pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentE
 /// the input, and the lines Jnana added (drawn faint, "added by Jnana").
 /// `in_transaction` (14e): under the savepoint `jnana_dry` instead, undone
 /// with ROLLBACK TO SAVEPOINT and released where the engine has RELEASE.
+/// `dry_run` of procedural code (a PL/SQL or DO block, a procedure call):
+/// refused, as its dry run would run it for real; `run` asks the user.
+fn procedural_refusal(sql: &str, engine: Engine) -> Option<AgentError> {
+    let what = super::check_tools::procedural_kind(sql, engine)?;
+    Some(
+        err(Code::NeedsUser, format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it"))
+            .hint("call run: the user is asked to Run it, or Esc, with no dry run"),
+    )
+}
+
 /// The agent's `sql` ended so what follows it is a statement of its own:
 /// kept as it is after a PL/SQL block's `/` line (a `;` there would make
 /// `/;`, which runs nothing) or a `;`, else with `;` added.
@@ -380,6 +393,19 @@ mod tests {
 
     /// P0: a PL/SQL block ends with its / line, never "/;" (which ran
     /// nothing and skipped the dry run); ROLLBACK follows on its own line.
+    /// SAFETY: dry_run never runs procedural code (its dry run is a real
+    /// run); it says to call run, which asks the user.
+    #[test]
+    fn dry_run_refuses_procedural_code() {
+        let e = procedural_refusal("BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\n  COMMIT;\nEND;\n/", Engine::Oracle).expect("refused");
+        assert_eq!(e.code, Code::NeedsUser);
+        assert!(e.message.starts_with("A PL/SQL block can't be dry-run"), "{}", e.message);
+        assert!(e.hint.as_deref().is_some_and(|h| h.contains("call run")));
+        assert!(procedural_refusal("DO $$ BEGIN PERFORM 1; END $$", Engine::Postgres).is_some());
+        assert!(procedural_refusal("CALL archive_orders(2024)", Engine::MySql).is_some());
+        assert!(procedural_refusal("UPDATE orders SET note = 'x' WHERE id = 1", Engine::Oracle).is_none());
+    }
+
     #[test]
     fn a_plsql_dry_run_keeps_its_slash_and_rolls_back() {
         let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\nEND;\n/";

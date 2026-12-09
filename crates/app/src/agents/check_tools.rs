@@ -66,6 +66,18 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
     {
         return refuse(Code::TransactionOpen, format!("{verb} can't run inside a transaction, and Confirm commits keeps one open here"));
     }
+    // A procedural block or a procedure call is never dry-run: its dry run
+    // would run it for real (a COMMIT inside, autonomous transactions,
+    // sequences, packages' side effects), and then again.
+    if let Some(what) = procedural_kind(sql, rules.engine) {
+        let why = format!("{what} can't be dry-run: running it twice could repeat its side effects or commit inside it");
+        return match rules.access {
+            AgentAccess::ReadOnly => refuse(Code::ReadOnly, "your access here is read only: ask_to_run it so the user runs it".into()),
+            AgentAccess::AskWrites if rules.production => Verdict { needs: "typed_name", why: Some(format!("{why}. On Production the user types the connection's name to run it.")), ..ok("", None) },
+            AgentAccess::AskWrites => Verdict { needs: "approval", why: Some(format!("{why}. The run asks the user to Run it, or Esc.")), ..ok("", None) },
+            _ => Verdict { needs: "confirm", why: Some(format!("{why}. The run asks the user to Run it, or Esc.")), ..ok("", None) },
+        };
+    }
     match kind {
         CheckKind::Read | CheckKind::Command => ok("nothing", None),
         CheckKind::Transaction => ok(
@@ -158,6 +170,27 @@ fn with_confirmation(mut v: Verdict, question: Option<String>) -> Verdict {
         None => format!("{q}."),
     });
     v
+}
+
+/// What `stmt` is when it is procedural code that a dry run would run for
+/// real: an anonymous PL/SQL block (Oracle BEGIN / DECLARE), a PostgreSQL
+/// DO block, or a procedure call (CALL anywhere, EXEC / EXECUTE on
+/// Oracle). `None` for anything else (BEGIN starts a transaction on
+/// PostgreSQL and MySQL).
+pub(super) fn procedural_kind(stmt: &str, engine: Engine) -> Option<&'static str> {
+    let first = stmt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("--"))?
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()?
+        .to_ascii_uppercase();
+    match (first.as_str(), engine) {
+        ("BEGIN" | "DECLARE", Engine::Oracle) => Some("A PL/SQL block"),
+        ("DO", Engine::Postgres) => Some("A DO block"),
+        ("CALL", _) | ("EXEC" | "EXECUTE", Engine::Oracle) => Some("A procedure call"),
+        _ => None,
+    }
 }
 
 /// Whether `stmt` gives a value as the empty string literal `''` (after
@@ -409,6 +442,33 @@ mod tests {
         assert!(none.why.unwrap().contains("runs at once"));
         // A plain write in the open transaction doesn't commit it.
         assert_eq!(verdict("update orders set note = 'x' where id = 1", oracle(open(1, false))).needs, "nothing");
+    }
+
+    /// A PL/SQL block, DO block or procedure call is never dry-run: check
+    /// says so and the user is asked, under every access that may write.
+    #[test]
+    fn procedural_code_is_never_dry_run() {
+        let ora = |access| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access, production: false, confirms_commits: false, confirm_unbounded: true, gate: idle() };
+        let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\n  COMMIT;\nEND;\n/";
+        let v = verdict(block, ora(AgentAccess::ReadWrite));
+        assert_eq!((v.allowed, v.needs), (true, "confirm"));
+        let why = v.why.unwrap();
+        assert!(why.starts_with("A PL/SQL block can't be dry-run: running it twice could repeat its side effects or commit inside it."), "{why}");
+        assert!(why.contains("The run asks the user to Run it, or Esc"), "{why}");
+        assert!(!why.contains("dry-run first"), "{why}");
+        assert_eq!(verdict(block, ora(AgentAccess::AskWrites)).needs, "approval");
+        assert_eq!(verdict(block, Rules { production: true, ..ora(AgentAccess::AskWrites) }).needs, "typed_name");
+        assert!(!verdict(block, ora(AgentAccess::ReadOnly)).allowed);
+        assert_eq!(procedural_kind("-- jnana: Fix notes\nDECLARE n NUMBER; BEGIN NULL; END;", Engine::Oracle), Some("A PL/SQL block"));
+        assert_eq!(procedural_kind("exec refresh_stats", Engine::Oracle), Some("A procedure call"));
+        assert_eq!(procedural_kind("CALL archive_orders(2024)", Engine::MySql), Some("A procedure call"));
+        assert_eq!(procedural_kind("call archive_orders(2024)", Engine::Postgres), Some("A procedure call"));
+        assert_eq!(procedural_kind("DO $$ BEGIN PERFORM 1; END $$", Engine::Postgres), Some("A DO block"));
+        // BEGIN starts a transaction on PostgreSQL and MySQL.
+        assert_eq!(procedural_kind("begin", Engine::Postgres), None);
+        assert_eq!(procedural_kind("BEGIN;", Engine::MySql), None);
+        assert_eq!(procedural_kind("update orders set note = 'x' where id = 1", Engine::Oracle), None);
+        assert_eq!(procedural_kind("EXECUTE stmt_1", Engine::Postgres), None, "a prepared statement");
     }
 
     /// Oracle reads '' as NULL: a write that sets one says so.
