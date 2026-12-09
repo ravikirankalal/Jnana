@@ -680,7 +680,90 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
             _ => {}
         }
     }
+    // A statement the server can't parse (`update t wher id = 1 set …`)
+    // never runs: no question, the server's syntax error says what's wrong.
+    if malformed_target(&tokens[outer..], stmt) {
+        return None;
+    }
     Some((verb, first_table_name(&stmt[tokens[outer].start..])))
+}
+
+/// Whether an UPDATE / DELETE (from its verb on) is certainly not valid
+/// SQL on any engine: after `UPDATE|DELETE [modifiers] [FROM] [ONLY] name
+/// [[AS] alias]` comes something no grammar allows there (another word, a
+/// literal, an operator), typically a misspelled WHERE taken as the alias.
+/// Anything it doesn't recognise as wrong (a parenthesised target, joins,
+/// lists, partitions, hints) counts as well formed, so the question stays.
+fn malformed_target(tokens: &[sql::Token], stmt: &str) -> bool {
+    let text = |t: &sql::Token| -> &str { &stmt[t.start..t.end] };
+    let up = |t: &sql::Token| text(t).to_ascii_uppercase();
+    let is_word = |t: &sql::Token| matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function | TokenKind::QuotedIdent);
+    let Some(verb) = tokens.first().map(up) else { return false };
+    let mut i = 1;
+    // Modifiers: MySQL LOW_PRIORITY / QUICK / IGNORE, then FROM and ONLY.
+    while tokens.get(i).is_some_and(|t| matches!(up(t).as_str(), "LOW_PRIORITY" | "QUICK" | "IGNORE")) {
+        i += 1;
+    }
+    if verb == "DELETE" && tokens.get(i).is_some_and(|t| up(t) == "FROM") {
+        i += 1;
+    }
+    if tokens.get(i).is_some_and(|t| up(t) == "ONLY") {
+        i += 1;
+    }
+    // The target name: a word, then `.word` / `.*` / `*` parts.
+    match tokens.get(i) {
+        Some(t) if is_word(t) => i += 1,
+        _ => return false,
+    }
+    // Also Oracle's `@dblink`.
+    while let Some(t) = tokens.get(i) {
+        match text(t) {
+            "." | "*" | "@" => i += 1,
+            w if w.starts_with('@') => i += 1,
+            _ if is_word(t) && tokens.get(i - 1).is_some_and(|p| matches!(text(p), "." | "@")) => i += 1,
+            _ => break,
+        }
+    }
+    // Words that may follow the target (or its alias).
+    let follows = |w: &str| {
+        matches!(
+            w,
+            "SET" | "," | "@" | "(" | ";" | "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL" | "STRAIGHT_JOIN"
+                | "OUTER" | "PARTITION" | "SUBPARTITION" | "USE" | "FORCE" | "IGNORE" | "USING" | "RETURNING" | "RETURN"
+                | "ORDER" | "LIMIT" | "FROM" | "LOG" | "WHERE" | "AS" | "SAMPLE"
+        )
+    };
+    let next = match tokens.get(i) {
+        None => return false,
+        Some(t) if matches!(t.kind, TokenKind::Semicolon | TokenKind::SlashLine) => return false,
+        Some(t) => t,
+    };
+    if follows(&up(next)) {
+        if up(next) != "AS" {
+            return false;
+        }
+        // `AS alias`: the alias must be a word.
+        i += 1;
+        match tokens.get(i) {
+            Some(t) if is_word(t) => i += 1,
+            _ => return true,
+        }
+    } else if is_word(next) {
+        // The alias.
+        i += 1;
+    } else {
+        // A literal or an operator (not `=`-less punctuation) right after
+        // the target.
+        return matches!(next.kind, TokenKind::String | TokenKind::Number | TokenKind::Operator);
+    }
+    // After the alias: only what may follow a target. A literal, an operator
+    // or another word there is wrong.
+    match tokens.get(i) {
+        None => false,
+        Some(t) if matches!(t.kind, TokenKind::Semicolon | TokenKind::SlashLine) => false,
+        Some(t) if follows(&up(t)) => up(t) == "AS",
+        Some(t) => is_word(t) || matches!(t.kind, TokenKind::String | TokenKind::Number | TokenKind::Operator),
+    }
 }
 
 fn unquote(ident: &str) -> String {
@@ -909,6 +992,43 @@ mod tests {
             Some(("UPDATE".into(), Some("shop.t".into())))
         );
         assert_eq!(unbounded_write("WITH old AS (SELECT id FROM t) DELETE FROM orders WHERE id IN (SELECT id FROM old)"), None);
+        // A statement no server parses is not asked about: the server's
+        // syntax error comes back instead (a misspelled WHERE).
+        for broken in [
+            "update jnana_b wher name='ravi' SET v = 1",
+            "UPDATE t whre id = 1",
+            "delete from orders wher id = 1",
+            "DELETE FROM orders 'x'",
+            "UPDATE t AS a b SET v = 1",
+        ] {
+            assert_eq!(unbounded_write(broken), None, "{broken}");
+        }
+        // Valid shapes keep the question.
+        for valid in [
+            "UPDATE t SET v = 1",
+            "update jnana_b b set v = 1",
+            "UPDATE t AS a SET v = 1",
+            "UPDATE ONLY t * SET v = 1",
+            "UPDATE LOW_PRIORITY IGNORE shop.t SET v = 1",
+            "UPDATE t1 a INNER JOIN t2 b ON a.id = b.id SET a.v = b.v",
+            "UPDATE t1, t2 SET t1.v = t2.v",
+            "UPDATE t PARTITION (p0) SET v = 1",
+            "UPDATE t@remote SET v = 1",
+            "UPDATE (SELECT * FROM t) SET v = 1",
+            "DELETE FROM orders o",
+            "DELETE FROM orders;",
+            "DELETE orders",
+            "DELETE FROM ONLY orders",
+            "DELETE FROM t USING u",
+            "DELETE FROM t RETURNING id",
+            "DELETE FROM t ORDER BY id LIMIT 10",
+            "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
+            "DELETE t1.* FROM t1",
+            "DELETE FROM t x LOG ERRORS INTO err",
+            "DELETE FROM `Orders`",
+        ] {
+            assert!(unbounded_write(valid).is_some(), "{valid}");
+        }
         // TRUNCATE empties the table: asked like a DELETE with no WHERE.
         assert_eq!(unbounded_write("TRUNCATE orders"), Some(("TRUNCATE".into(), Some("orders".into()))));
         assert_eq!(unbounded_write("truncate table shop.orders"), Some(("TRUNCATE".into(), Some("shop.orders".into()))));

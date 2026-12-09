@@ -168,8 +168,15 @@ fn running_items(elapsed: std::time::Duration, theme: &Theme) -> Vec<AnyElement>
 /// The transaction rail in a row's gutter: the transaction before the row
 /// (above its first line's middle `mid`) and after it (below), ochre while
 /// open, red once aborted. Laid over the row, under the gutter's mark.
-fn rail(before: TxnShown, after: TxnShown, mid: Pixels, theme: &Theme) -> Vec<AnyElement> {
-    let color = |t: TxnShown| if t == TxnShown::Failed { theme.danger } else { theme.warning };
+/// Once the transaction ended (`ended`: committed?) the rail takes the
+/// outcome's tone: success when committed, muted when rolled back.
+fn rail(before: TxnShown, after: TxnShown, ended: Option<bool>, mid: Pixels, theme: &Theme) -> Vec<AnyElement> {
+    let color = |t: TxnShown| match ended {
+        Some(true) => theme.success,
+        Some(false) => theme.muted_foreground,
+        None if t == TxnShown::Failed => theme.danger,
+        None => theme.warning,
+    };
     // Centred in the gutter cell, which starts after the row's padding.
     let bar = || div().absolute().left(rems(1.375)).w(rems(0.125)).rounded_full();
     let mut out = Vec::new();
@@ -621,6 +628,12 @@ impl TerminalTab {
             _ => None,
         }
         .map(|(text, color)| div().py(rems(0.25)).font_family(theme.font_family.clone()).text_size(theme.font_size * 0.92).text_color(color).child(text));
+        // A write's transaction ended: saved, or rolled back (never on a
+        // dry run, whose own line says it).
+        let txn_line = block.txn_end.as_ref().filter(|_| !dry_run && block.mark == Mark::Ok && block.writes(self.engine)).map(|end| {
+            let (mark, color) = if end.committed { ("●", theme.success) } else { ("↺", theme.muted_foreground) };
+            div().py(rems(0.25)).font_family(theme.font_family.clone()).text_size(theme.font_size * 0.92).text_color(color).child(format!("{mark} {}", end.line()))
+        });
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_tab = cx.weak_entity();
@@ -675,7 +688,7 @@ impl TerminalTab {
             .px_4()
             .when(selected, |d| d.bg(theme.selection))
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
-            .children(rail(before, after, line_h / 2., theme))
+            .children(rail(before, after, block.txn_end.as_ref().map(|e| e.committed), line_h / 2., theme))
             .child(gutter_cell(line_h).child(gutter))
             .child(
                 v_flex()
@@ -722,6 +735,7 @@ impl TerminalTab {
                             })
                             .children(note)
                             .children(outcome_line)
+                            .children(txn_line)
                             .when(hidden > 0, |d| {
                                 d.child(
                                     div().py_1().child(
@@ -965,7 +979,7 @@ impl TerminalTab {
             .items_start()
             .gap_2()
             .px_4()
-            .children(rail(w.txn, TxnShown::Idle, line_h / 2., theme))
+            .children(rail(w.txn, TxnShown::Idle, None, line_h / 2., theme))
             .child(gutter_cell(line_h))
             .child(
                 h_flex()

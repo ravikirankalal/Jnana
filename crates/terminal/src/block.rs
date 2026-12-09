@@ -368,6 +368,11 @@ pub struct Block {
     /// since 17:20". The agent's answer says `by: "always_allow"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_past: Option<String>,
+    /// How the transaction this block ran in ended (every block from the
+    /// one that opened it to the one that ended it): its rail turns to
+    /// the outcome's tone, and a write block says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub txn_end: Option<TxnEnd>,
 }
 
 /// A block's query name and who gave it.
@@ -588,6 +593,60 @@ pub struct BlockAt {
     pub txn: TxnShown,
 }
 
+/// How a transaction ended, kept on its blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxnEnd {
+    pub committed: bool,
+    /// "17:43".
+    pub at: String,
+    /// Who ended it: "you", the agent's name, "Jnana", or `None` when it
+    /// was rolled back automatically (time out, lost session, the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl Block {
+    /// Whether one of the block's statements writes (`engine`'s rules).
+    pub fn writes(&self, engine: jnana_db::Engine) -> bool {
+        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine))
+    }
+}
+
+impl TxnEnd {
+    /// The line under a write block of that transaction: "Saved ·
+    /// committed 17:42 · by you", "Rolled back at 17:43 · by you · nothing
+    /// from it was saved", "Rolled back at 15:58 · automatically · …".
+    pub fn line(&self) -> String {
+        let by = match &self.by {
+            Some(b) => format!("by {b}"),
+            None => "automatically".to_string(),
+        };
+        if self.committed {
+            format!("Saved · committed {} · {by}", self.at)
+        } else {
+            format!("Rolled back at {} · {by} · nothing from it was saved", self.at)
+        }
+    }
+}
+
+/// The blocks of the transaction that just ended, by index: from the last
+/// block back to the one that opened it (the first whose prompt had no
+/// transaction), skipping none in between. Empty when the last block's
+/// prompt and every one before it show no transaction and it isn't one
+/// (nothing to mark).
+pub fn txn_span(blocks: &[Block]) -> std::ops::Range<usize> {
+    let open = |b: &Block| b.at.as_ref().is_some_and(|a| !a.txn.is_idle());
+    let Some(last) = blocks.len().checked_sub(1) else { return 0..0 };
+    let mut start = last;
+    while open(&blocks[start]) && start > 0 && blocks[start - 1].txn_end.is_none() {
+        start -= 1;
+        if !open(&blocks[start]) {
+            break;
+        }
+    }
+    start..blocks.len()
+}
+
 /// The gutter's transaction rail of each block: the transaction at its
 /// prompt (the rail above its first line's middle) and after it (below):
 /// the next block's, the terminal's `now` for the last one. A rail runs
@@ -679,6 +738,7 @@ impl Block {
             db_error: None,
             ran_as: Vec::new(),
             allowed_past: None,
+            txn_end: None,
         }
     }
 
@@ -949,6 +1009,33 @@ mod tests {
         assert_eq!(rows_changed_by(&returned(), update, pg), Some(2));
         assert_eq!(rows_changed_by(&jnana_db::Outcome::Affected(3), "DELETE FROM t", pg), Some(3));
         assert_eq!(rows_changed_by(&returned(), "SELECT id FROM t", pg), None, "a read changes nothing");
+    }
+
+    #[test]
+    fn a_transaction_s_blocks_keep_how_it_ended() {
+        let at = |id: u64, open: bool| {
+            let mut b = Block::new(id, "shop=>".into(), String::new());
+            b.at = Some(BlockAt { txn: if open { TxnShown::Open { writes: 1, uncounted: false } } else { TxnShown::Idle }, ..Default::default() });
+            b
+        };
+        // SELECT, UPDATE (opens it), ROLLBACK (inside): the UPDATE and the
+        // ROLLBACK are its blocks.
+        let blocks = vec![at(1, false), at(2, false), at(3, true)];
+        assert_eq!(txn_span(&blocks), 1..3);
+        // Rolled back automatically right after the write: the write alone.
+        assert_eq!(txn_span(&blocks[..2]), 1..2);
+        // BEGIN, UPDATE, SELECT, COMMIT: back to the BEGIN.
+        let blocks = vec![at(1, false), at(2, true), at(3, true), at(4, true)];
+        assert_eq!(txn_span(&blocks), 0..4);
+        // Never back into a transaction that already ended.
+        let mut blocks = vec![at(1, true), at(2, true)];
+        blocks[0].txn_end = Some(TxnEnd { committed: true, at: "17:40".into(), by: None });
+        assert_eq!(txn_span(&blocks), 1..2);
+        assert_eq!(txn_span(&[]), 0..0);
+        let you = |committed| TxnEnd { committed, at: "17:43".into(), by: Some("you".into()) };
+        assert_eq!(you(false).line(), "Rolled back at 17:43 · by you · nothing from it was saved");
+        assert_eq!(you(true).line(), "Saved · committed 17:43 · by you");
+        assert_eq!(TxnEnd { committed: false, at: "15:58".into(), by: None }.line(), "Rolled back at 15:58 · automatically · nothing from it was saved");
     }
 
     #[test]

@@ -741,6 +741,27 @@ impl TerminalTab {
             && Some(*key) == self.session_key()
         {
             self.console.txn_ended();
+            // Every block of the transaction keeps how it ended: the rail
+            // and each write say saved or rolled back, and by whom.
+            let (committed, auto) = match ending {
+                jnana_connections::TxnEnding::Committed(_) => (true, false),
+                jnana_connections::TxnEnding::RolledBack { cause, .. } => (false, *cause != jnana_db::RollbackCause::User),
+            };
+            let span = block::txn_span(&self.blocks);
+            let by = if auto {
+                None
+            } else {
+                self.blocks.last().map(|b| match b.run_by {
+                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into()),
+                    block::RunBy::Jnana => "Jnana".into(),
+                    block::RunBy::You | block::RunBy::Assisted => "you".into(),
+                })
+            };
+            let end = block::TxnEnd { committed, at: chrono::Local::now().format("%H:%M").to_string(), by };
+            for b in &mut self.blocks[span] {
+                b.txn_end = Some(end.clone());
+            }
+            self.save(cx);
             // Rolled back without the user (auto rollback, a lost session,
             // the server): a visible line where the Commit bar was, never a
             // bar that just goes.
@@ -1376,6 +1397,7 @@ impl TerminalTab {
         if let Some(c) = self.confirm.take() {
             self.last_confirm = Some((c.block, ConfirmAnswer::Esc));
             if let Some(b) = self.block_mut(c.block) {
+                b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
                 b.lines.push(Line::muted("Not run."));
                 self.save(cx);
             }
@@ -1438,6 +1460,9 @@ impl TerminalTab {
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
         block.finished = None;
+        // Answered: the hint goes; the question's notes stay above the run.
+        block.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
+        block.lines.push(Line::muted("Run anyway: you chose to run it."));
         // A dry run's block carries on with the rest, its ROLLBACK included
         // (it shouldn't hold a question at all; see `run_queue`).
         let dry = block.agent.as_ref().filter(|a| a.dry_run).map(|a| dry_undo::DryRunGuard::resumed(engine, &a.added));
@@ -1959,7 +1984,7 @@ impl TerminalTab {
                 )
             })
             .collect();
-        lines.push(Line::muted("Run anyway, or Esc to leave it."));
+        lines.push(Line::muted(RUN_ANYWAY_HINT));
         self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new(), not_run: Vec::new() });
         self.last_confirm = None;
         lines
@@ -2437,6 +2462,9 @@ async fn run_sql(
         }
     }
 }
+
+/// The gate question's last line while it waits; it goes once answered.
+const RUN_ANYWAY_HINT: &str = "Run anyway, or Esc to leave it.";
 
 /// The muted line of a run that went past Jnana's question because the
 /// user answered it on the agent's card.
