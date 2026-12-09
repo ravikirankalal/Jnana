@@ -24,7 +24,7 @@ mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use last_agent::{LastAgent, RolledBackWhen};
 pub use question::{QuestionAnswer, QuestionOption};

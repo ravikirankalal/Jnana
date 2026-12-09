@@ -86,6 +86,19 @@ pub struct ApprovalSummary {
     pub needs_name: bool,
     /// "Dry run: would update 3 rows. Waits for your OK."
     pub line: String,
+    /// The gate's own question, when the card shows it (then the card's
+    /// run button answers it too).
+    pub question: Option<ApprovalQuestion>,
+}
+
+/// The gate's question for a write (e.g. a DELETE with no WHERE), shown on
+/// the real-run card: `title` replaces the card's title, `description`
+/// shows as a row, `ok` labels the run button ("Run anyway").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalQuestion {
+    pub title: String,
+    pub description: String,
+    pub ok: String,
 }
 
 /// A write waiting for the user's OK.
@@ -97,6 +110,30 @@ pub(crate) struct Approval {
     /// Production: Run it waits for this name to be typed.
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
+    pub question: Option<ApprovalQuestion>,
+}
+
+/// The card's title and run button: the gate's question and its OK label
+/// when one is shown on a real-run card, else the card's own.
+fn title_and_button(kind: ApprovalKind, production: bool, question: Option<&ApprovalQuestion>) -> (String, String) {
+    match (kind, production, question) {
+        (ApprovalKind::DryRun, _, _) => ("Try it first?".into(), "Dry run".into()),
+        (ApprovalKind::Real { .. }, _, Some(q)) => (q.title.clone(), q.ok.clone()),
+        (ApprovalKind::Real { commits: true }, true, None) => ("Run it for real on Production?".into(), "Run and commit".into()),
+        (ApprovalKind::Real { .. }, true, None) => ("Run it for real on Production?".into(), "Run it".into()),
+        (ApprovalKind::Real { .. }, false, None) => ("Run this write for real?".into(), "Run it".into()),
+    }
+}
+
+/// The answer line's first part for a run (`run`) or Don't run.
+fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, question: Option<&ApprovalQuestion>) -> String {
+    let (_, button) = title_and_button(kind, confirm_name.is_some(), question);
+    match (run, kind, confirm_name) {
+        (false, _, _) => "Not run. You chose Don't run".to_string(),
+        (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
+        (true, ApprovalKind::Real { .. }, Some(name)) => format!("{button} · you typed {name}"),
+        (true, ApprovalKind::Real { .. }, None) => format!("You chose {button}"),
+    }
 }
 
 /// "17:21", for answer lines.
@@ -254,9 +291,24 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
-        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed });
+        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None });
         self.collab.approval_answer = None;
         self.scroll.scroll_to_bottom();
+        cx.notify();
+        Ok(())
+    }
+
+    /// Shows the gate's own question on the waiting real-run card (call it
+    /// right after `ask_approval`): its title, its description as a row,
+    /// and its OK label on the run button, so the card's run answers it.
+    /// Refused when no card waits, or on the dry-run question (the gate
+    /// asks about the real run).
+    pub fn set_approval_question(&mut self, question: ApprovalQuestion, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(a) = self.collab.approval.as_mut() else { return Err("no write waits for the user's OK".into()) };
+        if matches!(a.kind, ApprovalKind::DryRun) {
+            return Err("the dry-run card doesn't take the gate's question; ask it on the real run".into());
+        }
+        a.question = Some(question);
         cx.notify();
         Ok(())
     }
@@ -303,7 +355,7 @@ impl TerminalTab {
             (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
             _ => "No dry run. Waits for your OK.".to_string(),
         };
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line })
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone() })
     }
 
     /// Whether an approval waits.
@@ -379,13 +431,7 @@ impl TerminalTab {
             return;
         }
         let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
-        let text = match (run, &a.kind, &a.confirm_name) {
-            (false, _, _) => "Not run. You chose Don't run".to_string(),
-            (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
-            (true, ApprovalKind::Real { commits: true }, Some(name)) => format!("Run and commit · you typed {name}"),
-            (true, ApprovalKind::Real { .. }, Some(name)) => format!("Run it · you typed {name}"),
-            (true, ApprovalKind::Real { .. }, None) => "You chose Run it".to_string(),
-        };
+        let text = answer_text(run, a.kind, a.confirm_name.as_deref(), a.question.as_ref());
         let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         self.add_answer(AnswerLine { text, declined: !run });
         // The agent's line goes; its run (dry or real) draws the block.
@@ -454,12 +500,7 @@ impl TerminalTab {
                 t.bg(tone).text_color(theme.background)
             }
         };
-        let (title, button) = match (&a.kind, production) {
-            (ApprovalKind::DryRun, _) => ("Try it first?".to_string(), "Dry run"),
-            (ApprovalKind::Real { commits: true }, true) => ("Run it for real on Production?".to_string(), "Run and commit"),
-            (ApprovalKind::Real { .. }, true) => ("Run it for real on Production?".to_string(), "Run it"),
-            (ApprovalKind::Real { .. }, false) => ("Run this write for real?".to_string(), "Run it"),
-        };
+        let (title, button) = title_and_button(a.kind, production, a.question.as_ref());
         let header = h_flex()
             .gap_2()
             .items_center()
@@ -473,6 +514,11 @@ impl TerminalTab {
             .children(self.approval_name(&a.sql).map(|n| div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(n)))
             .child(div().text_color(theme.muted_foreground).text_size(theme.font_size * 0.92).child(format!("{name} asks before it writes on {connection}")));
         let mut rows: Vec<AnyElement> = vec![row("Why", div().child(a.reason.clone()).into_any_element())];
+        // The gate's question: what the run does that the user is asked
+        // about ("The statement has no WHERE clause…").
+        if let Some(q) = a.question.as_ref().filter(|q| !q.description.trim().is_empty()) {
+            rows.push(row("Check", div().text_color(theme.foreground).child(q.description.clone()).into_any_element()));
+        }
         rows.push(row("Statement", div().font_family(mono.clone()).text_color(theme.foreground).child(a.sql.clone()).into_any_element()));
         match &a.kind {
             ApprovalKind::DryRun => rows.push(
@@ -708,6 +754,28 @@ mod tests {
         assert!(offers_always(false, false, None), "a guest run: the app decides");
         assert!(!offers_always(true, false, Some(true)), "never on Production");
         assert!(!offers_always(false, true, Some(true)), "never on the dry-run question");
+    }
+
+    #[test]
+    fn the_real_run_card_asks_the_gate_s_question_and_its_run_answers_it() {
+        use super::{answer_text, title_and_button, ApprovalKind, ApprovalQuestion};
+        let q = ApprovalQuestion {
+            title: "Run DELETE on every row of jnana_q?".into(),
+            description: "The statement has no WHERE clause, so it deletes every row.".into(),
+            ok: "Run anyway".into(),
+        };
+        let real = ApprovalKind::Real { commits: false };
+        assert_eq!(title_and_button(real, false, Some(&q)), (q.title.clone(), "Run anyway".to_string()));
+        assert_eq!(answer_text(true, real, None, Some(&q)), "You chose Run anyway");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), Some(&q)), "Run anyway · you typed prod");
+        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run. You chose Don't run");
+        // The dry-run question never takes it.
+        assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
+        // Without a question, the card's own words stay.
+        assert_eq!(title_and_button(real, false, None), ("Run this write for real?".to_string(), "Run it".to_string()));
+        assert_eq!(answer_text(true, real, None, None), "You chose Run it");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Run and commit · you typed prod");
+        assert_eq!(answer_text(true, real, Some("prod"), None), "Run it · you typed prod");
     }
 
     #[test]
