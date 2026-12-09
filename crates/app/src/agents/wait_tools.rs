@@ -178,6 +178,7 @@ pub fn still_open(writes: Option<usize>, rows: u64) -> Value {
 pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
     let mut v = still_open(writes, rows);
     v["aborted"] = json!(true);
+    v["writes_lost"] = json!(true);
     v["message"] = json!(super::tools::ABORTED);
     v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting; don't ask_user about it.");
     v

@@ -24,6 +24,9 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 #[derive(Clone, Copy, Debug)]
 pub struct Rules {
     pub engine: Engine,
+    /// The server as the user knows it (MariaDB on a MySQL-protocol
+    /// connection, once a connect said so), for the wording.
+    pub mark: jnana_db::EngineMark,
     pub access: AgentAccess,
     pub production: bool,
     pub confirms_commits: bool,
@@ -66,17 +69,37 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
             rules.confirms_commits.then(|| "Confirm commits is on: the user commits or rolls back in Jnana; after a write, call wait_transaction instead".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
-            let implicit = (kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine))
-                .then(|| format!("{} commits at once on {}; it can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.engine)));
+            // A statement that commits by itself can't be dry-run (the
+            // terminal refuses to): never say it is.
+            let commits = kind == CheckKind::Ddl && jnana_db::commits_implicitly(sql, rules.engine);
+            let implicit = commits.then(|| {
+                format!("{} can't be dry-run on {}: it commits by itself and can't be rolled back", jnana_db::gate::implicit_commit_verb(sql), engine_name(rules.mark))
+            });
             let v = match rules.access {
                 AgentAccess::ReadOnly => refuse(Code::ReadOnly, "your access here is read only: ask_to_run it so the user runs it".into()),
                 AgentAccess::AskWrites if rules.production => Verdict {
                     needs: "typed_name",
-                    why: Some(join("On Production the user dry-runs it with a click, then types the connection's name to run it", implicit)),
+                    why: Some(match implicit {
+                        Some(i) => format!("{i}. On Production the user types the connection's name to run it."),
+                        None => "On Production the user dry-runs it with a click, then types the connection's name to run it.".into(),
+                    }),
                     ..ok("", None)
                 },
-                AgentAccess::AskWrites => Verdict { needs: "approval", why: Some(join("It is dry-run first and waits for the user's Run it", implicit)), ..ok("", None) },
-                _ => ok("nothing", Some(join("It is dry-run first and runs only if the dry run works", implicit))),
+                AgentAccess::AskWrites => Verdict {
+                    needs: "approval",
+                    why: Some(match implicit {
+                        Some(i) => format!("{i}. It waits for the user's Run it, with no dry run."),
+                        None => "It is dry-run first and waits for the user's Run it.".into(),
+                    }),
+                    ..ok("", None)
+                },
+                _ => ok(
+                    "nothing",
+                    Some(match implicit {
+                        Some(i) => format!("{i}. It runs at once, with no dry run."),
+                        None => "It is dry-run first and runs only if the dry run works.".into(),
+                    }),
+                ),
             };
             with_confirmation(v, confirmation(sql, rules))
         }
@@ -110,19 +133,9 @@ fn with_confirmation(mut v: Verdict, question: Option<String>) -> Verdict {
     v
 }
 
-fn join(first: &str, then: Option<String>) -> String {
-    match then {
-        Some(t) => format!("{first}. {t}."),
-        None => format!("{first}."),
-    }
-}
-
-fn engine_name(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "PostgreSQL",
-        Engine::MySql => "MySQL",
-        Engine::Oracle => "Oracle",
-    }
+/// The server's name as the user knows it: MariaDB when a connect said so.
+fn engine_name(mark: jnana_db::EngineMark) -> &'static str {
+    jnana_ui::engine_mark_label(mark)
 }
 
 /// The verdicts of every statement of `sql`, with 14c's names (null for a
@@ -173,7 +186,7 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
         }
     };
     let access = cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.access_to(&profile));
-    Ok(Rules { engine: profile.engine, access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits(), confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes) })
+    Ok(Rules { engine: profile.engine, mark: profile.mark(), access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits(), confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes) })
 }
 
 fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
@@ -233,7 +246,7 @@ mod tests {
     use super::*;
 
     fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
-        Rules { engine: Engine::Postgres, access, production, confirms_commits, confirm_unbounded: true }
+        Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, production, confirms_commits, confirm_unbounded: true }
     }
 
     #[test]
@@ -270,9 +283,11 @@ mod tests {
 
     #[test]
     fn ddl_that_commits_says_so() {
-        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true });
+        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true });
         assert_eq!(v.kind, CheckKind::Ddl);
-        assert!(v.why.unwrap().contains("commits at once on Oracle"));
+        let why = v.why.unwrap();
+        assert!(why.contains("can't be dry-run on Oracle: it commits by itself"), "{why}");
+        assert!(!why.contains("dry-run first"), "the terminal refuses to dry-run it: {why}");
     }
 
     #[test]
@@ -321,5 +336,22 @@ mod tests {
         // Ask writes: the approval already asks; it stays approval.
         assert_eq!(verdict("delete from orders", rules(AgentAccess::AskWrites, false, false)).needs, "approval");
         assert_eq!(verdict("delete from orders where id = 1", rules(AgentAccess::ReadWrite, false, false)).needs, "nothing");
+    }
+
+    /// TRUNCATE on MariaDB commits by itself: never "dry-run first", the
+    /// server named as MariaDB, and Confirm commits makes it need confirm.
+    #[test]
+    fn a_statement_that_commits_by_itself_is_never_said_to_dry_run() {
+        let maria = |access, confirms_commits| Rules { engine: Engine::MySql, mark: jnana_db::EngineMark::MariaDb, access, production: false, confirms_commits, confirm_unbounded: true };
+        for sql in ["truncate table orders", "alter table orders add column note text"] {
+            let v = verdict(sql, maria(AgentAccess::ReadWrite, false));
+            let why = v.why.clone().unwrap();
+            assert!(why.contains("can't be dry-run on MariaDB: it commits by itself"), "{sql}: {why}");
+            assert!(!why.contains("dry-run first") && !why.contains("MySQL"), "{sql}: {why}");
+            assert_eq!(verdict(sql, maria(AgentAccess::ReadWrite, true)).needs, "confirm", "{sql}: the run asks Run anyway with Confirm commits on");
+            let ask = verdict(sql, maria(AgentAccess::AskWrites, false));
+            assert_eq!(ask.needs, "approval");
+            assert!(ask.why.unwrap().contains("with no dry run"), "{sql}");
+        }
     }
 }

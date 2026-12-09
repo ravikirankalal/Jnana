@@ -523,11 +523,14 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let nameable: Vec<std::ops::Range<usize>> = chosen
         .iter()
         .filter_map(|n| all.get(n - 1).cloned())
-        .filter(|r| text_now.get(r.clone()).is_some_and(|s| jnana_db::names::generate(s, engine).is_some()))
+        // The terminal's rule, as `names::nameable`: a statement Jnana
+        // can't name still takes one; commands take none.
+        .filter(|r| text_now.get(r.clone()).is_some_and(|s| !s.trim().is_empty() && !jnana_terminal::names::is_command(s)))
         .collect();
     let sent = super::names::sent(args);
     if !nameable.is_empty() && sent.len() > nameable.len() {
-        return Err(super::names::extra(nameable.len(), sent.len()));
+        let chosen_text: String = chosen.iter().filter_map(|n| all.get(n - 1)).filter_map(|r| text_now.get(r.clone())).collect::<Vec<_>>().join(";\n");
+        return Err(super::names::extra(nameable.len(), sent.len(), &super::names::commands_in(&chosen_text, engine)));
     }
     // 14c: the names sent, in order; a statement with its own `-- jnana:`
     // name keeps it; the rest get Jnana's.

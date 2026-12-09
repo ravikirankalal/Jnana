@@ -96,7 +96,7 @@ pub(super) fn fill(args: &Value, sql: &str, engine: Engine) -> Result<Vec<(Strin
     let stmts = nameable(sql, engine);
     let sent = sent(args);
     if !stmts.is_empty() && sent.len() > stmts.len() {
-        return Err(extra(stmts.len(), sent.len()));
+        return Err(extra(stmts.len(), sent.len(), &commands_in(sql, engine)));
     }
     let mut out: Vec<(String, NamedBy)> = Vec::with_capacity(stmts.len());
     for (i, r) in stmts.iter().enumerate() {
@@ -136,7 +136,7 @@ pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<Str
 pub(super) fn fill_one(args: &Value, sql: &str, engine: Engine) -> Result<(String, NamedBy), AgentError> {
     let sent = sent(args);
     if sent.len() > 1 {
-        return Err(extra(1, sent.len()));
+        return Err(extra(1, sent.len(), &[]));
     }
     Ok(match sent.into_iter().find(|s| !s.is_empty()) {
         Some(n) => (n, NamedBy::Agent),
@@ -149,11 +149,35 @@ pub(super) fn generated(stmt: &str, engine: Engine, i: usize) -> String {
     names::generate(stmt, engine).map(|n| clean(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Query {}", i + 1))
 }
 
-/// More names than statements (`names_extra`).
-pub(super) fn extra(statements: usize, sent: usize) -> AgentError {
+/// More names than statements (`names_extra`); `commands`: the statements
+/// of the input that take no name ([`commands_in`]), said so the agent
+/// sees why its count was off.
+pub(super) fn extra(statements: usize, sent: usize, commands: &[String]) -> AgentError {
     let what = if statements == 1 { "1 statement".to_string() } else { format!("{statements} statements") };
-    err(Code::NamesExtra, format!("{sent} names for {what}: give at most one name per statement, in order"))
+    let why = match commands {
+        [] => String::new(),
+        [one] => format!(" ({one} takes no name: commands such as BEGIN, COMMIT, SET and \\d never do)"),
+        many => format!(" ({} take no name: commands such as BEGIN, COMMIT, SET and \\d never do)", many.join(", ")),
+    };
+    err(Code::NamesExtra, format!("{sent} names for {what}{why}: give at most one name per statement, in order"))
         .hint("argument: name; leave a name out and Jnana names that statement")
+}
+
+/// The statements of `sql` that take no name (commands: BEGIN, COMMIT,
+/// SET, `\d`…), each by its first word, in order, once each.
+pub(super) fn commands_in(sql: &str, engine: Engine) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in jnana_db::sql::split_with_ranges(sql, engine) {
+        let Some(s) = sql.get(r) else { continue };
+        if s.trim().is_empty() || !jnana_terminal::names::is_command(s) {
+            continue;
+        }
+        let word = s.split_whitespace().find(|w| !w.starts_with("--")).unwrap_or("").trim_end_matches(';').to_ascii_uppercase();
+        if !word.is_empty() && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// The words a tool answers with, for what happened to a name.
@@ -275,6 +299,10 @@ mod tests {
         let e = fill(&json!({ "name": ["A", "B", "C"] }), "select 1;\nselect 2;", Engine::Postgres).unwrap_err();
         assert_eq!(e.code, super::super::errors::Code::NamesExtra);
         assert_eq!(e.message, "3 names for 2 statements: give at most one name per statement, in order");
+        // A COMMIT among them: said, so the agent sees why.
+        let e = fill(&json!({ "name": ["A", "B", "C"] }), "insert into t values (1);\ninsert into t values (2);\ncommit;", Engine::Postgres).unwrap_err();
+        assert_eq!(e.message, "3 names for 2 statements (COMMIT takes no name: commands such as BEGIN, COMMIT, SET and \\d never do): give at most one name per statement, in order");
+        assert_eq!(commands_in("begin;\nset x = 1;\nselect 1;\ncommit;\nCOMMIT;", Engine::Postgres), vec!["BEGIN", "SET", "COMMIT"]);
         assert_eq!(fill_one(&json!({ "name": ["A", "B"] }), "select 1", Engine::Postgres).unwrap_err().code, super::super::errors::Code::NamesExtra);
     }
 

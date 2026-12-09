@@ -30,7 +30,9 @@ pub(super) enum Approval {
     /// The user said run it: run it now, marked `how` ("approved by you",
     /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
     /// confirms commits: one step, no Commit bar after).
-    Approved { how: String, commit: bool },
+    /// `always`: the user chose Always allow, so this connection's access
+    /// is now Read and write (their standing choice, said in the answer).
+    Approved { how: String, commit: bool, always: bool },
     /// Read and write access: its dry run passed and it runs without a
     /// question, still marked as a write ("without asking").
     Allowed(String),
@@ -146,6 +148,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
             commit: commits && confirms_commits,
+            always: false,
         }),
         // Off Production only (the card offers it there): this connection
         // becomes Read and write; writes still dry-run first.
@@ -154,7 +157,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
             cx.update(|cx| AppPrefs::update(cx, move |p| {
                 p.agents.per_connection.insert(id, AgentAccess::ReadWrite);
             }));
-            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false })
+            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false, always: true })
         }
         other => Ok(stopped(tab, other, "real run", cx)),
     }

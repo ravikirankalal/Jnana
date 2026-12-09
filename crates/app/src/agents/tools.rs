@@ -344,6 +344,18 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     with_keychain_wait(answer, waiting)
 }
 
+/// The run's answer when the user chose Always allow on its approval card:
+/// the connection's access is now Read and write, by the user's choice.
+/// Every other approval is for that one write only.
+pub(super) fn access_changed() -> Value {
+    json!({
+        "from": "ask_writes",
+        "to": "read_write",
+        "by": "user",
+        "message": "The user chose Always allow on this write's approval, so your access on this connection is now read_write (writes still dry-run first). A plain Run it approves only that one write.",
+    })
+}
+
 /// How long an agent waits before calling again while the keychain waits.
 pub(super) const KEYCHAIN_RETRY_MS: u64 = 3000;
 
@@ -678,6 +690,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Ask before writes (#85): a write shows its dry run and waits for the
     // user's OK in the agent's own terminal.
     let mut approved = false;
+    // The user chose Always allow on this write's card (never the agent).
+    let mut raised = false;
     let mut dry_ran = false;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
@@ -695,8 +709,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_ran = true;
                 mark.approved = Some(how);
             }
-            super::approval::Approval::Approved { how, commit } => {
+            super::approval::Approval::Approved { how, commit, always } => {
                 approved = true;
+                raised = always;
                 mark.approved = Some(how);
                 if commit {
                     sql = format!("{}\nCOMMIT;", sql.trim_end());
@@ -803,6 +818,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         if asked {
             out["note"] = json!("The dry run stopped at Jnana's question for this statement (no WHERE, or one that commits by itself), so it was undone and nothing changed. The real run asks the user the same question.");
         }
+    }
+    if raised {
+        out["access_changed"] = access_changed();
     }
     out["step"] = json!(step);
     out["names"] = json!(names);
@@ -917,7 +935,11 @@ pub(super) const ABORTED: &str = "The transaction is aborted by an error: only R
 /// [`ABORTED`] instead of "not committed yet… commits or rolls back".
 pub(super) fn aborted_transaction(mut open: Value) -> Value {
     open["aborted"] = json!(true);
+    // The counts stay, but nothing of it can be saved any more.
+    open["writes_lost"] = json!(true);
     open["message"] = json!(ABORTED);
+    // What ends it: ROLLBACK (COMMIT would roll it back too).
+    open["next"] = json!("ROLLBACK");
     open
 }
 
@@ -1019,6 +1041,25 @@ pub(super) fn db_error_of(lines: &[&str]) -> Option<jnana_db::DbError> {
     (e.code.is_some() || e.detail.is_some() || e.hint.is_some()).then_some(e)
 }
 
+/// Where an error points in the statement, from psql's lines: `LINE 2:
+/// UPDATE t SET nme = 1` then a caret under the spot. 1-based line and
+/// column (characters), or `None` when the error names no place.
+pub(super) fn error_position(lines: &[&str]) -> Option<(usize, usize)> {
+    let at = lines.iter().position(|l| l.trim_start().starts_with("LINE "))?;
+    let text = lines[at].trim_start();
+    let (head, _) = text.split_once(": ")?;
+    let line: usize = head.strip_prefix("LINE ")?.trim().parse().ok()?;
+    let prefix = head.chars().count() + 2;
+    // The caret line: spaces up to the spot under the statement's text.
+    let caret = lines.get(at + 1)?;
+    let col = caret.chars().position(|c| c == '^')?;
+    let indent = lines[at].chars().count() - text.chars().count();
+    let column = col.checked_sub(indent + prefix)? + 1;
+    // psql cuts long lines with "..." in front: the column is then of the
+    // shown text, not the statement.
+    Some((line, column))
+}
+
 /// `sqlstate`, `db_code`, `detail` and `db_hint` on a `db_error` answer,
 /// each only when known; `code` stays "db_error" and `message` the one
 /// line it was.
@@ -1045,6 +1086,10 @@ pub(super) fn block_json(b: &Block) -> Value {
             // what its lines say (psql's lines have no SQLSTATE).
             if let Some(parts) = b.db_error.clone().or_else(|| db_error_of(&texts)) {
                 add_error_parts(&mut e, &parts);
+            }
+            // Where in the statement (PostgreSQL's LINE n: and caret).
+            if let Some((line, column)) = error_position(&texts) {
+                e["position"] = json!({ "line": line, "column": column });
             }
         }
         e
@@ -1290,6 +1335,15 @@ mod tests {
     }
 
     #[test]
+    fn an_error_says_where_it_points() {
+        let lines = ["ERROR:  column \"nme\" does not exist", "LINE 1: UPDATE t SET nme = 1", "                     ^"];
+        assert_eq!(error_position(&lines), Some((1, 14)));
+        let two = ["ERROR:  syntax error at or near \"FORM\"", "LINE 2: SELECT * FORM t", "                 ^"];
+        assert_eq!(error_position(&two), Some((2, 10)));
+        assert_eq!(error_position(&["ERROR:  division by zero"]), None);
+    }
+
+    #[test]
     fn a_db_error_carries_its_parts() {
         // psql's lines: no code in the text, the DETAIL is still read.
         let pg = ["ERROR:  duplicate key value violates unique constraint \"t_pkey\"", "DETAIL:  Key (id)=(1) already exists."];
@@ -1339,6 +1393,8 @@ mod tests {
             let message = t["message"].as_str().unwrap();
             assert_eq!(message, "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.");
             assert!(!message.contains("commits or rolls back"), "{message}");
+            assert_eq!((t["writes"].clone(), t["writes_lost"].clone()), (json!(1), json!(true)), "the counts stay, marked lost");
+            assert_eq!(t["next"], "ROLLBACK", "not wait_transaction");
         }
         assert!(open_transaction(1, false, 1, true).get("aborted").is_none(), "only when aborted");
     }
@@ -1522,5 +1578,12 @@ mod tests {
         assert_eq!(open["message"], jnana_connections::KEYCHAIN_WAIT);
         assert_eq!(open["retry_after_ms"], KEYCHAIN_RETRY_MS);
         assert!(with_keychain_wait(json!({ "connected": true }), false).get("waiting_for").is_none());
+    }
+
+    #[test]
+    fn always_allow_is_said_in_the_answer() {
+        let a = access_changed();
+        assert_eq!((a["from"].as_str(), a["to"].as_str(), a["by"].as_str()), (Some("ask_writes"), Some("read_write"), Some("user")));
+        assert!(a["message"].as_str().unwrap().contains("A plain Run it approves only that one write"));
     }
 }
