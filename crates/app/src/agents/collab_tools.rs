@@ -348,6 +348,12 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
                         "unsaved_changes": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
                         "running": q.is_running(),
+                        // Its own session's open transaction, as run_file
+                        // answers it ({open: false} when none).
+                        "transaction": q
+                            .connection(cx)
+                            .and_then(|c| super::tools::transaction_of(q.session_key(cx), c, cx))
+                            .unwrap_or_else(|| json!({ "open": false })),
                     })
                 })
                 .collect()

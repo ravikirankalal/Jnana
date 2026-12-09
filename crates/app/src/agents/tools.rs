@@ -1052,7 +1052,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Esc). It waits for the answer (the request says needs_user past
     // wait_ms); nothing after that statement runs, whatever they answer.
     if !timed_out && cx.update(|cx| tab.read(cx).confirming()) {
-        out = super::prompts::wait_for_confirm(&tab, &sql, args, out, cx).await;
+        out = super::prompts::wait_for_confirm(&tab, args, out, cx).await;
     }
     if let Some(asked) = dry_undone {
         out["dry_run_undone"] = json!(true);
@@ -1524,6 +1524,15 @@ pub(super) fn add_error_parts(out: &mut Value, e: &jnana_db::DbError) {
     }
 }
 
+/// `named_by` as every answer says it: `agent`, `jnana` or `user`.
+pub(super) fn named_by_word(by: &jnana_terminal::NameBy) -> &'static str {
+    match by {
+        jnana_terminal::NameBy::Jnana => "jnana",
+        jnana_terminal::NameBy::User => "user",
+        jnana_terminal::NameBy::Agent(_) => "agent",
+    }
+}
+
 pub(super) fn block_json(b: &Block) -> Value {
     // The terminal's text for an agent: long cells cut, the footer kept,
     // and a note on what was cut and how to get the rest.
@@ -1571,7 +1580,9 @@ pub(super) fn block_json(b: &Block) -> Value {
         "block": b.id,
         // Phase 12: the query's name and who gave it (jnana, user, or an agent).
         "name": b.name(),
-        "named_by": b.name.as_ref().map(|n| n.by.word().to_string()),
+        // One word everywhere: agent, jnana or user (never the agent's
+        // own name, which `by` and the session give).
+        "named_by": b.name.as_ref().map(|n| named_by_word(&n.by)),
         "by": b.by().word(),
         "input": b.input,
         "reason": b.agent.as_ref().map(|a| a.reason.clone()),

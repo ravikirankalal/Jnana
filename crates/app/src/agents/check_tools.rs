@@ -224,6 +224,17 @@ fn sets_empty_string(stmt: &str) -> bool {
     false
 }
 
+/// check's note on Oracle's LIMIT, which Jnana rewrites before sending.
+const ORACLE_LIMIT_NOTE: &str = "Oracle has no LIMIT: Jnana runs it as FETCH FIRST n ROWS ONLY (OFFSET m ROWS FETCH NEXT n ROWS ONLY with an offset); the block says ran_as.";
+
+/// Whether `stmt` has a LIMIT word outside strings and comments.
+fn has_limit(stmt: &str) -> bool {
+    use jnana_db::sql::{LexRules, TokenKind, lex};
+    lex(stmt, LexRules::hint(stmt))
+        .iter()
+        .any(|t| matches!(t.kind, TokenKind::Keyword | TokenKind::Ident) && stmt[t.start..t.end].eq_ignore_ascii_case("LIMIT"))
+}
+
 /// The server's name as the user knows it: MariaDB when a connect said so.
 fn engine_name(mark: jnana_db::EngineMark) -> &'static str {
     jnana_ui::engine_mark_label(mark)
@@ -256,6 +267,9 @@ pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, Ag
             }
             if rules.engine == Engine::Oracle && v.kind == CheckKind::Write && sets_empty_string(stmt) {
                 out["note"] = json!("On Oracle '' is NULL: this sets NULL, not an empty string (and fails on a NOT NULL column).");
+            }
+            if rules.engine == Engine::Oracle && has_limit(stmt) {
+                out["note"] = json!(ORACLE_LIMIT_NOTE);
             }
             out
         })
@@ -616,5 +630,14 @@ mod tests {
             assert_eq!(ask.needs, "approval");
             assert!(ask.why.unwrap().contains("with no dry run"), "{sql}");
         }
+    }
+
+    /// check says Oracle runs LIMIT as FETCH FIRST; a 'limit' in a string
+    /// or comment doesn't count.
+    #[test]
+    fn oracle_limit_is_noted() {
+        assert!(super::has_limit("SELECT * FROM t LIMIT 10"));
+        assert!(!super::has_limit("SELECT 'limit' FROM t -- limit"));
+        assert!(super::ORACLE_LIMIT_NOTE.contains("FETCH FIRST"));
     }
 }

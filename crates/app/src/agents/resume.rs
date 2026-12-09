@@ -206,7 +206,16 @@ pub(crate) fn resumable(client: ClientId, t: &Target, cx: &App) -> Value {
                         json!({ "handle": hub.handle_in(&s.token, super::handles::Kind::Terminal, tab.entity_id().as_u64()), "id": tab.entity_id().as_u64(), "title": t.title().to_string(), "connection": connection, "blocks": t.blocks().len(), "open": true })
                     }
                     // Closed with its connection: it comes back on resume.
-                    None => json!({ "handle": null, "terminal": id.to_string(), "open": false }),
+                    // Its connection, from the tabs Jnana remembers.
+                    None => {
+                        let connection = t
+                            .startup
+                            .read(cx)
+                            .workspace()
+                            .and_then(|ws| ws.read(cx).remembered_connection_of_terminal(*id))
+                            .and_then(|c| ConnectionRegistry::global(cx).read(cx).profile(c).map(|p| p.display_name()));
+                        json!({ "handle": null, "terminal": id.to_string(), "connection": connection, "open": false, "note": "closed with its connection; resume opens it again" })
+                    }
                 })
                 .collect();
             json!({

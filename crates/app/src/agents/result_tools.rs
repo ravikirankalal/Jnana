@@ -12,7 +12,7 @@ use jnana_terminal::{RunBy, ShowAs, TerminalTab};
 use serde_json::{Value, json};
 
 use super::collab_tools::{begin_step, set_state};
-use super::errors::{AgentError, bad_args, busy, window_gone};
+use super::errors::{AgentError, Code, bad_args, busy, err, window_gone};
 use super::tools::{Res, own_terminal, readable_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Target};
 use crate::agent_steps::{AgentState, AgentSteps};
@@ -98,9 +98,21 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     if let Some(answer) = super::tools::gate(client, connection, args, t, cx).await? {
         return Ok(answer);
     }
-    let sql = match str_arg(args, "sql") {
-        Some(sql) => sql.to_string(),
-        None => {
+    // With file + statement: that statement of the file. It runs again in
+    // your terminal's session, which can't see the file's uncommitted rows:
+    // refused while the file's transaction is open.
+    let from_file = super::file_tools::file_statement(client, args, t, cx)?;
+    if let Some((_, Some(txn))) = &from_file {
+        return Err(err(
+            Code::TransactionOpen,
+            "the file's session has a transaction open: export runs the query again in your terminal's session, which doesn't see its uncommitted rows, so the file would hold none of them",
+        )
+        .hint(format!("commit or roll back first (wait_transaction {{ \"file\": ... }}; writes: {}), then export", txn["writes"])));
+    }
+    let sql = match (from_file, str_arg(args, "sql")) {
+        (Some((sql, _)), _) => sql,
+        (None, Some(sql)) => sql.to_string(),
+        (None, None) => {
             let block = block_of(&tab, args, cx).map_err(|_| bad_args("sql", "give \"sql\" (a query), or \"block\" (one of yours that ran one)"))?;
             cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).and_then(|b| b.statements.last().cloned()))
                 .ok_or_else(|| bad_args("block", format!("block {block} ran no statement to export")))?
@@ -136,14 +148,59 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let done = !cx.update(|cx| tab.read(cx).is_running());
     let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
-    Ok(json!({
+    let rows = std::fs::read_to_string(&path).ok().map(|text| data_rows(&text, tsv));
+    Ok(export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref()))
+}
+
+/// `export`'s answer in Jnana's words (never the server's "Query OK…"):
+/// `exported_rows`, `path`, `bytes`; a 0-row export says why it may be
+/// empty; a failed one gives the block's error.
+fn export_answer(step: u32, done: bool, path: &str, bytes: Option<u64>, rows: Option<usize>, block: Option<&Value>) -> Value {
+    let mut out = json!({
         "step": step,
         "running": !done,
-        "path": path.display().to_string(),
+        "path": path,
         "written": bytes.is_some(),
+        "exported_rows": rows,
         "bytes": bytes,
-        "block": block,
-    }))
+        "block": block.and_then(|b| b["block"].as_u64()),
+    });
+    if let Some(e) = block.map(|b| &b["error"]).filter(|e| !e.is_null()) {
+        out["status"] = json!("failed");
+        out["error"] = e.clone();
+    } else if done && rows == Some(0) {
+        out["status"] = json!("empty");
+        out["warning"] = json!("0 rows exported: the query found none in your terminal's session. Rows written but not committed in another session (a file tab, another terminal) aren't seen there.");
+    } else {
+        out["status"] = json!(if done { "done" } else { "running" });
+    }
+    out
+}
+
+/// The data rows of an exported CSV or TSV (its header left out), counting
+/// a quoted value's line breaks as part of its row.
+fn data_rows(text: &str, tsv: bool) -> usize {
+    let mut rows: usize = 0;
+    let mut quoted = false;
+    let mut line_has = false;
+    for ch in text.chars() {
+        match ch {
+            '"' if !tsv => quoted = !quoted,
+            '\n' if !quoted => {
+                if line_has {
+                    rows += 1;
+                }
+                line_has = false;
+                continue;
+            }
+            _ => {}
+        }
+        line_has = true;
+    }
+    if line_has {
+        rows += 1;
+    }
+    rows.saturating_sub(1)
 }
 
 /// The schemas `tools/list` gives.
@@ -161,9 +218,11 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "export",
-            "description": "Runs a query again in your terminal and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, or block to export what one of your blocks ran. Returns the file's path and size.",
+            "description": "Runs a query again in your terminal and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, block to export what one of your blocks ran, or file + statement for a statement of a file tab (refused with transaction_open while that file's transaction is open: your terminal's session can't see its uncommitted rows). Returns status (done, empty, failed, running), exported_rows, path and bytes; 0 rows comes with a warning.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" },
+                "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title)." },
+                "statement": { "type": "integer", "description": "With file: which statement (1-based)." },
                 "block": { "type": ["integer", "string"], "description": "Instead of sql: a block id of yours, or \"last\"" },
                 "format": { "type": "string", "enum": ["csv", "tsv"] },
                 "name": { "type": "string", "description": "The file's name; default: the table it reads" },
@@ -204,5 +263,20 @@ mod tests {
         let p = export_path(Path::new("/nowhere/Shop"), "order items", "csv");
         assert!(p.starts_with("/nowhere/Shop/exports"));
         assert!(p.file_name().unwrap().to_string_lossy().starts_with("order_items_"));
+    }
+
+    /// export says its rows in Jnana's words; 0 rows warns; a quoted line
+    /// break stays in its row.
+    #[test]
+    fn export_answers_rows_not_the_server_s_words() {
+        assert_eq!(super::data_rows("id,note\n1,a\n2,\"x\ny\"\n", false), 2);
+        assert_eq!(super::data_rows("id\tnote\n", true), 0);
+        let block = json!({ "block": 4, "error": null, "output": "Query OK, 3 rows affected" });
+        let out = super::export_answer(2, true, "/x/orders.csv", Some(40), Some(3), Some(&block));
+        assert_eq!((out["exported_rows"].as_u64(), out["status"].as_str(), out["block"].as_u64()), (Some(3), Some("done"), Some(4)));
+        assert!(!out.to_string().contains("Query OK"));
+        let empty = super::export_answer(2, true, "/x/orders.csv", Some(8), Some(0), Some(&block));
+        assert_eq!(empty["status"], "empty");
+        assert!(empty["warning"].as_str().unwrap().contains("0 rows"));
     }
 }

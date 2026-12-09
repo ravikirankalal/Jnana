@@ -10,7 +10,6 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_db::AgentAccess;
 use jnana_query::{QueryTab, SaveOutcome, TextFormat, Tone};
@@ -230,6 +229,7 @@ fn file_json(client: ClientId, file: &Entity<QueryTab>, cx: &mut gpui_kit::App) 
         "lines": tab.sql(cx).lines().count(),
         "statements": tab.statement_count(),
         "text": tab.numbered_text(cx),
+        "version": text_version(&tab.sql(cx)),
     })
 }
 
@@ -329,7 +329,73 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let engine = engine_of(&file, cx);
     let mut out = cx.update(|cx| file_json_named(client, &file, engine, cx));
     out["yours"] = json!(mine);
+    let version = out["version"].as_str().unwrap_or_default().to_string();
+    // Changed since the version the agent names, else since its last read
+    // or edit of this file.
+    let since = str_arg(args, "since_version").map(str::to_string).or_else(|| cx.update(|cx| seen_version(&file, cx)));
+    out["changed_since"] = json!(since.map(|s| s != version));
+    // The user is typing: the editor has focus and the text moved since the
+    // agent last saw it.
+    let focused = cx
+        .update_window(t.window, |_, window, cx| {
+            use gpui_kit::Focusable as _;
+            file.read(cx).editor().focus_handle(cx).is_focused(window)
+        })
+        .unwrap_or(false);
+    out["user_typing"] = json!(focused && out["changed_since"] == json!(true));
+    cx.update(|cx| saw_version(&file, version, cx));
     Ok(out)
+}
+
+/// `explain` and `export` with `file` + `statement`: that statement of the
+/// file (1-based), and its session's open transaction, if one is (its rows
+/// aren't seen from the agent's terminal until it commits). `None` without
+/// `file`.
+pub(super) fn file_statement(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Option<(String, Option<Value>)>, AgentError> {
+    if args.get("file").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let file = readable_file(client, args, t, cx)?;
+    let n = args.get("statement").and_then(Value::as_u64).ok_or_else(|| bad_args("statement", "with file, \"statement\" (1-based) says which of its statements"))? as usize;
+    let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
+    let (text, txn) = cx.update(|cx| {
+        let f = file.read(cx);
+        let txn = f.connection(cx).and_then(|c| super::tools::transaction_of(f.session_key(cx), c, cx));
+        (f.sql(cx), txn)
+    });
+    let all = jnana_db::sql::split_statements(&text, engine);
+    let sql = all.get(n.wrapping_sub(1)).cloned().ok_or_else(|| bad_args("statement", format!("the file has {} statements; \"statement\" is 1-based", all.len())))?;
+    Ok(Some((sql, txn.filter(|t| t["open"] == json!(true)))))
+}
+
+/// edit_file's refusal when the text changed since `expected`.
+fn version_refusal(expected: &str, now: &str) -> Option<AgentError> {
+    (expected != now).then(|| {
+        bad_args("expect_version", format!("the file changed since version {expected} (it is {now} now): the user may have typed, so your line numbers may be off"))
+            .hint("read_file again, then edit with its version")
+    })
+}
+
+/// The text version each file had when an agent last read or edited it.
+#[derive(Default)]
+struct SeenVersions(std::collections::HashMap<gpui_kit::EntityId, String>);
+impl gpui_kit::Global for SeenVersions {}
+
+fn seen_version(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Option<String> {
+    cx.try_global::<SeenVersions>()?.0.get(&file.entity_id()).cloned()
+}
+
+fn saw_version(file: &Entity<QueryTab>, version: String, cx: &mut gpui_kit::App) {
+    cx.default_global::<SeenVersions>().0.insert(file.entity_id(), version);
+}
+
+/// A file text's version: short and stable for the same text (read_file's
+/// `version`, edit_file's `expect_version`).
+pub(super) fn text_version(text: &str) -> String {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// `edit_file`'s lines and text: `start_line` (1-based), `end_line`
@@ -346,6 +412,13 @@ fn edit_args(args: &Value) -> Result<(usize, usize, String), AgentError> {
 async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let (start, end, text) = edit_args(args)?;
+    // expect_version: the version the agent's line numbers come from.
+    if let Some(expected) = str_arg(args, "expect_version") {
+        let now = cx.update(|cx| text_version(&file.read(cx).sql(cx)));
+        if let Some(e) = version_refusal(expected, &now) {
+            return Err(e);
+        }
+    }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // Phase 12: one name per statement in the new lines; 14c: Jnana's for
     // those the agent left out.
@@ -406,7 +479,7 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         let after = cx.update(|cx| file.read(cx).sql(cx));
         let span = prefix..prefix + text.len();
         let starts: Vec<(usize, String)> =
-            super::names::nameable(&after, engine).into_iter().filter(|r| span.contains(&r.start)).map(|r| r.start).zip(names.iter().cloned()).collect();
+            super::names::nameable(&after, engine).into_iter().filter(|r| span.contains(&r.start)).map(|r| r.start).zip(names.iter().cloned()).filter(|(s, _)| starts_line(&after, *s)).collect();
         answers = name_statements(&file, &starts, &agent, t, cx)?;
         let now = cx.update(|cx| file.read(cx).sql(cx));
         let touched: Vec<usize> = super::names::file_queries(&now, engine)
@@ -434,18 +507,68 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let end_at = now.len().saturating_sub(tail_len).max(prefix.min(now.len()));
     let written = now.get(prefix.min(end_at)..end_at).unwrap_or_default().to_string();
     out["written"] = json!(written);
+    // Counted from what is there: the agent's lines, and Jnana's name lines
+    // apart.
+    fn jnana_lines(s: &str) -> usize {
+        s.lines().filter(|l| l.trim_start().starts_with("-- jnana:")).count()
+    }
+    let name_lines = jnana_lines(written.as_str()).saturating_sub(jnana_lines(asked.as_str()));
+    out["added"] = json!(written.lines().count());
+    out["name_lines_added"] = json!(name_lines);
     if written.trim_end() != asked.trim_end() {
         out["written_note"] = json!("What the file has now differs from your text: Jnana adds a name line (-- jnana: …) above each new statement. written is exactly what is there.");
     }
     if let Some(engine) = engine {
-        let found = names_in(&now, prefix.min(end_at)..end_at.max(prefix + 1), engine);
-        // The report matches the file: a name that is there was written.
-        if let Some(naming) = out.get_mut("naming").and_then(Value::as_array_mut) {
-            reconcile_naming(naming, &found);
+        let span = prefix.min(end_at)..end_at.max(prefix + 1);
+        let found = names_in(&now, span.clone(), engine);
+        // The report is read back from the file: never a name that isn't
+        // there, and never another's for the agent's own.
+        if !answers.is_empty() || !names.is_empty() {
+            out["naming"] = naming_from_file(&now, span, &names, &jnana_named, engine);
         }
         out["names"] = json!(found);
     }
+    // The version after the edit is what the agent knows now.
+    let version = text_version(&now);
+    out["version"] = json!(version);
+    cx.update(|cx| saw_version(&file, version, cx));
     Ok(out)
+}
+
+/// What happened to each name sent for the statements starting in `span`
+/// of the file's `text` now, read from the file: `written` (the name sent
+/// is above it; `named_by` agent, or jnana for one Jnana made), `kept the
+/// name already there` (another `-- jnana:` name was above it before),
+/// `kept the existing comment`, or `not named` (a command takes none).
+fn naming_from_file(text: &str, span: std::ops::Range<usize>, sent: &[String], jnana: &[String], engine: jnana_db::Engine) -> Value {
+    let stmts: Vec<_> = jnana_db::sql::split_with_ranges(text, engine).into_iter().filter(|r| span.contains(&r.start)).collect();
+    // Names pair with the statements that take one (commands take none).
+    let mut next = 0;
+    json!(stmts
+        .iter()
+        .map(|r| {
+            let stmt = text.get(r.clone()).unwrap_or_default();
+            let command = jnana_terminal::names::is_command(stmt);
+            let asked = if command {
+                None
+            } else {
+                next += 1;
+                sent.get(next - 1).filter(|s| !s.is_empty())
+            };
+            let line = text[..r.start].matches('\n').count() + 1;
+            match jnana_db::names::above(text, r.start, engine).0 {
+                jnana_db::names::Above::Jnana(n) if asked == Some(&n) => {
+                    json!({ "line": line, "name": n, "result": "written", "named_by": if jnana.contains(&n) { "jnana" } else { "agent" } })
+                }
+                jnana_db::names::Above::Jnana(n) => json!({ "line": line, "name": n, "result": "kept the name already there", "sent": asked }),
+                jnana_db::names::Above::OtherComment => json!({ "line": line, "name": null, "result": "kept the existing comment", "sent": asked }),
+                jnana_db::names::Above::Nothing if command => {
+                    json!({ "line": line, "name": null, "result": "not named (a command)", "sent": asked })
+                }
+                jnana_db::names::Above::Nothing => json!({ "line": line, "name": null, "result": "not named", "sent": asked }),
+            }
+        })
+        .collect::<Vec<_>>())
 }
 
 /// The line a statement wholly above byte `prefix` of `text` ends on, when
@@ -467,6 +590,7 @@ fn unterminated_above(text: &str, prefix: usize, engine: jnana_db::Engine) -> Op
 /// `naming` (what happened to each name sent) as the file has it: a name
 /// found above a new statement reads "written", whatever the tab said
 /// (it may call a statement it doesn't know, like `SELEC 1`, a command).
+#[cfg_attr(not(test), allow(dead_code))]
 fn reconcile_naming(naming: &mut [Value], found: &[Value]) {
     for n in naming.iter_mut() {
         let there = found.iter().any(|f| f["name"] == n["name"]);
@@ -501,9 +625,11 @@ fn with_names(before: &str, prefix: usize, rest: usize, text: &str, names: &[Str
     let (prefix, rest) = (prefix.min(before.len()), rest.clamp(prefix.min(before.len()), before.len()));
     let tail = &before[rest..];
     let joined = if text.is_empty() || text.ends_with('\n') || tail.is_empty() { format!("{}{text}{tail}", &before[..prefix]) } else { format!("{}{text}\n{tail}", &before[..prefix]) };
+    // A statement that shares a line with the one before (`SELECT 1;
+    // SELECT 2;`) gets no name line: that would split the agent's line.
     let stmts: Vec<_> = super::names::nameable(&joined, engine).into_iter().filter(|r| r.start >= prefix && r.start < prefix + text.len()).collect();
     let mut edits = Vec::new();
-    for (r, name) in stmts.iter().zip(names) {
+    for (r, name) in stmts.iter().zip(names).filter(|(r, _)| starts_line(&joined, r.start)) {
         if let (jnana_db::names::Above::Nothing, _) = jnana_db::names::above(&joined, r.start, engine)
             && let Some((range, insert)) = jnana_db::names::edit(&joined, r.start, &jnana_db::names::Decision::Add(name.clone()), engine)
             && range.start >= prefix
@@ -520,6 +646,11 @@ fn with_names(before: &str, prefix: usize, rest: usize, text: &str, names: &[Str
         }
     }
     out
+}
+
+/// Whether byte `at` of `text` begins its line (only spaces before it).
+fn starts_line(text: &str, at: usize) -> bool {
+    text.get(..at).is_some_and(|before| before.rsplit('\n').next().is_none_or(|l| l.trim().is_empty()))
 }
 
 fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -625,6 +756,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         Some((AppPrefs::global(cx).prefs().agents.access_to(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    let mut card_answered = false;
     match access {
         // Reads run as they are. A write never runs unchecked: files can't
         // be dry-run yet, so like procedural code it waits for the user's
@@ -643,6 +775,9 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 if let Some(reply) = approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
                     return Ok(reply);
                 }
+                // The user's Run it on the card answers the tab's question
+                // for these writes too: asked once.
+                card_answered = true;
             }
         }
         _ => {
@@ -731,22 +866,33 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // the tab's confirmation; nothing after it runs, whatever the answer.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     let statements = jnana_db::sql::split_statements(&named_text, engine);
-    let stop_at = match statement {
-        Some(n) => statements.get(n - 1).and_then(|s| file_first_confirm(&file, std::slice::from_ref(s), engine, cx)).map(|_| n),
-        None => file_first_confirm(&file, &statements, engine, cx).map(|i| i + 1),
+    let asks = match statement {
+        Some(n) => statements.get(n - 1).and_then(|s| file_first_confirm(&file, std::slice::from_ref(s), engine, cx)).map(|(_, r)| (n, r)),
+        None => file_first_confirm(&file, &statements, engine, cx).map(|(i, r)| (i + 1, r)),
     };
-    let segments: Vec<Option<usize>> = match (statement, stop_at) {
-        (Some(n), _) => vec![Some(n)],
-        (None, None) => vec![None],
-        (None, Some(k)) => (1..=k).map(Some).collect(),
+    let stop_at = asks.as_ref().map(|(k, _)| *k);
+    // What runs: the statements before k in one go (the tab stops at the
+    // first it asks about), then k alone; with the card's Run it, k goes
+    // with that answer (no second dialog for the same reasons).
+    let at_k = |k: usize, reasons: Vec<jnana_db::Reason>| if card_answered { Which::Answered(k, reasons) } else { Which::One(k) };
+    let segments: Vec<Which> = match (statement, asks) {
+        (Some(n), None) => vec![Which::One(n)],
+        (Some(n), Some((_, reasons))) => vec![at_k(n, reasons)],
+        (None, None) => vec![Which::Script],
+        (None, Some((1, reasons))) => vec![at_k(1, reasons)],
+        (None, Some((k, reasons))) => vec![Which::Range(1, k - 1), at_k(k, reasons)],
     };
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     let mut all = FileRun::default();
     for which in segments {
-        let confirm = (which.is_some() && which == stop_at).then(|| Registered {
+        let at = match &which {
+            Which::One(n) | Which::Answered(n, _) => Some(*n),
+            _ => None,
+        };
+        let confirm = (at.is_some() && at == stop_at).then(|| Registered {
             request: request.clone(),
             tab: name.clone(),
-            statement: which.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
+            statement: at.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
             file: true,
         });
         let one = run_once(&file, which, &reason, confirm, wait, t, cx).await?;
@@ -836,17 +982,15 @@ impl FileRun {
 /// The first of `statements` (index) that the tab's gate asks about before
 /// it runs (no WHERE, DROP or TRUNCATE, one that commits by itself), as the
 /// gate folds the transaction through them.
-fn first_confirm(statements: &[String], engine: jnana_db::Engine, mode: jnana_db::gate::Mode, prefs: jnana_db::gate::GatePrefs, state: jnana_db::gate::GateState) -> Option<usize> {
-    (0..statements.len()).find(|&i| {
-        matches!(
-            jnana_db::gate::evaluate(mode, engine, prefs, state, jnana_db::gate::Source::Typed, &statements[..=i], ""),
-            jnana_db::gate::Verdict::Confirm(_)
-        )
+fn first_confirm(statements: &[String], engine: jnana_db::Engine, mode: jnana_db::gate::Mode, prefs: jnana_db::gate::GatePrefs, state: jnana_db::gate::GateState) -> Option<(usize, Vec<jnana_db::Reason>)> {
+    (0..statements.len()).find_map(|i| match jnana_db::gate::evaluate(mode, engine, prefs, state, jnana_db::gate::Source::Typed, &statements[..=i], "") {
+        jnana_db::gate::Verdict::Confirm(reasons) => Some((i, reasons)),
+        _ => None,
     })
 }
 
 /// [`first_confirm`] for `file`'s connection and session now.
-fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jnana_db::Engine, cx: &mut AsyncApp) -> Option<usize> {
+fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jnana_db::Engine, cx: &mut AsyncApp) -> Option<(usize, Vec<jnana_db::Reason>)> {
     let (mode, state) = cx.update(|cx| {
         let f = file.read(cx);
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
@@ -865,14 +1009,16 @@ fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jn
 /// the tab shows it. `confirm`: the statement waits behind the tab's own
 /// confirmation; while it is open the window is blocked (the request says
 /// needs_user), and the user's answer is `asked`.
-async fn run_once(file: &Entity<QueryTab>, which: Option<usize>, reason: &str, confirm: Option<Registered>, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
+async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: Option<Registered>, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Result<FileRun, AgentError> {
     cx.update_window(t.window, |_, window, cx| {
         file.update(cx, |f, cx| {
             // History keeps the agent's reason with the run's name ("Why").
             f.set_next_run_reason(Some(reason.to_string()));
-            match which {
-                Some(n) => f.run_statement_number(n, window, cx),
-                None => f.run_script(window, cx),
+            match which.clone() {
+                Which::Script => f.run_script(window, cx),
+                Which::One(n) => f.run_statement_number(n, window, cx),
+                Which::Range(a, b) => f.run_statements(a..=b, window, cx),
+                Which::Answered(n, reasons) => f.run_statement_confirmed(n, reasons, window, cx),
             }
         })
     })
@@ -887,29 +1033,25 @@ async fn run_once(file: &Entity<QueryTab>, which: Option<usize>, reason: &str, c
         sleep(cx, Duration::from_millis(100)).await;
         let running = cx.update(|cx| file.read(cx).is_running());
         started |= running;
-        // The tab's confirmation is up: wait for the user's answer.
-        if !started
-            && asked.is_none()
+        // The tab's confirmation is up (its own `confirming`): wait for the
+        // user's answer.
+        if asked.is_none()
             && let Some(r) = confirm.clone()
-            && cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false)
+            && cx.update(|cx| file.read(cx).confirming().is_some())
         {
             super::prompts::register(file.entity_id(), r, cx);
             let open = Instant::now();
-            loop {
+            while cx.update(|cx| file.read(cx).confirming().is_some()) && open.elapsed() < CONFIRM_WAIT {
                 sleep(cx, Duration::from_millis(100)).await;
-                let dialog = cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false);
-                if cx.update(|cx| file.read(cx).is_running()) || !dialog || open.elapsed() > CONFIRM_WAIT {
-                    break;
-                }
             }
             super::prompts::unregister(file.entity_id(), cx);
-            sleep(cx, Duration::from_millis(100)).await;
-            let running = cx.update(|cx| file.read(cx).is_running());
-            let dialog = cx.update_window(t.window, |_, window, cx| window.has_active_dialog(cx)).unwrap_or(false);
-            asked = Some(match (running, dialog) {
-                (true, _) => Asked::Confirmed,
-                (false, true) => Asked::Unanswered,
-                (false, false) => Asked::Declined,
+            let still = cx.update(|cx| file.read(cx).confirming().is_some());
+            let answer = cx.update(|cx| file.read(cx).confirm_answer());
+            asked = Some(match (still, answer) {
+                (true, _) => Asked::Unanswered,
+                (false, Some(jnana_query::ConfirmAnswer::Cancelled)) => Asked::Declined,
+                (false, Some(_)) => Asked::Confirmed,
+                (false, None) => Asked::Declined,
             });
             if asked != Some(Asked::Confirmed) {
                 break false;
@@ -961,9 +1103,12 @@ async fn run_once(file: &Entity<QueryTab>, which: Option<usize>, reason: &str, c
                 error_text: r.error_text.clone(),
                 position: r.error.as_ref().and_then(|e| e.position),
                 result: r.grid.as_ref().map(grid_json),
+                printed: printed_json(&r.output, &r.notices),
             })
             .collect();
-        // A declined statement left nothing of this run on the tab.
+        // A declined statement wasn't sent: the receipts on the tab are the
+        // run before it (already counted), so only its Messages (what
+        // wasn't run) are kept.
         let declined = matches!(asked, Some(Asked::Declined | Asked::Unanswered));
         FileRun {
             timed_out,
@@ -971,10 +1116,36 @@ async fn run_once(file: &Entity<QueryTab>, which: Option<usize>, reason: &str, c
             shown_ix,
             result: if declined { None } else { result },
             error_text: if declined { None } else { error_text },
-            messages: if declined { Vec::new() } else { messages },
+            messages,
             asked,
         }
     }))
+}
+
+/// A receipt's DBMS_OUTPUT lines and notices, `None` when it has neither.
+fn printed_json(output: &[String], notices: &[jnana_db::Notice]) -> Option<Value> {
+    if output.is_empty() && notices.is_empty() {
+        return None;
+    }
+    let notices: Vec<Value> = notices
+        .iter()
+        .map(|n| json!({ "severity": n.severity, "message": n.message, "detail": n.detail, "hint": n.hint }))
+        .collect();
+    Some(json!({ "output": output, "notices": notices }))
+}
+
+/// What a file run starts.
+#[derive(Clone, Debug)]
+enum Which {
+    Script,
+    /// One statement (1-based).
+    One(usize),
+    /// Statements a..=b (1-based) in one go: the tab stops at the first it
+    /// asks about, and nothing after it runs.
+    Range(usize, usize),
+    /// One statement whose question the user answered already (the
+    /// approval card): no second dialog for those reasons.
+    Answered(usize, Vec<jnana_db::Reason>),
 }
 
 /// How long a file run waits for the user's answer to the tab's
@@ -1048,6 +1219,8 @@ struct Ran {
     position: Option<usize>,
     /// Its own result grid, cut as in run.
     result: Option<Value>,
+    /// What it printed (Oracle DBMS_OUTPUT) and the server's notices.
+    printed: Option<Value>,
 }
 
 /// The name above file statement `ix` (0-based) in `text`, if it has one.
@@ -1134,6 +1307,10 @@ fn run_file_answer(
                     error = Some(e);
                 }
             }
+            if let Some(p) = &r.printed {
+                v["output"] = p["output"].clone();
+                v["notices"] = p["notices"].clone();
+            }
             if let Some(rows) = &r.result {
                 v["result"] = rows.clone();
             } else if i == shown && r.body == "rows" {
@@ -1195,13 +1372,17 @@ pub fn tool_list() -> Vec<Value> {
         json!({
             "name": "read_file",
             "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any open on a connection in agent mode (the user's). queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
-            "inputSchema": { "type": "object", "properties": { "file": file } },
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "since_version": { "type": "string", "description": "A version from an earlier read_file or edit_file: changed_since says whether the text changed since then (default: since your last read or edit of this file). Every answer has the text's version; user_typing is true while the user's cursor is in the editor and the text moved since you last saw it." },
+            } },
         }),
         json!({
             "name": "edit_file",
             "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed. name: one for each statement in text (a list for several); Jnana writes it above the query and names any you leave out. A name the user gave the query is kept (\"kept the user's name\"), as is another comment above it (\"kept the existing comment\"); names answers which.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "name": super::names::schema(), "reason": reason,
+                "expect_version": { "type": "string", "description": "The version (from read_file) your line numbers come from: refused (bad_args) if the text changed since, so read it again. The answer gives the new version, written (exactly what is there now), added (its lines) and name_lines_added (Jnana's -- jnana: lines among them). Your text is kept as sent: a statement that shares a line with the one before gets no name line." },
             }, "required": ["start_line", "text"] },
         }),
         json!({
@@ -1282,7 +1463,7 @@ mod tests {
     /// A failed file statement: status failed and run's error shape.
     #[test]
     fn run_file_says_a_sql_error() {
-        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None, error_text: None, position: None, result: None }];
+        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None, error_text: None, position: None, result: None, printed: None }];
         let text = "ERROR 42601: syntax error at or near \"SELEC\"\nPOSITION: 1";
         let out = run_file_answer(4, false, &ran, 0, None, Some(text), vec![], "-- jnana: Typo\nSELEC 1;\n", Engine::Postgres);
         assert_eq!((out["status"].as_str(), out["failed"].as_u64()), (Some("failed"), Some(1)));
@@ -1297,8 +1478,8 @@ mod tests {
     #[test]
     fn run_file_lists_every_statement() {
         let ran = [
-            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0), error_text: None, position: None, result: None },
-            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: None },
+            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0), error_text: None, position: None, result: None, printed: None },
+            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: None, printed: None },
         ];
         let text = "-- jnana: Nothing\nUPDATE t SET a = 1 WHERE false;\n-- jnana: Answer\nSELECT 42;\n";
         let shown = json!({ "rows": 1, "tsv": "42" });
@@ -1315,9 +1496,9 @@ mod tests {
     fn run_file_gives_each_statement_its_own_error_and_rows() {
         let rows = json!({ "rows": 1, "tsv": "1" });
         let ran = [
-            Ran { statement: Some(0), sql: "SELECT 1".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: Some(rows.clone()) },
-            Ran { statement: Some(1), sql: "SELECT nope".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42703: column \"nope\" does not exist".into()), position: Some(7), result: None },
-            Ran { statement: Some(2), sql: "SELEC 2".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42601: syntax error at or near \"SELEC\"".into()), position: Some(0), result: None },
+            Ran { statement: Some(0), sql: "SELECT 1".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None, error_text: None, position: None, result: Some(rows.clone()), printed: None },
+            Ran { statement: Some(1), sql: "SELECT nope".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42703: column \"nope\" does not exist".into()), position: Some(7), result: None, printed: None },
+            Ran { statement: Some(2), sql: "SELEC 2".into(), elapsed_ms: 1, body: "error", rows: None, affected: None, error_text: Some("ERROR 42601: syntax error at or near \"SELEC\"".into()), position: Some(0), result: None, printed: None },
         ];
         let text = "SELECT 1;\nSELECT nope;\nSELEC 2;\n";
         let out = run_file_answer(2, false, &ran, 0, None, Some("tab-level text"), vec![], text, Engine::Postgres);
@@ -1345,6 +1526,38 @@ mod tests {
         assert_eq!(super::FILE_NO_DRY_RUN, "files can't be dry-run yet");
     }
 
+    /// edit_file's naming is read back from the file: the name there, who
+    /// gave it, and a PL/SQL block counts as a statement, not a command.
+    #[test]
+    fn edit_file_naming_reads_the_file() {
+        let text = "-- jnana: Count orders\nSELECT count(*) FROM orders;\n-- jnana: Fix notes\nBEGIN\n  UPDATE t SET a = 1 WHERE id = 1;\nEND;\n/\n-- jnana: Old name\nSELECT 2;\n";
+        let sent = vec!["Count orders".to_string(), "Fix notes".to_string(), "New name".to_string()];
+        let v = super::naming_from_file(text, 0..text.len(), &sent, &["Fix notes".to_string()], Engine::Oracle);
+        assert_eq!(v[0], json!({ "line": 2, "name": "Count orders", "result": "written", "named_by": "agent" }));
+        assert_eq!((v[1]["name"].as_str(), v[1]["result"].as_str(), v[1]["named_by"].as_str()), (Some("Fix notes"), Some("written"), Some("jnana")));
+        assert_eq!((v[2]["name"].as_str(), v[2]["result"].as_str(), v[2]["sent"].as_str()), (Some("Old name"), Some("kept the name already there"), Some("New name")));
+        assert!(v.as_array().unwrap().iter().all(|n| n["result"] != "kept the user's name"), "never calls the agent's own name the user's");
+    }
+
+    /// Two statements on one line keep their line: no name line splits it.
+    #[test]
+    fn a_shared_line_is_not_split_by_a_name() {
+        assert!(super::starts_line("SELECT 1;\n  SELECT 2;", 12));
+        assert!(!super::starts_line("SELECT 1; SELECT 2;", 10));
+        let out = super::with_names("", 0, 0, "SELECT 1; SELECT 2;", &["One".into(), "Two".into()], Engine::Postgres);
+        assert_eq!(out, "-- jnana: One\nSELECT 1; SELECT 2;");
+    }
+
+    /// expect_version refuses an edit on text that moved.
+    #[test]
+    fn an_edit_on_a_changed_file_is_refused() {
+        let v = super::text_version("SELECT 1;");
+        assert_eq!(v, super::text_version("SELECT 1;"));
+        assert!(super::version_refusal(&v, &v).is_none());
+        let e = super::version_refusal(&v, &super::text_version("SELECT 2;")).unwrap();
+        assert_eq!(e.code, Code::BadArgs);
+    }
+
     /// The user's rule: a file stops at the first statement the gate asks
     /// about; what comes before runs, nothing after it does.
     #[test]
@@ -1355,10 +1568,10 @@ mod tests {
         let idle = GateState::idle(jnana_db::Epoch::FIRST);
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let file = s(&["SELECT 1", "UPDATE t SET a = 1 WHERE id = 2", "UPDATE t SET a = 1", "SELECT 2"]);
-        assert_eq!(super::first_confirm(&file, Engine::Postgres, mode, prefs, idle), Some(2), "no WHERE");
+        assert_eq!(super::first_confirm(&file, Engine::Postgres, mode, prefs, idle).map(|(i, _)| i), Some(2), "no WHERE");
         let ddl = s(&["SELECT 1", "DROP TABLE x"]);
-        assert_eq!(super::first_confirm(&ddl, Engine::MySql, mode, prefs, idle), Some(1), "commits by itself on a confirm-commits connection");
-        assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, mode, prefs, idle), None);
+        assert_eq!(super::first_confirm(&ddl, Engine::MySql, mode, prefs, idle).map(|(i, _)| i), Some(1), "commits by itself on a confirm-commits connection");
+        assert_eq!(super::first_confirm(&s(&["SELECT 1", "SELECT 2"]), Engine::Postgres, mode, prefs, idle).map(|(i, _)| i), None);
     }
 
     /// Esc on the file's confirmation: that statement and the rest are

@@ -631,3 +631,80 @@ fn a_plsql_dry_run_sends_the_block_then_rolls_back(cx: &mut TestAppContext) {
     let last = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.mark)).expect("a block");
     assert_ne!(last, jnana_terminal::Mark::Error, "not an incomplete input");
 }
+
+/// The user's rule, end to end: an agent's run of three statements whose
+/// second is a DROP stops at Jnana's question; the third is not_run. Esc
+/// leaves it, and nothing resumes. Run again with Run anyway: only the DROP
+/// runs, and the statement after it still doesn't.
+#[gpui_kit::test]
+fn an_agent_run_stops_at_jnana_s_question_and_nothing_resumes(cx: &mut TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    // The DROP asks once per run; resubmitted with the token, it runs.
+    let asked = Rc::new(Cell::new(false));
+    {
+        let (sent, asked) = (sent.clone(), asked.clone());
+        ui.act(cx, |_, cx| {
+            tab.update(cx, |t, _| {
+                t.simulate(Rc::new(move |sql| {
+                    if sql.trim_start().to_ascii_uppercase().starts_with("DROP") && !asked.replace(true) {
+                        return Some(jnana_db::Gated::confirm_for_test(
+                            vec![jnana_db::Reason::ImplicitCommit { verb: "DROP TABLE".into(), engine: jnana_db::Engine::Postgres }],
+                            1,
+                        ));
+                    }
+                    sent.borrow_mut().push(sql.to_string());
+                    Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                        kind: jnana_db::StatementKind::Read,
+                        sql: sql.into(),
+                        outcome: jnana_db::Outcome::Affected(0),
+                        elapsed: std::time::Duration::ZERO,
+                        error_kind: None,
+                        note: None,
+                        warnings: 0,
+                        sent: None,
+                    }))
+                }))
+            })
+        });
+    }
+    let script = "select 1;\ndrop table old_orders;\nselect 3;";
+    let run = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| assert!(t.run_as_agent(script, "Clean up", Some(1), Some("Claude Code"), window, cx))));
+        cx.run_until_parked();
+    };
+
+    // 1. The question opens on the DROP; the third statement waits as not_run.
+    run(cx);
+    let (block, question, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the DROP");
+    assert!(question.to_ascii_lowercase().contains("drop table old_orders"), "{question}");
+    assert_eq!(not_run.len(), 1, "{not_run:?}");
+    assert!(not_run[0].contains("select 3"), "{not_run:?}");
+    assert_eq!(sent.borrow().len(), 1, "only the statement before it ran: {:?}", sent.borrow());
+    assert!(sent.borrow()[0].contains("select 1"), "{:?}", sent.borrow());
+    assert!(sent.borrow().iter().all(|s| !s.contains("select 3")), "nothing after the question ran: {:?}", sent.borrow());
+
+    // 2. Esc: the DROP doesn't run, and nothing resumes.
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.dismiss_confirm(cx)));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
+    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_none());
+    assert_eq!(sent.borrow().len(), 1, "only select 1 ever ran: {:?}", sent.borrow());
+
+    // 3. The agent runs it again; Run anyway runs only the DROP.
+    asked.set(false);
+    run(cx);
+    let (block, _, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("asked again");
+    assert_eq!(not_run.len(), 1);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.confirm_run(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::RunAnyway));
+    let ran = sent.borrow().clone();
+    assert_eq!(ran.len(), 3, "select 1, select 1 again, then the DROP: {ran:?}");
+    assert!(ran[2].to_ascii_lowercase().contains("drop table old_orders"), "{ran:?}");
+    assert!(ran.iter().all(|s| !s.contains("select 3")), "the statement after the DROP never ran: {ran:?}");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "nothing resumes after the answer");
+}

@@ -59,6 +59,17 @@ pub(super) fn find<'a>(objects: &'a [DbObject], name: &str) -> Option<&'a DbObje
     objects.iter().find(|o| o.name.eq_ignore_ascii_case(name) && schema.is_none_or(|s| o.schema.eq_ignore_ascii_case(s)))
 }
 
+/// A column's default for describe: `None` (no key) without one, JSON
+/// null for NULL (`NULL`, PostgreSQL's `NULL::type`), else its text.
+fn default_json(d: Option<&str>) -> Option<Value> {
+    let d = d?.trim();
+    if d.is_empty() {
+        return None;
+    }
+    let upper = d.to_ascii_uppercase();
+    Some(if upper == "NULL" || upper.starts_with("NULL::") { Value::Null } else { json!(d) })
+}
+
 fn kind_word(kind: ObjectKind) -> &'static str {
     kind.label()
 }
@@ -144,9 +155,14 @@ pub(super) async fn describe_one(source: &MetaSource, all: &[DbObject], name: &s
         "kind": kind_word(d.kind),
         "row_estimate": d.row_estimate,
         "size_bytes": d.size_bytes,
-        "columns": d.columns.iter().map(|c| json!({
-            "name": c.name, "type": c.data_type, "nullable": c.nullable, "primary_key": c.primary_key, "default": c.default,
-        })).collect::<Vec<_>>(),
+        "columns": d.columns.iter().map(|c| {
+            let mut col = json!({ "name": c.name, "type": c.data_type, "nullable": c.nullable, "primary_key": c.primary_key });
+            // A NULL default is JSON null; no default leaves the key out.
+            if let Some(d) = default_json(c.default.as_deref()) {
+                col["default"] = d;
+            }
+            col
+        }).collect::<Vec<_>>(),
         "indexes": d.indexes.iter().map(|i| json!({
             "name": i.name, "kind": i.kind_label(), "method": i.method, "columns": i.columns,
         })).collect::<Vec<_>>(),
@@ -186,7 +202,14 @@ async fn search_objects(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Re
 
 /// The plan, run as `EXPLAIN` in the agent's terminal (visible as a run).
 async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let sql = statement(args)?;
+    // With file + statement: that statement of the file, planned in your
+    // terminal (a plan reads no rows; the note says the file's open
+    // transaction isn't seen there).
+    let from_file = super::file_tools::file_statement(client, args, t, cx)?;
+    let sql = match &from_file {
+        Some((sql, _)) => sql.trim().trim_end_matches(';').trim().to_string(),
+        None => statement(args)?,
+    };
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let engine = cx.update(|cx| tab.read(cx).engine());
     let (name, by) = super::names::fill_one(args, &sql, engine)?;
@@ -201,7 +224,11 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     a["_named_by"] = json!([by.word()]);
     a["_sql"] = json!(sql);
     a["_tag"] = json!("explain");
-    super::tools::run_input(client, &a, t, cx).await
+    let mut out = super::tools::run_input(client, &a, t, cx).await?;
+    if let Some((_, Some(_))) = from_file {
+        out["note"] = json!("Planned in your terminal's session: the file's open transaction (its uncommitted changes, a table it created) isn't seen there.");
+    }
+    Ok(out)
 }
 
 /// The statement inside a transaction that is rolled back: what it would
@@ -352,7 +379,9 @@ pub fn tool_list() -> Vec<Value> {
             "description": "The plan of one statement, run as EXPLAIN in your terminal (on Oracle EXPLAIN PLAN, then DBMS_XPLAN), so the user sees it. Nothing is executed. name is the statement's name, as for run (optional: Jnana names it when you leave it out; the answer says named_by). Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
-            }, "required": ["sql"] },
+                "file": { "type": ["integer", "string"], "description": "Instead of sql: a file tab (handle f1, id, path or title); with statement, plans that statement of it." },
+                "statement": { "type": "integer", "description": "With file: which statement (1-based)." },
+            } },
         }),
         json!({
             "name": "dry_run",
@@ -392,6 +421,15 @@ pub(super) fn outcome(tab: &Entity<TerminalTab>, ix: usize, text: String, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// describe: a NULL default is JSON null, no default leaves the key out.
+    #[test]
+    fn a_null_default_is_json_null() {
+        assert_eq!(default_json(None), None);
+        assert_eq!(default_json(Some("NULL")), Some(Value::Null));
+        assert_eq!(default_json(Some("NULL::character varying")), Some(Value::Null));
+        assert_eq!(default_json(Some("0")), Some(json!("0")));
+    }
 
     /// P0: a PL/SQL block ends with its / line, never "/;" (which ran
     /// nothing and skipped the dry run); ROLLBACK follows on its own line.

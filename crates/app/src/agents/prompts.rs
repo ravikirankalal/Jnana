@@ -17,17 +17,13 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AsyncApp, Entity, EntityId};
-use jnana_terminal::{Block, TerminalTab};
+use jnana_terminal::TerminalTab;
 use serde_json::{Value, json};
 
 use super::Target;
 use super::errors::{AgentError, Code, err};
 use super::tools::sleep;
 
-/// The last line of a terminal block whose statement waits for Run anyway.
-pub(super) const CONFIRM_LINE: &str = "Run anyway, or Esc to leave it.";
-/// The line Esc leaves under it.
-const NOT_RUN_LINE: &str = "Not run.";
 /// How long a run waits for the user's answer to its confirmation, as for
 /// an approval card (`approval_wait_ms` changes it).
 const ANSWER_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -95,28 +91,6 @@ pub(super) fn request_waits(id: &str, cx: &App) -> bool {
     cx.try_global::<Prompts>().is_some_and(|p| p.0.values().any(|r| r.request.as_deref() == Some(id)))
 }
 
-/// The terminal block whose statement waits for Run anyway: the last one
-/// ending with Jnana's question.
-pub(super) fn confirm_block(blocks: &[Block]) -> Option<&Block> {
-    blocks.iter().rev().find(|b| b.lines.last().is_some_and(|l| l.text == CONFIRM_LINE))
-}
-
-/// Whether the user left block `b`'s question with Esc.
-pub(super) fn left_with_esc(b: &Block) -> bool {
-    b.lines.last().is_some_and(|l| l.text == NOT_RUN_LINE)
-}
-
-/// The statements of `sql` after `waiting` (the one stopped at), as sent,
-/// leaving out any that ran anyway (`ran`: inputs of later blocks).
-pub(super) fn not_run_after(sql: &str, engine: jnana_db::Engine, waiting: &str, ran: &[String]) -> Vec<String> {
-    let all = jnana_db::sql::split_statements(sql, engine);
-    let norm = |s: &str| s.trim().trim_end_matches(';').trim().to_string();
-    let w = norm(waiting);
-    let Some(at) = all.iter().position(|s| norm(s) == w) else { return Vec::new() };
-    let ran: Vec<String> = ran.iter().map(|s| norm(s)).collect();
-    all[at + 1..].iter().filter(|s| !ran.contains(&norm(s))).cloned().collect()
-}
-
 /// The prompt open in the window of `t`, if any: `{ kind, where, statement,
 /// request }` (`kind`: confirm, or approval for the Run it card).
 pub(super) fn open_prompt(t: &Target, cx: &App) -> Option<Value> {
@@ -125,13 +99,19 @@ pub(super) fn open_prompt(t: &Target, cx: &App) -> Option<Value> {
         return Some(prompt_json("confirm", &r.tab, Some(&r.statement), r.request.as_deref()));
     }
     let ws = t.startup.read(cx).workspace()?;
+    // A file tab's confirmation, the user's own Run script's included.
+    for tab in ws.read(cx).query_tabs() {
+        if let Some(c) = tab.read(cx).confirming() {
+            let r = registered.and_then(|p| p.0.get(&tab.entity_id()));
+            return Some(prompt_json("confirm", &tab.read(cx).title(), Some(&c.sql), r.and_then(|r| r.request.as_deref())));
+        }
+    }
     for tab in ws.read(cx).terminal_tabs() {
         let tr = tab.read(cx);
         let id = tab.entity_id();
-        if tr.confirming() {
+        if let Some((_, statement, _)) = tr.pending_confirm() {
             let r = registered.and_then(|p| p.0.get(&id));
-            let statement = confirm_block(tr.blocks()).map(|b| b.input.clone());
-            return Some(prompt_json("confirm", &tr.title(), statement.as_deref(), r.and_then(|r| r.request.as_deref())));
+            return Some(prompt_json("confirm", &tr.title(), Some(&statement), r.and_then(|r| r.request.as_deref())));
         }
         if tr.awaits_approval() {
             let request = super::approval::waiting_request(id, cx);
@@ -173,9 +153,10 @@ pub(super) fn guarded(tool: &str, args: &Value) -> bool {
 /// for the user's answer (the request answers `needs_user` meanwhile), then
 /// says how it went. `out`: the run's answer so far; `sql`: what it sent.
 /// Nothing after the statement runs, whatever the user answers.
-pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, sql: &str, args: &Value, mut out: Value, cx: &mut AsyncApp) -> Value {
-    let (engine, title) = cx.update(|cx| (tab.read(cx).engine(), tab.read(cx).title().to_string()));
-    let Some((waiting, block)) = cx.update(|cx| confirm_block(tab.read(cx).blocks()).map(|b| (b.input.clone(), b.id))) else {
+pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, args: &Value, mut out: Value, cx: &mut AsyncApp) -> Value {
+    let title = cx.update(|cx| tab.read(cx).title().to_string());
+    // The terminal stopped the rest of the input there: never resumed.
+    let Some((block, waiting, not_run)) = cx.update(|cx| tab.read(cx).pending_confirm()) else {
         return out;
     };
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
@@ -193,10 +174,9 @@ pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, sql: &str, args:
     }
     let since = out["blocks"].as_array().and_then(|b| b.first()).and_then(|b| b["block"].as_u64()).map(|id| id.saturating_sub(1));
     let now = cx.update(|cx| super::tools::read(tab, since, cx));
-    let ran: Vec<String> = cx.update(|cx| tab.read(cx).blocks().iter().filter(|b| b.id > block).map(|b| b.input.clone()).collect());
-    let esc = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).is_some_and(left_with_esc));
+    let esc = cx.update(|cx| tab.read(cx).confirm_answer(block)) == Some(jnana_terminal::ConfirmAnswer::Esc);
     out["blocks"] = now["blocks"].clone();
-    confirm_outcome(&mut out, &waiting, not_run_after(sql, engine, &waiting, &ran), unanswered, esc);
+    confirm_outcome(&mut out, &waiting, not_run, unanswered, esc);
     out
 }
 
@@ -239,16 +219,6 @@ pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jnana_db::Engine;
-
-    #[test]
-    fn the_statements_after_the_question_are_not_run() {
-        let sql = "UPDATE t SET a = 1; DROP TABLE x; SELECT 1;";
-        assert_eq!(not_run_after(sql, Engine::Postgres, "DROP TABLE x;", &[]), vec!["SELECT 1;".to_string()]);
-        // One the terminal ran anyway isn't listed as not run.
-        assert!(not_run_after(sql, Engine::Postgres, "DROP TABLE x", &["SELECT 1;".into()]).is_empty());
-        assert!(not_run_after(sql, Engine::Postgres, "SELECT 1", &[]).is_empty());
-    }
 
     #[test]
     fn esc_declines_and_lists_the_rest() {

@@ -4594,6 +4594,7 @@ dependencies = [
  "jnana-connections",
  "jnana-db",
  "jnana-scripts",
+ "jnana-terminal",
  "jnana-ui",
  "log",
  "lsp-types",
