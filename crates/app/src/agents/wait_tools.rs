@@ -322,7 +322,9 @@ async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
             hub.update(cx, |h, _| h.requests.take(&id, &token))
         })?;
         match found {
-            Found::Done(answer) => return answer,
+            // A run that answered timed_out is read again: never a stale
+            // copy of a run stopped or ended since.
+            Found::Done(answer) => return answer.map(|a| cx.update(|cx| super::tools::refreshed(client, a, cx))),
             Found::Pending if begun.elapsed() > wait => {
                 return Ok(json!({ "request": id, "status": "pending", "hint": "still waiting for the user; call wait again" }));
             }

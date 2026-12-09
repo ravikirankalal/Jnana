@@ -193,6 +193,69 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
     json!({ "connections": rows })
 }
 
+/// A run's answer kept by a request, as it is now: one that answered
+/// `timed_out` (its statement still ran then) is read again from its
+/// terminal, so `wait` never hands back a stale copy (a run stopped or
+/// ended since says so, cancelled with `cancelled_by`).
+pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value {
+    if answer["timed_out"] != json!(true) {
+        return answer;
+    }
+    let Some(id) = answer["id"].as_u64() else { return answer };
+    let Some(tab) = Hub::global(cx).read(cx).terminals(client).into_iter().find(|t| t.entity_id().as_u64() == id) else { return answer };
+    let t = tab.read(cx);
+    if let Some(blocks) = answer.get_mut("blocks").and_then(Value::as_array_mut) {
+        for b in blocks.iter_mut() {
+            let name = b["name"].clone();
+            if let Some(now) = b["block"].as_u64().and_then(|n| t.blocks().iter().find(|x| x.id == n)) {
+                *b = tab_block_json(tab.entity_id(), now, cx);
+                // The name the answer gave (an incomplete block's too).
+                if b["name"].is_null() {
+                    b["name"] = name;
+                }
+            }
+        }
+    }
+    let running = t.is_running();
+    answer["running"] = json!(running);
+    let still = answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "running"));
+    if running && still {
+        return answer;
+    }
+    settle(&mut answer);
+    if answer["approved"] == json!(true) || answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "cancelled")) {
+        answer["transaction"] = transaction_of(t.session_key(), t.connection(), cx).unwrap_or_else(no_open_transaction);
+    }
+    answer
+}
+
+/// A refreshed run answer whose blocks all ended: no longer timed out;
+/// its status the outcome (`cancelled` when it was stopped, else as an
+/// approved run's: `failed` or `approved`).
+fn settle(answer: &mut Value) {
+    answer["timed_out"] = json!(false);
+    if let Some(o) = answer.as_object_mut() {
+        o.remove("next");
+    }
+    let cancelled = answer["blocks"].as_array().and_then(|bs| bs.iter().find(|b| b["status"] == "cancelled")).cloned();
+    if let Some(b) = cancelled {
+        answer["status"] = json!("cancelled");
+        answer["error"] = b["error"].clone();
+        if !b["error"]["cancelled_by"].is_null() {
+            answer["cancelled_by"] = b["error"]["cancelled_by"].clone();
+        }
+    } else if answer["approved"] == json!(true) {
+        approved_outcome(answer);
+    } else if answer["status"] == json!("running") {
+        answer["status"] = json!("done");
+    }
+}
+
+/// The `transaction` of a write that left none open.
+fn no_open_transaction() -> Value {
+    json!({ "open": false })
+}
+
 /// list_connections' `busy_by`: the agent and since when; a holder that
 /// left says so (`detached`, `left_at`) and when it frees (`frees_at`).
 fn busy_by_json(agent: &str, since: chrono::DateTime<chrono::Utc>, left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>) -> Value {
@@ -976,6 +1039,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 }
             }
         }
+        // Every write's answer says where its transaction stands, a
+        // failed one too: none open.
+        if (approved || dry_ran) && out.get("transaction").is_none_or(Value::is_null) {
+            out["transaction"] = no_open_transaction();
+        }
     }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -1210,7 +1278,7 @@ async fn run_within_wait(client: ClientId, args: &Value, t: &Target, cx: &mut As
             hub.update(cx, |h, _| h.requests.take(&id, &token))
         })?;
         if let super::requests::Found::Done(answer) = found {
-            return answer;
+            return answer.map(|a| cx.update(|cx| refreshed(client, a, cx)));
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
             return Ok(needs_user(&id, true));
@@ -1509,7 +1577,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "list_connections",
-            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
+            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write: writes run once their dry run works, but PL/SQL blocks, DO blocks and procedure calls always ask the user) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -1528,7 +1596,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Run it, on every access level (read_write too). On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2054,6 +2122,33 @@ mod tests {
         assert_eq!((a["from"].as_str(), a["to"].as_str(), a["by"].as_str()), (Some("ask_writes"), Some("read_write"), Some("user")));
         assert!(a["message"].as_str().unwrap().contains("A plain Run it approves only that one write"));
         assert_eq!(access_changed(jnana_db::AgentAccess::ReadOnly)["from"], "read_only", "the true before");
+    }
+
+    /// A request's run stopped since it timed out: wait gives the
+    /// cancelled block, not the stale running copy.
+    #[test]
+    fn a_settled_run_says_how_it_ended() {
+        let mut stopped = json!({
+            "status": "running", "timed_out": true, "next": STILL_RUNNING_NEXT, "approved": true,
+            "blocks": [{ "block": 7, "status": "cancelled", "error": { "code": "ORA-01013", "message": "user requested cancel", "cancelled_by": "Claude Code" } }],
+        });
+        settle(&mut stopped);
+        assert_eq!((stopped["status"].as_str(), stopped["timed_out"].as_bool()), (Some("cancelled"), Some(false)));
+        assert_eq!(stopped["cancelled_by"], "Claude Code");
+        assert!(stopped.get("next").is_none());
+        let mut failed = json!({ "status": "running", "timed_out": true, "approved": true, "blocks": [{ "status": "failed", "error": { "code": "ORA-12899" } }] });
+        settle(&mut failed);
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(no_open_transaction(), json!({ "open": false }));
+    }
+
+    #[test]
+    fn the_docs_say_procedural_code_always_asks() {
+        let tools = tool_list();
+        let run = tools.iter().find(|t| t["name"] == "run").unwrap();
+        assert!(run["description"].as_str().unwrap().contains("PL/SQL blocks, DO blocks and procedure calls can't be dry-run"));
+        let list = tools.iter().find(|t| t["name"] == "list_connections").unwrap();
+        assert!(list["description"].as_str().unwrap().contains("procedure calls always ask the user"));
     }
 
     /// busy_by says a holder left, and when it frees.

@@ -76,6 +76,17 @@ pub(crate) fn cancel_approvals(tab: &Entity<TerminalTab>, why: &str, cx: &mut gp
     Some(requests)
 }
 
+/// What the user is called about, so one pending request (both of its
+/// cards on Production) notifies once: its request id, else this one
+/// approval (`approve` makes the key once for both its cards).
+fn call_key(args: &Value) -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    match args.get("_request").and_then(Value::as_str) {
+        Some(request) => format!("request:{request}"),
+        None => format!("approval:{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+    }
+}
+
 /// The access Always allow changed, from `before` to Read and write:
 /// `None` when it was Read and write already (nothing changed).
 fn raised_from(before: Option<AgentAccess>) -> Option<AgentAccess> {
@@ -197,6 +208,8 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     let confirm = production.then(|| name.clone());
     let agent = cx.update(|cx| tab.read(cx).agent_name().unwrap_or("The agent").to_string());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
+    // One system notification for this approval, whatever its cards.
+    let key = call_key(args);
     // Production, step 1: may Jnana dry-run it? A click is enough.
     if production && no_dry_run.is_none() {
         cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::DryRun, None, window, cx)))
@@ -204,7 +217,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
             .map_err(tab_refusal)?;
         // After the card exists: the Agent page and status bar read it.
         set_state(tab, AgentState::WaitingOk(format!("It asks to dry-run a write in {title}")), cx);
-        call_user(t, &format!("{agent} wants to dry-run a write on {name}"), cx);
+        call_user(t, &key, &format!("{agent} wants to dry-run a write on {name}"), cx);
         match answer(tab, args, cx).await {
             Some(ApprovalAnswer::Run) => {}
             other => return Ok(stopped(tab, other, "dry run", cx)),
@@ -231,7 +244,7 @@ pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<Termina
     .map_err(tab_refusal)?;
     let wanted = wants(&dry, &title);
     set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
-    call_user(t, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
+    call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     match answer(tab, args, cx).await {
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },

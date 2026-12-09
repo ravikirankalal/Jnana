@@ -28,6 +28,7 @@ list_connections, then open_terminal on one, then run statements with run (alway
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
 With ask_writes, your reads run at once; each write you run is first dry-run (rolled back) and waits for the user's Run it or Don't run: run answers with status approved, declined or no_answer. \
+With read_write, writes run without asking once their dry run works, except PL/SQL blocks, DO blocks and procedure calls: they can't be dry-run, so they always ask the user (Run it or Don't run), on every access level. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (approval, a typed name, or ask_to_run) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
@@ -297,6 +298,11 @@ fn answer(reply: &Value) -> Result<Value, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_instructions_say_procedural_code_always_asks() {
+        assert!(INSTRUCTIONS.contains("except PL/SQL blocks, DO blocks and procedure calls: they can't be dry-run, so they always ask the user"));
+    }
 
     #[test]
     fn the_bridge_speaks_mcp() {
