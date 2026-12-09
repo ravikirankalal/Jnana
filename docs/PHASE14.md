@@ -83,6 +83,8 @@ Build order:
 | 14m | shell-owner | Agents at full speed in the background: hold a macOS activity while agents are connected (App Nap) |
 | 14n | db-owner (+ terminal-owner for the display) | The transaction state comes from the server, not from statement text |
 | 14l | shell-owner + query-owner (drafts) + terminal-owner (blocks) | A connection's tabs come back when it is reopened, in the same run or at launch, all kinds of tab |
+| 14o | shell-owner + terminal-owner + db-owner (test token) | Transparent agency at blocking confirmations: a run stops at Run anyway, Run it or a typed name; `user_prompt_open`; `not_run` (5695665, 7e0c4a5, 58283ef) |
+| 14p | shell-owner + query-owner | File and table tabs for agents: `run_file` per statement, `release_file`, `wait_transaction { file }`, table tools with pending changes and the Review outcome (3201c65, cfb79b1, 5695665) |
 
 ## 14a: the Commit hand-off (E1)
 
@@ -404,7 +406,7 @@ Unit and headless tests are written with the code. They run together in the QA p
 
 ## Status
 
-The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Built; QA pending.
+The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 14: agent control" (https://claude.ai/artifact/VLrpJ3vETnvCHpwYg5hUHe; source in `docs/prototype/phase14/project/`) was approved the same day. Built, with 14o and 14p added after the first build (9 Dec, commits 3201c65 to 5695665: the confirmation stop, file and table tab fixes, no osascript, ask-once, the Activity follow, the busy holder's `frees_at`); QA pending.
 
 ### Canvas decisions (approved with the canvas, 8 Dec)
 
@@ -489,3 +491,20 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
     - ⌘K and Activity's Open put a query that no tab holds into the connection's scratch file, unrun.
     - Engine marks are in the brand colour per theme (canvas option A; colours in `jnana_ui::engine_color`).
   - **Docs.** `docs/archive/` now holds old screenshots (history only; see its README). Current shots are in `docs/screenshots/showcase/`.
+- **Transparent agency at blocking confirmations, 14o (9 Dec; 5695665, 7e0c4a5, 58283ef).** Run anyway, the approval card's Run it and Production's typed name each block Jnana's window, and the user decides, never the agent.
+  - **The run stops there.**
+    - It stops at the statement Jnana asks about and answers `needs_user` with its request; `wait` collects the answer.
+    - The statements after it do not run, whichever way the user answers. They come back as `not_run`, and run only if the agent calls again.
+    - The outcome has `confirmation {statement, answer}` (`answer` is `none`, `esc` or `run_anyway`) and a `status`: `declined` (Esc), `no_answer`, or the statement's own outcome after Run anyway (`confirmed` or `failed`).
+  - **The terminal says the same.** A muted line reads "N statements after it not run." (a gate stop with no question keeps "Stopped; the rest of the input was not run…"). This holds for the user's own typed scripts too. The one exception: Run anyway on a dry-run block still runs its own ROLLBACK, so a dry run can't leave changes behind. The terminal's API is `pending_confirm` and `confirm_answer`; the app reads them instead of parsing lines.
+  - **`user_prompt_open` (the 20th error code).** While a prompt is open, every tool that acts in the window (run, run_file, edit_file, open_file, save_file, release_file, the table tools, export, explain, dry_run, open/close_terminal, ask_user, ask_to_run, annotate, bring_to_front, click, show_as, batch) is refused with `prompt {kind, where, statement, request}`, the `request` to collect and a `next`. The request's own run is exempt. Reads that don't touch the window (`read_file`, `read_terminal`, `list_tabs`, `describe`, `wait`, `stop`, `requests`) still answer. A `batch` ends at a step that waits for the user.
+  - **Tests.** `ConfirmToken::for_test` and `Gated::confirm_for_test` (db, `test-support`) let the end-to-end confirmation tests answer a prompt without the window.
+- **File and table tabs, 14p (9 Dec; 3201c65, cfb79b1, 5695665).**
+  - **`run_file`** runs a file's statements one by one and reports each in `statements` (name, status, rows or `rows_changed`, message, `elapsed_ms`, the first 50 rows as TSV, and `error` with sqlstate and position), then Messages, naming and `transaction`. It stops at the first statement Jnana asks about, as above (`confirmation {statement, sql, answer}`, `not_run`). A file can't be dry-run, so a write asks for Run it on the approval card in the agent's terminal, even on read_write. `check` takes `file`; `wait_transaction { file }` follows the file's transaction; `release_file` gives a tab back to the user; `list_tabs` says each tab's `kind`; `edit_file` refuses an insert under an unterminated statement.
+  - **Table tools.** `table_query` is refused with `unsaved_changes` while the grid has edits, and the tab itself asks "Discard N unsaved changes?" (Discard, or Keep editing, the default) before re-querying; `agent_query` refuses outright. `table_read` shows the SQL, the unsaved changes (old and new value), each column's type, the keys and NOT NULL flags, the paging fields (`returned`, `shown`, `more_in_tab`, `next_offset`, `limit_reached`, `more_on_server`) and `last_review`. `table_edit` refuses NULL in a NOT NULL column ("email is NOT NULL"). `table_review` with `wait_ms` answers how the Review ended: `applied`, `discarded` or `cancelled`, in `review {outcome, at, rows_written}`; without a wait it answers `reviewing`.
+  - **Agent page.** Activity follows file runs as it follows terminal ones.
+- **Answers after a stop (5c9db8d, f5c246e).** `stop` returns the error and `cancelled_by`. `wait` returns a stopped run's final answer, and a collected request that still runs says `still_running` (not `timed_out`, which was the run's own wait). Every write answer has `transaction`.
+- **Approvals end with their terminal (25e47af, 8a5adfb, 5925e9f).** A pending approval is cancelled when its terminal closes or stops, agent mode ends, or the agent disconnects, and the terminal says why. Always allow applies only where the agent still asks. `open_terminal`'s wait covers the keychain answer.
+- **Attention, ask-once (5c9db8d).** Jnana sends no osascript notification. macOS gets the dock bounce, once per pending request or approval; system notifications remain on Linux (`notify-send`).
+- **A busy holder that left (10c3dc0, 8d22996).** `connection_busy`, `list_connections` and the Activity line say when the holder left and when the hold frees ("frees HH:MM IST unless that agent resumes"). The error JSON has `frees_at`, and the hint says to Release or wait until then.
+- **From the db side (89612ce, 605f87e).** An implicit-commit verb (DDL and the like) asks when a transaction is open, not only when Confirm commits is on: "{VERB} commits by itself: it would commit the open transaction (N writes) first." (or "writes not counted"). An agent's terminal open times each stage (sign-in 30 s, setup 20 s, schema read 20 s) and a failed or abandoned open closes its session.

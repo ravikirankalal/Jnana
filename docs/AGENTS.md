@@ -132,6 +132,7 @@ Every error is one shape, the JSON text of the MCP error result (`isError: true`
 | `busy` | The agent's own terminal or file is still running |
 | `db_error` | The database refused a statement or a catalog read. The message is the database's own line (such as "ORA-03405: …"), not the client's wrapper ("ERROR at line N:"); a failed dry run's message is the same |
 | `no_file` | No file open, or the file handle is unknown |
+| `user_prompt_open` | One of Jnana's questions is open and waits for the user (see Blocking confirmations); the answer has `prompt`, `request` and `next` |
 
 Outcomes are not errors. A refused write is a block whose `error` has `code: "refused"` (or `"error"`), and each step of a `batch` that failed holds an error object in the same shape.
 
@@ -195,7 +196,7 @@ What `run`, `dry_run` and `read_terminal` send back, beyond the basics:
 - **Transactions that can't be saved.** When a transaction is aborted, `transaction` also says `writes_lost: true` and `next: "ROLLBACK"`; the counts stay but nothing in it can be saved.
 - **Read-only transactions need no user.** A transaction with no writes (BEGIN; SELECT …) answers `waits_for_user: false` and `next: "ROLLBACK"`. The agent ends it itself, whatever Confirm commits says.
 - **Running and cancelled.** A block still running carries `elapsed_ms` (the time so far) and what to do next. A cancelled block's `error` has `cancelled_by`: `"agent"` if the agent stopped it, otherwise `"user"`.
-- **`stop`** answers `stopped` (true or false). When it stopped a run it also gives that run's `block`, `status` and `elapsed_ms`.
+- **`stop`** answers `stopped` (true or false). When it stopped a run it also gives that run's `block`, `status`, `elapsed_ms`, and the error with `cancelled_by`. `wait` on a stopped run returns its final answer; a collected request that still runs says `still_running: true` (not `timed_out`). Every write answer carries `transaction`.
 - **What was sent.** Where Jnana rewrites a statement before sending it (Oracle's LIMIT as FETCH FIRST, a terminal's bind-variable block), the result keeps the SQL actually sent (`StatementResult.sent`), and the block's output says "Ran as …" (`ran_as`).
 - **Oracle.**
   - `::` is not a bind. An unbound bind variable fails at once with ORA-01008.
@@ -242,6 +243,24 @@ The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal
 
 Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or `jnana`). `still_open` also carries `aborted: true` when the transaction is aborted (see Run answers). The answers to `run` and `run_file` that leave a transaction open say `next: "wait_transaction"`. The Commit bar shows "{agent} is waiting for your Commit or Roll back" while the agent waits, so the user knows why it is there.
 
+### Blocking confirmations (14o)
+
+Run anyway, the approval card's Run it and Production's typed name each block Jnana's window. The user decides them; an agent never applies them.
+- **The run stops there.** `run` and `run_file` stop at the statement Jnana asks about and answer `status: "needs_user"` with a `request`. `wait { request }` collects the answer.
+- **What comes back.** `confirmation {statement, answer}` (`answer`: `none`, `esc` or `run_anyway`), `not_run` (the statements after it, as typed) and a `status`: `declined` (Esc), `no_answer`, or the statement's own outcome after Run anyway (`confirmed` or `failed`).
+- **The rest never runs on its own.** Neither answer runs the `not_run` statements. Call `run` again to run them. The user's own typed scripts stop the same way, with the muted line "N statements after it not run." (Run anyway on a dry-run block still runs its own ROLLBACK, so a dry run leaves nothing behind).
+- **`user_prompt_open`.** While a prompt is open, a tool that acts in the window is refused with `prompt {kind, where, statement, request}`, the `request` to collect and a `next` (`wait { "request": "r4" }`). The tools: `run`, `run_file`, `edit_file`, `open_file`, `save_file`, `release_file`, `table_read`, `table_query`, `table_edit`, `table_mark`, `table_review`, `export`, `explain`, `dry_run`, `open_terminal`, `close_terminal`, `ask_user`, `ask_to_run`, `annotate`, `bring_to_front`, `click`, `show_as` and `batch`. The request's own run is exempt. Reads that don't touch the window (`read_file`, `read_terminal`, `list_tabs`, `describe`, `wait`, `stop`, `requests`) still answer. A `batch` ends at a step that waits for the user.
+- **Pending approvals end with their terminal.** An approval is cancelled when its terminal closes or stops, agent mode ends or the agent disconnects, and the terminal says why.
+- **Calling the user, once.** On macOS Jnana bounces the dock icon once per pending request or approval and sends no system notification; on Linux it also sends a desktop notification (`notify-send`).
+
+### Files and tables (14p)
+
+- **`run_file`** runs a file's statements one by one. `statements` lists each with its name, status, `rows` or `rows_changed`, message, `elapsed_ms`, the first 50 rows as TSV, and `error` (sqlstate and position when the database gave them), plus Messages, naming and `transaction`. It stops at the first statement Jnana asks about (see Blocking confirmations; the entry has `confirmation {statement, sql, answer}` and `not_run`). A file can't be dry-run, so a write asks for Run it on the approval card in the agent's terminal, even on read_write.
+- **Around it.** `check { file }` says what a file's statements need. `wait_transaction { file }` follows the file's transaction. `release_file` gives the tab back to the user. `list_tabs` says each tab's `kind`. `edit_file` refuses an insert under an unterminated statement.
+- **`table_query`** is refused with `unsaved_changes` while the grid has edits; the tab itself asks "Discard N unsaved changes?" before it re-queries.
+- **`table_read`** shows the SQL, the unsaved changes (old and new value), each column's type, the keys and NOT NULL flags, the paging fields (`returned`, `shown`, `more_in_tab`, `next_offset`, `limit_reached`, `more_on_server`) and `last_review`. `table_edit` refuses NULL in a NOT NULL column.
+- **`table_review`** opens Review for the user. With `wait_ms` it answers how it ended in `review {outcome, at, rows_written}`: `applied`, `discarded` or `cancelled` (the changes stay pending). Without a wait it answers `reviewing`.
+
 ### Check, then run
 
 **`check { sql, connection | terminal, name? }`** (14h) says what Jnana would do with each statement and runs nothing:
@@ -270,7 +289,7 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 
 ### One agent per connection (14i)
 
-- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message says who and since when, in IST), and Activity shows a "busy" line.
+- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message says who and since when, in IST), and Activity shows a "busy" line. When the holder has left, it also says when it frees ("frees HH:MM IST unless that agent resumes"): the error has `frees_at`, and the hint says to Release or wait until then. `list_connections` says it too.
 - `list_connections` shows `busy_by {agent, since}` and `held_by_you`.
 - The hold ends when:
   - the last terminal or file the session has there closes;
