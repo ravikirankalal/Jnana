@@ -18,6 +18,8 @@ use crate::block::Block;
 pub const CELL_CHARS: usize = 500;
 /// A line's most characters outside a table.
 pub const LINE_CHARS: usize = 2000;
+/// The note when a cut value has columns after it.
+const MISALIGNED_NOTE: &str = "rows with a cut value are not aligned; columns stay separated by |";
 /// The note on cut values, with how to read the rest.
 const CUT_NOTE: &str = "values longer than 500 characters are cut, marked …(N chars); read the rest in parts with substring(col, from, 500) (Oracle: DBMS_LOB.SUBSTR(col, 500, from))";
 
@@ -170,13 +172,21 @@ fn dash_runs(rule: &str) -> Vec<(usize, usize)> {
 /// `value` cut to `max` characters with "…(N chars)", or as is.
 fn cut(value: &str, max: usize) -> (String, bool) {
     let n = value.chars().count();
-    if n > max { (format!("{}…({n} chars)", value.chars().take(max).collect::<String>()), true) } else { (value.to_string(), false) }
+    if n <= max {
+        return (value.to_string(), false);
+    }
+    let marked = format!("{}…({n} chars)", value.chars().take(max).collect::<String>());
+    // Only when it gets shorter: a value just over the limit stays whole
+    // (so a cut column never grows past its old width).
+    if marked.chars().count() < n { (marked, true) } else { (value.to_string(), false) }
 }
 
-/// Narrows a section's columns wider than [`CELL_CHARS`]; whether a value
-/// was cut.
-fn narrow(lines: &mut [String], s: &Section) -> bool {
+/// Narrows a section's columns wider than [`CELL_CHARS`]: whether a value
+/// was cut, and whether a cut value has columns after it (its row is then
+/// out of line).
+fn narrow(lines: &mut [String], s: &Section) -> (bool, bool) {
     let mut any = false;
+    let mut misaligned = false;
     // Right to left, so the columns to the left keep their places.
     for &(from, to) in s.columns.iter().rev().filter(|(a, b)| b - a > CELL_CHARS) {
         // What each line's cell becomes, then the column's new width. The
@@ -201,8 +211,10 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
             any |= was_cut;
             cells.push(Some((format!("{}{value}", " ".repeat(lead.min(1))), None, !after.is_empty(), was_cut)));
         }
-        // The column is as wide as its widest value that wasn't cut (a
-        // NULL row isn't padded to 500 spaces); a cut value runs past it.
+        // The column is as wide as its widest value that wasn't cut (the
+        // header keeps its name; a NULL row isn't padded to 500 spaces). A
+        // cut value runs past it, so later columns on its row are out of
+        // line; `|` still separates them.
         let width = cells.iter().flatten().filter(|c| c.1.is_none() && !c.3).map(|c| cols(&c.0) + 1).max().unwrap_or(1).min(to - from);
         for (line, cell) in lines[s.start..s.end].iter_mut().zip(cells) {
             let Some((text, rule, more, was_cut)) = cell else { continue };
@@ -210,7 +222,10 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
             let mid = if let Some(dash) = rule {
                 dash.to_string().repeat(width)
             } else if more && was_cut {
-                format!("{text} ")
+                misaligned = true;
+                // One space before the next column (SQL*Plus's separator
+                // already is one).
+                if after.starts_with(' ') { text } else { format!("{text} ") }
             } else if more {
                 // A column with more after it is padded to the new width.
                 format!("{text}{}", " ".repeat(width.saturating_sub(cols(&text))))
@@ -220,7 +235,7 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
             *line = format!("{before}{mid}{after}");
         }
     }
-    any
+    (any, misaligned)
 }
 
 /// [`Block::agent_output`] for `lines`; `rows`: the result's row count,
@@ -230,8 +245,11 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
     let found = sections(lines);
     let mut text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let mut cut_values = false;
+    let mut misaligned = false;
     for s in &found {
-        cut_values |= narrow(&mut text, s);
+        let (cut, off) = narrow(&mut text, s);
+        cut_values |= cut;
+        misaligned |= off;
     }
     // Long lines outside the tables.
     for (k, line) in text.iter_mut().enumerate() {
@@ -264,6 +282,9 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
     }
     if cut_values {
         notes.push(CUT_NOTE.to_string());
+    }
+    if misaligned {
+        notes.push(MISALIGNED_NOTE.to_string());
     }
     AgentOutput { text: text.join("\n"), lines: total, truncated, note: (!notes.is_empty()).then(|| notes.join("; ")), ran_as: Vec::new() }
 }
@@ -393,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_middle_column_isn_t_padded_and_the_rest_stay_aligned() {
+    fn a_cut_middle_column_isn_t_padded_and_says_its_rows_are_out_of_line() {
         let long = "y".repeat(900);
         let header = format!(" id | {:<900} | n ", "v");
         let rule = format!("----+{}+---", "-".repeat(902));
@@ -404,9 +425,49 @@ mod tests {
         let got: Vec<&str> = out.text.split('\n').collect();
         let bar = |l: &str| l.char_indices().filter(|(_, c)| *c == '|' || *c == '+').map(|(i, _)| l[..i].chars().count()).collect::<Vec<_>>();
         assert_eq!(bar(got[0]), bar(got[1]), "header and rule split at the same places");
-        assert_eq!(bar(got[0]), bar(got[3]), "and the NULL row");
-        assert_eq!(got[3], "  2 | (null) | 8", "no padding to the cut width");
-        assert_eq!(got[2], format!("  1 | {}…(900 chars) | 7", "y".repeat(CELL_CHARS)), "the cut value runs past, unpadded");
+        assert_eq!(bar(got[0]), bar(got[3]), "and the NULL row, unpadded");
+        assert_eq!(got[3], "  2 | (null) | 8");
+        assert_eq!(got[2], format!("  1 | {}…(900 chars) | 7", "y".repeat(CELL_CHARS)), "the cut value runs past");
+        assert_eq!(bar(got[2]).len(), 2, "its columns stay separated by |");
+        assert_eq!(out.note.as_deref(), Some(format!("{CUT_NOTE}; {MISALIGNED_NOTE}").as_str()));
+    }
+
+    #[test]
+    fn a_cut_sqlplus_clob_column_keeps_its_name_and_short_rows() {
+        // SELECT id, big, ts: SQL*Plus columns split by spaces, a 3000-char
+        // CLOB in the middle and a NULL row.
+        let big = "x".repeat(3000);
+        let header = format!("ID {:<3000} TS", "BIG");
+        let rule = format!("-- {} ---------------------------------", "-".repeat(3000));
+        let one = format!(" 1 {big} 2026-12-09 07:01:15.300313 +00:00");
+        let two = format!(" 2 {:<3000} (null)", "(null)");
+        let lines = [header.as_str(), rule.as_str(), one.as_str(), two.as_str(), "", "2 rows selected."];
+        let out = agent_output(&lines, Some(2), 200);
+        let got: Vec<&str> = out.text.split('\n').collect();
+        assert!(got[0].starts_with("ID BIG") && got[0].ends_with(" TS"), "the column names stay: {}", got[0]);
+        assert!(got[0].len() < 20 && got[3].len() < 30, "no 500-space padding: {:?}", got[3]);
+        // Columns in characters (the cut marker's … is one).
+        let col = |l: &str, at: Option<usize>| at.map(|i| l[..i].chars().count());
+        let at = col(got[0], got[0].find("TS"));
+        assert_eq!(col(got[3], got[3].rfind("(null)")), at, "the uncut rows stay under the header");
+        assert_eq!(col(got[1], got[1].rfind(' ').map(|i| i + 1)), at, "and the rule");
+        assert!(got[2].contains("…(3000 chars) 2026-12-09"), "the cut row runs past");
+        assert!(out.note.is_some_and(|n| n.ends_with(MISALIGNED_NOTE)));
+    }
+
+    #[test]
+    fn a_cut_last_column_needs_no_alignment_note() {
+        let lines = [" n | v ".to_string(), format!("---+{}", "-".repeat(902)), format!(" 1 | {}", "y".repeat(900)), "(1 row)".to_string()];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(agent_output(&refs, Some(1), 200).note.as_deref(), Some(CUT_NOTE));
+    }
+
+    #[test]
+    fn a_value_just_over_the_limit_stays_whole() {
+        let v = "z".repeat(CELL_CHARS + 5);
+        assert_eq!(cut(&v, CELL_CHARS), (v.clone(), false), "the marker would make it longer");
+        let (c, was) = cut(&"z".repeat(CELL_CHARS + 50), CELL_CHARS);
+        assert!(was && c.ends_with("…(550 chars)"));
     }
 
     #[test]
