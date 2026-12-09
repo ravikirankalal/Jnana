@@ -1118,3 +1118,152 @@ fn receipts_carry_the_error_and_the_grid(cx: &mut TestAppContext) {
     assert_eq!(error.position, Some(0));
     assert!(receipts[1].error_text.as_deref().is_some_and(|t| !t.contains("POSITION")), "{:?}", receipts[1].error_text);
 }
+
+// ---------------------------------------------------------------------------
+// Phase 14: a confirmation stops a file run there; agents see it open
+// ---------------------------------------------------------------------------
+
+mod confirmation_stop {
+    use super::*;
+    use crate::{ConfirmAnswer, QueryTabEvent};
+    use gpui_kit::AppContext as _;
+    use jnana_db::{Confirmation, Gated, Reason};
+
+    const FILE: &str = "SELECT 1;\nSELECT 2;\nUPDATE orders SET status = 'x';\nSELECT 4;\nSELECT 5;\n";
+
+    fn unbounded() -> Reason {
+        Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) }
+    }
+
+    fn confirmation(reasons: Vec<Reason>) -> Confirmation {
+        match Gated::<()>::confirm_for_test(reasons, 7) {
+            Gated::NeedsConfirmation(c) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    /// A file tab in a real gpui-kit window (the dialogs need its layers).
+    fn file_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx))))
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        (tab, vcx)
+    }
+
+    fn click(vcx: &mut VisualTestContext, id: &'static str) {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    fn titles(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> Vec<String> {
+        tab.read_with(vcx, |t, _| t.messages().iter().map(|m| m.title.clone()).collect())
+    }
+
+    fn update_events() -> Vec<jnana_db::StreamEvent> {
+        affected(0, "UPDATE orders SET status = 'x'", 9)
+    }
+
+    #[gpui_kit::test]
+    fn a_file_run_stops_at_the_question_and_runs_it_alone_on_yes(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let mut before = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+        before.extend(rows(1, "SELECT 2", &[("?column?", "int4")], &[&[Some("2")]], false));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = opened.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&tab, move |_, e: &QueryTabEvent, _| {
+                if matches!(e, QueryTabEvent::ConfirmOpened) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach()
+        });
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.replay_file_stopped(Engine::Postgres, 2, 2, before, confirmation(vec![unbounded()]), update_events(), window, cx)
+        });
+        vcx.run_until_parked();
+        // Statements 1 and 2 ran; statement 3 asks, alone.
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!(info.statement, Some(2));
+        assert_eq!(info.reasons, vec![unbounded()]);
+        assert_eq!(opened.get(), 1);
+        assert!(tab.read_with(&vcx, |t, _| t.is_running() || t.confirming().is_some()));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0.len()), 2, "the first two results are kept");
+        click(&mut vcx, "ok");
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::RunAnyway));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "its result follows theirs");
+        assert_eq!(receipts[2].affected, Some(9));
+        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
+        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Stopped after statement 3").and_then(|m| m.body.clone()));
+        assert_eq!(body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the 2 statements after it weren’t run."));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_the_question_says_it_and_the_rest_were_not_run(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let before = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.replay_file_stopped(Engine::Postgres, 1, 3, before, confirmation(vec![unbounded()]), update_events(), window, cx)
+        });
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()));
+        click(&mut vcx, "cancel");
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::Cancelled));
+        assert!(!tab.read_with(&vcx, |t, _| t.run_requests().iter().any(|r| r == "Confirmed")), "nothing was sent");
+        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Statement 2 wasn’t run").and_then(|m| m.body.clone()));
+        assert_eq!(body.as_deref(), Some("Its confirmation was cancelled, so the run stopped there: it and the 3 statements after it weren’t run."));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0.len()), 1, "statement 1's result stays");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_given_before_sends_it_without_asking_again(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        // The approval card's yes, for statement 3's unbounded UPDATE.
+        tab.update(&mut vcx, |t, _| t.set_preconfirmed_for_test(2, vec![unbounded()]));
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, confirmation(vec![unbounded()]), Some(2), update_events(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
+        assert!(tab.read_with(&vcx, |t, _| t.run_requests().iter().any(|r| r == "Confirmed")), "sent with the token");
+        assert!(vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("ok").is_none()
+        }));
+        // Another statement, or a reason it didn't cover, still asks.
+        tab.update(&mut vcx, |t, _| t.set_preconfirmed_for_test(2, vec![unbounded()]));
+        let ddl = Reason::ImplicitCommit { verb: "CREATE TABLE".into(), engine: Engine::MySql };
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, confirmation(vec![unbounded(), ddl]), Some(2), update_events(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "asked as usual");
+    }
+
+    #[gpui_kit::test]
+    fn dbms_output_lands_in_messages_and_the_receipt(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let sql = "BEGIN DBMS_OUTPUT.PUT_LINE('hello'); END;";
+        let mut events = affected(0, sql, 0);
+        if let Some(jnana_db::StreamEvent::Done { summary, .. }) = events.last_mut() {
+            summary.notices = ["hello", "world"]
+                .iter()
+                .map(|m| jnana_db::Notice { severity: crate::messages::OUTPUT_SEVERITY, message: (*m).into(), detail: None, hint: None })
+                .collect();
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        let output = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "DBMS_OUTPUT").and_then(|m| m.body.clone()));
+        assert_eq!(output.as_deref(), Some("hello\nworld"));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts[0].output, ["hello", "world"]);
+        assert_eq!(receipts[0].notices.len(), 2);
+    }
+}

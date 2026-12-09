@@ -174,8 +174,6 @@ pub const OUTPUT_SEVERITY: &str = "OUTPUT";
 /// terminal labels it ("WARNING: …", "Warning (Code 1365): …"), its tone by
 /// severity, DETAIL and HINT in the body; a statement's DBMS_OUTPUT lines
 /// (Oracle) as one entry.
-// Wired in the tab once db's StreamSummary carries `notices`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn for_notices(notices: &[jnana_db::Notice]) -> Vec<Message> {
     let mut out = Vec::new();
     let mut output: Vec<&str> = Vec::new();
@@ -266,9 +264,49 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
     })
 }
 
+/// The note after a file run stopped at statement `statement` (1-based),
+/// the one Jnana asked about: it ran (`ran`) or its question was
+/// cancelled; `rest` statements after it were not run.
+pub fn stopped_at_confirmation(statement: usize, rest: usize, ran: bool) -> Message {
+    let after = match rest {
+        0 => String::new(),
+        1 => "the statement after it".to_string(),
+        n => format!("the {n} statements after it"),
+    };
+    if ran {
+        let body = match rest {
+            0 => format!("Statement {statement} needed a confirmation, so it ran on its own."),
+            1 => format!("Statement {statement} needed a confirmation, so the run stopped there: {after} wasn’t run."),
+            _ => format!("Statement {statement} needed a confirmation, so the run stopped there: {after} weren’t run."),
+        };
+        Message::new(Tone::Info, format!("Stopped after statement {statement}"), Some(body))
+    } else {
+        let body = if rest == 0 {
+            "Its confirmation was cancelled, so it wasn’t run.".to_string()
+        } else {
+            format!("Its confirmation was cancelled, so the run stopped there: it and {after} weren’t run.")
+        };
+        Message::new(Tone::Info, format!("Statement {statement} wasn’t run"), Some(body))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_run_stopped_at_a_confirmation_says_what_was_not_run() {
+        let ran = stopped_at_confirmation(3, 1, true);
+        assert_eq!(ran.title, "Stopped after statement 3");
+        assert_eq!(ran.body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the statement after it wasn’t run."));
+        let ran = stopped_at_confirmation(3, 2, true);
+        assert_eq!(ran.body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the 2 statements after it weren’t run."));
+        let no = stopped_at_confirmation(2, 0, false);
+        assert_eq!((no.title.as_str(), no.body.as_deref()), ("Statement 2 wasn’t run", Some("Its confirmation was cancelled, so it wasn’t run.")));
+        let no = stopped_at_confirmation(2, 4, false);
+        assert_eq!(no.body.as_deref(), Some("Its confirmation was cancelled, so the run stopped there: it and the 4 statements after it weren’t run."));
+    }
+
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
         StreamSummary { kind: jnana_db::Engine::Postgres.dialect().statement_kind(sql), sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true, notices: Vec::new() }
     }

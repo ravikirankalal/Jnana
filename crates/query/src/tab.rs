@@ -151,6 +151,11 @@ pub enum QueryTabEvent {
     /// The agent strip's Step chip: the window shows that step on the
     /// Agent page.
     ShowAgentStep(u32),
+    /// The tab's confirmation opened ([`QueryTab::confirming`]): a window
+    /// with one open blocks agents.
+    ConfirmOpened,
+    /// The user answered it (or an earlier answer covered it).
+    ConfirmAnswered(ConfirmAnswer),
 }
 
 /// Which output the lower pane shows.
@@ -172,8 +177,43 @@ enum RunKind {
     Numbered(usize),
     /// The whole file (⌘⇧↵).
     Script,
+    /// File statements `first..=last` (0-based) in one run.
+    Range(usize, usize),
     /// The table query of a table tab (⌘0, the grid's table query bar).
     Table,
+}
+
+/// A file run stopped at statement `at` (0-based), which the gate asks
+/// about: the statements before it ran first; `rest` after it never run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConfirmStop {
+    at: usize,
+    rest: usize,
+    /// The statements before `at` are running (the question comes next).
+    prefix: bool,
+}
+
+/// What the tab's open confirmation asks about ([`QueryTab::confirming`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmInfo {
+    /// The file statement (0-based) it asks about; `None` for a selection
+    /// or a run of several statements.
+    pub statement: Option<usize>,
+    /// The SQL the question is about (the run as sent).
+    pub sql: String,
+    pub reasons: Vec<jnana_db::Reason>,
+}
+
+/// How the user answered a tab's confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAnswer {
+    /// Run anyway (or Run): the run was sent with the token.
+    RunAnyway,
+    /// Cancel or Esc: nothing of the run was sent.
+    Cancelled,
+    /// An answer given before ([`QueryTab::run_statement_confirmed`])
+    /// covered it; the tab didn't ask.
+    AnsweredBefore,
 }
 
 /// What a run of `kind` sends from the editor's `text`: the range it marks
@@ -186,12 +226,13 @@ fn run_text(
     selection: std::ops::Range<usize>,
     cursor: usize,
     engine: Engine,
-    numbered: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
+    numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
 ) -> (Option<std::ops::Range<usize>>, String) {
     let ran = match kind {
         RunKind::Statement if !selection.is_empty() => Some(selection),
         RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
         RunKind::Numbered(ix) => numbered(ix),
+        RunKind::Range(first, last) => numbered(first).zip(numbered(last)).map(|(a, b)| a.start..b.end),
         RunKind::Script | RunKind::Table => None,
     };
     let script = match (kind, &ran) {
@@ -222,6 +263,11 @@ pub struct OutputReceipt {
     pub error_text: Option<String>,
     /// The result grid, for a result with rows.
     pub grid: Option<Entity<TableState<ResultsGrid>>>,
+    /// What the server said while it ran, in order: PostgreSQL notices,
+    /// MySQL warnings, Oracle DBMS_OUTPUT lines (severity `OUTPUT`).
+    pub notices: Vec<jnana_db::Notice>,
+    /// Just the DBMS_OUTPUT lines (Oracle), in order.
+    pub output: Vec<String>,
 }
 
 /// The table a table tab is tied to for its whole life (schema and name, as
@@ -269,6 +315,8 @@ struct StatementOutput {
     /// The server's error text, for a failed statement (with PostgreSQL's
     /// "POSITION: n" line; see [`jnana_db::error`]).
     error: Option<String>,
+    /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
+    notices: Vec<jnana_db::Notice>,
 }
 
 enum OutputBody {
@@ -362,6 +410,21 @@ pub struct QueryTab {
     /// The last run was the whole file and nothing was typed since: the
     /// gutter keeps its ✓ and ✗.
     file_marks: bool,
+    /// A file run that stops at the first statement the gate asks about:
+    /// what runs before it, it alone behind the question, then nothing.
+    confirm_stop: Option<ConfirmStop>,
+    /// The next run adds its results after the last run's (the statement a
+    /// file run stopped at, after the ones before it).
+    append_outputs: bool,
+    /// Where this run's statement 0 is in `outputs`.
+    stmt_offset: usize,
+    /// The tab's confirmation dialog is open: what it asks about.
+    confirming: Option<ConfirmInfo>,
+    /// How the user answered the last confirmation of this tab.
+    confirm_answer: Option<ConfirmAnswer>,
+    /// An answer already given elsewhere (an agent's approval card) for
+    /// the next run of one file statement; used once.
+    preconfirmed: Option<(usize, Vec<jnana_db::Reason>)>,
     /// The script file the tab is backed by: its path, save state, autosave
     /// and watcher. `None` until a first edit creates it (or never, for a
     /// tab that asks where to save).
@@ -385,6 +448,10 @@ pub struct QueryTab {
     /// headless tests can see a run that has no database to reach.
     #[cfg(any(test, feature = "test-support"))]
     run_requests: Vec<String>,
+    /// Plays the statement a file run stopped at instead of running it
+    /// (headless tests have no database).
+    #[cfg(any(test, feature = "test-support"))]
+    test_continue: Option<Box<dyn FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>)>>,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
@@ -601,6 +668,12 @@ impl QueryTab {
             run_kind: None,
             run_base: None,
             file_marks: false,
+            confirm_stop: None,
+            append_outputs: false,
+            stmt_offset: 0,
+            confirming: None,
+            confirm_answer: None,
+            preconfirmed: None,
             file: None,
             file_detached: false,
             scratch: false,
@@ -610,6 +683,8 @@ impl QueryTab {
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_continue: None,
             connection,
             number,
             title: SharedString::default(),
@@ -841,7 +916,9 @@ impl QueryTab {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.is_some()
+        // Between a file run's first statements and the one it stopped
+        // at, it is still running.
+        self.running.is_some() || self.append_outputs
     }
 
     /// The connection this tab runs on: its own, else the active one.
@@ -1119,7 +1196,7 @@ impl QueryTab {
                     }
                     Ok(Gated::NeedsConfirmation(confirmation)) => {
                         let tab = cx.entity().downgrade();
-                        this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                        this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
                                 let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
                                 tab.explain_with(analyze, req, window, cx);
@@ -1418,6 +1495,57 @@ impl QueryTab {
         self.start(RunKind::Script, window, cx);
     }
 
+    /// Runs file statements `numbers` (1-based, inclusive) in one run, as
+    /// Run file does for the whole file: it stops at the first statement
+    /// the gate asks about (see [`Self::confirming`]). Nothing when the
+    /// range is empty or past the file.
+    pub fn run_statements(&mut self, numbers: std::ops::RangeInclusive<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (first, last) = (*numbers.start(), *numbers.end());
+        if first >= 1 && first <= last && last <= self.statements.len() {
+            let kind = if first == last { RunKind::Numbered(first - 1) } else { RunKind::Range(first - 1, last - 1) };
+            self.start(kind, window, cx);
+        }
+    }
+
+    /// Runs statement `number` (1-based) with `answered`, the questions the
+    /// user already answered yes for it elsewhere (an agent's approval
+    /// card): when the gate asks only those, the tab doesn't ask again and
+    /// sends it with the gate's token (the audit line still says it was
+    /// confirmed). Anything else it asks as usual. The answer is used once.
+    pub fn run_statement_confirmed(&mut self, number: usize, answered: Vec<jnana_db::Reason>, window: &mut Window, cx: &mut Context<Self>) {
+        if number >= 1 && number <= self.statements.len() {
+            self.preconfirmed = Some((number - 1, answered));
+            self.start(RunKind::Numbered(number - 1), window, cx);
+        }
+    }
+
+    /// The tab's confirmation while it is open: the statement and the
+    /// reasons it asks about. A window with one open blocks agents.
+    pub fn confirming(&self) -> Option<&ConfirmInfo> {
+        self.confirming.as_ref()
+    }
+
+    /// How the user answered the tab's last confirmation (cleared when a
+    /// new run starts).
+    pub fn confirm_answer(&self) -> Option<ConfirmAnswer> {
+        self.confirm_answer
+    }
+
+    /// What the gate would ask about first among `statements` on this
+    /// tab's connection now (index), folding the transaction through them,
+    /// as the session's gate does.
+    fn first_confirming(&self, statements: &[String], engine: Engine, cx: &App) -> Option<usize> {
+        use jnana_db::gate;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
+        let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
+            Some(t) => gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+            None => gate::GateState::idle(jnana_db::Epoch::FIRST),
+        };
+        let prefs = gate::prefs();
+        (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
+    }
+
     /// Whether the whole file is running: the path bar's "Run file" is
     /// "Cancel" meanwhile.
     pub fn is_running_file(&self) -> bool {
@@ -1616,6 +1744,16 @@ impl QueryTab {
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         // Every run (keys, buttons, the gutter) closes the suggestions.
         self.clear_suggestions(cx);
+        // A new run of its own: not the rest of a stopped file run.
+        if self.running.is_none() && self.confirming.is_none() {
+            self.confirm_stop = None;
+            self.append_outputs = false;
+            self.confirm_answer = None;
+        }
+        // An earlier answer is for this statement's run only.
+        if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
+            self.preconfirmed = None;
+        }
         // Your own SQL ends edit mode; with pending changes the grid asks
         // first, and runs this again once they are discarded.
         if kind != RunKind::Table {
@@ -1631,6 +1769,7 @@ impl QueryTab {
         self.run_requests.push(match (kind, &self.table) {
             (RunKind::Table, Some(table)) => table.sql.to_string(),
             (RunKind::Numbered(ix), _) => format!("Statement {}", ix + 1),
+            (RunKind::Range(a, b), _) => format!("Statements {}-{}", a + 1, b + 1),
             _ => format!("{kind:?}"),
         });
         self.start_checked(kind, window, cx);
@@ -1669,8 +1808,36 @@ impl QueryTab {
             cx.notify();
             return;
         };
+        // The user's rule: a file run stops at the first statement the gate
+        // asks about (no WHERE, one that commits by itself). The statements
+        // before it run; it runs alone behind the question; nothing after
+        // it runs, whatever the answer, and Messages say so.
+        let file_run = match kind {
+            RunKind::Script => Some((0, self.statements.len().saturating_sub(1))),
+            RunKind::Range(first, last) => Some((first, last)),
+            _ => None,
+        };
+        if let Some((first, last)) = file_run
+            && last > first
+            && let Some(engine) = self.engine(cx)
+        {
+            let text = self.editor.read(cx).value().to_string();
+            let texts: Vec<String> =
+                (first..=last).filter_map(|ix| self.statements.get(ix).and_then(|s| text.get(s.range().clone())).map(str::to_string)).collect();
+            if let Some(k) = self.first_confirming(&texts, engine, cx) {
+                let at = first + k;
+                self.confirm_stop = Some(ConfirmStop { at, rest: last - at, prefix: k > 0 });
+                let next = match k {
+                    0 => RunKind::Numbered(at),
+                    1 => RunKind::Numbered(first),
+                    _ => RunKind::Range(first, at - 1),
+                };
+                self.start_checked(next, window, cx);
+                return;
+            }
+        }
         let statement = match kind {
-            RunKind::Numbered(ix) => Some(ix),
+            RunKind::Numbered(ix) | RunKind::Range(ix, _) => Some(ix),
             RunKind::Script => Some(0),
             RunKind::Statement => self.cursor_statement,
             RunKind::Table => None,
@@ -1713,7 +1880,7 @@ impl QueryTab {
         let base = match kind {
             RunKind::Statement if !selection.is_empty() => None,
             RunKind::Statement => ran.as_ref().and_then(|r| self.statements.starting_at(r.start)),
-            RunKind::Numbered(ix) => ran.as_ref().map(|_| ix),
+            RunKind::Numbered(ix) | RunKind::Range(ix, _) => ran.as_ref().map(|_| ix),
             RunKind::Script => Some(0),
             RunKind::Table => None,
         };
@@ -1804,7 +1971,7 @@ impl QueryTab {
         self.begin_outputs(total);
         self.run_kind = Some(kind);
         self.run_base = base;
-        self.file_marks = kind == RunKind::Script;
+        self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
         let cancel_off = self.cancel_unavailable(cx).is_some();
         self.running = Some(Running {
             engine: connection.engine(),
@@ -1821,6 +1988,15 @@ impl QueryTab {
 
     /// Clears the last run's output for a run of `total` statements.
     fn begin_outputs(&mut self, total: usize) {
+        // The statement a file run stopped at adds its result after the
+        // ones before it.
+        if std::mem::take(&mut self.append_outputs) {
+            self.stmt_offset = self.outputs.len();
+            self.run_total = self.outputs.len() + total;
+            self.table_subscription = None;
+            return;
+        }
+        self.stmt_offset = 0;
         self.outputs.clear();
         self.run_sent = 0;
         self.selected_output = 0;
@@ -1853,23 +2029,20 @@ impl QueryTab {
                 }
                 cx.emit(QueryTabEvent::RunningChanged);
                 cx.notify();
-                let this = cx.entity().downgrade();
-                self.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                let statement = if relaunch.total == 1 { relaunch.base } else { None };
+                let sql = relaunch.script.clone();
+                let send: Rc<dyn Fn(&mut Self, jnana_db::ConfirmToken, &mut Window, &mut Context<Self>)> = Rc::new(move |this, token, window, cx| {
                     let r = relaunch.clone();
-                    _ = this.update(cx, |this, cx| {
-                        if this.running.is_some() {
-                            return;
-                        }
-                        let req = RunRequest {
-                            token: Some(token),
-                            expect_epoch: r.expect_epoch,
-                            expect_txn: r.expect_txn,
-                            source: r.source.clone(),
-                            ..this.source_request()
-                        };
-                        this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
-                    });
+                    let req = RunRequest {
+                        token: Some(token),
+                        expect_epoch: r.expect_epoch,
+                        expect_txn: r.expect_txn,
+                        source: r.source.clone(),
+                        ..this.source_request()
+                    };
+                    this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                 });
+                self.gate_asks(confirmation, statement, sql, send, window, cx);
             }
         }
     }
@@ -1887,9 +2060,10 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new() });
             }
             StreamEvent::Columns { stmt, columns } => {
+                let stmt = stmt + self.stmt_offset;
                 let connection = self.connection(cx);
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
@@ -1911,6 +2085,7 @@ impl QueryTab {
                 self.output_kind = OutputKind::Results;
             }
             StreamEvent::Rows { stmt, cells } => {
+                let stmt = stmt + self.stmt_offset;
                 let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body) else { return };
                 table.update(cx, |table, cx| {
                     let first = table.delegate().row_count() == 0;
@@ -1924,6 +2099,7 @@ impl QueryTab {
                 });
             }
             StreamEvent::Done { stmt, summary } => {
+                let stmt = stmt + self.stmt_offset;
                 let mut message = match &summary.outcome {
                     // The session may have said already what became of it.
                     StreamOutcome::Unknown(_) => {
@@ -1940,11 +2116,15 @@ impl QueryTab {
                     self.run_sent += 1;
                 }
                 self.messages.push(message);
+                // What the server said while it ran (RAISE NOTICE, warnings,
+                // Oracle's DBMS_OUTPUT), after its entry.
+                self.messages.extend(messages::for_notices(&summary.notices));
                 if let Some(note) = &summary.note {
                     self.messages.push(messages::for_drift(note));
                 }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.elapsed = summary.elapsed;
+                output.notices = summary.notices.clone();
                 output.kind = Some(summary.kind);
                 match summary.outcome {
                     StreamOutcome::Rows { truncated, .. } => {
@@ -1966,6 +2146,17 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Runs statement `at`, the one a file run stopped at, after the ones
+    /// before it (a test plays its run instead).
+    fn continue_stopped(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(play) = self.test_continue.take() {
+            play(self, at, window, cx);
+            return;
+        }
+        self.start_checked(RunKind::Numbered(at), window, cx);
+    }
+
     fn finish(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.take().is_none() {
             return;
@@ -1976,6 +2167,43 @@ impl QueryTab {
     /// Shows the outcome of the run that just ended and announces it.
     fn complete_run(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
+        // An answer given before is for one run: a later run of the same
+        // statement asks again.
+        self.preconfirmed = None;
+        let mut total = total;
+        match self.confirm_stop {
+            // The statements before the one Jnana asks about ran: it runs
+            // next, alone, behind its question, after their results.
+            Some(stop) if stop.prefix && !failed && self.outputs.len() >= total => {
+                self.confirm_stop = Some(ConfirmStop { prefix: false, ..stop });
+                self.append_outputs = true;
+                let at = stop.at;
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.append_outputs {
+                        this.continue_stopped(at, window, cx);
+                        // It didn't start (no connection, a wait): it isn't
+                        // the rest of this run any more.
+                        if this.running.is_none() && this.confirming.is_none() {
+                            this.append_outputs = false;
+                            this.confirm_stop = None;
+                        }
+                    }
+                });
+            }
+            // They failed or were cancelled: the rest never runs either.
+            Some(stop) if stop.prefix => {
+                self.confirm_stop = None;
+                total += stop.rest + 1;
+            }
+            // The statement it stopped at ran (or was refused).
+            Some(stop) => {
+                self.confirm_stop = None;
+                if !failed || stop.rest > 0 {
+                    self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, true));
+                }
+            }
+            None => {}
+        }
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);
         }
@@ -2056,7 +2284,8 @@ impl QueryTab {
                     OutputBody::Rows(t) => Some(t.clone()),
                     _ => None,
                 };
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid }
+                let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)

@@ -447,7 +447,7 @@ impl QueryTab {
                         panel.replay = Replay::Idle;
                     }
                     let tab = cx.entity().downgrade();
-                    this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                    this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                         _ = tab.update(cx, |tab, cx| {
                             let Some(key) = key else { return };
                             let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(tab.me, key.connection, tab.title()));
@@ -524,7 +524,7 @@ impl QueryTab {
         let kind = self.run_kind.unwrap_or(RunKind::Statement);
         match kind {
             // The file statements may have moved since; run what ran, as sent.
-            RunKind::Script | RunKind::Statement | RunKind::Numbered(_) => {
+            RunKind::Script | RunKind::Statement | RunKind::Numbered(_) | RunKind::Range(..) => {
                 let Some(script) = self.last_script.clone() else { return };
                 self.launch_again(script, kind, window, cx);
             }

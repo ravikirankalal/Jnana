@@ -899,6 +899,20 @@ pub fn confirm_implicit_commit(
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    confirm_implicit_commit_or_cancel(verb, engine, connection, window, cx, run, |_, _| {});
+}
+
+/// [`confirm_implicit_commit`], with `cancel` called on Cancel or Esc.
+pub fn confirm_implicit_commit_or_cancel(
+    verb: &str,
+    engine: Engine,
+    connection: &str,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let cancel = Rc::new(cancel);
     let title: SharedString = implicit_commit_title(verb, engine).into();
     let body: SharedString = format!("Run it on {connection}?").into();
     let run = Rc::new(run);
@@ -910,10 +924,15 @@ pub fn confirm_implicit_commit(
             cancel_focus.focus(window, cx);
         }
         let run = run.clone();
+        let (on_esc, on_button) = (cancel.clone(), cancel.clone());
         dialog
             .w(width)
             .centered()
             .close_button(false)
+            .on_cancel(move |_, window, cx| {
+                on_esc(window, cx);
+                true
+            })
             .title(title.clone())
             .child(
                 v_flex().child(
@@ -933,7 +952,10 @@ pub fn confirm_implicit_commit(
                             .outline()
                             .label("Cancel")
                             .track_focus(&cancel_focus)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                on_button(window, cx);
+                            }),
                     )
                     .child(Button::new("implicit-commit-run").warning().label("Run").on_click(move |_, window, cx| {
                         window.close_dialog(cx);

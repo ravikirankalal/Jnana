@@ -108,7 +108,7 @@ impl QueryTab {
         let base = self.run_base?;
         match self.run_kind? {
             // The first unanswered statement; between two, the next one.
-            RunKind::Script => Some(
+            RunKind::Script | RunKind::Range(..) => Some(
                 base + self.outputs.iter().position(|o| matches!(o.body, OutputBody::Pending)).unwrap_or(self.outputs.len()),
             ),
             RunKind::Statement | RunKind::Numbered(_) => Some(base),
@@ -118,7 +118,9 @@ impl QueryTab {
 
     /// ✓ or ✗ for statement `ix` once a file run answered it.
     fn file_mark(&self, ix: usize) -> Option<GutterBadge> {
-        if !self.file_marks || self.run_kind != Some(RunKind::Script) {
+        // A file run, a range of it, and the statement it stopped at after
+        // them (`launch` keeps the marks for that one).
+        if !self.file_marks || self.run_kind == Some(RunKind::Table) {
             return None;
         }
         let output = self.outputs.iter().find(|o| o.statement == Some(ix))?;

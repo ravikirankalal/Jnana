@@ -37,7 +37,7 @@ pub use messages::{Detail, Message, Tone};
 pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
 pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 pub use table_state::TableState;
-pub use tab::{AgentNameOutcome, GutterBadge, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
+pub use tab::{AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

@@ -115,6 +115,7 @@ impl QueryTab {
         let which: Vec<usize> = match kind {
             RunKind::Script => (0..self.statements.len()).collect(),
             RunKind::Numbered(ix) => vec![ix],
+            RunKind::Range(first, last) => (first..=last).collect(),
             RunKind::Statement if selection.is_empty() => self.cursor_statement.into_iter().collect(),
             RunKind::Statement => {
                 let text = self.editor.read(cx).value().to_string();

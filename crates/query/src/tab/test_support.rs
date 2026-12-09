@@ -109,8 +109,98 @@ impl QueryTab {
                 self.show_refusal(&refusal, cx);
                 self.complete_run(total, window, cx);
             }
-            Gated::NeedsConfirmation(confirmation) => self.ask_confirmation(confirmation, window, cx, |_, _, _| {}),
+            Gated::NeedsConfirmation(confirmation) => self.ask_confirmation(confirmation, window, cx, |_, _| {}, |_, _, _| {}),
         }
+    }
+
+    /// Plays a run of file statement `statement` (0-based; `None` for a
+    /// selection) that the gate asked about, as a real run's end does: an
+    /// answer given before ([`QueryTab::run_statement_confirmed`]) sends
+    /// it at once, else the question opens. Sent with the token, the run
+    /// plays `then` (its events) and records `Confirmed`.
+    pub fn replay_confirmation(
+        &mut self,
+        engine: Engine,
+        confirmation: jnana_db::Confirmation,
+        statement: Option<usize>,
+        then: Vec<StreamEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sql = then.iter().find_map(|e| match e {
+            StreamEvent::Started { sql, .. } => Some(sql.clone()),
+            _ => None,
+        });
+        // StreamEvent isn't Clone; the send runs at most once.
+        let then = std::cell::RefCell::new(Some(then));
+        let send: std::rc::Rc<dyn Fn(&mut Self, jnana_db::ConfirmToken, &mut Window, &mut Context<Self>)> =
+            std::rc::Rc::new(move |this, _token, window, cx| {
+                this.run_requests.push("Confirmed".into());
+                let events = then.borrow_mut().take().unwrap_or_default();
+                this.play_one(engine, statement, events, window, cx);
+            });
+        self.gate_asks(confirmation, statement, sql.unwrap_or_default(), send, window, cx);
+    }
+
+    /// Plays a run of the whole file that stops at statement `at` (0-based)
+    /// because the gate asks about it, with `rest` statements after it:
+    /// `before` are the events of the statements before it, which run
+    /// first; then statement `at` comes back asking `confirmation`, and on
+    /// yes plays `then`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replay_file_stopped(
+        &mut self,
+        engine: Engine,
+        at: usize,
+        rest: usize,
+        before: Vec<StreamEvent>,
+        confirmation: jnana_db::Confirmation,
+        then: Vec<StreamEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_stop = Some(super::ConfirmStop { at, rest, prefix: at > 0 });
+        let mut pending = Some((confirmation, then));
+        let mut ask = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.begin_outputs(1);
+            this.run_kind = Some(super::RunKind::Numbered(at));
+            this.run_base = Some(at);
+            if let Some((c, then)) = pending.take() {
+                this.replay_confirmation(engine, c, Some(at), then, window, cx);
+            }
+        };
+        if at == 0 {
+            ask(self, window, cx);
+            return;
+        }
+        self.test_continue = Some(Box::new(move |this, _, window, cx| ask(this, window, cx)));
+        self.begin_outputs(at);
+        self.run_kind = Some(if at == 1 { super::RunKind::Numbered(0) } else { super::RunKind::Range(0, at - 1) });
+        self.run_base = Some(0);
+        self.file_marks = true;
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in before {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
+        self.complete_run(at, window, cx);
+    }
+
+    /// An answer given before for file statement `ix` (0-based), as
+    /// [`QueryTab::run_statement_confirmed`] leaves it for its run.
+    pub fn set_preconfirmed_for_test(&mut self, ix: usize, reasons: Vec<jnana_db::Reason>) {
+        self.preconfirmed = Some((ix, reasons));
+    }
+
+    /// One statement's run, played after its confirmation: its result adds
+    /// to a stopped file run's (see `begin_outputs`).
+    fn play_one(&mut self, engine: Engine, statement: Option<usize>, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_outputs(1);
+        self.run_base = statement;
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in events {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
+        self.complete_run(1, window, cx);
     }
 
     /// What each run of this tab asked for, oldest first: a table query's
