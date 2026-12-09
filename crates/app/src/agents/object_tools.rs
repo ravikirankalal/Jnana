@@ -47,7 +47,7 @@ pub(super) fn not_connected() -> AgentError {
 
 /// The server refused a catalog read: `db_error`, in the server's words.
 pub(super) fn catalog_error(e: impl std::fmt::Display) -> AgentError {
-    err(Code::DbError, e.to_string())
+    err(Code::DbError, jnana_db::error::without_position(&e.to_string()).into_owned())
 }
 
 /// `schema.name` or `name` (case-insensitive), among `objects`.

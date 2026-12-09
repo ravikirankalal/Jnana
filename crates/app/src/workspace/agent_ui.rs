@@ -257,6 +257,14 @@ impl Workspace {
             Some(self.render_waiting_write(tab, summary, cx))
         }));
         let legend = self.render_kind_legend(&agent, cx);
+        // Like a log: new rows come into view while the user is at the
+        // bottom (or on first showing it); scrolled up to read, their
+        // place is kept.
+        let scroll = &self.agent_activity_scroll;
+        let before = self.agent_activity_seen.replace(Some((connection, rows.len())));
+        if follows_new_rows(before, connection, rows.len(), scroll.offset().y, scroll.max_offset().y) {
+            scroll.scroll_to_bottom();
+        }
         v_flex()
             .id("agent-page")
             .size_full()
@@ -280,6 +288,7 @@ impl Workspace {
                     .px_1()
                     .gap_px()
                     .overflow_y_scroll()
+                    .track_scroll(&self.agent_activity_scroll)
                     .children(rows)
                     .when(empty, |d| {
                         d.child(div().p_3().text_sm().text_color(theme.muted_foreground).child(format!("What {agent} does on this connection shows here, step by step, with its reasons.")))
@@ -463,5 +472,38 @@ fn kind_icons(by: RunBy, cx: &Context<Workspace>) -> Vec<AnyElement> {
         RunBy::Agent => vec![bot()],
         RunBy::Assisted => vec![person(), bot()],
         RunBy::Jnana => vec![Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element()],
+    }
+}
+
+/// Whether the Activity list scrolls to its end on this render: on first
+/// showing a connection's list, and when rows were added while the user
+/// was at the bottom (`offset_y`, `max_y`: the scroll before the new
+/// rows; the offset is negative going down). Scrolled up to read, the
+/// place is kept.
+fn follows_new_rows(before: Option<(Uuid, usize)>, connection: Uuid, rows: usize, offset_y: gpui_kit::Pixels, max_y: gpui_kit::Pixels) -> bool {
+    match before {
+        Some((c, seen)) if c == connection => rows > seen && -offset_y >= max_y - gpui_kit::px(AT_BOTTOM_SLACK),
+        _ => true,
+    }
+}
+
+/// How near the end still counts as at the bottom (a fraction of a row).
+const AT_BOTTOM_SLACK: f32 = 8.;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::px;
+
+    #[test]
+    fn new_activity_follows_only_from_the_bottom() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(follows_new_rows(None, a, 3, px(0.), px(0.)), "first shown: to the end");
+        assert!(follows_new_rows(Some((b, 9)), a, 3, px(0.), px(0.)), "another connection's list: to the end");
+        assert!(follows_new_rows(Some((a, 3)), a, 4, px(-200.), px(200.)), "at the bottom: follows");
+        assert!(follows_new_rows(Some((a, 3)), a, 4, px(-195.), px(200.)), "within the slack: follows");
+        assert!(follows_new_rows(Some((a, 3)), a, 4, px(0.), px(0.)), "nothing to scroll yet: follows");
+        assert!(!follows_new_rows(Some((a, 3)), a, 4, px(-40.), px(200.)), "scrolled up: the place is kept");
+        assert!(!follows_new_rows(Some((a, 4)), a, 4, px(-200.), px(200.)), "no new rows: nothing moves");
     }
 }

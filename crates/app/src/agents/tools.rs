@@ -67,14 +67,25 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "stop" => {
             let tab = cx.update(|cx| own_terminal(client, args, cx))?;
             show_tab(&tab, t, cx)?;
-            let running = cx.update(|cx| {
+            let (running, block) = cx.update(|cx| {
                 tab.update(cx, |t, cx| {
                     let running = t.is_running();
+                    let block = running.then(|| t.blocks().last().map(|b| b.id)).flatten();
                     t.cancel(cx);
-                    running
+                    (running, block)
                 })
             });
-            Ok(json!({ "stopped": running }))
+            if let Some(id) = block {
+                cx.update(|cx| remember_agent_stop(tab.entity_id(), id, cx));
+            }
+            // The run ends when the server answers the cancel: wait a
+            // moment so the answer says how it ended.
+            let begun = Instant::now();
+            while running && begun.elapsed() < STOP_WAIT && cx.update(|cx| tab.read(cx).is_running()) {
+                sleep(cx, POLL).await;
+            }
+            let shown = block.and_then(|id| cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
+            Ok(stop_answer(running, shown.as_ref()))
         }
         "recent_runs" => recent_runs(args, cx),
         other => match super::collab_tools::run(client, other, args, t, cx).await {
@@ -228,8 +239,7 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     let ws = workspace(t, cx)?;
     let (profile, access) = cx.update(|cx| resolve_connection(&arg, cx))?;
     let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
-    let agent = cx
-        .update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile))
+    cx.update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile))
         .ok_or_else(|| err(Code::NoAccess, format!("agents have no access to {}", profile.name)))?;
     // Phase 9: only on a connection in agent mode; the user turns it on.
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
@@ -242,6 +252,12 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &program, &reason, &profile, access, wait_ms, t, cx).await? {
         return Ok(answer);
     }
+    // The access as it is now, after the turn-on dialog: the terminal's
+    // session opens with it, so a run never reopens it for a stale one.
+    let agent = cx
+        .update(|cx| AppPrefs::global(cx).prefs().agents.session_for(&name, &profile))
+        .ok_or_else(|| err(Code::NoAccess, format!("agents have no access to {}", profile.name)))?;
+    let open_wait = wait_ms.map_or(OPEN_TIMEOUT, Duration::from_millis);
     let new = args.get("new").and_then(Value::as_bool).unwrap_or(false);
     // 14k: reuse first, adopt before adding, more only on purpose.
     let mine = cx.update(|cx| Hub::global(cx).read(cx).session_terminals_on(client, profile.id, cx));
@@ -259,6 +275,10 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     {
         show_tab(&tab, t, cx)?;
         cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.hold(client, profile.id, cx)));
+        // A reused terminal whose connect failed or closed opens again,
+        // and the answer waits for it like a fresh one.
+        cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        wait_open(&tab, open_wait, cx).await;
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["reused"] = json!(true);
@@ -299,19 +319,42 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+    wait_open(&tab, open_wait, cx).await;
+    Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
+}
+
+/// Waits up to `wait` for `tab`'s own session to open or fail. Waiting on
+/// the keychain has no end Jnana can promise: it answers then at once.
+async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) {
     let started = Instant::now();
     loop {
-        // Waiting on the keychain has no end Jnana can promise: answer now.
         let done = cx.update(|cx| {
             let t = tab.read(cx);
-            t.session().is_some() || t.open_error().is_some() || ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection())
+            session_ready(t) || t.open_error().is_some() || ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection())
         });
-        if done || started.elapsed() > OPEN_TIMEOUT {
+        if done || started.elapsed() > wait {
             break;
         }
         sleep(cx, Duration::from_millis(100)).await;
     }
-    Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
+}
+
+/// The terminal's own session is open, for the access it has now: one
+/// opened for another agent or access reopens on the next run, so it
+/// doesn't count as connected.
+fn session_ready(t: &TerminalTab) -> bool {
+    t.session().is_some_and(|s| opened_for(s.agent(), t.agent()))
+}
+
+/// Whether a session opened for `session_agent` serves the terminal's
+/// agent `agent` as it is (the terminal's rule: same name, same
+/// read-only). Ask before writes and Always allow are per run, so they
+/// never make it reopen.
+fn opened_for(session_agent: Option<&jnana_db::AgentSession>, agent: Option<&jnana_db::AgentSession>) -> bool {
+    match agent {
+        Some(a) => session_agent.is_some_and(|s| s.name == a.name && s.read_only == a.read_only),
+        None => true,
+    }
 }
 
 /// The last blocks an adopted terminal's answer gives.
@@ -334,14 +377,27 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connection": profile.name,
         "engine": engine_word(profile.engine),
         "access": access.word(),
-        "connected": t.session().is_some(),
+        // The tab's own session, as it is at answer time (never the
+        // connection's status).
+        "connected": session_ready(t),
         "error": t.open_error(),
         "prompt": t.native_prompt(cx),
         // Set to true by the reuse and adopt paths; false on a fresh open.
         "reused": false,
         "adopted": false,
     });
-    with_keychain_wait(answer, waiting)
+    with_open_wait(with_keychain_wait(answer, waiting))
+}
+
+/// `answer` not connected yet, not failed and not waiting on the keychain:
+/// says so, and when to call again (never `connected: true` early).
+fn with_open_wait(mut answer: Value) -> Value {
+    if answer["connected"] == json!(false) && answer["error"].is_null() && answer.get("waiting_for").is_none() {
+        answer["waiting_for"] = json!("connection");
+        answer["message"] = json!("The terminal's connection hasn't opened yet; call open_terminal again to wait for it.");
+        answer["retry_after_ms"] = json!(OPEN_RETRY_MS);
+    }
+    answer
 }
 
 /// The run's answer when the user chose Always allow on its approval card:
@@ -365,6 +421,29 @@ pub(super) fn keychain_wait() -> AgentError {
     err(Code::Connecting, jnana_connections::KEYCHAIN_WAIT)
         .hint("the user answers macOS's keychain prompt; call again then (list_tabs says connected)")
         .retry_after(KEYCHAIN_RETRY_MS)
+}
+
+/// How long an agent waits before calling again when the terminal's
+/// connection hadn't opened.
+pub(super) const OPEN_RETRY_MS: u64 = 2000;
+
+/// A run that never reached the database: the terminal's connection hadn't
+/// opened (`open_error`: why it didn't, when it failed).
+pub(super) fn not_open_yet(open_error: Option<&str>) -> AgentError {
+    let message = match open_error {
+        Some(why) => format!("Not run: the terminal's connection hadn't opened ({why})"),
+        None => "Not run: the terminal's connection hadn't opened".to_string(),
+    };
+    err(Code::Connecting, message)
+        .hint("nothing was sent; call run again (open_terminal waits for the connection and says connected)")
+        .retry_after(OPEN_RETRY_MS)
+}
+
+/// A block stopped before its statement was sent: cancelled, with the
+/// terminal's "Not run: the terminal's connection …" line.
+fn cancelled_unsent(b: &Block) -> bool {
+    b.mark == jnana_terminal::Mark::Cancelled
+        && b.lines.iter().any(|l| matches!(l.kind, jnana_terminal::LineKind::Refused) && l.text.starts_with("Not run: the terminal's connection"))
 }
 
 /// `answer` (it says `connected: false`) with `waiting_for: "keychain"`,
@@ -774,6 +853,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     }
     let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
     cx.update(|cx| {
+        if let Some(id) = block_id {
+            remember_run_start(tab.entity_id(), id, cx);
+        }
         let connection = tab.read(cx).connection();
         crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.block = block_id, cx));
     });
@@ -787,6 +869,20 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         }
         sleep(cx, POLL).await;
     };
+    // Stopped while the terminal still waited for its connection: nothing
+    // was sent, so the answer says why and when to call again, not a bare
+    // "cancelled".
+    if !timed_out {
+        let unsent = cx.update(|cx| {
+            let t = tab.read(cx);
+            let block = block_id.and_then(|id| t.blocks().iter().find(|b| b.id == id));
+            (block.is_some_and(cancelled_unsent) && t.session().is_none()).then(|| t.open_error().map(str::to_string))
+        });
+        if let Some(open_error) = unsent {
+            super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
+            return Err(not_open_yet(open_error.as_deref()));
+        }
+    }
     // P0: a dry run never leaves its BEGIN or savepoint behind. Stopped at
     // Jnana's question (no WHERE…), refused or failed with its own BEGIN
     // still open, it is undone here and the question goes: a dry run is
@@ -828,6 +924,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let jnana = mark_named_by(&mut out, &named);
     cx.update(|cx| remember_jnana_named(tab.entity_id(), jnana, cx));
     out["timed_out"] = json!(timed_out);
+    if timed_out {
+        out["next"] = json!(STILL_RUNNING_NEXT);
+    }
     if approved {
         out["status"] = json!("approved");
     }
@@ -862,6 +961,18 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
 /// `uncounted` (phase 14n): the server holds writes the parser couldn't
 /// count, so `writes` is null and the message doesn't give a number.
 pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confirms: bool) -> Value {
+    // A transaction with nothing written (BEGIN; SELECT …): it holds no
+    // changes, so the agent ends it itself, whatever Confirm commits says.
+    if writes == 0 && !uncounted {
+        return json!({
+            "open": true,
+            "writes": 0,
+            "rows_changed": rows,
+            "waits_for_user": false,
+            "message": "A transaction is open but holds no changes (0 writes). End it yourself: COMMIT or ROLLBACK are both safe; there's nothing for the user to commit.",
+            "next": "ROLLBACK",
+        });
+    }
     let what = if uncounted {
         format!("A transaction is open and not committed yet ({})", jnana_terminal::prompt::writes_text(writes, true))
     } else {
@@ -984,7 +1095,68 @@ pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Va
     if b.name.is_some() && cx.try_global::<JnanaNamed>().is_some_and(|j| j.0.contains(&(tab, b.id))) {
         out["named_by"] = json!("jnana");
     }
+    let runs = cx.try_global::<AgentRuns>();
+    let key = (tab, b.id);
+    match b.mark {
+        // Still running: the time so far (the block's own is set when it
+        // ends), and what to do next.
+        jnana_terminal::Mark::Running => {
+            if let Some(started) = runs.and_then(|r| r.started.get(&key)) {
+                out["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+            }
+            out["next"] = json!(STILL_RUNNING_NEXT);
+        }
+        jnana_terminal::Mark::Cancelled => {
+            let by = if runs.is_some_and(|r| r.stopped.contains(&key)) { "agent" } else { "user" };
+            out["error"]["cancelled_by"] = json!(by);
+        }
+        _ => {}
+    }
     out
+}
+
+/// How long `stop` waits for the stopped run to end before it answers.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// `stop`'s answer: whether a run was stopped and, for it, its block,
+/// status and time (`block`: its [`tab_block_json`]).
+fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
+    let mut out = json!({ "stopped": stopped });
+    if let Some(b) = block {
+        out["block"] = b["block"].clone();
+        out["status"] = b["status"].clone();
+        out["elapsed_ms"] = b["elapsed_ms"].clone();
+        if b["status"] == json!("running") {
+            out["next"] = json!("read_terminal to see it end: the server is still answering the cancel");
+        }
+    }
+    out
+}
+
+/// What a run that is still running says to do next.
+const STILL_RUNNING_NEXT: &str = "read_terminal (or wait) to see it finish, or stop to cancel";
+
+/// Agents' runs as the app saw them: when each began (a running block's
+/// time so far) and which ones an agent stopped (`cancelled_by`).
+#[derive(Default)]
+struct AgentRuns {
+    started: std::collections::HashMap<(gpui_kit::EntityId, u64), Instant>,
+    stopped: std::collections::HashSet<(gpui_kit::EntityId, u64)>,
+}
+impl gpui_kit::Global for AgentRuns {}
+
+fn remember_run_start(tab: gpui_kit::EntityId, block: u64, cx: &mut App) {
+    let runs = cx.default_global::<AgentRuns>();
+    // Only a running block's entry is read: kept small by starting over
+    // past a few hundred.
+    if runs.started.len() > 256 {
+        runs.started.clear();
+    }
+    runs.started.insert((tab, block), Instant::now());
+}
+
+fn remember_agent_stop(tab: gpui_kit::EntityId, block: u64, cx: &mut App) {
+    cx.default_global::<AgentRuns>().stopped.insert((tab, block));
 }
 
 /// A step's header from its queries' names: the name, or the first and
@@ -1041,6 +1213,20 @@ pub(super) fn db_error_of(lines: &[&str]) -> Option<jnana_db::DbError> {
     (e.code.is_some() || e.detail.is_some() || e.hint.is_some()).then_some(e)
 }
 
+/// The PostgreSQL driver's `POSITION: 15` line, which
+/// [`jnana_db::error::without_position`] drops from what is shown.
+fn is_position_line(text: &str) -> bool {
+    jnana_db::error::without_position(text).trim().is_empty() && !text.trim().is_empty()
+}
+
+/// 1-based line and column of the 0-based character offset `at` in `stmt`.
+pub(super) fn line_column(stmt: &str, at: usize) -> (usize, usize) {
+    let before: String = stmt.chars().take(at).collect();
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, column)
+}
+
 /// Where an error points in the statement, from psql's lines: `LINE 2:
 /// UPDATE t SET nme = 1` then a caret under the spot. 1-based line and
 /// column (characters), or `None` when the error names no place.
@@ -1075,11 +1261,23 @@ pub(super) fn block_json(b: &Block) -> Value {
     // The terminal's text for an agent: long cells cut, the footer kept,
     // and a note on what was cut and how to get the rest.
     let out = b.agent_output(MAX_LINES);
-    let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused).then(|| {
-        let lines: Vec<(bool, &str)> =
-            b.lines.iter().map(|l| (matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused), l.text.as_str())).collect();
-        // 14d: the server's refusal is db_error, in its own words.
-        let mut e = json!({ "code": if b.mark == jnana_terminal::Mark::Refused { "refused" } else { "db_error" }, "message": error_line(&lines) });
+    let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused | jnana_terminal::Mark::Cancelled).then(|| {
+        // The driver's "POSITION: n" line is not for reading: dropped.
+        let lines: Vec<(bool, &str)> = b
+            .lines
+            .iter()
+            .filter(|l| !is_position_line(&l.text))
+            .map(|l| (matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused), l.text.as_str()))
+            .collect();
+        // 14d: the server's refusal is db_error, in its own words. A
+        // cancelled block says so, with the server's words when it sent
+        // some ("canceling statement due to user request").
+        let (code, message) = match b.mark {
+            jnana_terminal::Mark::Refused => ("refused", error_line(&lines)),
+            jnana_terminal::Mark::Cancelled => ("cancelled", error_line(&lines).or_else(|| Some("Cancelled.".to_string()))),
+            _ => ("db_error", error_line(&lines)),
+        };
+        let mut e = json!({ "code": code, "message": message });
         if b.mark == jnana_terminal::Mark::Error {
             let texts: Vec<&str> = lines.iter().map(|(_, t)| *t).collect();
             // The error the database sent, kept on the block, ahead of
@@ -1087,8 +1285,10 @@ pub(super) fn block_json(b: &Block) -> Value {
             if let Some(parts) = b.db_error.clone().or_else(|| db_error_of(&texts)) {
                 add_error_parts(&mut e, &parts);
             }
-            // Where in the statement (PostgreSQL's LINE n: and caret).
-            if let Some((line, column)) = error_position(&texts) {
+            // Where in the statement: the server's position on the failed
+            // statement, else psql's LINE n: and caret.
+            let from_server = b.db_error.as_ref().and_then(|e| e.position).zip(b.statements.last()).map(|(at, stmt)| line_column(stmt, at));
+            if let Some((line, column)) = from_server.or_else(|| error_position(&texts)) {
                 e["position"] = json!({ "line": line, "column": column });
             }
         }
@@ -1217,7 +1417,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "stop",
-            "description": "Cancels what your terminal is running.",
+            "description": "Cancels what your terminal is running. Answers stopped, and for the run: its block, status and elapsed_ms (a cancelled block's error has cancelled_by).",
             "inputSchema": { "type": "object", "properties": { "terminal": terminal } },
         }),
         json!({
@@ -1335,6 +1535,23 @@ mod tests {
     }
 
     #[test]
+    fn the_servers_position_comes_first_and_its_line_is_never_shown() {
+        assert_eq!(line_column("UPDATE t SET nme = 1", 13), (1, 14));
+        assert_eq!(line_column("SELECT 1;\nSELECT * FORM t", 19), (2, 10));
+        assert!(is_position_line("POSITION: 15"));
+        assert!(!is_position_line("ERROR:  syntax error"));
+        let mut b = Block::new(1, "shop=>".into(), "SELECT * FORM t".into());
+        b.mark = jnana_terminal::Mark::Error;
+        b.statements.push("SELECT * FORM t".into());
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, "ERROR:  syntax error at or near \"FORM\""));
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, "POSITION: 10"));
+        b.db_error = Some(jnana_db::DbError { message: "syntax error at or near \"FORM\"".into(), sqlstate: Some("42601".into()), code: Some("42601".into()), position: Some(9), ..Default::default() });
+        let e = &block_json(&b)["error"];
+        assert_eq!(e["position"], json!({ "line": 1, "column": 10 }));
+        assert!(!e["message"].as_str().unwrap().contains("POSITION"));
+    }
+
+    #[test]
     fn an_error_says_where_it_points() {
         let lines = ["ERROR:  column \"nme\" does not exist", "LINE 1: UPDATE t SET nme = 1", "                     ^"];
         assert_eq!(error_position(&lines), Some((1, 14)));
@@ -1397,6 +1614,21 @@ mod tests {
             assert_eq!(t["next"], "ROLLBACK", "not wait_transaction");
         }
         assert!(open_transaction(1, false, 1, true).get("aborted").is_none(), "only when aborted");
+    }
+
+    /// BEGIN; SELECT …: nothing to commit, so the agent ends it itself,
+    /// with Confirm commits on too.
+    #[test]
+    fn a_transaction_with_no_writes_needs_no_user() {
+        for confirms in [true, false] {
+            let t = open_transaction(0, false, 0, confirms);
+            assert_eq!(t["open"], json!(true));
+            assert_eq!(t["waits_for_user"], json!(false), "{confirms}");
+            assert_eq!(t["next"], json!("ROLLBACK"));
+            let message = t["message"].as_str().unwrap();
+            assert!(message.contains("holds no changes") && message.contains("COMMIT or ROLLBACK are both safe"), "{message}");
+            assert!(!message.contains("not committed yet") && !message.contains("wait_transaction"), "{message}");
+        }
     }
 
     #[test]
@@ -1578,6 +1810,65 @@ mod tests {
         assert_eq!(open["message"], jnana_connections::KEYCHAIN_WAIT);
         assert_eq!(open["retry_after_ms"], KEYCHAIN_RETRY_MS);
         assert!(with_keychain_wait(json!({ "connected": true }), false).get("waiting_for").is_none());
+    }
+
+    #[test]
+    fn a_run_stopped_before_the_connection_opened_says_why() {
+        let mut b = Block::new(1, "shop=>".into(), "select 1".into());
+        b.mark = jnana_terminal::Mark::Cancelled;
+        assert!(!cancelled_unsent(&b), "a plain cancel was sent");
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Refused, "Not run: the terminal's connection to Local Oracle hadn't opened yet."));
+        assert!(cancelled_unsent(&b));
+        b.mark = jnana_terminal::Mark::Error;
+        assert!(!cancelled_unsent(&b));
+        let e = not_open_yet(None);
+        assert_eq!(e.code, super::super::errors::Code::Connecting);
+        assert_eq!(e.message, "Not run: the terminal's connection hadn't opened");
+        assert_eq!(e.retry_after_ms, Some(OPEN_RETRY_MS));
+        assert!(not_open_yet(Some("ORA-12541: no listener")).message.contains("(ORA-12541: no listener)"));
+    }
+
+    #[test]
+    fn a_cancelled_block_says_so_and_stop_says_which() {
+        let mut b = Block::new(4, "shop=>".into(), "select pg_sleep(30)".into());
+        b.mark = jnana_terminal::Mark::Cancelled;
+        b.elapsed = Duration::from_millis(1200);
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, "ERROR:  canceling statement due to user request"));
+        let out = block_json(&b);
+        assert_eq!(out["error"]["code"], "cancelled");
+        assert_eq!(out["error"]["message"], "ERROR:  canceling statement due to user request");
+        b.lines.clear();
+        assert_eq!(block_json(&b)["error"]["message"], "Cancelled.");
+        let stop = stop_answer(true, Some(&block_json(&b)));
+        assert_eq!((stop["stopped"].clone(), stop["block"].clone(), stop["status"].clone(), stop["elapsed_ms"].clone()), (json!(true), json!(4), json!("cancelled"), json!(1200)));
+        assert!(stop.get("next").is_none());
+        let none = stop_answer(false, None);
+        assert_eq!(none, json!({ "stopped": false }));
+    }
+
+    #[test]
+    fn open_terminal_never_says_connected_early() {
+        let waiting = with_open_wait(json!({ "connected": false, "error": null }));
+        assert_eq!(waiting["waiting_for"], "connection");
+        assert_eq!(waiting["retry_after_ms"], OPEN_RETRY_MS);
+        assert!(with_open_wait(json!({ "connected": true, "error": null })).get("waiting_for").is_none());
+        assert!(with_open_wait(json!({ "connected": false, "error": "refused" })).get("waiting_for").is_none());
+        let keychain = with_open_wait(with_keychain_wait(json!({ "connected": false, "error": null }), true));
+        assert_eq!(keychain["waiting_for"], "keychain");
+    }
+
+    /// Turning agent mode on and Always allow change neither the agent's
+    /// name nor read-only, so the terminal's session is kept; a change of
+    /// read-only reopens it.
+    #[test]
+    fn agent_mode_and_always_allow_never_reopen_the_session() {
+        let session = |read_only, ask_writes| jnana_db::AgentSession { name: "Claude Code".into(), read_only, ask_writes, environment: "Development".into() };
+        let opened = session(false, true);
+        assert!(opened_for(Some(&opened), Some(&session(false, false))), "Always allow: ask_writes off");
+        assert!(opened_for(Some(&opened), Some(&opened)));
+        assert!(!opened_for(Some(&opened), Some(&session(true, false))), "read-only now: reopens");
+        assert!(!opened_for(None, Some(&opened)), "the user's session: reopens for the agent");
+        assert!(opened_for(None, None));
     }
 
     #[test]

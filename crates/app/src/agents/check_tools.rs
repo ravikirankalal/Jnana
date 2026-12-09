@@ -113,7 +113,15 @@ fn confirmation(sql: &str, rules: Rules) -> Option<String> {
     if rules.confirm_unbounded
         && let Some((verb, table)) = jnana_db::gate::unbounded_write(sql)
     {
-        return Some(format!("{verb} has no WHERE: it changes every row of {}. The run asks the user to Run anyway, or Esc", table.as_deref().unwrap_or("the table")));
+        let table = table.as_deref().unwrap_or("the table");
+        // PostgreSQL's TRUNCATE is transactional; elsewhere it commits.
+        return Some(if verb == "TRUNCATE" && rules.engine == Engine::Postgres {
+            format!("TRUNCATE empties {table}: every row goes. It's dry-run first, and it stays undoable until COMMIT. The run asks the user to Run anyway, or Esc")
+        } else if verb == "TRUNCATE" {
+            format!("TRUNCATE empties {table}: every row goes, and it can't be rolled back. The run asks the user to Run anyway, or Esc")
+        } else {
+            format!("{verb} has no WHERE: it changes every row of {table}. The run asks the user to Run anyway, or Esc")
+        });
     }
     (rules.confirms_commits && jnana_db::commits_implicitly(sql, rules.engine))
         .then(|| format!("{} commits by itself, so the run asks the user to Run anyway, or Esc", jnana_db::gate::implicit_commit_verb(sql)))
@@ -336,6 +344,26 @@ mod tests {
         // Ask writes: the approval already asks; it stays approval.
         assert_eq!(verdict("delete from orders", rules(AgentAccess::AskWrites, false, false)).needs, "approval");
         assert_eq!(verdict("delete from orders where id = 1", rules(AgentAccess::ReadWrite, false, false)).needs, "nothing");
+    }
+
+    /// TRUNCATE empties the table: the run asks Run anyway (as for a
+    /// DELETE without WHERE), in its own words.
+    #[test]
+    fn truncate_needs_the_users_confirm_in_its_own_words() {
+        // PostgreSQL: transactional, so undoable until COMMIT.
+        let v = verdict("truncate table orders", rules(AgentAccess::ReadWrite, false, false));
+        assert_eq!(v.needs, "confirm");
+        let why = v.why.unwrap();
+        assert!(why.contains("TRUNCATE empties orders: every row goes. It's dry-run first, and it stays undoable until COMMIT"), "{why}");
+        assert!(!why.contains("can't be rolled back") && !why.contains("has no WHERE"), "{why}");
+        // MySQL, MariaDB and Oracle: it commits by itself.
+        for (engine, mark) in [(Engine::MySql, jnana_db::EngineMark::MySql), (Engine::MySql, jnana_db::EngineMark::MariaDb), (Engine::Oracle, jnana_db::EngineMark::Oracle)] {
+            let r = Rules { engine, mark, ..rules(AgentAccess::ReadWrite, false, false) };
+            let v = verdict("truncate table orders", r);
+            assert_eq!(v.needs, "confirm", "{engine:?}");
+            let why = v.why.unwrap();
+            assert!(why.contains("TRUNCATE empties orders: every row goes, and it can't be rolled back"), "{engine:?}: {why}");
+        }
     }
 
     /// TRUNCATE on MariaDB commits by itself: never "dry-run first", the

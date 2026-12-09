@@ -223,6 +223,11 @@ pub struct Workspace {
     /// Scrolls the query-tab strip so the tab in front is never hidden
     /// under the toolbar when tabs overflow.
     query_tabs_scroll: gpui_kit::ScrollHandle,
+    /// The Agent page's Activity list, and what it last showed (its
+    /// connection and row count): new rows scroll into view while the
+    /// user is at the bottom; scrolled up, their place is kept.
+    agent_activity_scroll: gpui_kit::ScrollHandle,
+    agent_activity_seen: std::cell::Cell<Option<(Uuid, usize)>>,
     /// Details of one table or view, at the window's right edge.
     inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
@@ -512,6 +517,8 @@ impl Workspace {
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
+            agent_activity_scroll: gpui_kit::ScrollHandle::new(),
+            agent_activity_seen: std::cell::Cell::new(None),
             inspector,
             conns: ConnTabs::default(),
             show_sidebar,
@@ -657,6 +664,12 @@ impl Workspace {
 
     /// The view the sidebar shows now: on a connection in agent mode the
     /// Agent page, unless the user chose another view there.
+    /// The Agent page's Activity scroll (UI tests).
+    #[doc(hidden)]
+    pub fn agent_activity_scroll(&self) -> gpui_kit::ScrollHandle {
+        self.agent_activity_scroll.clone()
+    }
+
     pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
         let agent_on = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx));
         match agent_on {

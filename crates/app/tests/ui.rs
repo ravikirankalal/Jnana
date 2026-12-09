@@ -1341,3 +1341,65 @@ fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestApp
     ui.press(cx, "secondary-;");
     ui.look(cx, |w, _| assert!(shown(w, "pref-done"), "⌘; opens it too"));
 }
+
+/// The Agent page's Activity list follows new entries like a log while the
+/// user is at the bottom; scrolled up to read, their place is kept.
+#[gpui_kit::test]
+fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let push = |cx: &mut TestAppContext, n: usize, from: usize| {
+        cx.update(|cx| {
+            let steps = AgentSteps::global(cx);
+            steps.update(cx, |s, cx| {
+                for i in from..from + n {
+                    let entry = Entry {
+                        step: Some(i as u32 + 1),
+                        by: jnana_terminal::RunBy::Agent,
+                        title: format!("select {i}"),
+                        reason: format!("Step {i}"),
+                        tab: None,
+                        block: None,
+                        file: None,
+                        outcome: Some("done".into()),
+                        name: None,
+                        sql: None,
+                        tag: None,
+                        queries: Vec::new(),
+                    };
+                    s.push(id, entry, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+    };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    cx.run_until_parked();
+    let scroll = ui.workspace.read_with(cx, |ws, _| ws.agent_activity_scroll());
+    let at_bottom = |scroll: &gpui_kit::ScrollHandle| (-scroll.offset().y - scroll.max_offset().y).abs() < gpui_kit::px(1.);
+
+    push(cx, 60, 0);
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "agent mode shows the Agent page"));
+    ui.look(cx, |_, _| ());
+    assert!(scroll.max_offset().y > gpui_kit::px(0.), "60 entries overflow the list");
+    assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
+
+    // New entries while at the bottom come into view.
+    let before = scroll.max_offset().y;
+    push(cx, 5, 60);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert!(scroll.max_offset().y > before, "the list grew");
+    assert!(at_bottom(&scroll), "at the bottom: follows");
+
+    // Scrolled up to read: the place is kept.
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-40.)));
+    push(cx, 5, 65);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
+}

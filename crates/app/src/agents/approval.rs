@@ -262,6 +262,7 @@ async fn dry_run_at(
                     if let Some(e) = &b.db_error {
                         at.detail = e.detail.clone().or(at.detail);
                         at.error = Some(e.clone());
+                        at.position = e.position.zip(b.statements.last()).map(|(p, s)| super::tools::line_column(s, p));
                     }
                     at
                 }
@@ -282,6 +283,9 @@ pub(super) struct FailedAt {
     pub name: Option<String>,
     pub detail: Option<String>,
     pub error: Option<jnana_db::DbError>,
+    /// Where the server says the error is in the failed statement: 1-based
+    /// line and column.
+    pub position: Option<(usize, usize)>,
 }
 
 impl FailedAt {
@@ -295,7 +299,13 @@ impl FailedAt {
             _ => String::new(),
         };
         let detail = self.detail.as_deref().map(|d| format!(" DETAIL: {d}")).unwrap_or_default();
+        // The driver's "POSITION: n" line is not for reading.
+        let error = jnana_db::error::without_position(error);
+        let error = error.trim_end();
         let mut out = json!({ "status": "dry_run_failed", "message": format!("The dry run failed{at}, so nothing was run: {error}{detail}") });
+        if let Some((line, column)) = self.position {
+            out["position"] = json!({ "line": line, "column": column });
+        }
         if let Some((i, n)) = self.statement {
             out["statement"] = json!(i);
             out["statements"] = json!(n);
@@ -325,7 +335,7 @@ pub(super) fn failed_at(sql: &str, engine: jnana_db::Engine, failed: Option<&str
     let name = at.and_then(|i| nameable.iter().position(|r| *r == all[i])).and_then(|k| names.get(k)).filter(|n| !n.is_empty()).cloned();
     let error = super::tools::db_error_of(lines);
     let detail = error.as_ref().and_then(|e| e.detail.clone());
-    FailedAt { statement: at.map(|i| (i + 1, all.len())), name, detail, error }
+    FailedAt { statement: at.map(|i| (i + 1, all.len())), name, detail, error, position: None }
 }
 
 #[cfg(test)]
@@ -444,5 +454,16 @@ mod tests {
         assert_eq!(at.answer("ERROR: oops")["message"], "The dry run failed, so nothing was run: ERROR: oops");
         let one = failed_at("UPDATE t SET a = 1 WHERE id = 2", Postgres, Some("UPDATE t SET a = 1 WHERE id = 2"), &["Set a".into()], &[]);
         assert_eq!(one.answer("ERROR: x")["message"], "The dry run failed (Set a), so nothing was run: ERROR: x");
+    }
+
+    /// PostgreSQL's position: never "POSITION: 15" in the message, and
+    /// given as line and column.
+    #[test]
+    fn a_failed_dry_run_says_where_and_hides_the_position_line() {
+        let at = FailedAt { position: Some((2, 5)), ..Default::default() };
+        let out = at.answer("ERROR:  column \"nme\" does not exist\nPOSITION: 15");
+        assert_eq!(out["message"], "The dry run failed, so nothing was run: ERROR:  column \"nme\" does not exist");
+        assert_eq!(out["position"], json!({ "line": 2, "column": 5 }));
+        assert!(FailedAt::default().answer("ERROR: x").get("position").is_none());
     }
 }

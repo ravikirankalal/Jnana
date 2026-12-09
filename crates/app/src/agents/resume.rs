@@ -83,9 +83,20 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         if let Some(agent) = agent {
             t.set_agent(agent, cx);
         }
+        // An agent's terminal carries its name in the strip and in every
+        // answer ("Claude Code · Terminal"), from the moment it is taken.
+        let title = agent_title(&who, &t.title());
+        t.set_title(title.into(), cx);
         t.set_agent_connected(true, cx);
         t.set_last_agent(Some(LastAgent { name: who, session: Some(session) }), cx);
     });
+}
+
+/// `title` with the agent `name` in front, as the strip numbers an agent's
+/// terminal; a title that has it already is kept.
+pub(crate) fn agent_title(name: &str, title: &str) -> String {
+    let plain = title.split_once(" · ").map_or(title, |(_, rest)| rest);
+    format!("{name} · {plain}")
 }
 
 /// Brings session `token` back to `client`: opens the connections whose
@@ -224,6 +235,13 @@ pub(crate) fn let_go(tokens: &[String], t: &Target, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_taken_terminal_has_the_same_title_in_every_answer() {
+        assert_eq!(agent_title("Claude Code", "Terminal"), "Claude Code · Terminal");
+        assert_eq!(agent_title("Claude Code", "Claude Code · Terminal 2"), "Claude Code · Terminal 2");
+        assert_eq!(agent_title("Codex", "Claude Code · Terminal 2"), "Codex · Terminal 2");
+    }
 
     #[test]
     fn a_lost_transaction_reads_as_a_note_in_ist() {

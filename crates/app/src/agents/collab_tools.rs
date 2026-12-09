@@ -325,7 +325,8 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             .read(cx)
             .profile(tb.connection())
             .is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
-        (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| x.writes), production)
+        // Writes the parser couldn't count are never "0 writes".
+        (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| if x.uncounted { x.writes.max(UNCOUNTED) } else { x.writes }), production)
     });
     close_refusal(&title, running, writes, force, production)?;
     if running {
@@ -337,6 +338,10 @@ fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
 }
 
 /// Whether `close_terminal` may close a terminal now (14k).
+/// `close_refusal`'s write count for a transaction whose writes the parser
+/// couldn't count (phase 14n).
+const UNCOUNTED: usize = usize::MAX;
+
 pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, force: bool, production: bool) -> Result<(), AgentError> {
     if !running && writes.is_none() {
         return Ok(());
@@ -346,6 +351,8 @@ pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, f
     }
     let what = match (running, writes) {
         (true, _) => "a statement is still running there".to_string(),
+        (false, Some(0)) => "its transaction is open (0 writes: ROLLBACK or force-close loses nothing)".to_string(),
+        (false, Some(UNCOUNTED)) => "its transaction is open (writes not counted)".to_string(),
         (false, Some(1)) => "its transaction is open (1 write)".to_string(),
         (false, Some(n)) => format!("its transaction is open ({n} writes)"),
         (false, None) => unreachable!("checked above"),
@@ -798,6 +805,10 @@ mod close_tests {
         let prod = close_refusal("t1", false, Some(1), true, true).unwrap_err();
         assert_eq!(prod.code, Code::TransactionOpen, "force is never honoured on Production");
         assert!(prod.hint.as_deref().is_some_and(|h| h.contains("Production")));
+        let read_only = close_refusal("t1", false, Some(0), false, false).unwrap_err();
+        assert_eq!(read_only.message, "t1 wasn't closed: its transaction is open (0 writes: ROLLBACK or force-close loses nothing)");
+        let uncounted = close_refusal("t1", false, Some(super::UNCOUNTED), false, false).unwrap_err();
+        assert_eq!(uncounted.message, "t1 wasn't closed: its transaction is open (writes not counted)");
     }
 
     #[test]

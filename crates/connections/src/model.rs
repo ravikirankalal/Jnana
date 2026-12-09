@@ -686,7 +686,8 @@ impl ConnectionRegistry {
                         }
                         Session::Connected(conn)
                     }
-                    Err(e) => Session::Failed(format!("{e:#}")),
+                    // The driver's "POSITION: n" line is not for reading.
+                    Err(e) => Session::Failed(jnana_db::error::without_position(&format!("{e:#}")).into_owned()),
                 };
                 let connected = matches!(status, Session::Connected(_));
                 // What the connect found out about the server (phase 11f).
