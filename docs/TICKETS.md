@@ -9,7 +9,7 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | # | Owner | Ticket | Status |
 |---|---|---|---|
 | S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | done (re-export in progress) |
-| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | done: docs/screenshots/s2-first-run.png |
+| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | done: docs/archive/screenshots/early/s2-first-run.png |
 | S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | done (compiled) |
 | S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | in progress |
 | S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | done (seen in app) |
@@ -39,7 +39,7 @@ Approved by the user: when the app runs end to end, create `main` from a clean
 building point and open a pull request from the session branch into it.
 
 Gate (all must hold):
-- S2 done: the real app launches against Postgres and shows a result grid (screenshot in `docs/screenshots/`).
+- S2 done: the real app launches against Postgres and shows a result grid (screenshot, archived in `docs/archive/screenshots/early/`).
 - Build service: `cargo check --workspace --all-targets` ok with 0 errors; `tests=ok`.
 - WIP commits squashed into a few readable commits before the PR.
 

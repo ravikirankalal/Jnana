@@ -213,7 +213,7 @@ After the PR #104 review fixes (same measure as R1–R7), by engine (top-1 / wro
 
 Also fixed while measuring: column fetches for several tables shared one latest-wins slot, so only one table's columns arrived; cold-start guesses now prefer tables over views, biggest first.
 
-Screenshots of these rounds in the app: `docs/screenshots/phase13/Smart-*.png`.
+Screenshots of these rounds in the app: `docs/archive/screenshots/phase13/Smart-*.png` (archived: history only).
 
 ## Test status
 
