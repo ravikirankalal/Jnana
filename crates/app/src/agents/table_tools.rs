@@ -37,15 +37,18 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     })
 }
 
+/// What to do when the table tab isn't there: only the user opens one.
+const NO_TABLE_TAB: &str = "ask the user to open the table from the sidebar (ask_user), then list_tabs shows it with kind table";
+
 /// A table tab the agent may use (one the user has open on a connection in
 /// agent mode, or one it opened), in front and counted as the agent's.
 fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     if args.get("file").is_none_or(Value::is_null) {
         return Err(bad_args("file", "\"file\" is required: the table tab's id or title (see list_tabs)"));
     }
-    let tab = readable_file(client, args, t, cx)?;
+    let tab = readable_file(client, args, t, cx).map_err(|e| e.hint(NO_TABLE_TAB))?;
     if !cx.update(|cx| tab.read(cx).is_table_tab()) {
-        return Err(bad_args("file", "that tab isn't a table tab; open the table from the sidebar, or use open_file for a query tab"));
+        return Err(bad_args("file", "that tab isn't a table tab (list_tabs: kind table); use open_file for a query tab").hint(NO_TABLE_TAB));
     }
     show(&tab, t, cx)?;
     cx.update(|cx| super::claim_file(client, &tab, cx))?;
@@ -81,22 +84,57 @@ async fn ensure_rows(tab: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> R
     if cx.update(|cx| controls.read(cx).agent_ready()) { Ok(()) } else { Err(err(Code::Timeout, "the table's rows didn't load; try again")) }
 }
 
-fn rows_json(tab: &Entity<QueryTab>, max: usize, cx: &mut AsyncApp) -> Value {
+/// The rows on show from `offset`, at most `max`: what was returned, what
+/// the tab shows, whether more are in the tab (read them with offset) and
+/// whether the server may have more (the limit was reached).
+fn rows_json(tab: &Entity<QueryTab>, offset: usize, max: usize, cx: &mut AsyncApp) -> Value {
     cx.update(|cx| {
         let controls = tab.read(cx).results_controls().clone();
         let c = controls.read(cx);
-        match c.agent_rows(max, cx) {
-            None => json!({ "rows": [], "shown": 0 }),
-            Some(r) => json!({
-                "sql": c.table_sql(),
-                "columns": r.columns,
-                "rows": r.rows,
-                "shown": r.shown,
-                "empty": r.empty,
-                "more_on_server": r.truncated,
-                "unsaved_changes": c.agent_pending(cx),
-            }),
+        match c.agent_rows(offset.saturating_add(max), cx) {
+            None => json!({ "rows": [], "returned": 0, "shown": 0 }),
+            Some(r) => {
+                let rows: Vec<Vec<Option<String>>> = r.rows.into_iter().skip(offset).collect();
+                let mut out = json!({
+                    "sql": c.table_sql(),
+                    "columns": r.columns,
+                    "offset": offset,
+                    "rows": rows,
+                    "empty": r.empty,
+                    "unsaved_changes": c.agent_pending(cx),
+                });
+                page(&mut out, offset, r.shown, r.truncated, c.query().limit);
+                out
+            }
         }
+    })
+}
+
+/// The paging fields of a rows answer: `returned` (rows in it), `shown`
+/// (rows the tab shows), `more_in_tab` and the `next_offset` to read them,
+/// and `more_on_server` (the fetch was cut, or the table query's limit was
+/// reached, so the server likely has more: raise or drop the limit).
+fn page(out: &mut Value, offset: usize, shown: usize, cut: bool, limit: Option<usize>) {
+    let returned = out["rows"].as_array().map_or(0, Vec::len);
+    let more_in_tab = offset + returned < shown;
+    let limit_reached = limit.is_some_and(|l| shown >= l);
+    out["returned"] = json!(returned);
+    out["shown"] = json!(shown);
+    out["more_in_tab"] = json!(more_in_tab);
+    if more_in_tab {
+        out["next_offset"] = json!(offset + returned);
+    }
+    out["limit"] = json!(limit);
+    out["limit_reached"] = json!(limit_reached);
+    out["more_on_server"] = json!(cut || limit_reached);
+}
+
+/// `table_query` refuses while edits wait unsaved: re-running the query
+/// would drop them.
+fn unsaved_refusal(pending: usize) -> Option<AgentError> {
+    (pending > 0).then(|| {
+        err(Code::UnsavedChanges, format!("{pending} unsaved {} in this table would be lost by re-running its query", if pending == 1 { "change waits" } else { "changes wait" }))
+            .hint("ask the user to apply or discard them in Review (table_review opens it), then query again")
     })
 }
 
@@ -173,6 +211,11 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
+    // P0: re-running the query drops unsaved edits; never silently.
+    let pending = cx.update(|cx| tab.read(cx).results_controls().read(cx).agent_pending(cx));
+    if let Some(refusal) = unsaved_refusal(pending) {
+        return Err(refusal);
+    }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let name = cx.update(|cx| name_of(&tab, cx));
     let what = match (&filters, &sorts) {
@@ -195,7 +238,7 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
     }
     // The run starts on the next frame (deferred); then wait for it.
     wait_run(&tab, cx).await;
-    let mut out = rows_json(&tab, ROWS, cx);
+    let mut out = rows_json(&tab, 0, max_rows(args), cx);
     finish(&tab, ix, Some(format!("{} rows", out["shown"])), cx);
     calm_strip_table(client, &tab, step, cx);
     out["step"] = json!(step);
@@ -205,8 +248,13 @@ async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
 async fn table_read(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
     ensure_rows(&tab, t, cx).await?;
-    let max = args.get("max_rows").and_then(Value::as_u64).map_or(ROWS, |n| n as usize).min(1000);
-    Ok(rows_json(&tab, max, cx))
+    let offset = args.get("offset").and_then(Value::as_u64).map_or(0, |n| n as usize);
+    Ok(rows_json(&tab, offset, max_rows(args), cx))
+}
+
+/// `max_rows`: rows to return (default 50, at most 1000).
+fn max_rows(args: &Value) -> usize {
+    args.get("max_rows").and_then(Value::as_u64).map_or(ROWS, |n| n as usize).min(1000)
 }
 
 async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -294,7 +342,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "table_query",
-            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first 50 rows. Omitted parts stay as they are; filters [] clears them.",
+            "description": "Filters, sorts and limits a table tab with its own table query (the user sees the filter pills change), runs it and returns the first rows (max_rows, default 50) as table_read does. Omitted parts stay as they are; filters [] clears the filters and keeps the sort. contains, not_contains, starts_with and ends_with ignore case. Refused with unsaved_changes while edits wait unsaved (re-running would drop them): ask the user to apply or discard them in Review first. The answer's step is this call's step in Activity.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "filters": { "type": "array", "items": { "type": "object", "properties": {
@@ -304,13 +352,18 @@ pub fn tool_list() -> Vec<Value> {
                 "any": { "type": "boolean", "description": "Join filters with OR" },
                 "sort": { "type": "array", "items": { "type": "object", "properties": { "column": { "type": "string" }, "desc": { "type": "boolean" } }, "required": ["column"] } },
                 "limit": { "type": ["integer", "null"] },
+                "max_rows": { "type": "integer", "description": "Rows to return (default 50, at most 1000)." },
                 "reason": reason,
             }, "required": ["file"] },
         }),
         json!({
             "name": "table_read",
-            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes.",
-            "inputSchema": { "type": "object", "properties": { "file": file, "max_rows": { "type": "integer" } }, "required": ["file"] },
+            "description": "The rows a table tab shows (0-based, as shown), its SQL and its unsaved changes. returned: rows in this answer; shown: rows the tab shows; more_in_tab with next_offset: read the rest with offset; limit_reached / more_on_server: the table query's limit was hit, so the server likely has more (raise or drop limit with table_query).",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "offset": { "type": "integer", "description": "First row to return (0-based, as shown; default 0)." },
+                "max_rows": { "type": "integer", "description": "Rows to return (default 50, at most 1000)." },
+            }, "required": ["file"] },
         }),
         json!({
             "name": "table_mark",
@@ -339,6 +392,29 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unsaved edits are never dropped by a re-query.
+    #[test]
+    fn a_requery_with_unsaved_edits_is_refused() {
+        let e = unsaved_refusal(2).unwrap();
+        assert_eq!(e.code, Code::UnsavedChanges);
+        assert!(e.hint.as_deref().unwrap().contains("apply or discard them in Review"));
+        assert!(unsaved_refusal(0).is_none());
+    }
+
+    /// Rows cut to max_rows say so; a reached limit means more on the server.
+    #[test]
+    fn rows_say_what_is_left() {
+        let mut out = json!({ "rows": vec![json!([]); 50] });
+        page(&mut out, 0, 100, false, Some(100));
+        assert_eq!((out["returned"].as_u64(), out["shown"].as_u64(), out["more_in_tab"].as_bool()), (Some(50), Some(100), Some(true)));
+        assert_eq!(out["next_offset"], 50);
+        assert_eq!((out["limit_reached"].as_bool(), out["more_on_server"].as_bool()), (Some(true), Some(true)));
+        let mut last = json!({ "rows": vec![json!([]); 50] });
+        page(&mut last, 50, 100, false, Some(500));
+        assert_eq!((last["more_in_tab"].as_bool(), last["more_on_server"].as_bool()), (Some(false), Some(false)));
+        assert!(last.get("next_offset").is_none());
+    }
 
     /// Phase 14d: each argument check is `bad_args` naming its argument.
     #[test]

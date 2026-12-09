@@ -191,9 +191,15 @@ impl Sessions {
         }
         match self.holder(connection, now) {
             Some((s, since)) if s.token != token => {
-                let me = self.get(token).map(|m| m.name.as_str());
-                let who = if me == Some(s.name.as_str()) { format!("{} (another session)", s.name) } else { s.name.clone() };
-                Err(busy_refusal(&who, &s.name, connection_name, since, s.left()))
+                let me = self.get(token);
+                let who = if me.is_some_and(|m| m.name == s.name) { format!("{} (another session)", s.name) } else { s.name.clone() };
+                let mut e = busy_refusal(&who, &s.name, connection_name, since, s.left());
+                // The same agent program's own session that left: resume it.
+                if s.left().is_some() && me.is_some_and(|m| m.name == s.name && m.path == s.path) {
+                    e.message = format!("{} — this is your earlier session", e.message);
+                    e.hint = Some("call resume to take your earlier session back (list_tabs with resumable: true gives its session), or ask the user to release it".into());
+                }
+                Err(e)
             }
             _ => Ok(()),
         }
@@ -505,10 +511,12 @@ mod tests {
         s.detach(1, at(2));
         let busy = s.check_hold(&second, conn, "Local Oracle", true, at(3)).unwrap_err();
         assert_eq!(busy.code, Code::ConnectionBusy);
-        assert_eq!(busy.message, "Local Oracle is held by a Claude Code session that left at 16:32 IST; it frees at 16:47 IST unless that agent resumes");
+        assert!(busy.message.starts_with("Local Oracle is held by a Claude Code session that left at 16:32 IST; it frees at 16:47 IST unless that agent resumes"));
         assert_eq!(busy.frees_at.as_deref(), Some("16:47 IST"));
         assert_eq!(busy.to_json()["frees_at"], "16:47 IST");
-        assert!(busy.hint.as_deref().unwrap().contains("Release on the Agent page"));
+        // The same program's own earlier session: resume it.
+        assert!(busy.message.ends_with("this is your earlier session"), "{}", busy.message);
+        assert!(busy.hint.as_deref().unwrap().starts_with("call resume"));
         assert!(s.get(&first).unwrap().left().is_some());
         assert!(s.get(&second).unwrap().left().is_none(), "attached: it hasn't left");
     }

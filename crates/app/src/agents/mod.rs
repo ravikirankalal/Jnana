@@ -298,6 +298,25 @@ impl Hub {
         }
     }
 
+    /// `release_file`: client `id` gives back `tab` (the user's again): it
+    /// leaves the session's files, and its agent strip goes. Whether it was
+    /// the client's.
+    pub(crate) fn release_file(&mut self, id: ClientId, tab: &Entity<jnana_query::QueryTab>, cx: &mut Context<Self>) -> bool {
+        let Some(token) = self.session_token(id) else { return false };
+        let Some(live) = self.live.get_mut(&token) else { return false };
+        let had = live.files.iter().any(|f| f.entity_id() == tab.entity_id());
+        live.files.retain(|f| f.entity_id() != tab.entity_id());
+        if let Some(path) = tab.read(cx).file_path().map(std::path::Path::to_path_buf)
+            && let Some(rec) = self.sessions.get_mut(&token)
+        {
+            rec.files.retain(|p| *p != path);
+        }
+        sessions::save(&self.sessions);
+        tab.update(cx, |f, cx| f.set_agent_strip(None, cx));
+        cx.notify();
+        had
+    }
+
     pub(crate) fn adopt_file(&mut self, token: &str, tab: &Entity<jnana_query::QueryTab>) {
         let live = self.live.entry(token.to_string()).or_default();
         if !live.files.iter().any(|f| f.entity_id() == tab.entity_id()) {

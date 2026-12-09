@@ -1163,8 +1163,10 @@ pub(super) const ABORTED: &str = "The transaction is aborted by an error: only R
 /// [`ABORTED`] instead of "not committed yet… commits or rolls back".
 pub(super) fn aborted_transaction(mut open: Value) -> Value {
     open["aborted"] = json!(true);
-    // The counts stay, but nothing of it can be saved any more.
-    open["writes_lost"] = json!(true);
+    // The counts stay, but nothing of it can be saved any more: lost only
+    // when it held writes (or ones the parser couldn't count).
+    let had_writes = open["writes"].as_u64().is_none_or(|n| n > 0);
+    open["writes_lost"] = json!(had_writes);
     open["message"] = json!(ABORTED);
     // What ends it: ROLLBACK (COMMIT would roll it back too).
     open["next"] = json!("ROLLBACK");
@@ -1858,6 +1860,11 @@ mod tests {
             assert_eq!((t["writes"].clone(), t["writes_lost"].clone()), (json!(1), json!(true)), "the counts stay, marked lost");
             assert_eq!(t["next"], "ROLLBACK", "not wait_transaction");
         }
+        // A failed SELECT aborted it with nothing written: nothing lost.
+        let empty = aborted_transaction(open_transaction(0, false, 0, true));
+        assert_eq!((empty["aborted"].clone(), empty["writes_lost"].clone()), (json!(true), json!(false)));
+        assert_eq!(super::super::wait_tools::still_open_aborted(Some(0), 0)["writes_lost"], false);
+        assert_eq!(super::super::wait_tools::still_open_aborted(None, 0)["writes_lost"], true, "uncounted writes");
         assert!(open_transaction(1, false, 1, true).get("aborted").is_none(), "only when aborted");
     }
 

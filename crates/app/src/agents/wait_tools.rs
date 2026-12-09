@@ -37,9 +37,9 @@ const TXN_WAIT_MS: u64 = 600_000;
 const REQUEST_WAIT_MS: u64 = 30_000;
 const POLL: Duration = Duration::from_millis(100);
 
-pub(super) async fn run(client: ClientId, tool: &str, args: &Value, _t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
-        "wait_transaction" => wait_transaction(client, args, cx).await,
+        "wait_transaction" => wait_transaction(client, args, t, cx).await,
         "wait" => wait(client, args, cx).await,
         "requests" => requests(client, cx),
         _ => return None,
@@ -178,7 +178,8 @@ pub fn still_open(writes: Option<usize>, rows: u64) -> Value {
 pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
     let mut v = still_open(writes, rows);
     v["aborted"] = json!(true);
-    v["writes_lost"] = json!(true);
+    // Lost only when it held writes (None: uncounted ones).
+    v["writes_lost"] = json!(writes.is_none_or(|n| n > 0));
     v["message"] = json!(super::tools::ABORTED);
     v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting; don't ask_user about it.");
     v
@@ -188,9 +189,75 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
 // wait_transaction
 // ---------------------------------------------------------------------------
 
-async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+/// Waits up to `wait` for transaction `txn` of session `key` to end: how
+/// it ended, or that it is still open (aborted or not).
+async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::TxnId, wait: Duration, cx: &mut AsyncApp) -> Value {
+    let begun = Instant::now();
+    loop {
+        let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
+        match now {
+            Some((id, writes, rows, aborted)) if id == txn => {
+                // Timed out, or the agent went: the line goes.
+                let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
+                if begun.elapsed() > wait || gone {
+                    return if aborted { still_open_aborted(writes, rows) } else { still_open(writes, rows) };
+                }
+            }
+            // It ended (another may have opened since).
+            _ => {
+                let ended = cx.update(|cx| last_ended(key, cx)).filter(|e| e.txn == txn);
+                return match ended {
+                    Some(e) => ended_json(&e),
+                    // The session went without a word: the server rolled it back.
+                    None => json!({ "status": "rolled_back", "writes": null, "rows_changed": 0, "ended_by": "jnana" }),
+                };
+            }
+        }
+        sleep(cx, POLL).await;
+    }
+}
+
+/// `wait_transaction { file }`: the same wait on a file tab's session
+/// (its own transaction, as run_file left it). One step on the file.
+async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
+    let file = super::file_tools::readable_file(client, args, t, cx)?;
+    let Some(key) = cx.update(|cx| file.read(cx).session_key(cx)) else {
+        return Ok(no_transaction(None));
+    };
+    let open = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
+    let Some(txn) = open else {
+        return Ok(no_transaction(cx.update(|cx| last_ended(key, cx))));
+    };
+    let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
+    let (step, ix) = super::file_tools::begin_step(
+        client,
+        &file,
+        "Waiting for your Commit or Roll back",
+        reason,
+        "is waiting for your Commit or Roll back.",
+        AgentState::WaitingCommit(title),
+        cx,
+    )?;
+    let mut out = watch_transaction(client, key, txn, wait, cx).await;
+    let outcome = match out["status"].as_str() {
+        Some("still_open") => "still open",
+        Some("committed") => "committed",
+        _ => "rolled back",
+    };
+    super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
+    super::file_tools::calm_strip(client, &file, step, cx);
+    out["step"] = json!(step);
+    out["file"] = json!(file.entity_id().as_u64());
+    Ok(out)
+}
+
+async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence on why you wait, shown in Activity"))?.to_string();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(TXN_WAIT_MS));
+    // A file tab's transaction (run_file's): its own session.
+    if args.get("file").is_some_and(|f| !f.is_null()) {
+        return wait_file_transaction(client, args, &reason, wait, t, cx).await;
+    }
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let Some(key) = cx.update(|cx| tab.read(cx).session_key()) else {
         return Ok(no_transaction(None));
@@ -218,29 +285,7 @@ async fn wait_transaction(client: ClientId, args: &Value, cx: &mut AsyncApp) -> 
     // while this call waits.
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
     set_waiter(&tab, Some(agent), cx);
-    let begun = Instant::now();
-    let answer = loop {
-        let now = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| (t.id, (!t.uncounted()).then(|| t.writes.len()), t.rows_changed, t.aborted())));
-        match now {
-            Some((id, writes, rows, aborted)) if id == txn => {
-                // Timed out, or the agent went: the line goes.
-                let gone = cx.update(|cx| Hub::global(cx).read(cx).session_token(client).is_none());
-                if begun.elapsed() > wait || gone {
-                    break if aborted { still_open_aborted(writes, rows) } else { still_open(writes, rows) };
-                }
-            }
-            // It ended (another may have opened since).
-            _ => {
-                let ended = cx.update(|cx| last_ended(key, cx)).filter(|e| e.txn == txn);
-                break match ended {
-                    Some(e) => ended_json(&e),
-                    // The session went without a word: the server rolled it back.
-                    None => json!({ "status": "rolled_back", "writes": null, "rows_changed": 0, "ended_by": "jnana" }),
-                };
-            }
-        }
-        sleep(cx, POLL).await;
-    };
+    let answer = watch_transaction(client, key, txn, wait, cx).await;
     set_waiter(&tab, None, cx);
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {
@@ -351,9 +396,10 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "wait_transaction",
-            "description": "Waits for the transaction your write left open in your terminal to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. async: true returns a request at once; collect it with wait.",
+            "description": "Waits for the transaction your write left open in your terminal (or, with file, in that file tab's own session, as run_file left it) to end, when the user commits or rolls back in Jnana (the answer's transaction says waits_for_user, next: wait_transaction). Use it instead of asking the user whether they committed. Returns status committed, rolled_back, still_open (after wait_ms: call again to keep waiting) or no_transaction (with last: how the last one ended), the writes and rows changed, and ended_by: user, agent or jnana (it rolled back when the session ended). Writes Jnana couldn't count still count as open. async: true returns a request at once; collect it with wait.",
             "inputSchema": { "type": "object", "properties": {
                 "terminal": terminal,
+                "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },
                 "wait_ms": { "type": "integer", "description": "How long to wait (default 600000, 10 minutes)." },
                 "reason": { "type": "string", "description": "Why you wait, in one sentence; shown in Activity." },
                 "async": super::requests::async_schema(),

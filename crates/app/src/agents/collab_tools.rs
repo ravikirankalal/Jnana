@@ -260,6 +260,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
+                    "kind": "terminal",
                     "session": if yours { "yours" } else { "not yours" },
                     "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
                     "opened_by": if yours { "you" } else { "the user" },
@@ -287,15 +288,22 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 .chain(users.iter().filter(|f| !mine.contains(f)).map(|f| (f, false)))
                 .map(|(f, yours)| {
                     let q = f.read(cx);
+                    let kind = file_kind(q.is_scratch(), q.is_table_tab());
                     json!({
                         "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
+                        "kind": kind,
                         "opened_by": if yours { "you" } else { "the user" },
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
-                        "title": q.title().to_string(),
+                        // A scratch's tab shows its first query's name:
+                        // listed as the scratch it is.
+                        "title": if kind == "scratch" { "Scratch".to_string() } else { q.title().to_string() },
                         "path": q.file_path().map(|p| p.display().to_string()),
                         "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
-                        "unsaved": q.is_unsaved(cx),
+                        // A table tab's unsaved edits count as unsaved, as
+                        // table_read says them.
+                        "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
+                        "unsaved_changes": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
                         "running": q.is_running(),
                     })
                 })
@@ -308,6 +316,18 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
         }
         out
     }))
+}
+
+/// A query tab's kind in list_tabs: the connection's scratch, a table tab,
+/// or a query tab (a file or an untitled query).
+fn file_kind(scratch: bool, table: bool) -> &'static str {
+    if scratch {
+        "scratch"
+    } else if table {
+        "table"
+    } else {
+        "query"
+    }
 }
 
 /// `close_terminal { terminal, force? }` (14k): closes one of the agent's
@@ -822,6 +842,13 @@ mod close_tests {
     use super::super::errors::Code;
     use super::{close_answer, close_refusal, idle_for};
     use serde_json::json;
+
+    #[test]
+    fn list_tabs_says_each_tab_s_kind() {
+        assert_eq!(super::file_kind(true, false), "scratch");
+        assert_eq!(super::file_kind(false, true), "table");
+        assert_eq!(super::file_kind(false, false), "query");
+    }
 
     /// Closing a terminal with an approval waiting lists its request.
     #[test]

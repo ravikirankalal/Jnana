@@ -55,11 +55,13 @@ pub enum Code {
     /// The terminal is still connecting (waiting for the keychain, say);
     /// the message says why, and `retry_after_ms` when to call again.
     Connecting,
+    /// Edits wait unsaved in a table tab; the call would drop them.
+    UnsavedChanges,
 }
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 20] = [
+    pub const ALL: [Code; 21] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,
@@ -80,6 +82,7 @@ impl Code {
         Code::DbError,
         Code::NoFile,
         Code::Connecting,
+        Code::UnsavedChanges,
     ];
 
     /// The word an agent reads (snake_case).
@@ -105,6 +108,7 @@ impl Code {
             Code::DbError => "db_error",
             Code::NoFile => "no_file",
             Code::Connecting => "connecting",
+            Code::UnsavedChanges => "unsaved_changes",
         }
     }
 
@@ -293,6 +297,7 @@ mod tests {
                 "db_error",
                 "no_file",
                 "connecting",
+                "unsaved_changes",
             ]
         );
         for code in Code::ALL {

@@ -23,7 +23,7 @@ use super::tools::{Res, own_terminal, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
-pub const TOOLS: [&str; 5] = ["open_file", "read_file", "edit_file", "save_file", "run_file"];
+pub const TOOLS: [&str; 6] = ["open_file", "read_file", "edit_file", "save_file", "run_file", "release_file"];
 
 /// How long `run_file` waits for the run by default.
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -40,6 +40,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "edit_file" => edit_file(client, args, t, cx).await,
         "save_file" => save_file(client, args, t, cx),
         "run_file" => run_file(client, args, t, cx).await,
+        "release_file" => release_file(client, args, cx),
         _ => return None,
     })
 }
@@ -358,8 +359,24 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     // where nothing sits above a statement; the tab then records them.
     let before = cx.update(|cx| file.read(cx).sql(cx));
     let prefix = line_offset(&before, start);
+    // New SQL never runs into a statement above that has no terminator
+    // (it would become part of it): the agent ends that one first.
+    if let Some(engine) = engine
+        && let Some(line) = unterminated_above(&before, prefix, engine)
+        && !text.trim().is_empty()
+        && !text.trim_start().starts_with(';')
+    {
+        return Err(err(Code::BadArgs, format!("the statement above (ending on line {line}) has no terminator, so your text would run into it")).hint(format!(
+            "add {} at the end of line {line} first (edit_file that line), or put your text before that statement",
+            if engine == jnana_db::Engine::Oracle { "; (or a / line after a PL/SQL block)" } else { ";" }
+        )));
+    }
+    let asked = text.clone();
+    let rest_at = line_offset(&before, end.max(start.saturating_sub(1)) + 1);
+    // The file's bytes after the edited lines, which the edit keeps.
+    let tail_len = before.len() - rest_at.min(before.len());
     let text = match engine {
-        Some(engine) => with_names(&before, prefix, line_offset(&before, end.max(start.saturating_sub(1)) + 1), &text, &names, engine),
+        Some(engine) => with_names(&before, prefix, rest_at, &text, &names, engine),
         None => text,
     };
     show(&file, t, cx)?;
@@ -407,9 +424,71 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     out["removed"] = json!(edit.removed);
     out["added"] = json!(edit.added);
     if !answers.is_empty() {
-        out["names"] = names_json(&answers, &jnana_named);
+        out["naming"] = names_json(&answers, &jnana_named);
+    }
+    // What is in the file now, read back: the lines written (with the
+    // name lines Jnana added) and each new statement's name there.
+    let now = cx.update(|cx| file.read(cx).sql(cx));
+    let end_at = now.len().saturating_sub(tail_len).max(prefix.min(now.len()));
+    let written = now.get(prefix.min(end_at)..end_at).unwrap_or_default().to_string();
+    out["written"] = json!(written);
+    if written.trim_end() != asked.trim_end() {
+        out["written_note"] = json!("What the file has now differs from your text: Jnana adds a name line (-- jnana: …) above each new statement. written is exactly what is there.");
+    }
+    if let Some(engine) = engine {
+        let found = names_in(&now, prefix.min(end_at)..end_at.max(prefix + 1), engine);
+        // The report matches the file: a name that is there was written.
+        if let Some(naming) = out.get_mut("naming").and_then(Value::as_array_mut) {
+            reconcile_naming(naming, &found);
+        }
+        out["names"] = json!(found);
     }
     Ok(out)
+}
+
+/// The line a statement wholly above byte `prefix` of `text` ends on, when
+/// nothing terminates it before `prefix` (no `;`, nor Oracle's `/` line):
+/// SQL inserted there would run into it. `None` when it is terminated,
+/// when there is none, or when `prefix` is inside a statement (an edit
+/// within it).
+fn unterminated_above(text: &str, prefix: usize, engine: jnana_db::Engine) -> Option<usize> {
+    let prefix = prefix.min(text.len());
+    let last = jnana_db::sql::split_with_ranges(text, engine).into_iter().filter(|r| r.start < prefix).last()?;
+    if last.end > prefix {
+        return None;
+    }
+    let between = &text[last.end..prefix];
+    let ended = between.trim_start().starts_with(';') || (engine == jnana_db::Engine::Oracle && between.lines().any(|l| l.trim() == "/"));
+    (!ended).then(|| text[..last.end].matches('\n').count() + 1)
+}
+
+/// `naming` (what happened to each name sent) as the file has it: a name
+/// found above a new statement reads "written", whatever the tab said
+/// (it may call a statement it doesn't know, like `SELEC 1`, a command).
+fn reconcile_naming(naming: &mut [Value], found: &[Value]) {
+    for n in naming.iter_mut() {
+        let there = found.iter().any(|f| f["name"] == n["name"]);
+        if there && n["result"] == json!("not named (a command)") {
+            n["result"] = json!("written");
+        }
+    }
+}
+
+/// The statements of `text` that start in `span` (the edit's bytes), each
+/// with the name written above it in the file (null: none): what the edit
+/// left there, read back.
+fn names_in(text: &str, span: std::ops::Range<usize>, engine: jnana_db::Engine) -> Vec<Value> {
+    jnana_db::sql::split_with_ranges(text, engine)
+        .into_iter()
+        .filter(|r| span.contains(&r.start))
+        .map(|r| {
+            let name = match jnana_db::names::above(text, r.start, engine).0 {
+                jnana_db::names::Above::Jnana(n) => Some(n),
+                _ => None,
+            };
+            json!({ "line": text[..r.start].matches('\n').count() + 1, "name": name })
+        })
+        .collect()
 }
 
 /// `text` (replacing bytes `prefix..rest` of the file's `before`) with a
@@ -454,7 +533,36 @@ fn save_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
         SaveOutcome::Failed(e) => (false, Some(e)),
     };
     finish(&file, ix, Some(if saved { "saved".into() } else { "not saved".into() }), cx);
-    Ok(json!({ "step": step, "saved": saved, "error": error }))
+    let (path, scratch) = cx.update(|cx| {
+        let f = file.read(cx);
+        (f.file_path().map(|p| p.display().to_string()), f.is_scratch())
+    });
+    Ok(save_answer(step, saved, error, path, scratch))
+}
+
+/// `release_file { file }`: the file tab is the user's again.
+fn release_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+    if args.get("file").is_none_or(Value::is_null) {
+        return Err(bad_args("file", "\"file\" is required: the id, handle (f1), path or title of a file tab of yours (see list_tabs)"));
+    }
+    let file = own_file(client, args, cx)?;
+    let title = cx.update(|cx| name_of(&file, cx));
+    if cx.update(|cx| file.read(cx).is_running()) {
+        return Err(busy("the file is running; wait for it (or stop it) before releasing it"));
+    }
+    cx.update(|cx| Hub::global(cx).update(cx, |h, cx| h.release_file(client, &file, cx)));
+    Ok(json!({ "released": title, "file": file.entity_id().as_u64(), "opened_by": "the user" }))
+}
+
+/// `save_file`'s answer: saved or why not, and where; a scratch says it
+/// saves itself (its file is Jnana's, not one the user picked).
+fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<String>, scratch: bool) -> Value {
+    let mut out = json!({ "step": step, "saved": saved, "error": error, "path": path });
+    if scratch {
+        out["scratch"] = json!(true);
+        out["note"] = json!("This is the connection's scratch: it saves itself as you and the user type; there is nothing to save.");
+    }
+    out
 }
 
 /// Runs the file (or statement `statement`, 1-based) in its tab, like
@@ -581,23 +689,27 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     })
     .map_err(window_gone)?;
     let begun = Instant::now();
+    // A run clears the tab's Messages when it starts, so the count before
+    // says nothing: it ended once it was seen running and stopped, or it
+    // never started (a confirmation the user declined).
+    let mut started = false;
     let timed_out = loop {
         sleep(cx, Duration::from_millis(100)).await;
-        let (running, messages) = cx.update(|cx| (file.read(cx).is_running(), file.read(cx).messages().len()));
-        // Done, or never started (a confirmation the user declined).
-        if !running && (messages > before || begun.elapsed() > Duration::from_secs(2)) {
+        let running = cx.update(|cx| file.read(cx).is_running());
+        started |= running;
+        if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
             break false;
         }
         if begun.elapsed() > wait {
             break true;
         }
     };
+    let _ = before;
     let out = cx.update(|cx| {
         let f = file.read(cx);
         let messages: Vec<Value> = f
             .messages()
             .iter()
-            .skip(before)
             .map(|m| {
                 json!({
                     "tone": match m.tone { Tone::Success => "ok", Tone::Error => "error", Tone::Warning => "warning", Tone::Unknown => "unknown", _ => "info" },
@@ -606,7 +718,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                 })
             })
             .collect();
-        let failed = messages.iter().filter(|m| m["tone"] == "error").count();
+        let error_text = f.messages().iter().find(|m| m.tone == Tone::Error).map(|m| m.body.clone().unwrap_or_else(|| m.title.clone()));
+        let (receipts, shown_ix) = f.output_receipts(cx);
         let result = f.shown_results().map(|grid| {
             let g = grid.read(cx).delegate();
             let rows = g.export_rows();
@@ -615,8 +728,22 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let empty = (g.row_count() == 0).then(|| g.empty_text().title);
             json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
         });
-        json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result, "names": names_json(&answers, &jnana_named) })
+        let ran: Vec<Ran> = receipts
+            .iter()
+            .map(|r| Ran {
+                statement: r.statement,
+                sql: r.sql.clone(),
+                elapsed_ms: r.elapsed.as_millis() as u64,
+                body: r.body,
+                rows: r.rows,
+                affected: r.affected,
+            })
+            .collect();
+        let named_now = f.sql(cx);
+        run_file_answer(step, timed_out, &ran, shown_ix, result, error_text.as_deref(), messages, &named_now, engine)
     });
+    let mut out = out;
+    out["naming"] = names_json(&answers, &jnana_named);
     let outcome = if timed_out {
         "still running".to_string()
     } else if out["failed"].as_u64().unwrap_or(0) > 0 {
@@ -626,17 +753,157 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     };
     // Writes that wait for Commit in the file's session aren't saved yet.
     let mut out = out;
-    if !timed_out
-        && let Some(txn) = cx.update(|cx| {
+    if !timed_out {
+        let txn = cx.update(|cx| {
             let f = file.read(cx);
             super::tools::transaction_of(f.session_key(cx), f.connection(cx)?, cx)
-        })
-    {
-        out["transaction"] = txn;
+        });
+        let id = file.entity_id().as_u64();
+        out["transaction"] = file_transaction(txn, id);
     }
     finish(&file, ix, Some(outcome), cx);
     calm_strip(client, &file, step, cx);
     Ok(out)
+}
+
+/// `run_file`'s `transaction`, as run's: the file session's open one, with
+/// this `file` (waiting for the user: `next` wait_transaction, `next_args`
+/// `{file}`), or `{open: false}`.
+fn file_transaction(txn: Option<Value>, file: u64) -> Value {
+    let Some(mut txn) = txn else { return json!({ "open": false }) };
+    // Its next call names this file: wait_transaction { file }.
+    txn["file"] = json!(file);
+    if txn["next"] == json!("wait_transaction") {
+        txn["next_args"] = json!({ "file": file });
+    }
+    txn
+}
+
+/// One statement of a file run, as the tab's receipt tells it.
+#[derive(Clone, Debug)]
+struct Ran {
+    /// The file statement (0-based) it came from.
+    statement: Option<usize>,
+    sql: String,
+    elapsed_ms: u64,
+    /// "pending", "rows", "affected" or "error".
+    body: &'static str,
+    rows: Option<usize>,
+    affected: Option<u64>,
+}
+
+/// The name above file statement `ix` (0-based) in `text`, if it has one.
+fn name_in_file(text: &str, ix: usize, engine: jnana_db::Engine) -> Option<String> {
+    let r = jnana_db::sql::split_with_ranges(text, engine).into_iter().nth(ix)?;
+    match jnana_db::names::above(text, r.start, engine).0 {
+        jnana_db::names::Above::Jnana(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// The error of a failed file statement in run's shape: `code`,
+/// `message` (the server's words, without the driver's POSITION line),
+/// `db_code`/`sqlstate`/`detail`/`db_hint` and `position` (line and
+/// column in the statement) when the server gave them.
+fn file_error(text: &str) -> Value {
+    let text = jnana_db::error::without_position(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut e = json!({ "code": "db_error", "message": text.trim_end() });
+    if let Some(parts) = super::tools::db_error_of(&lines) {
+        super::tools::add_error_parts(&mut e, &parts);
+    }
+    e
+}
+
+/// `run_file`'s answer: one entry per statement that ran (its name from
+/// the file, status, rows or rows changed, message, time; the result
+/// shown, cut as in run, on its own entry), `status` (`failed` with the
+/// first error in run's shape), and the tab's Messages.
+#[allow(clippy::too_many_arguments)]
+fn run_file_answer(
+    step: u32,
+    timed_out: bool,
+    ran: &[Ran],
+    shown: usize,
+    result: Option<Value>,
+    error_text: Option<&str>,
+    messages: Vec<Value>,
+    file_text: &str,
+    engine: jnana_db::Engine,
+) -> Value {
+    let mut error: Option<Value> = None;
+    let statements: Vec<Value> = ran
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let name = r.statement.and_then(|ix| name_in_file(file_text, ix, engine));
+            let status = match r.body {
+                "pending" => "running",
+                "error" => "failed",
+                _ => "done",
+            };
+            let message = match (r.body, r.rows, r.affected) {
+                ("rows", Some(n), _) => Some(format!("{n} row{}", if n == 1 { "" } else { "s" })),
+                ("affected", _, Some(n)) => Some(format!("{n} row{} changed", if n == 1 { "" } else { "s" })),
+                ("error", _, _) => error_text.map(|t| jnana_db::error::without_position(t).lines().next().unwrap_or_default().to_string()),
+                _ => None,
+            };
+            let mut v = json!({
+                "statement": r.statement.map(|ix| ix + 1),
+                "name": name,
+                "sql": r.sql,
+                "status": status,
+                "rows": r.rows,
+                "rows_changed": r.affected,
+                "message": message,
+                "elapsed_ms": r.elapsed_ms,
+            });
+            if r.body == "error"
+                && error.is_none()
+                && let Some(text) = error_text
+            {
+                let mut e = file_error(text);
+                if let Some(at) = super::tools::db_error_of(&text.lines().collect::<Vec<_>>()).and_then(|p| p.position) {
+                    let (line, column) = super::tools::line_column(&r.sql, at);
+                    e["position"] = json!({ "line": line, "column": column });
+                }
+                v["error"] = e.clone();
+                error = Some(e);
+            }
+            if i == shown && r.body == "rows" {
+                v["result"] = result.clone().unwrap_or(Value::Null);
+            }
+            v
+        })
+        .collect();
+    let failed = statements.iter().filter(|s| s["status"] == "failed").count();
+    let status = if timed_out {
+        "running"
+    } else if failed > 0 {
+        "failed"
+    } else {
+        "done"
+    };
+    let names: Vec<Value> = statements.iter().map(|s| s["name"].clone()).collect();
+    let mut out = json!({
+        "step": step,
+        "status": status,
+        "running": timed_out,
+        "failed": failed,
+        "statements": statements,
+        "names": names,
+        "messages": messages,
+        "result": result,
+    });
+    if let Some(e) = error {
+        out["error"] = e;
+    } else if let Some(text) = error_text.filter(|_| ran.is_empty()) {
+        // Refused before any statement ran: the tab's own words.
+        out["status"] = json!("failed");
+        out["failed"] = json!(1);
+        out["error"] = json!({ "code": "refused", "message": text });
+    }
+    out
 }
 
 /// The schemas `tools/list` gives.
@@ -678,10 +945,15 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns Messages, the first 50 rows of the shown result as TSV, and what happened to each name; transaction when its writes are not committed yet (with Confirm commits on, the user commits them: call wait_transaction, never ask_user).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
+        }),
+        json!({
+            "name": "release_file",
+            "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip goes, and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
+            "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
     ]
 }
@@ -711,5 +983,77 @@ mod tests {
         let e = edit_args(&json!({ "start_line": 2 })).unwrap_err();
         assert_eq!((e.code, e.hint.as_deref()), (Code::BadArgs, Some("argument: text")));
         assert_eq!(edit_args(&json!({ "start_line": 2, "text": "" })).unwrap(), (2, 2, String::new()));
+    }
+
+    use super::{Ran, file_transaction, names_in, reconcile_naming, run_file_answer, save_answer, unterminated_above};
+    use jnana_db::Engine;
+
+    /// SQL appended under a statement without ; would run into it.
+    #[test]
+    fn an_insert_under_an_unterminated_statement_is_refused() {
+        let text = "SELECT 1;\nSELECT name FROM customers\n";
+        assert_eq!(unterminated_above(text, text.len(), Engine::Postgres), Some(2));
+        let ended = "SELECT 1;\nSELECT name FROM customers;\n";
+        assert_eq!(unterminated_above(ended, ended.len(), Engine::Postgres), None);
+        // Inside a statement (an edit within it): not this check's.
+        assert_eq!(unterminated_above(text, 12, Engine::Postgres), None);
+        assert_eq!(unterminated_above("", 0, Engine::Postgres), None);
+        let plsql = "BEGIN NULL; END;\n/\n";
+        assert_eq!(unterminated_above(plsql, plsql.len(), Engine::Oracle), None);
+    }
+
+    /// The names report reads the file back: a name written is "written".
+    #[test]
+    fn the_naming_report_matches_the_file() {
+        let text = "SELECT 1;\n\n-- jnana: Typo\nSELEC 1;\n";
+        let found = names_in(text, 10..text.len(), Engine::Postgres);
+        assert_eq!(found, vec![json!({ "line": 4, "name": "Typo" })]);
+        let mut naming = vec![json!({ "name": "Typo", "result": "not named (a command)" })];
+        reconcile_naming(&mut naming, &found);
+        assert_eq!(naming[0]["result"], "written");
+    }
+
+    /// A failed file statement: status failed and run's error shape.
+    #[test]
+    fn run_file_says_a_sql_error() {
+        let ran = [Ran { statement: Some(0), sql: "SELEC 1".into(), elapsed_ms: 3, body: "error", rows: None, affected: None }];
+        let text = "ERROR 42601: syntax error at or near \"SELEC\"\nPOSITION: 1";
+        let out = run_file_answer(4, false, &ran, 0, None, Some(text), vec![], "-- jnana: Typo\nSELEC 1;\n", Engine::Postgres);
+        assert_eq!((out["status"].as_str(), out["failed"].as_u64()), (Some("failed"), Some(1)));
+        assert_eq!(out["error"]["sqlstate"], "42601");
+        assert!(!out["error"]["message"].as_str().unwrap().contains("POSITION"));
+        assert_eq!(out["error"]["position"], json!({ "line": 1, "column": 1 }));
+        assert_eq!(out["statements"][0]["name"], "Typo");
+        assert_eq!(out["names"], json!(["Typo"]));
+    }
+
+    /// One entry per statement, with its name, rows and time.
+    #[test]
+    fn run_file_lists_every_statement() {
+        let ran = [
+            Ran { statement: Some(0), sql: "UPDATE t SET a = 1 WHERE false".into(), elapsed_ms: 2, body: "affected", rows: None, affected: Some(0) },
+            Ran { statement: Some(1), sql: "SELECT 42".into(), elapsed_ms: 1, body: "rows", rows: Some(1), affected: None },
+        ];
+        let text = "-- jnana: Nothing\nUPDATE t SET a = 1 WHERE false;\n-- jnana: Answer\nSELECT 42;\n";
+        let shown = json!({ "rows": 1, "tsv": "42" });
+        let out = run_file_answer(1, false, &ran, 1, Some(shown.clone()), None, vec![], text, Engine::Postgres);
+        assert_eq!(out["status"], "done");
+        assert_eq!(out["statements"][0]["message"], "0 rows changed");
+        assert_eq!(out["statements"][1]["result"], shown);
+        assert_eq!(out["names"], json!(["Nothing", "Answer"]));
+    }
+
+    #[test]
+    fn a_file_run_s_transaction_names_the_file() {
+        assert_eq!(file_transaction(None, 7), json!({ "open": false }));
+        let t = file_transaction(Some(json!({ "open": true, "next": "wait_transaction" })), 7);
+        assert_eq!((t["file"].as_u64(), t["next_args"]["file"].as_u64()), (Some(7), Some(7)));
+    }
+
+    #[test]
+    fn a_scratch_saves_itself() {
+        let s = save_answer(1, true, None, Some("/x/scratch.sql".into()), true);
+        assert_eq!((s["scratch"].as_bool(), s["path"].as_str()), (Some(true), Some("/x/scratch.sql")));
+        assert!(save_answer(1, true, None, None, false).get("note").is_none());
     }
 }
