@@ -835,7 +835,8 @@ pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App)
         let holder = hub.read(cx).holder(Some(client), connection);
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         if let Some((by, since, _)) = holder {
-            let title = busy_line(&who, &by, &conn, since);
+            let left = hub.read(cx).holder_left(connection);
+            let title = busy_line(&who, &by, &conn, since, left);
             let steps = crate::agent_steps::AgentSteps::global(cx);
             steps.update(cx, |s, cx| {
                 let entry = crate::agent_steps::Entry {
@@ -877,7 +878,17 @@ pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>,
 }
 
 /// The Activity line of a refused agent, the time local (IST here).
-fn busy_line(who: &str, holder: &str, connection: &str, since: chrono::DateTime<chrono::Utc>) -> String {
+/// `left`: when a holder that left did, and when its hold frees.
+fn busy_line(
+    who: &str,
+    holder: &str,
+    connection: &str,
+    since: chrono::DateTime<chrono::Utc>,
+    left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
+) -> String {
+    if let Some((at, frees)) = left {
+        return format!("{who} was refused {connection}: held by a {holder} session that left at {} (frees {})", sessions::ist(at), sessions::ist(frees));
+    }
     let at = sessions::ist(since);
     let at = at.trim_end_matches(" IST");
     format!("{who} was refused: {holder} is working on {connection} since {at}")
@@ -1207,6 +1218,12 @@ mod tests {
     #[test]
     fn a_refused_agent_leaves_the_busy_line() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-12-08T11:22:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since), "Codex was refused: Claude Code is working on Local Postgres since 16:52");
+        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Codex was refused: Claude Code is working on Local Postgres since 16:52");
+        // A holder that left: when it left and when it frees.
+        let left = Some((since + chrono::Duration::minutes(1), since + chrono::Duration::minutes(16)));
+        assert_eq!(
+            super::busy_line("Claude Code", "Claude Code", "Local Oracle", since, left),
+            "Claude Code was refused Local Oracle: held by a Claude Code session that left at 16:53 IST (frees 17:08 IST)"
+        );
     }
 }
