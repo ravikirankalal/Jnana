@@ -191,6 +191,22 @@ struct PendingConfirm {
     /// Those steps: Run anyway on a dry run's block carries on with them,
     /// its undo included.
     rest: VecDeque<Queued>,
+    /// The statements after the question that were not run (the rest of
+    /// the block's input and of a split input). Neither answer runs them:
+    /// a question stops the input (phase 14 rule).
+    not_run: Vec<String>,
+}
+
+/// How the user answered Jnana's question ("Run anyway, or Esc").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAnswer {
+    RunAnyway,
+    Esc,
+}
+
+/// "2 statements after it not run.", under a block stopped at a question.
+fn not_run_line(n: usize) -> String {
+    format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
 }
 
 /// Where the terminal's own connection is.
@@ -234,6 +250,8 @@ pub struct TerminalTab {
     /// A Production terminal restored at launch: waits for Connect.
     held: bool,
     confirm: Option<PendingConfirm>,
+    /// The last question's answer, with its block.
+    last_confirm: Option<(u64, ConfirmAnswer)>,
     /// psql: text typed before a meta-command goes back to the prompt.
     put_back: Option<String>,
     copy_format: CopyFormat,
@@ -375,6 +393,7 @@ impl TerminalTab {
             cwd,
             held: restored && production,
             confirm: None,
+            last_confirm: None,
             put_back: None,
             copy_format: CopyFormat::default(),
             copy_menu: None,
@@ -1296,13 +1315,31 @@ impl TerminalTab {
     }
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(c) = self.confirm.take()
-            && let Some(b) = self.block_mut(c.block)
-        {
-            b.lines.push(Line::muted("Not run."));
-            self.save(cx);
+        if let Some(c) = self.confirm.take() {
+            self.last_confirm = Some((c.block, ConfirmAnswer::Esc));
+            if let Some(b) = self.block_mut(c.block) {
+                b.lines.push(Line::muted("Not run."));
+                self.save(cx);
+            }
         }
         cx.notify();
+    }
+
+    /// Jnana's question waiting for the user, if one does: its block, the
+    /// statement it asks about, and the statements after it that were not
+    /// run (neither answer runs them).
+    pub fn pending_confirm(&self) -> Option<(u64, String, Vec<String>)> {
+        let c = self.confirm.as_ref()?;
+        let statement = match &c.queued.step {
+            Step::Sql { text, .. } => text.clone(),
+            _ => String::new(),
+        };
+        Some((c.block, statement, c.not_run.clone()))
+    }
+
+    /// How the question on block `block` was answered, once it was.
+    pub fn confirm_answer(&self, block: u64) -> Option<ConfirmAnswer> {
+        self.last_confirm.filter(|(b, _)| *b == block).map(|(_, a)| a)
     }
 
     /// Run anyway, after the gate asked.
@@ -1311,6 +1348,7 @@ impl TerminalTab {
             return;
         }
         let Some(c) = self.confirm.take() else { return };
+        self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway));
         let engine = self.engine;
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
@@ -1464,10 +1502,8 @@ impl TerminalTab {
 
     /// Drops the rest of a split input (a block stopped, or Esc); how many
     /// statements were left.
-    fn drop_rest(&mut self) -> usize {
-        let left = self.rest.len();
-        self.rest.clear();
-        left
+    fn drop_rest(&mut self) -> Vec<String> {
+        self.rest.drain(..).map(|p| p.input).collect()
     }
 
     /// Runs `steps` (built, not parsed) as a new block showing `input`.
@@ -1508,11 +1544,12 @@ impl TerminalTab {
     }
 
     /// Records how many steps a confirmation left behind; whether one waits.
-    fn note_left(&mut self, block: u64, left: usize, rest: &VecDeque<Queued>) -> bool {
+    fn note_left(&mut self, block: u64, left: usize, rest: &VecDeque<Queued>, not_run: Vec<String>) -> bool {
         match self.confirm.as_mut().filter(|c| c.block == block) {
             Some(c) => {
                 c.left = left;
                 c.rest = rest.clone();
+                c.not_run = not_run;
                 true
             }
             None => false,
@@ -1607,6 +1644,13 @@ impl TerminalTab {
         }
         if let Some(text) = self.put_back.take() {
             self.set_input(&text, window, cx);
+        }
+        // A block stopped at Jnana's question stops the input: the split
+        // input's later statements never run (they're kept as not run).
+        if let Some(c) = self.confirm.as_mut().filter(|c| c.block == id)
+            && !self.rest.is_empty()
+        {
+            c.not_run.extend(self.rest.drain(..).map(|p| p.input));
         }
         // The next statement of a split input (not after Esc or a stop:
         // those cleared it).
@@ -1814,7 +1858,8 @@ impl TerminalTab {
             })
             .collect();
         lines.push(Line::muted("Run anyway, or Esc to leave it."));
-        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new() });
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new(), not_run: Vec::new() });
+        self.last_confirm = None;
         lines
     }
 
@@ -1872,20 +1917,32 @@ async fn run_queue(
             Some(Flow::Stop) => {
                 // The dry run's undo, which is sent below, doesn't count as
                 // not run.
-                let left = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).count();
+                let mine: Vec<&Queued> = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).collect();
+                let mut not_run: Vec<String> = mine.iter().filter_map(|q| if let Step::Sql { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
                 // A split input's later statements stop too.
-                let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
+                let dropped = this.update(cx, |t, _| t.drop_rest()).unwrap_or_default();
+                let left = mine.len() + dropped.len();
+                not_run.extend(dropped);
+                let count = not_run.len();
                 let confirming = if guard.active() {
                     // A dry run never waits on a question (it shouldn't get
                     // one: run_sql runs past it or refuses).
                     _ = this.update(cx, |t, cx| t.drop_confirm(id, cx));
                     false
                 } else {
-                    this.update(cx, |t, _| t.note_left(id, left, &queue)).unwrap_or(false)
+                    this.update(cx, |t, _| t.note_left(id, left, &queue, not_run)).unwrap_or(false)
                 };
-                if !confirming && left > 0 {
-                    let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
-                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+                // A question stops the input: nothing after it runs, also
+                // after the answer (phase 14 rule).
+                let line = if confirming && count > 0 {
+                    Some(not_run_line(count))
+                } else if !confirming && left > 0 {
+                    Some(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
+                } else {
+                    None
+                };
+                if let Some(line) = line {
+                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx));
                 }
                 break;
             }
@@ -2615,6 +2672,13 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_says_how_many_statements_after_it_were_not_run() {
+        assert_eq!(not_run_line(1), "1 statement after it not run.");
+        assert_eq!(not_run_line(3), "3 statements after it not run.");
+        assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
+    }
 
     #[test]
     fn an_unterminated_statement_keeps_the_agent_s_name() {
