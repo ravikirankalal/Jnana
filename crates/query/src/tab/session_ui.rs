@@ -780,11 +780,18 @@ impl QueryTab {
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
-        let (txn_id, summary, remaining, busy, always) = {
+        let (txn_id, summary, remaining, busy, always, empty, aborted) = {
             let t = transactions.read(cx);
-            // Any open transaction with writes, Confirm commits on or off:
-            // the user can always end what an agent (or they) left open.
-            let pending = t.uncommitted(id)?;
+            // Any open transaction, writes or not, Confirm commits on or
+            // off: the user can always end what an agent (or they) left
+            // open. One with no writes yet waits for a run of this tab to
+            // end (a read's own guard transaction comes and goes).
+            let pending = t.open(id)?;
+            let empty = !pending.has_writes();
+            if empty && self.running.is_some() {
+                return None;
+            }
+            let aborted = pending.aborted();
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
             // The strip names the query connection by its pid.
@@ -795,10 +802,21 @@ impl QueryTab {
             let always = pending
                 .sole_writer()
                 // Only where commits wait for Commit at all.
-                .filter(|_| pending.confirms() && profile.environment != Some(jnana_db::Environment::Production))
+                .filter(|_| !empty && !aborted && pending.confirms() && profile.environment != Some(jnana_db::Environment::Production))
                 .map(|writer| always_allow_copy(writer, &profile.display_name()));
-            (pending.id(), pending.summary(&label), pending.remaining(Instant::now()), t.is_busy(id), always)
+            let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
+            (pending.id(), summary, pending.remaining(Instant::now()), t.is_busy(id), always, empty, aborted)
         };
+        // "Not committed yet." heads a bar with writes; one without says
+        // only what it is.
+        let head = if empty && !aborted {
+            ""
+        } else if aborted {
+            "Transaction failed."
+        } else {
+            "Not committed yet."
+        };
+        let line = if head.is_empty() { summary.clone() } else { format!("{head} {summary}") };
         let theme = cx.theme().clone();
         let rollback = transactions.clone();
         let commit = transactions.clone();
@@ -809,7 +827,7 @@ impl QueryTab {
                 .id("commit-strip")
                 .test_support()
                 .role(gpui_kit::Role::Alert)
-                .aria_label(SharedString::from(format!("Not committed yet. {summary}")))
+                .aria_label(SharedString::from(line.clone()))
                 .flex_none()
                 // 40px as drawn, on the 15px base.
                 .h(rems(2.6667))
@@ -829,8 +847,8 @@ impl QueryTab {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .child(gpui_kit::StyledText::new(SharedString::from(format!("Not committed yet. {summary}"))).with_highlights([(
-                                    0.."Not committed yet.".len(),
+                                .child(gpui_kit::StyledText::new(SharedString::from(line)).with_highlights([(
+                                    0..head.len(),
                                     gpui_kit::HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
                                 )])),
                         ),
@@ -841,7 +859,9 @@ impl QueryTab {
                         .gap_1p5()
                         .child(
                             Button::new("commit-strip-rollback")
-                                .outline()
+                                // Aborted: Roll back is the only way on.
+                                .when(aborted, |b| b.primary())
+                                .when(!aborted, |b| b.outline())
                                 .small()
                                 .label("Roll back")
                                 .disabled(busy)
@@ -864,11 +884,15 @@ impl QueryTab {
                                     allow_commit.update(cx, |t, cx| t.commit(id, txn_id, cx));
                                 })
                         }))
-                        .child(
-                            txn::commit_button("commit-strip-commit")
-                                .disabled(busy)
-                                .on_click(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx))),
-                        ),
+                        // An aborted transaction can't commit (PostgreSQL
+                        // would roll it back anyway): no Commit.
+                        .when(!aborted, |row| {
+                            row.child(
+                                txn::commit_button("commit-strip-commit")
+                                    .disabled(busy)
+                                    .on_click(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx))),
+                            )
+                        }),
                 )
                 .child(div().flex_1())
                 .child(

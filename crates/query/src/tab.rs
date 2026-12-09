@@ -1617,11 +1617,11 @@ impl QueryTab {
 
     /// The status bar's "Transaction open": brings the Commit bar (Commit,
     /// Roll back, what changed) into view, opening the output panel when
-    /// it is collapsed. False when this tab's session has no transaction
-    /// with writes (the app then shows its own place for it).
+    /// it is collapsed. False when this tab's session has no open
+    /// transaction (with writes or not, aborted or not).
     pub fn show_commit_bar(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.session_key_or_primary(cx) else { return false };
-        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).uncommitted(key).is_some()) {
+        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some()) {
             return false;
         }
         if self.panel == PanelSize::Collapsed {

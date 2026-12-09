@@ -896,7 +896,16 @@ fn confirming_connection_with_txn(cx: &mut TestAppContext, uncounted: bool) -> U
 /// [`confirming_connection_with_txn`] on a connection that confirms
 /// commits or not.
 fn connection_with_txn(cx: &mut TestAppContext, uncounted: bool, confirm_commits: bool) -> Uuid {
-    use jnana_db::{ConnectionProfile, Epoch, Link, SessionEvent, SessionSnapshot, TxnId, TxnInfo, TxnOrigin, Writes};
+    use jnana_db::Writes;
+    let writes = if uncounted { Writes::for_test(Vec::new()).with_uncounted() } else { Writes::for_test(vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()]) };
+    connection_with_writes(cx, writes, if uncounted { 0 } else { 1 }, uncounted, confirm_commits)
+}
+
+/// A connection whose session holds transaction 1 with `writes` (Jnana's
+/// BEGIN opened it, or a statement by itself when `implicit`).
+fn connection_with_writes(cx: &mut TestAppContext, writes: jnana_db::Writes, rows_changed: u64, implicit: bool, confirm_commits: bool) -> Uuid {
+    use jnana_db::{ConnectionProfile, Epoch, Link, SessionEvent, SessionSnapshot, TxnId, TxnInfo, TxnOrigin};
+    let uncounted = implicit;
     setup(cx);
     let mut profile = ConnectionProfile::new(Engine::Postgres);
     profile.name = "shop".into();
@@ -912,7 +921,6 @@ fn connection_with_txn(cx: &mut TestAppContext, uncounted: bool, confirm_commits
     });
     cx.run_until_parked();
     let now = std::time::Instant::now();
-    let writes = if uncounted { Writes::for_test(Vec::new()).with_uncounted() } else { Writes::for_test(vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()]) };
     let info = TxnInfo {
         id: TxnId::for_test(1),
         epoch: Epoch::FIRST,
@@ -921,7 +929,7 @@ fn connection_with_txn(cx: &mut TestAppContext, uncounted: bool, confirm_commits
         last_activity: now,
         deadline: Some(now + Duration::from_secs(300)),
         writes,
-        rows_changed: if uncounted { 0 } else { 1 },
+        rows_changed,
     };
     let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] };
     cx.update(|cx| {
@@ -1026,6 +1034,26 @@ fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut Tes
     assert!(found(cx, "commit-strip-commit"), "still there with the output collapsed");
     assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));
     assert_eq!(tab.read_with(cx, |t, _| t.panel), super::PanelSize::Normal);
+}
+
+/// P0 (Postgres retest): a transaction with no writes, here aborted by a
+/// failed statement after Jnana's BEGIN, still shows the bar: Roll back
+/// (primary) and no Commit; one only begun shows Commit and Roll back.
+#[gpui_kit::test]
+fn an_empty_or_aborted_transaction_shows_the_bar(cx: &mut TestAppContext) {
+    let writes = jnana_db::Writes::for_test(Vec::new()).with_aborted();
+    let id = connection_with_writes(cx, writes, 0, false, true);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "SELEC 1;".into(), false, window, cx));
+    let found = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    assert!(found(cx, "commit-strip-rollback"), "Roll back shows");
+    assert!(!found(cx, "commit-strip-commit"), "no Commit for an aborted transaction");
+    assert!(!found(cx, "commit-strip-always"));
+    assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));
 }
 
 /// Agent status (canvas, approved 9 Dec): the strip carries the app's

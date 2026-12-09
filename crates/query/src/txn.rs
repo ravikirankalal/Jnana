@@ -70,6 +70,16 @@ pub trait TxnView: Clone + PartialEq + std::fmt::Debug {
     fn uncounted(&self) -> bool {
         false
     }
+    /// PostgreSQL: a statement failed in it, so only Roll back goes on
+    /// (COMMIT would roll it back).
+    fn aborted(&self) -> bool {
+        false
+    }
+    /// Jnana's own BEGIN opened it (Confirm commits, before a statement
+    /// not known to be a read).
+    fn opened_by_jnana(&self) -> bool {
+        false
+    }
 }
 
 impl TxnView for TxnInfo {
@@ -94,6 +104,12 @@ impl TxnView for TxnInfo {
     }
     fn uncounted(&self) -> bool {
         TxnInfo::uncounted(self)
+    }
+    fn aborted(&self) -> bool {
+        TxnInfo::aborted(self)
+    }
+    fn opened_by_jnana(&self) -> bool {
+        self.opened_by == jnana_db::TxnOrigin::Confirming
     }
 }
 
@@ -190,6 +206,26 @@ impl<T: TxnView> OpenTxn<T> {
     /// The connection confirms commits (Production, "Confirm commits").
     pub fn confirms(&self) -> bool {
         self.confirms
+    }
+
+    /// PostgreSQL: a statement failed in it; only Roll back goes on.
+    pub fn aborted(&self) -> bool {
+        self.info.aborted()
+    }
+
+    /// The Commit bar's sentence for a transaction with no writes:
+    /// "Transaction open in shop (pid 4242), nothing written yet." and, when
+    /// Jnana's own BEGIN opened it, why; for an aborted one, what to do.
+    pub fn empty_summary(&self, connection: &str) -> String {
+        if self.aborted() {
+            return format!("An error ended this transaction’s work in {connection}. Roll back to go on.");
+        }
+        let why = if self.info.opened_by_jnana() {
+            " Jnana began it under Confirm commits, for a statement it couldn’t tell was a read."
+        } else {
+            ""
+        };
+        format!("Transaction open in {connection}, nothing written yet.{why}")
     }
 
     /// The server holds writes that were not counted (14n).
@@ -1263,6 +1299,15 @@ mod tests {
         // Its writes still show a Commit bar in the query tab (P0, Oracle
         // retest): the user can always end it.
         assert!(book.open(CONN).is_some_and(|p| p.has_writes() && !p.confirms()));
+    }
+
+    #[test]
+    fn an_empty_or_aborted_transaction_says_what_it_is() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[])), true);
+        let p = book.open(CONN).expect("open, no writes");
+        assert!(!p.has_writes());
+        assert_eq!(p.empty_summary("shop"), "Transaction open in shop, nothing written yet.");
     }
 
     #[test]
