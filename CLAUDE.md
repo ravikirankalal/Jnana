@@ -2,6 +2,13 @@
 
 Lightweight GPU-accelerated SQL client (PostgreSQL, MySQL, Oracle) in Rust on **GPUI Kit**.
 
+**Core philosophy: transparent agency (the user's).** Everything an agent does in Jnana happens in plain sight and is told truthfully, both ways:
+- The user sees each agent action where it happens (its tab, terminal or grid, its strip, Activity), with the SQL actually sent, who ran it and why.
+- Nothing runs behind the user's back: no writes the user didn't see coming, nothing behind an open prompt, and an agent never applies what the user is asked to decide (Review, Run it, Run anyway, a typed name).
+- The agent is told exactly what happened: never a silent or empty answer, never "success" for something that failed, didn't run, or is still waiting for the user. What didn't run is listed as not run.
+- The user can always see, stop, or take back what an agent is doing.
+Judge every agent feature and fix against this.
+
 - UI stack: `gpui-kit =0.11.0` only (re-exports GPUI = `gpui-pre 0.3.14`). Never add `gpui` directly.
 - Before UI work read `.claude/skills/gpui-kit-design-guides` and `.claude/skills/gpui-kit` (normative).
 - Local docs: `docs/reference/gpui-kit/` (component pages, guides), `docs/reference/gpui/` (README, examples, `API-INDEX.md`).
