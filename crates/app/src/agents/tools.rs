@@ -331,20 +331,28 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
 }
 
-/// Waits up to `wait` for `tab`'s own session to open or fail. Waiting on
-/// the keychain has no end Jnana can promise: it answers then at once.
+/// Waits up to `wait` for `tab`'s own session to open or fail. The wait
+/// covers the keychain prompt too, like the agent-mode prompt: connected
+/// once the user answers, `waiting_for: keychain` after `wait`.
 async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) {
     let started = Instant::now();
     loop {
         let done = cx.update(|cx| {
             let t = tab.read(cx);
-            session_ready(t) || t.open_error().is_some() || ConnectionRegistry::global(cx).read(cx).waits_for_keychain(t.connection())
+            open_wait_over(session_ready(t), t.open_error().is_some())
         });
         if done || started.elapsed() > wait {
             break;
         }
         sleep(cx, Duration::from_millis(100)).await;
     }
+}
+
+/// Whether `open_terminal`'s wait is over before its `wait_ms`: the
+/// session opened (`ready`) or failed. Waiting on the keychain is not an
+/// end: the user may answer within the wait.
+fn open_wait_over(ready: bool, failed: bool) -> bool {
+    ready || failed
 }
 
 /// The terminal's own session is open, for the access it has now: one
@@ -1502,7 +1510,7 @@ pub fn tool_list() -> Vec<Value> {
                     "connection": { "type": "string", "description": "The connection's name or id from list_connections." },
                     "reason": { "type": "string", "description": "Why you want to work there; the user reads it if they are asked to turn on agent mode." },
                     "new": { "type": "boolean", "description": "Open another terminal even though you have one there, to run something in parallel. Past the cap: too_many_terminals." },
-                    "wait_ms": { "type": "integer", "description": "How long to wait for the user to turn on agent mode (default 0: answer needs_user at once)." },
+                    "wait_ms": { "type": "integer", "description": "How long to wait for the user to turn on agent mode (default 0: answer needs_user at once), and for the connection to open, including the user's answer to the system keychain prompt (default 30000; past it the answer says waiting_for: keychain)." },
                 },
                 "required": ["connection"],
             },
@@ -2035,6 +2043,15 @@ mod tests {
         assert_eq!((a["from"].as_str(), a["to"].as_str(), a["by"].as_str()), (Some("ask_writes"), Some("read_write"), Some("user")));
         assert!(a["message"].as_str().unwrap().contains("A plain Run it approves only that one write"));
         assert_eq!(access_changed(jnana_db::AgentAccess::ReadOnly)["from"], "read_only", "the true before");
+    }
+
+    /// open_terminal's wait_ms covers the keychain prompt: only open or
+    /// failed ends it early.
+    #[test]
+    fn the_open_wait_covers_the_keychain() {
+        assert!(!open_wait_over(false, false), "still connecting or waiting on the keychain: keep waiting");
+        assert!(open_wait_over(true, false));
+        assert!(open_wait_over(false, true));
     }
 
     #[test]

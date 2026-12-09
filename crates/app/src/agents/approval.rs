@@ -72,7 +72,7 @@ pub(crate) fn cancel_approvals(tab: &Entity<TerminalTab>, why: &str, cx: &mut gp
     let wait = waits.0.entry(id).or_default();
     wait.cancelled = Some(why.to_string());
     let requests: Vec<String> = wait.request.iter().cloned().collect();
-    tab.update(cx, |t, cx| t.withdraw_approval(cx));
+    tab.update(cx, |t, cx| t.withdraw_approval_because(why, cx));
     Some(requests)
 }
 
