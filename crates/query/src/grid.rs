@@ -547,6 +547,22 @@ impl ResultsGrid {
         self.order.get(row).copied()
     }
 
+    /// The view row a data row is shown at; `None` when the local filter
+    /// hides it.
+    pub fn view_row(&self, data_row: usize) -> Option<usize> {
+        self.order.iter().position(|r| *r == data_row)
+    }
+
+    /// The value at a view row and data column as the grid shows it: an
+    /// unsaved edit's value over the fetched one.
+    pub fn shown_value(&self, row: usize, col: usize) -> Option<String> {
+        let data_row = *self.order.get(row)?;
+        match self.edit.as_ref().and_then(|s| s.edited(data_row, col)) {
+            Some(v) => v.clone(),
+            None => self.cell(data_row, col).map(str::to_string),
+        }
+    }
+
     /// The leading table columns: the row numbers, and the checkboxes in
     /// edit mode.
     pub fn lead(&self) -> usize {

@@ -215,6 +215,13 @@ pub struct OutputReceipt {
     /// Rows shown, for a result with rows.
     pub rows: Option<usize>,
     pub affected: Option<u64>,
+    /// A failed statement's error as the server gave it, parsed (message,
+    /// SQLSTATE, code, position in the statement).
+    pub error: Option<jnana_db::error::DbError>,
+    /// The same error as text to show (without PostgreSQL's "POSITION: n" line).
+    pub error_text: Option<String>,
+    /// The result grid, for a result with rows.
+    pub grid: Option<Entity<TableState<ResultsGrid>>>,
 }
 
 /// The table a table tab is tied to for its whole life (schema and name, as
@@ -259,6 +266,9 @@ struct StatementOutput {
     /// (`None` until the statement is done).
     kind: Option<jnana_db::StatementKind>,
     body: OutputBody,
+    /// The server's error text, for a failed statement (with PostgreSQL's
+    /// "POSITION: n" line; see [`jnana_db::error`]).
+    error: Option<String>,
 }
 
 enum OutputBody {
@@ -765,9 +775,28 @@ impl QueryTab {
     /// Runs a table tab's table query (⌘0, and the hook the grid's table
     /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_some() && !self.run_when_shown {
-            self.start(RunKind::Table, window, cx);
+        if self.table.is_none() || self.run_when_shown {
+            return;
         }
+        // The new rows replace the grid: unsaved edits are never dropped
+        // silently (⌘0, Show table, the statements list, an agent).
+        if self.results_ui.read(cx).has_pending_changes(cx) {
+            let tab = cx.entity().downgrade();
+            self.results_ui.update(cx, |c, cx| {
+                c.confirm_discard(
+                    move |_, window, cx| {
+                        let tab = tab.clone();
+                        window.defer(cx, move |window, cx| {
+                            _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
+                        });
+                    },
+                    window,
+                    cx,
+                )
+            });
+            return;
+        }
+        self.start(RunKind::Table, window, cx);
     }
 
     /// Makes a table tab run its table query only when it is first shown
@@ -1858,7 +1887,7 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let connection = self.connection(cx);
@@ -1927,7 +1956,10 @@ impl QueryTab {
                         }
                     }
                     StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
-                    StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => output.body = OutputBody::Error,
+                    StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => {
+                        output.body = OutputBody::Error;
+                        output.error = Some(e.to_string());
+                    }
                 }
             }
         }
@@ -2018,7 +2050,13 @@ impl QueryTab {
                     OutputBody::Affected(n) => ("affected", None, Some(*n)),
                     OutputBody::Error => ("error", None, None),
                 };
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected }
+                let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
+                let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
+                let grid = match &o.body {
+                    OutputBody::Rows(t) => Some(t.clone()),
+                    _ => None,
+                };
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid }
             })
             .collect();
         (receipts, self.selected_output)
@@ -2050,7 +2088,7 @@ impl QueryTab {
                 Some((row, col, c)) => (
                     grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
                     grid.value(row, c).map(str::to_string),
-                    grid.is_editing().then_some((row, col)),
+                    grid.is_editing().then_some((row, col, grid.data_row(row).is_some() && grid.columns().get(c).is_some_and(|column| self.results_ui.read(cx).is_not_null(&column.name)))),
                 ),
                 None => (None, None, None),
             }
@@ -2078,10 +2116,12 @@ impl QueryTab {
                 filter_column.clone(),
                 filter_value.clone(),
             );
-            if let Some((row, col)) = null_cell {
+            if let Some((row, col, not_null)) = null_cell {
                 let controls = controls.clone();
+                // A NOT NULL column of a fetched row: offered, but off (the
+                // server would refuse it at Apply).
                 menu = menu
-                    .item(PopupMenuItem::new("Set to NULL").on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new("Set to NULL").disabled(not_null).on_click(move |_, _, cx| {
                         _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
                     }))
                     .separator();
