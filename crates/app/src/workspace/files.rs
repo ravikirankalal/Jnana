@@ -131,12 +131,28 @@ impl Workspace {
                 });
                 cx.notify();
             }
+            // No tab holds it: the connection's scratch file takes it (as
+            // the palette does), under its `-- jnana:` name, with only the
+            // statement selected; it runs only for Run it.
             None => {
+                let sql = sql.trim();
                 let text = match name.map(str::trim).filter(|n| !n.is_empty()) {
-                    Some(name) => format!("{} {name}\n{}", jnana_db::names::PREFIX, sql.trim()),
-                    None => sql.trim().to_string(),
+                    Some(name) => format!("{} {name}\n{sql}", jnana_db::names::PREFIX),
+                    None => sql.to_string(),
                 };
-                self.open_sql_on(connection, text, run, window, cx);
+                self.open_in_scratch(connection, &text, false, window, cx);
+                let Some(tab) = self.front_query().filter(|t| t.read(cx).connection(cx) == Some(connection)) else { return };
+                tab.update(cx, |t, cx| {
+                    let editor = t.editor().clone();
+                    let range = editor.read(cx).selected_range();
+                    // The name line stays above, unselected.
+                    if text.len() != sql.len() && range.len() == text.len() {
+                        editor.update(cx, |e, cx| e.set_selected_range(range.end - sql.len()..range.end, cx));
+                    }
+                    if run {
+                        t.run_statement(window, cx);
+                    }
+                });
             }
         }
     }
