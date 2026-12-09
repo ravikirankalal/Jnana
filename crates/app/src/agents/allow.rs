@@ -72,6 +72,97 @@ fn tell(agent: &str, mut notice: Value, cx: &mut App) {
     cx.default_global::<Notices>().0.entry(agent.to_string()).or_default().push(notice);
 }
 
+/// Each connection's agent access as last seen, to tell a change.
+#[derive(Default)]
+struct AccessSeen(HashMap<Uuid, jnana_db::AgentAccess>);
+impl Global for AccessSeen {}
+
+/// What each agent hasn't been told yet about access changes on the
+/// connections it works on (`access_changed`, taken once).
+#[derive(Default)]
+struct AccessNotices(HashMap<String, Vec<Value>>);
+impl Global for AccessNotices {}
+
+fn access_word(a: jnana_db::AgentAccess) -> &'static str {
+    match a {
+        jnana_db::AgentAccess::None => "none",
+        jnana_db::AgentAccess::ReadOnly => "read_only",
+        jnana_db::AgentAccess::AskWrites => "ask_writes",
+        jnana_db::AgentAccess::ReadWrite => "read_write",
+    }
+}
+
+fn access_meaning(a: jnana_db::AgentAccess) -> &'static str {
+    match a {
+        jnana_db::AgentAccess::None => "the connection is no longer shown to you, and nothing runs there",
+        jnana_db::AgentAccess::ReadOnly => "you may only read there; writes are refused",
+        jnana_db::AgentAccess::AskWrites => "each write there is dry-run first and waits for the user's OK",
+        jnana_db::AgentAccess::ReadWrite => "writes there run once their dry run works, without asking",
+    }
+}
+
+/// Follows the agents' access per connection (the connection dialog's
+/// Agents, Preferences › Agents' environments): a change is an Activity
+/// line on the connection and, for each agent working there, an
+/// `access_changed` notice on its next answer. Called from `agents::start`.
+pub(super) fn watch_access(cx: &mut App) {
+    let now = effective_access(cx);
+    cx.default_global::<AccessSeen>().0 = now;
+    cx.observe_global::<AppPrefs>(access_maybe_changed).detach();
+    // A connection added or edited (its environment) can change it too.
+    let registry = ConnectionRegistry::global(cx);
+    cx.observe(&registry, |_, cx| access_maybe_changed(cx)).detach();
+}
+
+fn effective_access(cx: &App) -> HashMap<Uuid, jnana_db::AgentAccess> {
+    let prefs = &AppPrefs::global(cx).prefs().agents;
+    ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| (p.id, prefs.access_to(p))).collect()
+}
+
+fn access_maybe_changed(cx: &mut App) {
+    let now = effective_access(cx);
+    let before = std::mem::take(&mut cx.default_global::<AccessSeen>().0);
+    let changed: Vec<(Uuid, jnana_db::AgentAccess, jnana_db::AgentAccess)> =
+        now.iter().filter_map(|(id, a)| before.get(id).filter(|b| *b != a).map(|b| (*id, *b, *a))).collect();
+    cx.default_global::<AccessSeen>().0 = now;
+    for (connection, was, is) in changed {
+        let name = connection_name(connection, cx);
+        let agents = super::Hub::try_global(cx).map(|h| h.read(cx).agents_on(connection, cx)).unwrap_or_default();
+        // An Activity line where agents work (an environment's change in
+        // Preferences touches every connection of it; only those matter).
+        if !agents.is_empty() {
+            activity(connection, format!("You changed agents’ access on {name} to {} · {}", access_label(is), clock()), cx);
+        }
+        for agent in agents {
+            let mut notice = json!({
+                "connection": name,
+                "was": access_word(was),
+                "access": access_word(is),
+                "message": format!("The user changed your access on {name} from {} to {}: {}.", access_word(was), access_word(is), access_meaning(is)),
+            });
+            notice["at"] = json!(super::sessions::ist(chrono::Utc::now()));
+            cx.default_global::<AccessNotices>().0.entry(agent).or_default().push(notice);
+        }
+    }
+}
+
+fn access_label(a: jnana_db::AgentAccess) -> &'static str {
+    match a {
+        jnana_db::AgentAccess::None => "No access",
+        jnana_db::AgentAccess::ReadOnly => "Read only",
+        jnana_db::AgentAccess::AskWrites => "Ask before writes",
+        jnana_db::AgentAccess::ReadWrite => "Read and write",
+    }
+}
+
+/// What agent `agent` hasn't been told about its access (taken once).
+pub(super) fn take_access_notices(agent: &str, cx: &mut App) -> Vec<Value> {
+    if cx.try_global::<AccessNotices>().is_none_or(|n| !n.0.contains_key(agent)) {
+        return Vec::new();
+    }
+    cx.default_global::<AccessNotices>().0.remove(agent).unwrap_or_default()
+}
+
 /// What agent `agent` hasn't been told about its Always allow (taken once).
 pub(super) fn take_notices(agent: &str, cx: &mut App) -> Vec<Value> {
     if cx.try_global::<Notices>().is_none_or(|n| !n.0.contains_key(agent)) {

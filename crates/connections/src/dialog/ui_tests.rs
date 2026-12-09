@@ -435,6 +435,44 @@ fn the_connections_page_shows_its_hint_and_applies_at_once(cx: &mut TestAppConte
     });
 }
 
+/// P0: editing a connection, changing Agents and pressing Save keeps the
+/// agents' access (it used to be lost: only Connect's finish saved it);
+/// "As its environment" removes the connection's own entry.
+#[gpui_kit::test]
+fn save_on_edit_keeps_the_agents_access(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Local Postgres".into();
+    p.host = "localhost".into();
+    p.database = "shop".into();
+    p.user = "postgres".into();
+    p.environment = Some(jnana_db::Environment::Staging);
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let own = |cx: &mut TestAppContext| cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&p.id).copied());
+
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
+    cx.run_until_parked();
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| {
+            d.agent_access = Some(jnana_db::AgentAccess::AskWrites);
+            d.save_edit(window, cx);
+        })
+    });
+    assert_eq!(own(cx), Some(jnana_db::AgentAccess::AskWrites), "Save keeps Agents › Ask before writes");
+
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |d, _| d.agent_access), Some(jnana_db::AgentAccess::AskWrites), "the dialog opens with it");
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| {
+            d.agent_access = None;
+            d.save_edit(window, cx);
+        })
+    });
+    assert_eq!(own(cx), None, "As its environment removes the connection's own entry");
+}
+
 /// Types `text` into one of the form's fields.
 fn type_in(
     cx: &mut TestAppContext,

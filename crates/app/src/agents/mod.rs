@@ -504,6 +504,21 @@ impl Hub {
         self.terminals(id).into_iter().filter(|t| t.read(cx).connection() == connection).collect()
     }
 
+    /// The connected agents working on `connection` now: the one holding
+    /// it, and any with a terminal or file there (by client name, once).
+    pub(crate) fn agents_on(&self, connection: uuid::Uuid, cx: &App) -> Vec<String> {
+        let mut names = Vec::new();
+        for c in &self.clients {
+            let holds = self.holder(Some(c.id), connection).is_some_and(|(_, _, mine)| mine);
+            let works = !self.session_terminals_on(c.id, connection, cx).is_empty()
+                || self.files(c.id).iter().any(|f| f.read(cx).connection(cx) == Some(connection));
+            if (holds || works) && !names.contains(&c.name) {
+                names.push(c.name.clone());
+            }
+        }
+        names
+    }
+
     /// The answer a resumed session gives on its client's next tool call.
     pub(crate) fn set_resumed(&mut self, id: ClientId, answer: Value) {
         self.resumed.insert(id, answer);
@@ -766,6 +781,9 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     let hub = cx.new(|_| Hub { sessions: sessions::load(), ..Hub::default() });
     cx.set_global(GlobalHub(hub.clone()));
     started_at();
+    // An access change (connection dialog, Preferences) is told to the
+    // agents working there.
+    allow::watch_access(cx);
     let (target_window, target_startup) = (window, startup.clone());
     let (tx, mut rx) = mpsc::unbounded::<Job>();
 
@@ -860,6 +878,15 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                             });
                             if !changed.is_empty() {
                                 out.insert("always_allow_changed".into(), Value::Array(changed));
+                            }
+                            // The user changed its access on a connection it
+                            // works on (connection dialog, Preferences).
+                            let access = cx.update(|cx| {
+                                let name = Hub::try_global(cx).and_then(|h| h.read(cx).client_name(client));
+                                name.map(|n| allow::take_access_notices(&n, cx)).unwrap_or_default()
+                            });
+                            if !access.is_empty() {
+                                out.insert("access_changed".into(), Value::Array(access));
                             }
                         }
                         // Canvas agent-status: the user released a
