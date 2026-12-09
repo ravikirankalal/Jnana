@@ -2,7 +2,7 @@
 //! choices, made on a card, a Commit bar or strip, a chip, or Preferences ›
 //! Agents. Each choice is stored (`jnana_db::AgentPrefs`), shown in
 //! Activity ("You chose Always allow Claude Code’s edits on Staging
-//! Postgres · 16:58", and a line when one is taken back), and told to the
+//! Postgres · 16:58", and a line when one is revoked), and told to the
 //! agent on its next answer (`always_allow_changed`). Never on Production:
 //! the stored checks say no there whatever is set.
 
@@ -189,13 +189,13 @@ pub fn set_agent_kind(agent: &str, connection: Uuid, kind: AllowKind, on: bool, 
     AppPrefs::update(cx, move |p| p.agents.set_allowed(&a, connection, kind, on, &now));
     let name = connection_name(connection, cx);
     let what = owned_kind(Some(agent), kind);
-    let line = if on { format!("You chose Always allow {what} on {name} · {}", clock()) } else { format!("You took back Always allow {what} on {name} · {}", clock()) };
+    let line = if on { format!("You chose Always allow {what} on {name} · {}", clock()) } else { format!("You revoked Always allow {what} on {name} · {}", clock()) };
     activity(connection, line, cx);
     let allowed = allowed_now(agent, connection, cx);
     let message = if on {
-        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking{}. It covers only your own; the user can take it back at any time.", kind.word(), if matches!(kind, AllowKind::Commits) { "" } else { ", after a dry run" })
+        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking{}. It covers only your own; the user can revoke it at any time.", kind.word(), if matches!(kind, AllowKind::Commits) { "" } else { ", after a dry run" })
     } else {
-        format!("The user took back Always allow {what} on {name}: your {} there ask again.", kind.word())
+        format!("The user revoked Always allow {what} on {name}: your {} there ask again.", kind.word())
     };
     tell(agent, json!({ "connection": name, "kind": kind.word(), "on": on, "allowed_now": allowed, "message": message }), cx);
 }
@@ -216,14 +216,14 @@ pub fn set_agent_question(agent: &str, connection: Uuid, q: CoveredQuestion, on:
     let line = if on {
         format!("You chose to let {agent}’s {} cover “{label}” on {name} · {}", q.kind().word(), clock())
     } else {
-        format!("You took back “{label}” for {agent} on {name}: Jnana asks again · {}", clock())
+        format!("You revoked “{label}” for {agent} on {name}: Jnana asks again · {}", clock())
     };
     activity(connection, line, cx);
     tell(agent, json!({ "connection": name, "question": label, "on": on, "message": if on { format!("Jnana no longer asks its question “{label}” for your {} on {name}.", q.kind().word()) } else { format!("Jnana asks its question “{label}” again on {name}.") } }), cx);
     true
 }
 
-/// Take back: every kind and question of `agent` on `connection`.
+/// Revoke: every kind and question of `agent` on `connection`.
 pub fn take_back_agent(agent: &str, connection: Uuid, cx: &mut App) {
     if AppPrefs::global(cx).prefs().agents.agent_allows(agent, connection).is_none() {
         return;
@@ -231,8 +231,8 @@ pub fn take_back_agent(agent: &str, connection: Uuid, cx: &mut App) {
     let a = agent.to_string();
     AppPrefs::update(cx, move |p| p.agents.take_back_all(&a, connection));
     let name = connection_name(connection, cx);
-    activity(connection, format!("You took back every Always allow for {agent} on {name} · {}", clock()), cx);
-    tell(agent, json!({ "connection": name, "allowed_now": [], "message": format!("The user took back every Always allow for you on {name}: your writes and commits there ask again.") }), cx);
+    activity(connection, format!("You revoked every Always allow for {agent} on {name} · {}", clock()), cx);
+    tell(agent, json!({ "connection": name, "allowed_now": [], "message": format!("The user revoked every Always allow for you on {name}: your writes and commits there ask again.") }), cx);
 }
 
 /// The user's own switch `what` on `connection`.
@@ -245,11 +245,11 @@ pub fn set_yours(connection: Uuid, what: YourAllow, on: bool, cx: &mut App) {
     AppPrefs::update(cx, move |p| p.agents.set_you_allowed(connection, what, on, &now));
     let name = connection_name(connection, cx);
     let label = yours_label(what);
-    let line = if on { format!("You chose Always allow {label} on {name} · {}", clock()) } else { format!("You took back Always allow {label} on {name} · {}", clock()) };
+    let line = if on { format!("You chose Always allow {label} on {name} · {}", clock()) } else { format!("You revoked Always allow {label} on {name} · {}", clock()) };
     activity(connection, line, cx);
 }
 
-/// Take back every switch of yours on `connection`.
+/// Revoke every switch of yours on `connection`.
 pub fn take_back_yours(connection: Uuid, cx: &mut App) {
     let on: Vec<YourAllow> = AppPrefs::global(cx).prefs().agents.your_allow.get(&connection).map(|m| m.keys().copied().collect()).unwrap_or_default();
     for what in on {

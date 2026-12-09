@@ -21,6 +21,9 @@ pub enum AppIcon {
     Brand,
     /// The Connections page on the rail (phase 11f).
     Connections,
+    /// Release an agent's connection (the Agent page's hold line, the
+    /// strip's ⋯ menu): Unplug, the opposite of Connections' Plug.
+    Release,
     /// New group, on the Connections page's toolbar.
     NewGroup,
     /// Database marks (phase 11f): which database a connection is.
@@ -160,9 +163,10 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 75] = [
+    pub const ALL: [AppIcon; 76] = [
         Self::Brand,
         Self::Connections,
+        Self::Release,
         Self::NewGroup,
         Self::EnginePostgres,
         Self::EngineMySql,
@@ -363,6 +367,7 @@ impl IconNamed for AppIcon {
             Self::Info => Lucide::Info,
             Self::Database => Lucide::Database,
             Self::Connections => Lucide::Plug,
+            Self::Release => Lucide::Unplug,
             Self::NewGroup => Lucide::FolderPlus,
             Self::Scripts => Lucide::FileText,
             Self::Refresh => Lucide::RotateCw,

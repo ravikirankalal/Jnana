@@ -87,7 +87,7 @@ pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, produc
     } else {
         let dry = if kind == AllowKind::Schema { "" } else { " Each one still dry-runs first." };
         format!(
-            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Other kinds and commits still ask.{dry} Take it back from the strip or Preferences › Agents.",
+            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Other kinds and commits still ask.{dry} Revoke it from the strip or Preferences › Agents.",
             kind.word(),
             kind.verbs()
         )

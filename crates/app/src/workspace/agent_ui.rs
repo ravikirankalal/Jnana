@@ -267,7 +267,7 @@ impl Workspace {
 
     /// Canvas agent-allow (Scene): what the agent may run without asking
     /// here, as the agent's blue chip ("Always allowed: edits, commits")
-    /// with Take back. The chip opens the same switches as the strip's,
+    /// with Revoke. The chip opens the same switches as the strip's,
     /// and Preferences › Agents. None when nothing is allowed (and never
     /// on Production: the stored check says no there).
     fn render_allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -313,7 +313,7 @@ impl Workspace {
                 .bg(jnana_ui::tokens::agent_tint(cx))
                 .child(chip)
                 .child(div().flex_1())
-                .child(Button::new("agent-allow-take-back").outline().xsmall().label("Take back").on_click(move |_, _, cx| {
+                .child(Button::new("agent-allow-take-back").outline().xsmall().label("Revoke").on_click(move |_, _, cx| {
                     crate::agents::allow::take_back_agent(&back_agent, connection, cx);
                 }))
                 .into_any_element(),
@@ -446,10 +446,13 @@ impl Workspace {
                 .into_any_element(),
             None => {
                 let sql_like = e.block.is_some() && e.queries.is_empty();
+                // SQL stays on one line (cut, as the canvas draws it); a
+                // sentence such as "Claude Code is always allowed" wraps
+                // (live retest 4: cut to "Claude Code is alway…").
                 div()
-                    .truncate()
+                    .w_full()
                     .text_sm()
-                    .when(sql_like, |d| d.font_family(mono.clone()).text_xs())
+                    .when(sql_like, |d| d.truncate().font_family(mono.clone()).text_xs())
                     .child(one_line(&e.title))
                     .into_any_element()
             }
@@ -471,9 +474,12 @@ impl Workspace {
                 .child(div().pl(rems(0.875)).truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(sql)))
         });
         let sub = match (e.step, reason) {
-            (Some(n), Some(r)) => Some(h_flex().gap_1().min_w_0().child(div().flex_none().child(format!("Step {n} ·"))).child(div().min_w_0().truncate().italic().child(r))),
+            // One line, cut at the panel's edge as the canvas draws it: the
+            // reason fills what is left of the row (flex_1), so it is cut
+            // there and not at a short measured width (live retest 4).
+            (Some(n), Some(r)) => Some(h_flex().w_full().gap_1().min_w_0().child(div().flex_none().child(format!("Step {n} ·"))).child(div().flex_1().min_w_0().truncate().italic().child(r))),
             (Some(n), None) => Some(h_flex().child(format!("Step {n}"))),
-            (None, Some(r)) => Some(h_flex().min_w_0().child(div().min_w_0().truncate().italic().child(r))),
+            (None, Some(r)) => Some(h_flex().w_full().min_w_0().child(div().flex_1().min_w_0().truncate().italic().child(r))),
             (None, None) => None,
         };
         h_flex()

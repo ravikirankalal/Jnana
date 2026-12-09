@@ -13,7 +13,10 @@ gpui_kit::assets::icon_assets!(
     Lucide,
     [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter, Pin, CircleStop, RefreshCw, Maximize2, Minimize2, FileCode,
      Columns2, Activity, ListIndentIncrease, TextWrap, TextSearch, ArrowDownWideNarrow, Braces, CornerDownLeft,
-     Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code, NotebookPen, SquareTerminal, Layers, Lock, SquareArrowOutUpRight, Command, Clock, ListEnd, GitCommitHorizontal, Bot, FolderPlus, Plug, Shield]
+     Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code, NotebookPen, SquareTerminal, Layers, Lock, SquareArrowOutUpRight, Command, Clock, ListEnd, GitCommitHorizontal, Bot, FolderPlus, Plug, Shield,
+     // The hold line's Release (canvas agent-status): not embedded by the
+     // kit, so it drew an empty square (live retest 4).
+     Unplug]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

@@ -363,6 +363,9 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
         // 14j: sessions of yours that no socket holds, to resume.
         if resumable {
             out["resumable"] = super::resume::resumable(client, target, cx);
+            // Terminals of yours from sessions that ended: open_terminal
+            // takes them over, so they are said here too.
+            out["left_terminals"] = json!(super::tools::left_terminals(client, target, cx));
         }
         out
     }))

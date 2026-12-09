@@ -453,7 +453,9 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         // A reused terminal whose connect failed or closed opens again,
         // and the answer waits for it like a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        super::collab_tools::set_state(&tab, opening(&profile), cx);
         wait_open(&tab, open_wait, cx).await;
+        super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["reused"] = json!(true);
@@ -473,11 +475,13 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         });
         show_tab(&tab, t, cx)?;
         let title = cx.update(|cx| format!("Took over {}", tab.read(cx).title()));
-        super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+        // Working while it opens (live retest 4: "idle" during the call).
+        super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
         // A restored terminal opens when shown: wait_ms covers its
         // connecting too, as for a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         wait_open(&tab, open_wait, cx).await;
+        super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["adopted"] = json!(true);
@@ -497,9 +501,16 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         })
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
-    super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, crate::agent_steps::AgentState::Idle, cx);
+    super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
     wait_open(&tab, open_wait, cx).await;
+    super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
     Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
+}
+
+/// The status while open_terminal waits for the terminal's session:
+/// "Opening a terminal on Local Postgres…" (canvas agent-status: Working).
+fn opening(profile: &ConnectionProfile) -> crate::agent_steps::AgentState {
+    crate::agent_steps::AgentState::Working(format!("Opening a terminal on {}…", profile.display_name()))
 }
 
 /// Waits up to `wait` for `tab`'s own session to open or fail. The wait
@@ -508,9 +519,13 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
 async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) {
     let started = Instant::now();
     loop {
+        // Live retest 4 (P0): a taken-over or reused terminal whose session
+        // was opened for another agent session or access is never "ready"
+        // here (it reopens on the next run, not on open_now), and a closed
+        // one never opens: neither is waited on. The answer says which.
         let done = cx.update(|cx| {
             let t = tab.read(cx);
-            open_wait_over(session_ready(t), t.open_error().is_some())
+            open_wait_over(session_ready(t), t.open_error().is_some()) || t.session().is_some() || t.is_held()
         });
         if done || started.elapsed() > wait {
             break;
@@ -573,7 +588,18 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "reused": false,
         "adopted": false,
     });
-    with_open_wait(with_keychain_wait(answer, waiting))
+    let stale = t.session().is_some() && !session_ready(t);
+    let mut answer = with_keychain_wait(answer, waiting);
+    if stale {
+        // Opened for another agent session or access (a terminal taken
+        // over or kept from before): it reopens for you on your first run.
+        answer["waiting_for"] = json!("your_first_run");
+        answer["message"] = json!("This terminal's session was opened for an earlier agent session or another access; it reopens for you when you first run something (nothing to wait for now).");
+    } else if t.is_held() && t.session().is_none() {
+        answer["waiting_for"] = json!("user");
+        answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
+    }
+    with_open_wait(answer)
 }
 
 /// `answer` not connected yet, not failed and not waiting on the keychain:
@@ -690,22 +716,49 @@ pub(super) fn too_many_terminals(connection: &str, cap: usize, handles: &[String
 /// left there (same client name; its session expired, or is resumable and
 /// not held by a connected agent), running nothing.
 fn adoptable(client: ClientId, connection: Uuid, ws: &Entity<Workspace>, cx: &App) -> Option<Entity<TerminalTab>> {
+    ws.read(cx).terminals_of(connection).into_iter().rev().find(|tab| left_of(client, tab, cx).is_some_and(|(_, ok)| ok))
+}
+
+/// What became of the session terminal `tab` was left by, and whether
+/// `client` may take it over (`None`: no agent ever ran there).
+fn left_of(client: ClientId, tab: &Entity<TerminalTab>, cx: &App) -> Option<(Left, bool)> {
     let hub = Hub::global(cx).read(cx);
     let (name, path) = hub.client_of(client)?;
     let own = hub.session_token(client);
     let now = chrono::Utc::now();
-    let resumable: Vec<String> = hub.sessions().resumable(&name, &path, own.as_deref(), now).into_iter().map(|s| s.token.clone()).collect();
-    ws.read(cx).terminals_of(connection).into_iter().rev().find(|tab| {
-        let t = tab.read(cx);
-        let Some(last) = t.last_agent() else { return false };
-        let left = match hub.live_session_of(tab).or(last.session) {
-            None => Left::Gone,
-            Some(token) if hub.sessions().get(&token).is_none_or(|s| s.expired(now)) => Left::Gone,
-            Some(token) if resumable.contains(&token) => Left::Resumable,
-            Some(_) => Left::Held,
-        };
-        may_adopt(last.name == name, t.is_running(), left)
-    })
+    let t = tab.read(cx);
+    let last = t.last_agent()?;
+    let left = match hub.live_session_of(tab).or(last.session) {
+        None => Left::Gone,
+        Some(token) if hub.sessions().get(&token).is_none_or(|s| s.expired(now)) => Left::Gone,
+        Some(token) if hub.sessions().resumable(&name, &path, own.as_deref(), now).iter().any(|s| s.token == token) => Left::Resumable,
+        Some(_) => Left::Held,
+    };
+    Some((left, may_adopt(last.name == name, t.is_running(), left)))
+}
+
+/// list_tabs { resumable: true }: the terminals of yours whose session
+/// expired (not resumable), which open_terminal on their connection takes
+/// over instead of opening a new one (live retest 4: resumable said [] and
+/// open_terminal then took one over).
+pub(super) fn left_terminals(client: ClientId, t: &Target, cx: &App) -> Vec<Value> {
+    let Some(ws) = t.startup.read(cx).workspace() else { return Vec::new() };
+    ws.read(cx)
+        .terminal_tabs()
+        .into_iter()
+        .filter(|tab| left_of(client, tab, cx).is_some_and(|(left, ok)| ok && left == Left::Gone))
+        .map(|tab| {
+            let r = tab.read(cx);
+            let connection = ConnectionRegistry::global(cx).read(cx).profile(r.connection()).map(|p| p.display_name());
+            json!({
+                "id": tab.entity_id().as_u64(),
+                "title": r.title().to_string(),
+                "connection": connection,
+                "blocks": r.blocks().len(),
+                "note": "Yours from a session that ended: open_terminal on this connection takes it over (its blocks stay); pass new: true for a fresh one.",
+            })
+        })
+        .collect()
 }
 
 /// One of the client's own terminals, by `terminal` (id or title, or 14g handle); the
@@ -1235,7 +1288,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         out["always_allowed"] = json!({
             "kind": kind.word(),
             "since": since,
-            "message": format!("It ran without asking: the user chose Always allow your {} on this connection ({}). They can take it back at any time.", kind.word(), since_word(since)),
+            "message": format!("It ran without asking: the user chose Always allow your {} on this connection ({}). They can revoke it at any time.", kind.word(), since_word(since)),
         });
     }
     // The COMMIT that Confirm commits held: with the agent's commits always

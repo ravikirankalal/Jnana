@@ -13,14 +13,15 @@
 //! | Idle | ring | muted |
 //! | Left but holding | ring | warning |
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 
 /// Release's one icon, everywhere it appears (hold line, confirmation, ⋯
-/// menu): Unplug, the opposite of the rail's Plug (Connections).
-pub const RELEASE_ICON: IconName = IconName::Unplug;
+/// menu): Unplug, the opposite of the rail's Plug (Connections). Through
+/// [`crate::AppIcon`], which bundles it (the kit's IconName::Unplug alone
+/// drew an empty square: live retest 4).
+pub const RELEASE_ICON: crate::AppIcon = crate::AppIcon::Release;
 
 /// The ⋯ menu row's words.
 pub const RELEASE_MENU_LABEL: &str = "Release connection…";

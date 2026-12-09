@@ -2,7 +2,7 @@
 //! board Prefs): what runs without asking, per connection. Yours (my
 //! commits, statements that commit by themselves, every-row writes, DROP)
 //! and each agent's (edits, deletes, schema changes, commits), each a
-//! switch with since when, a Take back per row, and an agent row that opens
+//! switch with since when, a Revoke per row, and an agent row that opens
 //! which of Jnana's questions each kind covers. Production never appears.
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, button::Button, h_flex, switch::Switch, v_flex};
@@ -134,7 +134,7 @@ pub fn render(cx: &App) -> AnyElement {
                 }))
                 .child(
                     h_flex().w(rems(5.5)).flex_none().justify_end().child(
-                        Button::new(SharedString::from(format!("allow-you-back-{id}"))).outline().xsmall().label("Take back").on_click(move |_, _, cx| allow::take_back_yours(id, cx)),
+                        Button::new(SharedString::from(format!("allow-you-back-{id}"))).outline().xsmall().label("Revoke").on_click(move |_, _, cx| allow::take_back_yours(id, cx)),
                     ),
                 )
                 .into_any_element()
@@ -202,7 +202,7 @@ pub fn render(cx: &App) -> AnyElement {
                 .child({
                     let agent = a.agent.clone();
                     h_flex().w(rems(5.5)).flex_none().justify_end().child(
-                        Button::new(SharedString::from(format!("allow-agent-back-{i}"))).outline().xsmall().label("Take back").on_click(move |_, _, cx| allow::take_back_agent(&agent, id, cx)),
+                        Button::new(SharedString::from(format!("allow-agent-back-{i}"))).outline().xsmall().label("Revoke").on_click(move |_, _, cx| allow::take_back_agent(&agent, id, cx)),
                     )
                 });
             v_flex()

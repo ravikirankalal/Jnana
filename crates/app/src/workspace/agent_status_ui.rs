@@ -359,8 +359,10 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(st.title.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(st.detail.clone())),
+                    // Both wrap in their column at any panel width (live
+                    // retest 4: the detail was cut at ~400 px).
+                    .child(div().w_full().text_sm().font_weight(FontWeight::MEDIUM).child(st.title.clone()))
+                    .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(st.detail.clone())),
             )
             .children(show_it)
             .children(stop)
@@ -384,7 +386,8 @@ impl Workspace {
                 .gap_2()
                 .items_end()
                 .child(h_flex().flex_none().h(rems(1.0)).items_end().gap(rems(0.125)).children(ticks))
-                .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(st.rail_label.clone()))
+                // Its own column, wrapping when the panel is narrow (never cut).
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(st.rail_label.clone()))
                 .into_any_element(),
         );
         if let Some(hold) = view.hold {
@@ -451,7 +454,12 @@ impl Workspace {
                             })),
                     )
             });
+        // Canvas ReleaseButton: three columns (link glyph, the description
+        // wrapping in its own column, a fixed 26 px button column). The line
+        // is the status row's size (13 px), the sub 12 px, each filling the
+        // column so they break at its edge, not at an odd content width.
         h_flex()
+            .w_full()
             .items_center()
             .gap_2()
             .pt_2()
@@ -462,8 +470,8 @@ impl Workspace {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_xs().child(hold.line))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(hold.sub)),
+                    .child(div().w_full().text_sm().child(hold.line))
+                    .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(hold.sub)),
             )
             .child(div().flex_none().w(rems(1.625)).flex().justify_center().child(popover))
             .into_any_element()
