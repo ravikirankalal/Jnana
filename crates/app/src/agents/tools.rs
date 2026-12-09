@@ -184,13 +184,24 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
             let holder = hub.holder(Some(client), p.id);
             row["held_by_you"] = json!(holder.as_ref().is_some_and(|(_, _, mine)| *mine));
             row["busy_by"] = match holder {
-                Some((agent, since, false)) => json!({ "agent": agent, "since": super::sessions::ist(since) }),
+                Some((agent, since, false)) => busy_by_json(&agent, since, hub.holder_left(p.id)),
                 _ => Value::Null,
             };
             row
         })
         .collect();
     json!({ "connections": rows })
+}
+
+/// list_connections' `busy_by`: the agent and since when; a holder that
+/// left says so (`detached`, `left_at`) and when it frees (`frees_at`).
+fn busy_by_json(agent: &str, since: chrono::DateTime<chrono::Utc>, left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>) -> Value {
+    let mut v = json!({ "agent": agent, "since": super::sessions::ist(since), "detached": left.is_some() });
+    if let Some((at, frees)) = left {
+        v["left_at"] = json!(super::sessions::ist(at));
+        v["frees_at"] = json!(super::sessions::ist(frees));
+    }
+    v
 }
 
 /// A connection the agent may use, by id or name.
@@ -2043,6 +2054,17 @@ mod tests {
         assert_eq!((a["from"].as_str(), a["to"].as_str(), a["by"].as_str()), (Some("ask_writes"), Some("read_write"), Some("user")));
         assert!(a["message"].as_str().unwrap().contains("A plain Run it approves only that one write"));
         assert_eq!(access_changed(jnana_db::AgentAccess::ReadOnly)["from"], "read_only", "the true before");
+    }
+
+    /// busy_by says a holder left, and when it frees.
+    #[test]
+    fn busy_by_says_a_detached_holder() {
+        let at = |min: i64| chrono::DateTime::parse_from_rfc3339("2026-12-08T07:34:00Z").unwrap().with_timezone(&chrono::Utc) + chrono::Duration::minutes(min);
+        let left = busy_by_json("Claude Code", at(0), Some((at(1), at(16))));
+        assert_eq!((left["detached"].as_bool(), left["left_at"].as_str(), left["frees_at"].as_str()), (Some(true), Some("13:05 IST"), Some("13:20 IST")));
+        let working = busy_by_json("Claude Code", at(0), None);
+        assert_eq!(working["detached"], false);
+        assert!(working.get("frees_at").is_none());
     }
 
     /// open_terminal's wait_ms covers the keychain prompt: only open or

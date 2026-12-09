@@ -340,6 +340,12 @@ impl Hub {
         self.sessions.holder(connection, chrono::Utc::now()).map(|(s, since)| (s.name.clone(), since, Some(&s.token) == mine.as_ref()))
     }
 
+    /// When the holder of `connection` left and when its hold frees, if it
+    /// is a session that left (in its grace).
+    pub(crate) fn holder_left(&self, connection: uuid::Uuid) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+        self.sessions.holder(connection, chrono::Utc::now()).and_then(|(s, _)| s.left())
+    }
+
     /// The strip's Release on session `token`'s terminals on `connection`.
     fn set_holds(&self, token: &str, connection: uuid::Uuid, holds: bool, cx: &mut Context<Self>) {
         let tabs: Vec<Entity<TerminalTab>> = self.live.get(token).map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default();

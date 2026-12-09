@@ -43,6 +43,13 @@ pub struct SessionRec {
 }
 
 impl SessionRec {
+    /// A session that left and waits out its grace: when it left, and when
+    /// its holds free unless that agent resumes. `None` while attached.
+    pub fn left(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let at = self.detached_at.filter(|_| self.held_by.is_none())?;
+        Some((at, at + chrono::Duration::from_std(GRACE).expect("grace")))
+    }
+
     /// Past the grace with no socket attached.
     pub fn expired(&self, now: DateTime<Utc>) -> bool {
         self.held_by.is_none() && self.detached_at.is_some_and(|at| now.signed_duration_since(at).to_std().is_ok_and(|d| d >= GRACE))
@@ -186,12 +193,33 @@ impl Sessions {
             Some((s, since)) if s.token != token => {
                 let me = self.get(token).map(|m| m.name.as_str());
                 let who = if me == Some(s.name.as_str()) { format!("{} (another session)", s.name) } else { s.name.clone() };
-                Err(err(Code::ConnectionBusy, format!("{who} is working on {connection_name} since {}", ist(since))).hint("ask the user to release it, or wait"))
+                Err(busy_refusal(&who, &s.name, connection_name, since, s.left()))
             }
             _ => Ok(()),
         }
     }
 
+}
+
+/// The `connection_busy` refusal. `who`: the holder as the caller reads it
+/// ("Claude Code (another session)"); `name`: its agent. `left`: when a
+/// holder that left did, and when its hold frees (said, with `frees_at`).
+pub fn busy_refusal(who: &str, name: &str, connection_name: &str, since: DateTime<Utc>, left: Option<(DateTime<Utc>, DateTime<Utc>)>) -> AgentError {
+    match left {
+        None => err(Code::ConnectionBusy, format!("{who} is working on {connection_name} since {}", ist(since))).hint("ask the user to release it, or wait"),
+        Some((at, frees)) => {
+            let mut e = err(
+                Code::ConnectionBusy,
+                format!("{connection_name} is held by a {name} session that left at {}; it frees at {} unless that agent resumes", ist(at), ist(frees)),
+            )
+            .hint("ask the user to release it (Release on the Agent page, or on that terminal's agent strip), or wait until frees_at");
+            e.frees_at = Some(ist(frees));
+            e
+        }
+    }
+}
+
+impl Sessions {
     /// Session `token` holds `connection` from now (its first terminal or
     /// file there). Whether it is a new hold.
     pub fn hold(&mut self, token: &str, connection: Uuid, now: DateTime<Utc>) -> bool {
@@ -464,6 +492,25 @@ mod tests {
         assert_eq!(other.message, "Claude Code is working on Local Postgres since 16:31 IST");
         assert!(s.check_hold(&second, Uuid::new_v4(), "Other", true, at(2)).is_ok(), "other connections aren't affected");
         assert!(s.check_hold(&second, conn, "Local Postgres", false, at(2)).is_ok(), "preference off: shared");
+    }
+
+    /// A holder that left is named as such, with when it frees.
+    #[test]
+    fn a_detached_holder_says_when_it_frees() {
+        let mut s = Sessions::default();
+        let conn = Uuid::new_v4();
+        let first = s.issue(CLAUDE, BIN, 1, at(0));
+        let second = s.issue(CLAUDE, BIN, 2, at(0));
+        assert!(s.hold(&first, conn, at(1)));
+        s.detach(1, at(2));
+        let busy = s.check_hold(&second, conn, "Local Oracle", true, at(3)).unwrap_err();
+        assert_eq!(busy.code, Code::ConnectionBusy);
+        assert_eq!(busy.message, "Local Oracle is held by a Claude Code session that left at 16:32 IST; it frees at 16:47 IST unless that agent resumes");
+        assert_eq!(busy.frees_at.as_deref(), Some("16:47 IST"));
+        assert_eq!(busy.to_json()["frees_at"], "16:47 IST");
+        assert!(busy.hint.as_deref().unwrap().contains("Release on the Agent page"));
+        assert!(s.get(&first).unwrap().left().is_some());
+        assert!(s.get(&second).unwrap().left().is_none(), "attached: it hasn't left");
     }
 
     #[test]

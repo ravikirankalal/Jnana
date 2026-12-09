@@ -128,11 +128,14 @@ pub struct AgentError {
     /// When to call again, for a wait with no end Jnana can promise
     /// (`connecting`).
     pub retry_after_ms: Option<u64>,
+    /// `connection_busy` from a session that left: when its hold frees
+    /// (IST), unless that agent resumes.
+    pub frees_at: Option<String>,
 }
 
 /// A refusal with `code` and `message`; add a hint with [`AgentError::hint`].
 pub fn err(code: Code, message: impl Into<String>) -> AgentError {
-    AgentError { code, message: message.into(), hint: None, retry_after_ms: None }
+    AgentError { code, message: message.into(), hint: None, retry_after_ms: None, frees_at: None }
 }
 
 /// A missing or invalid argument: `bad_args`, the hint naming `arg`.
@@ -196,6 +199,9 @@ impl AgentError {
         if let Some(ms) = self.retry_after_ms {
             v["retry_after_ms"] = json!(ms);
         }
+        if let Some(at) = &self.frees_at {
+            v["frees_at"] = json!(at);
+        }
         v
     }
 
@@ -218,6 +224,7 @@ impl AgentError {
                         message: message.to_string(),
                         hint: v.get("hint").and_then(Value::as_str).map(str::to_string),
                         retry_after_ms: v.get("retry_after_ms").and_then(Value::as_u64),
+                        frees_at: v.get("frees_at").and_then(Value::as_str).map(str::to_string),
                     },
                     _ => err(Code::Internal, v.to_string()),
                 }
