@@ -81,9 +81,6 @@ struct Seen {
 struct Txns {
     open: HashMap<SessionKey, Seen>,
     ended: HashMap<SessionKey, Ended>,
-    /// The Activity step of a wait on a transaction, so calling again
-    /// resumes it instead of adding another (`(step, entry)`).
-    waits: HashMap<jnana_db::TxnId, (u32, usize)>,
 }
 impl Global for Txns {}
 
@@ -215,18 +212,38 @@ fn undone_words(writes: Option<usize>, rows: u64) -> String {
     }
 }
 
-/// The agent's `transaction_lost` entry for a rollback Jnana did.
-fn lost_json(where_: &str, handle: Option<String>, cause: RollbackCause, e: &Ended, at: &str) -> Value {
+/// [`rollback_why`] with the connection's limit for a timeout: "it was
+/// left open longer than 5 minutes" (live retest 5: "too long" said no
+/// limit).
+pub(super) fn rollback_why_with(cause: RollbackCause, limit: Option<std::time::Duration>) -> String {
+    match (cause, limit) {
+        (RollbackCause::Timeout, Some(limit)) => {
+            let secs = limit.as_secs();
+            let span = if secs % 60 == 0 {
+                let m = secs / 60;
+                format!("{m} minute{}", if m == 1 { "" } else { "s" })
+            } else {
+                format!("{secs} seconds")
+            };
+            format!("it was left open longer than {span}, the connection's automatic rollback limit")
+        }
+        _ => rollback_why(cause).to_string(),
+    }
+}
+
+/// The agent's `transaction_lost` entry for a rollback Jnana did; `why`
+/// from [`rollback_why_with`].
+fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &str) -> Value {
     json!({
         "where": where_,
         "handle": handle,
         "status": "rolled_back",
         "ended_by": "jnana",
-        "why": rollback_why(cause),
+        "why": why,
         "writes": e.writes,
         "rows_changed": e.rows_changed,
         "at": at,
-        "message": format!("Jnana rolled back the open transaction by itself ({}): {}. Nothing in it is saved; run the writes again if they are still wanted.", rollback_why(cause), undone_words(e.writes, e.rows_changed)),
+        "message": format!("Jnana rolled back the open transaction by itself ({why}): {}. Nothing in it is saved; run the writes again if they are still wanted.", undone_words(e.writes, e.rows_changed)),
     })
 }
 
@@ -255,13 +272,15 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
     if !by_agent && token.is_none() {
         return;
     }
+    let limit = ConnectionRegistry::global(cx).read(cx).profile(key.connection).and_then(|p| p.auto_rollback);
+    let why = rollback_why_with(cause, limit);
     if let Some(connection) = connection {
         let steps = AgentSteps::global(cx);
         let entry = crate::agent_steps::Entry {
             step: None,
             by: RunBy::Jnana,
             title: "Rolled back automatically".into(),
-            reason: format!("{} · {} · {} · {at}", where_, rollback_why(cause), undone_words(e.writes, e.rows_changed)),
+            reason: format!("{} · {} · {} · {at}", where_, why, undone_words(e.writes, e.rows_changed)),
             tab: terminal.as_ref().map(Entity::downgrade),
             block: None,
             file: file.as_ref().map(Entity::downgrade),
@@ -276,7 +295,7 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
         });
     }
     if let Some(token) = token {
-        let lost = lost_json(&where_, handle, cause, e, &at);
+        let lost = lost_json(&where_, handle, &why, e, &at);
         cx.default_global::<LostTxns>().0.entry(token).or_default().push(lost);
     }
 }
@@ -460,21 +479,11 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         let last = cx.update(|cx| last_ended(key, cx));
         return Ok(none_open(last, cx));
     };
-    // One step per transaction: calling again resumes it.
+    // A step per call (live retest 5: two calls both said step 14); a
+    // call that ends still open says so on its own step.
     let connection = cx.update(|cx| tab.read(cx).connection());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
-    let known = cx.update(|cx| cx.try_global::<Txns>().and_then(|w| w.waits.get(&txn).copied()));
-    let (step, ix) = match known {
-        Some(found) => {
-            super::collab_tools::set_state(&tab, AgentState::WaitingCommit(title.clone()), cx);
-            found
-        }
-        None => {
-            let found = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
-            cx.update(|cx| cx.default_global::<Txns>().waits.insert(txn, found));
-            found
-        }
-    };
+    let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits.
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
@@ -503,14 +512,15 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
             _ => "rolled back",
         };
         cx.update(|cx| {
-            cx.default_global::<Txns>().waits.remove(&txn);
             AgentSteps::global(cx).update(cx, |s, cx| {
                 s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx);
                 s.set_state(connection, AgentState::Idle, cx);
             });
         });
     } else {
-        // Not waiting any more until it calls again.
+        // Not waiting any more until it calls again (its next call is a
+        // step of its own).
+        cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some("still open".into()), cx)));
         super::collab_tools::set_state(&tab, AgentState::Idle, cx);
     }
     let mut out = answer;
@@ -713,9 +723,12 @@ mod tests {
         assert_eq!(undone_words(Some(2), 0), "2 writes undone");
         assert_eq!(undone_words(None, 0), "nothing to undo");
         let e = Ended { txn: jnana_db::TxnId::for_test(3), status: "rolled_back", ended_by: "jnana", by: None, writes: Some(1), rows_changed: 1, at: chrono::Local::now() };
-        let v = lost_json("Terminal 1", Some("t1".into()), RollbackCause::Timeout, &e, "15:58");
+        let why = rollback_why_with(RollbackCause::Timeout, Some(std::time::Duration::from_secs(300)));
+        assert_eq!(why, "it was left open longer than 5 minutes, the connection's automatic rollback limit");
+        let v = lost_json("Terminal 1", Some("t1".into()), &why, &e, "15:58");
         assert_eq!(v["ended_by"], "jnana");
-        assert_eq!(v["why"], "it was left open too long");
+        assert_eq!(v["why"], why.as_str());
+        assert_eq!(rollback_why_with(RollbackCause::Timeout, None), "it was left open too long");
         assert_eq!(v["handle"], "t1");
         assert!(v["message"].as_str().unwrap().contains("1 row change undone"), "{v}");
         assert_eq!(rollback_why(RollbackCause::SessionLost), "the connection's session ended");

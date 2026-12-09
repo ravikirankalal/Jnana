@@ -299,15 +299,30 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
             .chain(users.iter().map(|tab| (tab, false)))
             .map(|(tab, yours)| {
                 let t = tab.read(cx);
+                let me = Hub::global(cx).read(cx).client_name(client);
+                // Who opened it, truthfully, whoever holds it now (live
+                // retest 5: Release made the agent's own terminal read "the
+                // user").
+                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()) {
+                    Some(a) if Some(a) == me.as_deref() => "you".into(),
+                    Some(a) => a.to_string(),
+                    None if yours => "you".into(),
+                    None => "the user".into(),
+                };
+                let can_run = yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite);
+                // A transaction in a tab you can't run in is the user's:
+                // nothing to wait on or commit (live retest 5: it said
+                // next: wait_transaction after Release).
+                let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx).map(|txn| if can_run { txn } else { users_transaction(txn) });
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
                     "kind": "terminal",
                     "session": if yours { "yours" } else { "not yours" },
                     "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
-                    "opened_by": if yours { "you" } else { "the user" },
+                    "opened_by": opened_by,
                     // The user's terminals: with read and write access only.
-                    "can_run": yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite),
+                    "can_run": can_run,
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),
                     "connection": registry.profile(t.connection()).map(|p| p.display_name()),
@@ -318,7 +333,7 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     // Its open transaction, as run answers it (writes null
                     // and uncounted true when the server's writes weren't
                     // counted, phase 14n); null when none is open.
-                    "transaction": super::tools::transaction_of(t.session_key(), t.connection(), cx),
+                    "transaction": transaction,
                 })
             })
             .collect();
@@ -369,6 +384,21 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
         }
         out
     }))
+}
+
+/// An open transaction in a tab the agent can't run in: the user's, with
+/// nothing for the agent to do (no `next`, no waits_for_user advice).
+fn users_transaction(txn: Value) -> Value {
+    if txn.get("open") != Some(&json!(true)) {
+        return txn;
+    }
+    json!({
+        "open": true,
+        "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
+        "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
+        "owner": "user",
+        "message": "The user's transaction, in a tab you can't run in: nothing for you to do. Don't wait on it, commit or roll it back.",
+    })
 }
 
 /// A query tab's kind in list_tabs: the connection's scratch, a table tab,
@@ -880,6 +910,17 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use jnana_db::BringToFront;
+    use serde_json::json;
+
+    #[test]
+    fn a_transaction_you_cant_run_in_is_the_users() {
+        let txn = json!({ "open": true, "writes": 1, "rows_changed": 1, "waits_for_user": true, "next": "wait_transaction", "message": "…" });
+        let out = super::users_transaction(txn);
+        assert_eq!(out["owner"], "user");
+        assert!(out.get("next").is_none() && out.get("waits_for_user").is_none());
+        assert_eq!(out["writes"], 1);
+        assert_eq!(super::users_transaction(json!({ "open": false })), json!({ "open": false }));
+    }
 
     #[test]
     fn bring_to_front_says_why_it_did_not_come() {

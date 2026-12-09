@@ -119,6 +119,10 @@ pub struct Hub {
     resumed: std::collections::HashMap<ClientId, Value>,
     /// 14b: requests started with `async: true`, by session.
     requests: requests::Requests,
+    /// The terminals an agent opened (by entity id), and which agent: a
+    /// released or left terminal still says who opened it (live retest 5:
+    /// Release rewrote opened_by to "the user").
+    opened_by_agent: std::collections::HashMap<u64, String>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -502,6 +506,16 @@ impl Hub {
     /// Session `token`'s terminals open on `connection`.
     pub(crate) fn session_terminals_on(&self, id: ClientId, connection: uuid::Uuid, cx: &App) -> Vec<Entity<TerminalTab>> {
         self.terminals(id).into_iter().filter(|t| t.read(cx).connection() == connection).collect()
+    }
+
+    /// Terminal `id` was opened by agent `name` (open_terminal).
+    pub(crate) fn note_opened(&mut self, id: u64, name: &str) {
+        self.opened_by_agent.insert(id, name.to_string());
+    }
+
+    /// The agent that opened terminal `id`, if one did.
+    pub(crate) fn opened_by(&self, id: u64) -> Option<&str> {
+        self.opened_by_agent.get(&id).map(String::as_str)
     }
 
     /// The connected agents working on `connection` now: the one holding

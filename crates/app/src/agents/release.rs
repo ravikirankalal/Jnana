@@ -52,7 +52,7 @@ impl Released {
     pub(crate) fn json(&self) -> Value {
         let at = super::sessions::ist(self.at);
         let mut message = format!(
-            "The user released {} from you at {at} (Release). You no longer hold it: your terminals and files there are the user's now, as they were.",
+            "The user released {} from you at {at} (Release). You no longer hold it: the terminals and files you worked in there are the user's now (the ones you opened still say you opened them).",
             self.name
         );
         if let Some(txn) = &self.transaction {

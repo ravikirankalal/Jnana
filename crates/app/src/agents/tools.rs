@@ -179,6 +179,21 @@ fn visible(cx: &App) -> Vec<(ConnectionProfile, AgentAccess)> {
         .collect()
 }
 
+/// The connection's status as list_connections says it (the shared
+/// connection, not a terminal's own session).
+fn status_word(s: ConnStatus) -> &'static str {
+    match s {
+        ConnStatus::Idle => "not connected",
+        ConnStatus::Connecting => "connecting",
+        ConnStatus::Connected => "connected",
+        ConnStatus::Failed(_) => "failed",
+    }
+}
+
+fn connection_status(connection: Uuid, cx: &App) -> &'static str {
+    status_word(ConnectionRegistry::global(cx).read(cx).status(connection))
+}
+
 fn list_connections(client: ClientId, cx: &mut App) -> Value {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let hub = Hub::global(cx).read(cx);
@@ -187,12 +202,7 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
     let rows: Vec<Value> = shown
         .into_iter()
         .map(|(p, access)| {
-            let status = match registry.status(p.id) {
-                ConnStatus::Idle => "not connected",
-                ConnStatus::Connecting => "connecting",
-                ConnStatus::Connected => "connected",
-                ConnStatus::Failed(_) => "failed",
-            };
+            let status = status_word(registry.status(p.id));
             let mut row = json!({
                 "id": p.id.to_string(),
                 "name": agent_name(&p),
@@ -454,11 +464,12 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         // and the answer waits for it like a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
         super::collab_tools::set_state(&tab, opening(&profile), cx);
-        wait_open(&tab, open_wait, cx).await;
+        let waited = wait_open(&tab, open_wait, cx).await;
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["reused"] = json!(true);
+            said_wait(&mut out, waited, &tab, cx);
             out
         }));
     } else if pick == Pick::Adopt
@@ -471,6 +482,8 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
             Hub::global(cx).update(cx, |h, cx| {
                 h.add_terminal(client, &tab, cx);
                 h.hold(client, profile.id, cx);
+                // An earlier session of this agent's: opened by it.
+                h.note_opened(tab.entity_id().as_u64(), &name);
             });
         });
         show_tab(&tab, t, cx)?;
@@ -480,11 +493,12 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         // A restored terminal opens when shown: wait_ms covers its
         // connecting too, as for a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
-        wait_open(&tab, open_wait, cx).await;
+        let waited = wait_open(&tab, open_wait, cx).await;
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             out["adopted"] = json!(true);
+            said_wait(&mut out, waited, &tab, cx);
             let blocks = tab.read(cx).blocks();
             out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
             out
@@ -498,13 +512,21 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         Hub::global(cx).update(cx, |h, cx| {
             h.add_terminal(client, &tab, cx);
             h.hold(client, profile.id, cx);
+            h.note_opened(tab.entity_id().as_u64(), &name);
         })
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
     super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
-    wait_open(&tab, open_wait, cx).await;
+    // Opened now, not when its window is next shown (live retest 5: a
+    // fresh terminal stayed unopened through three 30 s waits).
+    cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+    let waited = wait_open(&tab, open_wait, cx).await;
     super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
-    Ok(cx.update(|cx| terminal_answer(client, &tab, &profile, access, cx)))
+    Ok(cx.update(|cx| {
+        let mut out = terminal_answer(client, &tab, &profile, access, cx);
+        said_wait(&mut out, waited, &tab, cx);
+        out
+    }))
 }
 
 /// The status while open_terminal waits for the terminal's session:
@@ -516,22 +538,48 @@ fn opening(profile: &ConnectionProfile) -> crate::agent_steps::AgentState {
 /// Waits up to `wait` for `tab`'s own session to open or fail. The wait
 /// covers the keychain prompt too, like the agent-mode prompt: connected
 /// once the user answers, `waiting_for: keychain` after `wait`.
-async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) {
+async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp) -> Duration {
     let started = Instant::now();
+    let mut kicked = Instant::now();
     loop {
         // Live retest 4 (P0): a taken-over or reused terminal whose session
         // was opened for another agent session or access is never "ready"
         // here (it reopens on the next run, not on open_now), and a closed
         // one never opens: neither is waited on. The answer says which.
-        let done = cx.update(|cx| {
+        let (done, idle) = cx.update(|cx| {
             let t = tab.read(cx);
-            open_wait_over(session_ready(t), t.open_error().is_some()) || t.session().is_some() || t.is_held()
+            let done = open_wait_over(session_ready(t), t.open_error().is_some()) || t.session().is_some() || t.is_held();
+            (done, !t.is_opening())
         });
         if done || started.elapsed() > wait {
             break;
         }
+        // Not opening at all (a terminal that opens when shown, in a
+        // window in the background): open it, so wait_ms waits for a
+        // connect that is actually going (live retest 5).
+        if idle && kicked.elapsed() >= Duration::from_secs(1) {
+            cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+            kicked = Instant::now();
+        }
         sleep(cx, Duration::from_millis(100)).await;
     }
+    started.elapsed()
+}
+
+/// What open_terminal waited, when its terminal is still opening: how
+/// long, and what it is opening on (live retest 5: three answers said
+/// "call again" with nothing about the wait already done).
+fn said_wait(out: &mut Value, waited: Duration, tab: &Entity<TerminalTab>, cx: &App) {
+    if out.get("waiting_for") != Some(&json!("connection")) {
+        return;
+    }
+    let ms = waited.as_millis() as u64;
+    let status = connection_status(tab.read(cx).connection(), cx);
+    out["waited_ms"] = json!(ms);
+    out["message"] = json!(format!(
+        "Waited {:.1} s; the terminal's own session is still opening (the connection itself is {status}; a terminal opens a session of its own on it). Call open_terminal again with a longer wait_ms, or call run: a run waits for it too.",
+        ms as f64 / 1000.0
+    ));
 }
 
 /// Whether `open_terminal`'s wait is over before its `wait_ms`: the
@@ -579,9 +627,12 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connection": profile.name,
         "engine": engine_word(profile.engine),
         "access": access.word(),
-        // The tab's own session, as it is at answer time (never the
-        // connection's status).
-        "connected": session_ready(t),
+        // The tab's own session is open, as run and read_terminal say it
+        // (live retest 5: open_terminal said false while they said true).
+        // `connection_status` is the connection's, as list_connections
+        // says it.
+        "connected": t.session().is_some(),
+        "connection_status": connection_status(t.connection(), cx),
         "error": t.open_error(),
         "prompt": t.native_prompt(cx),
         // Set to true by the reuse and adopt paths; false on a fresh open.
@@ -593,8 +644,8 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
     if stale {
         // Opened for another agent session or access (a terminal taken
         // over or kept from before): it reopens for you on your first run.
-        answer["waiting_for"] = json!("your_first_run");
-        answer["message"] = json!("This terminal's session was opened for an earlier agent session or another access; it reopens for you when you first run something (nothing to wait for now).");
+        answer["reopens_on_first_run"] = json!(true);
+        answer["message"] = json!("This terminal's session is open but was opened for an earlier agent session or another access; it reopens for you when you first run something. Nothing to wait for: call run.");
     } else if t.is_held() && t.session().is_none() {
         answer["waiting_for"] = json!("user");
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
@@ -1055,6 +1106,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // What the dry run before it showed (its own step and block).
     let mut dry_said: Option<Value> = None;
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
+    // Approved on the card: the write's kind, and since when when the card's
+    // Always allow was chosen.
+    let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
@@ -1089,8 +1143,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
             }
-            super::approval::Approval::Approved { how, commit, question_shown } => {
+            super::approval::Approval::Approved { how, commit, question_shown, kind, dry, always_since } => {
                 approved = true;
+                dry_ran = dry.is_some();
+                dry_said = dry;
+                on_card = Some((kind, always_since));
                 if question_shown {
                     mark.confirmed = reasons.clone();
                 }
@@ -1290,6 +1347,20 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             "since": since,
             "message": format!("It ran without asking: the user chose Always allow your {} on this connection ({}). They can revoke it at any time.", kind.word(), since_word(since)),
         });
+    }
+    // Approved on the card (live retest 5: no by or kind), and the card's
+    // Always allow when the user chose it there, as its notice says it.
+    if let Some((kind, always_since)) = &on_card {
+        out["by"] = json!("user_on_card");
+        out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
+        if let (Some(kind), Some(since)) = (kind, always_since) {
+            out["always_allow"] = json!({
+                "on": true,
+                "kind": kind.word(),
+                "since": since,
+                "message": format!("The user approved this one on the card and chose Always allow your {} on this connection ({}): from now on they run without asking, after a dry run. They can revoke it at any time.", kind.word(), since_word(since)),
+            });
+        }
     }
     // The COMMIT that Confirm commits held: with the agent's commits always
     // allowed (and the run done, nothing asked), the tab commits by
