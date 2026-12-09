@@ -89,7 +89,14 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
             while running && begun.elapsed() < STOP_WAIT && cx.update(|cx| tab.read(cx).is_running()) {
                 sleep(cx, POLL).await;
             }
-            let shown = block.and_then(|id| cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
+            let read_block = |cx: &mut AsyncApp| block.and_then(|id| cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
+            let mut shown = read_block(cx);
+            // Then a moment more for the server's error (ORA-01013…).
+            let settling = Instant::now();
+            while shown.as_ref().is_some_and(stop_awaits_server) && settling.elapsed() < STOP_SETTLE {
+                sleep(cx, POLL).await;
+                shown = read_block(cx);
+            }
             // A write waiting for the user's Run it is stopped too: it
             // never runs.
             let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "you called stop", cx));
@@ -220,6 +227,7 @@ pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value 
     answer["running"] = json!(running);
     let still = answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "running"));
     if running && still {
+        still_running(&mut answer);
         return answer;
     }
     settle(&mut answer);
@@ -227,6 +235,15 @@ pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value 
         answer["transaction"] = transaction_of(t.session_key(), t.connection(), cx).unwrap_or_else(no_open_transaction);
     }
     answer
+}
+
+/// A request's run collected while its statement still runs: running, not
+/// timed out (that was the run's own wait, not this one), and what to do.
+fn still_running(answer: &mut Value) {
+    answer["status"] = json!("running");
+    answer["timed_out"] = json!(false);
+    answer["still_running"] = json!(true);
+    answer["next"] = json!("read_terminal to see it end, or stop to cancel it");
 }
 
 /// A refreshed run answer whose blocks all ended: no longer timed out;
@@ -1240,11 +1257,33 @@ fn stop_answer(stopped: bool, block: Option<&Value>) -> Value {
         out["block"] = b["block"].clone();
         out["status"] = b["status"].clone();
         out["elapsed_ms"] = b["elapsed_ms"].clone();
-        if b["status"] == json!("running") {
+        if !b["error"].is_null() {
+            out["error"] = b["error"].clone();
+        }
+        if !b["error"]["cancelled_by"].is_null() {
+            out["cancelled_by"] = b["error"]["cancelled_by"].clone();
+        }
+        if !stop_settled(b) {
+            out["settling"] = json!(true);
             out["next"] = json!("read_terminal to see it end: the server is still answering the cancel");
         }
     }
     out
+}
+
+/// How long `stop` waits, once the run ended, for the server's error.
+const STOP_SETTLE: Duration = Duration::from_secs(2);
+
+/// Whether the stopped block `b` settled: it ended.
+fn stop_settled(b: &Value) -> bool {
+    b["status"] != json!("running")
+}
+
+/// Whether `stop` waits a moment more for `b`: still running, or
+/// cancelled with only Jnana's own "Cancelled." while the server's words
+/// (ORA-01013, "canceling statement due to user request") may follow.
+fn stop_awaits_server(b: &Value) -> bool {
+    !stop_settled(b) || (b["status"] == json!("cancelled") && b["error"]["message"] == json!("Cancelled."))
 }
 
 /// An approved run's status is its outcome: `approved` when it worked,
@@ -1277,8 +1316,9 @@ async fn run_within_wait(client: ClientId, args: &Value, t: &Target, cx: &mut As
             let token = hub.read(cx).session_token(client).ok_or_else(client_gone)?;
             hub.update(cx, |h, _| h.requests.take(&id, &token))
         })?;
+        // Its own answer as it came: a timed_out here is this call's wait.
         if let super::requests::Found::Done(answer) = found {
-            return answer.map(|a| cx.update(|cx| refreshed(client, a, cx)));
+            return answer;
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
             return Ok(needs_user(&id, true));
@@ -2047,8 +2087,20 @@ mod tests {
         let stop = stop_answer(true, Some(&block_json(&b)));
         assert_eq!((stop["stopped"].clone(), stop["block"].clone(), stop["status"].clone(), stop["elapsed_ms"].clone()), (json!(true), json!(4), json!("cancelled"), json!(1200)));
         assert!(stop.get("next").is_none());
+        assert_eq!(stop["error"]["code"], "cancelled", "the stopped block's error");
         let none = stop_answer(false, None);
         assert_eq!(none, json!({ "stopped": false }));
+        // The agent's stop: its error and who stopped it; one still
+        // running is settling.
+        let ora = json!({ "block": 5, "status": "cancelled", "error": { "code": "cancelled", "message": "ORA-01013: user requested cancel of current operation", "cancelled_by": "agent" } });
+        let stop = stop_answer(true, Some(&ora));
+        assert_eq!((stop["cancelled_by"].as_str(), stop["error"]["message"].as_str()), (Some("agent"), Some("ORA-01013: user requested cancel of current operation")));
+        assert!(stop.get("settling").is_none());
+        assert!(!stop_awaits_server(&ora));
+        let bare = json!({ "status": "cancelled", "error": { "message": "Cancelled." } });
+        assert!(stop_awaits_server(&bare), "waits a moment for the server's words");
+        let still = stop_answer(true, Some(&json!({ "block": 5, "status": "running" })));
+        assert_eq!(still["settling"], true);
     }
 
     /// An input with no terminator: incomplete, in the terminal's words,
@@ -2139,6 +2191,11 @@ mod tests {
         let mut failed = json!({ "status": "running", "timed_out": true, "approved": true, "blocks": [{ "status": "failed", "error": { "code": "ORA-12899" } }] });
         settle(&mut failed);
         assert_eq!(failed["status"], "failed");
+        // Collected while it still runs: not timed out, still running.
+        let mut going = json!({ "status": "approved", "timed_out": true, "approved": true });
+        still_running(&mut going);
+        assert_eq!((going["status"].as_str(), going["timed_out"].as_bool(), going["still_running"].as_bool()), (Some("running"), Some(false), Some(true)));
+        assert!(going["next"].as_str().unwrap().contains("stop"));
         assert_eq!(no_open_transaction(), json!({ "open": false }));
     }
 

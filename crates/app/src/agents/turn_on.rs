@@ -304,7 +304,7 @@ pub(crate) fn level_detail(access: AgentAccess) -> &'static str {
     match access {
         AgentAccess::ReadOnly | AgentAccess::None => "It can only read here.",
         AgentAccess::AskWrites => "Reads run; each write waits for your OK, with a dry run.",
-        AgentAccess::ReadWrite => "Each write is dry-run first and runs only if the dry run works.",
+        AgentAccess::ReadWrite => "Each write is dry-run first and runs only if the dry run works; PL/SQL blocks, DO blocks and procedure calls always ask you.",
     }
 }
 
@@ -651,7 +651,10 @@ mod tests {
         assert_eq!(prod.env, Some(("Production", true)));
         assert_eq!(prod.reason, None, "no reason: no row");
         assert_eq!((prod.level, prod.level_detail), ("Read only", "It can only read here."));
-        assert_eq!(level_detail(AgentAccess::ReadWrite), "Each write is dry-run first and runs only if the dry run works.");
+        assert_eq!(
+            level_detail(AgentAccess::ReadWrite),
+            "Each write is dry-run first and runs only if the dry run works; PL/SQL blocks, DO blocks and procedure calls always ask you."
+        );
 
         let plain = dialog_copy("Claude Code", "", "x", "Local Postgres", None, AgentAccess::ReadWrite, ask);
         assert_eq!(plain.env, None, "no environment: no word");

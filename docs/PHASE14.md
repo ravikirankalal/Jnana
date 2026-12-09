@@ -466,7 +466,7 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
   - On Production there is no checkbox, only a line.
   - The primary button reads "Turn on and always allow" while the box is ticked.
   - Esc = Not now and ↵ = the primary; both answer the agent.
-  - The Read and write access line: "Each write is dry-run first and runs only if the dry run works."
+  - The Read and write access line: "Each write is dry-run first and runs only if the dry run works; PL/SQL blocks, DO blocks and procedure calls always ask you."
 - **Finding the terminal, option A (approved 9 Dec; canvas "Jnana: finding the terminal").**
   - A ghost terminal button sits right of + in the tab bar, with the tooltip "New terminal ⌃`". It stays next to +, so the tabs overflow first.
   - The empty state gets a second button, "New terminal ⌃`".
