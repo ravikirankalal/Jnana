@@ -60,6 +60,7 @@ mod agent_ui;
 pub use agent_ui::LineEdit;
 mod file_tab;
 mod gate_ui;
+pub use gate_ui::confirmation_question;
 mod gutter;
 mod history_ui;
 use history_ui::editor_context_menu;
@@ -351,6 +352,10 @@ struct Running {
     /// The connection can't cancel: Cancel is off, Esc does nothing.
     cancel_off: bool,
     cancelling: bool,
+    /// The query connection the tab holds for the run: until it ends, and
+    /// through a confirmation it comes back with (the run is sent again on
+    /// the same connection, whose transaction must stay the tab's).
+    lease: Option<Lease>,
     _task: Task<()>,
     _ticker: Task<()>,
 }
@@ -466,6 +471,9 @@ pub struct QueryTab {
     /// The connection the wait was granted, for the action that waited
     /// (taken as soon as it runs again).
     granted: Option<(Uuid, Lease)>,
+    /// The query connection of a run that came back asking for a yes,
+    /// kept until it is answered: yes sends the run again on it.
+    confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
     /// The running Explain's handle (dropping it cancels the Explain).
@@ -717,6 +725,7 @@ impl QueryTab {
             me: cx.entity_id(),
             waiting: None,
             granted: None,
+            confirm_lease: None,
             last_session: None,
             explain_run: None,
             last_script: None,
@@ -941,6 +950,7 @@ impl QueryTab {
             // (closed when a transaction or session state is on it).
             self.end_wait(cx);
             self.granted = None;
+            self.confirm_lease = None;
             self.last_session = None;
             let me = self.me;
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.release(me, cx));
@@ -1372,7 +1382,7 @@ impl QueryTab {
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
-        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
+        self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 
     /// Switches the schema of the tab's own query connection to `schema`
@@ -1870,7 +1880,7 @@ impl QueryTab {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
             let req = self.run_request(cx);
-            self.launch(sql, 1, kind, None, connection, row_limit, req, window, cx);
+            self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
         if self.editor.read(cx).value().trim().is_empty() {
@@ -1918,7 +1928,7 @@ impl QueryTab {
             return;
         }
         let req = RunRequest { names, ..self.run_request(cx) };
-        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
+        self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 
     /// Sends `script` through the session's gate and streams its results.
@@ -1931,6 +1941,7 @@ impl QueryTab {
         kind: RunKind,
         base: Option<usize>,
         connection: Arc<UserSession>,
+        lease: Option<Lease>,
         row_limit: usize,
         req: RunRequest,
         window: &mut Window,
@@ -1994,6 +2005,7 @@ impl QueryTab {
             handle: Some(handle),
             cancel_off,
             cancelling: false,
+            lease,
             _task: task,
             _ticker: ticker,
         });
@@ -2040,9 +2052,14 @@ impl QueryTab {
                 self.complete_run(relaunch.total, window, cx);
             }
             Gated::NeedsConfirmation(confirmation) => {
-                if self.running.take().is_none() {
+                let Some(running) = self.running.take() else {
                     return;
-                }
+                };
+                // The tab keeps its connection while it asks: given back,
+                // the run sent again on it would open a transaction no tab
+                // holds (shown as none open, and the next run gets another
+                // connection).
+                self.confirm_lease = running.lease;
                 cx.emit(QueryTabEvent::RunningChanged);
                 cx.notify();
                 let statement = if relaunch.total == 1 { relaunch.base } else { None };
@@ -2056,7 +2073,9 @@ impl QueryTab {
                         source: r.source.clone(),
                         ..this.source_request()
                     };
-                    this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
+                    // On the connection the tab kept through the question.
+                    let lease = this.confirm_lease.take();
+                    this.launch(r.script, r.total, r.kind, r.base, r.session, lease, r.row_limit, req, window, cx);
                 });
                 self.gate_asks(confirmation, statement, sql, send, window, cx);
             }

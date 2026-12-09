@@ -49,6 +49,15 @@ pub(crate) fn reason_text(reason: &Reason) -> (String, String, &'static str) {
     }
 }
 
+/// The question a query tab asks for `reasons` (its title, description and
+/// yes button), so another place asking the same thing (an agent's
+/// approval card) uses the same words. The reasons in the order the gate
+/// gives them; `None` without one.
+pub fn confirmation_question(reasons: &[Reason]) -> Option<(String, String, &'static str)> {
+    let (title, _, ok) = reason_text(reasons.first()?);
+    Some((title, description(reasons), ok))
+}
+
 /// The description of a question with more than one reason: the first
 /// reason's, then each other reason as a sentence.
 pub(crate) fn description(reasons: &[Reason]) -> String {
@@ -226,6 +235,9 @@ impl QueryTab {
     /// A file run that stopped at it says what wasn't run.
     pub(super) fn decline_confirmation(&mut self, cx: &mut Context<Self>) {
         self.append_outputs = false;
+        // The connection kept for the answer goes back (with nothing sent
+        // on it, it is pinned only by what it already held).
+        self.confirm_lease = None;
         if let Some(stop) = self.confirm_stop.take()
             && !stop.prefix
         {

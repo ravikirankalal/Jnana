@@ -1338,6 +1338,26 @@ mod confirmation_stop {
         assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
     }
 
+    /// Postgres retest P0: run alone (⌘2, the gutter, run_file's statement),
+    /// an UPDATE without WHERE asks the tab's own question, as the
+    /// terminal does; nothing goes with the yes until it is answered.
+    #[gpui_kit::test]
+    fn a_simulated_statement_alone_asks_before_it_is_sent(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!((info.statement, info.reasons.clone()), (Some(2), vec![unbounded()]));
+        assert_eq!(sent.borrow().iter().map(|s| s.2).collect::<Vec<_>>(), [false], "not sent with a yes");
+        // The words an approval card must use to count as this answer.
+        let (title, description, ok) = crate::confirmation_question(&info.reasons).expect("a question");
+        assert_eq!(title, "Run UPDATE on every row of orders?");
+        assert_eq!(description, "The statement has no WHERE clause, so it changes the whole table.");
+        assert_eq!(ok, "Run anyway");
+        click(&mut vcx, "cancel");
+        assert_eq!(sent.borrow().len(), 1, "cancelled: nothing more was sent");
+    }
+
     #[gpui_kit::test]
     fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);

@@ -50,6 +50,7 @@ impl QueryTab {
             handle: Some(handle),
             cancel_off,
             cancelling: false,
+            lease: None,
             _task: Task::ready(()),
             _ticker: Task::ready(()),
         });
