@@ -20,6 +20,14 @@ pub const CELL_CHARS: usize = 500;
 pub const LINE_CHARS: usize = 2000;
 /// The note when a cut value has columns after it.
 const MISALIGNED_NOTE: &str = "rows with a cut value are not aligned; columns stay separated by |";
+/// The same for SQL*Plus, whose columns only spaces separate.
+const MISALIGNED_SPACED_NOTE: &str = "rows with a cut value are not aligned; read them by the column order";
+
+/// Whether a table's rule puts `|` (or a box joint) between its columns:
+/// psql and mysql do, SQL*Plus doesn't.
+fn has_bars(lines: &[String]) -> bool {
+    lines.iter().any(|l| is_rule(l) && l.contains(['|', '+', '┼', '╪', '┬', '┴']))
+}
 /// The note on cut values, with how to read the rest.
 const CUT_NOTE: &str = "values longer than 500 characters are cut, marked …(N chars); read the rest in parts with substring(col, from, 500) (Oracle: DBMS_LOB.SUBSTR(col, 500, from))";
 
@@ -245,11 +253,19 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
     let found = sections(lines);
     let mut text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let mut cut_values = false;
-    let mut misaligned = false;
+    // A cut row out of line, in a table with `|` between its columns (psql,
+    // mysql) or with spaces only (SQL*Plus).
+    let (mut barred, mut spaced) = (false, false);
     for s in &found {
         let (cut, off) = narrow(&mut text, s);
         cut_values |= cut;
-        misaligned |= off;
+        if off {
+            if has_bars(&text[s.start..s.end]) {
+                barred = true;
+            } else {
+                spaced = true;
+            }
+        }
     }
     // Long lines outside the tables.
     for (k, line) in text.iter_mut().enumerate() {
@@ -283,8 +299,11 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
     if cut_values {
         notes.push(CUT_NOTE.to_string());
     }
-    if misaligned {
+    if barred {
         notes.push(MISALIGNED_NOTE.to_string());
+    }
+    if spaced {
+        notes.push(MISALIGNED_SPACED_NOTE.to_string());
     }
     AgentOutput { text: text.join("\n"), lines: total, truncated, note: (!notes.is_empty()).then(|| notes.join("; ")), ran_as: Vec::new() }
 }
@@ -452,7 +471,9 @@ mod tests {
         assert_eq!(col(got[3], got[3].rfind("(null)")), at, "the uncut rows stay under the header");
         assert_eq!(col(got[1], got[1].rfind(' ').map(|i| i + 1)), at, "and the rule");
         assert!(got[2].contains("…(3000 chars) 2026-12-09"), "the cut row runs past");
-        assert!(out.note.is_some_and(|n| n.ends_with(MISALIGNED_NOTE)));
+        // SQL*Plus has no | between columns: the note says so.
+        assert_eq!(out.note.as_deref(), Some(format!("{CUT_NOTE}; {MISALIGNED_SPACED_NOTE}").as_str()));
+        assert_eq!(MISALIGNED_SPACED_NOTE, "rows with a cut value are not aligned; read them by the column order");
     }
 
     #[test]
@@ -478,6 +499,16 @@ mod tests {
         assert!(out.truncated);
         assert_eq!(out.text.split('\n').count(), 200);
         assert_eq!(out.note.as_deref(), Some("showing the first 199 of 300 lines"));
+    }
+
+    #[test]
+    fn a_cut_mysql_column_says_columns_stay_separated_by_bars() {
+        let border = format!("+----+{}+------+", "-".repeat(902));
+        let header = format!("| id | {:<900} | n    |", "v");
+        let row = format!("|  1 | {} | 7    |", "y".repeat(900));
+        let lines = [border.as_str(), header.as_str(), border.as_str(), row.as_str(), border.as_str(), "1 row in set (0.00 sec)"];
+        let out = agent_output(&lines, Some(1), 200);
+        assert_eq!(out.note.as_deref(), Some(format!("{CUT_NOTE}; {MISALIGNED_NOTE}").as_str()));
     }
 
     #[test]
