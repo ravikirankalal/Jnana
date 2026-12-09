@@ -873,7 +873,11 @@ impl SessionCore {
 
     /// The session as the gate sees it.
     pub fn gate_state(&self) -> GateState {
-        GateState { epoch: self.epoch, txn: self.txn.as_ref().map(|t| t.id) }
+        GateState {
+            epoch: self.epoch,
+            txn: self.txn.as_ref().map(|t| t.id),
+            open: self.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
+        }
     }
 
     pub fn link(&self) -> Link {
@@ -1913,7 +1917,7 @@ mod tests {
         let ids: Arc<IdSource> = Arc::default();
         let s2 = Session::with(TxnPolicy::default(), Arc::new(ManualClock::new()), None, ids.clone(), None);
         let s3 = Session::with(TxnPolicy::default(), Arc::new(ManualClock::new()), None, ids, None);
-        let state = GateState { epoch: Epoch::FIRST, txn: None };
+        let state = GateState::idle(Epoch::FIRST);
         let token = s2.issue_token(7, Source::Typed, vec![], state);
         let again = ConfirmToken(token.0);
         assert_eq!(s3.take_token(token, 7, Source::Typed, state), None, "presented to S3: a new question");
@@ -3002,7 +3006,7 @@ mod tests {
     fn every_reconnect_bumps_the_epoch() {
         let mut h = Harness::new();
         assert_eq!(h.core.epoch(), Epoch::FIRST);
-        assert_eq!(h.core.gate_state(), GateState { epoch: Epoch::FIRST, txn: None });
+        assert_eq!(h.core.gate_state(), GateState::idle(Epoch::FIRST));
         // The user's own Reconnect.
         h.apply(Input::ReconnectStarted);
         h.apply(Input::Reconnected { latency: None });
@@ -3140,7 +3144,7 @@ mod tests {
     fn tokens_are_bound_to_script_source_session_and_time() {
         let clock = ManualClock::new();
         let mut book = TokenBook::default();
-        let state = GateState { epoch: Epoch::FIRST, txn: None };
+        let state = GateState::idle(Epoch::FIRST);
         let reasons = vec![Reason::AnalyzeRuns { verb: "DELETE".into() }];
         let hash = script_hash(&["DELETE FROM t".to_string()]);
         let issue = |book: &mut TokenBook, id| book.issue(id, hash, Source::Typed, reasons.clone(), state, clock.now());
@@ -3166,10 +3170,10 @@ mod tests {
         assert_eq!(book.take(t, hash, Source::Typed, state, clock.now()), None);
         // A transaction opened in between, or a new session.
         let t = issue(&mut book, 6);
-        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)) };
+        let opened = GateState { epoch: Epoch::FIRST, txn: Some(TxnId(1)), open: Some((0, false)) };
         assert_eq!(book.take(t, hash, Source::Typed, opened, clock.now()), None);
         let t = issue(&mut book, 7);
-        assert_eq!(book.take(t, hash, Source::Typed, GateState { epoch: Epoch(2), txn: None }, clock.now()), None);
+        assert_eq!(book.take(t, hash, Source::Typed, GateState::idle(Epoch(2)), clock.now()), None);
         // A token from another connection's book.
         let t = issue(&mut book, 8);
         let mut other_book = TokenBook::default();

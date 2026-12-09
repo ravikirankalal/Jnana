@@ -1106,6 +1106,9 @@ impl UserSession {
         let engine = self.engine();
         let class = safety::classify(stmt, engine);
         let name = self.profile().display_name();
+        // A rewrite of what was typed (the LIMIT above, a terminal's
+        // bind-variable block): what was sent, for the result.
+        let rewritten = input.typed.filter(|t| t.trim() != stmt.trim()).map(|_| stmt.to_string());
         // History: a user statement (not one Jnana generated) is recorded;
         // a read's result is captured within the limits when the
         // connection keeps results.
@@ -1130,6 +1133,7 @@ impl UserSession {
                 end_gone,
                 note,
                 sent,
+                rewritten: None,
             };
         }
         let refusal = if source == gate::Source::Internal {
@@ -1183,6 +1187,7 @@ impl UserSession {
                         end_gone,
                         note,
                         sent,
+                        rewritten: None,
                     };
                 }
                 Ok(()) => {
@@ -1278,7 +1283,7 @@ impl UserSession {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
         }
-        Executed { outcome, elapsed, kind, end_gone, note, sent }
+        Executed { outcome, elapsed, kind, end_gone, note, sent, rewritten: if sent { rewritten } else { None } }
     }
 
     /// Sends `stmt` on the backend and reports it to the session. A failure
@@ -1543,10 +1548,19 @@ impl UserSession {
                     stream::More::Done(n) => (Outcome::Affected(n), None),
                     stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
                 };
-                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0 }
+                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
             .collect();
-        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind, warnings };
+        let first = StatementResult {
+            sql: stmt.to_string(),
+            outcome,
+            elapsed: r.elapsed,
+            error_kind: r.kind,
+            note: r.note,
+            kind,
+            warnings,
+            sent: r.rewritten,
+        };
         (first, more)
     }
 
@@ -1721,6 +1735,7 @@ impl UserSession {
                     error_kind: Some(ErrorKind::Refused),
                     note: None,
                     warnings: 0,
+                    sent: None,
                 }),
                 // Settings never need a question; a bug if they do.
                 Err(GateStop::Confirm(c)) => {
@@ -1733,6 +1748,7 @@ impl UserSession {
                         error_kind: Some(ErrorKind::Refused),
                         note: None,
                         warnings: 0,
+                        sent: None,
                     });
                 }
             }
@@ -1888,7 +1904,7 @@ impl UserSession {
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings }
+        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings, sent: None }
     }
 
     async fn roll_back_edits(&self) {

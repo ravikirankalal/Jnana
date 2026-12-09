@@ -371,9 +371,9 @@ async fn oracle() {
     let t2 = step("open terminal 2", conn.open_terminal(Borrower(9002), &jnana)).await.expect("open terminal 2");
     let mut c2 = Console::new_with(Engine::Oracle, &jnana);
     let out = exec(&t2, &mut c2, "SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_TIMESTAMP_FORMAT';", None).await;
-    has(&out, "YYYY-MM-DD HH24:MI:SS.FF3");
+    has(&out, "YYYY-MM-DD HH24:MI:SS.FF");
     let out = exec(&t2, &mut c2, "SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_TIMESTAMP_TZ_FORMAT';", None).await;
-    has(&out, "YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM");
+    has(&out, "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM");
     // Timestamps print in those formats, as SQL*Plus prints them.
     let out = exec(
         &t2,
@@ -382,9 +382,23 @@ async fn oracle() {
         None,
     )
     .await;
-    has(&out, "2026-12-04 15:43:23.368");
-    assert!(!out.contains("368983"), "{out}");
-    has(&out, "2026-12-04 18:31:49.407 +05:30");
+    // FF: each column's own precision (6 for these literals).
+    has(&out, "2026-12-04 15:43:23.368983");
+    has(&out, "2026-12-04 18:31:49.407978 +05:30");
+    // Live 9 Dec: SYSTIMESTAMP showed 3 digits; it has 6. A column of
+    // precision 3 or 0 shows 3 or none.
+    let out = exec(
+        &t2,
+        &mut c2,
+        "SELECT SYSTIMESTAMP AS st, CAST(SYSTIMESTAMP AS TIMESTAMP(3)) AS t3, CAST(SYSTIMESTAMP AS TIMESTAMP(0)) AS t0 FROM dual;",
+        None,
+    )
+    .await;
+    let row = out.lines().find(|l| l.trim_start().starts_with("20")).unwrap_or_else(|| panic!("{out}"));
+    let times: Vec<&str> = row.split_whitespace().filter(|w| w.contains(':') && !w.starts_with('+') && !w.starts_with('-')).collect();
+    assert_eq!(times.len(), 3, "{row}");
+    let frac = |w: &str| w.split_once('.').map_or(0, |(_, f)| f.len());
+    assert_eq!((frac(times[0]), frac(times[1]), frac(times[2])), (6, 3, 0), "{row}");
     drop(t2);
     closes_on_drop(&conn, t).await;
     conn.close().await;

@@ -211,7 +211,9 @@ impl Default for ConsoleDefaults {
             verify: false,
             whenever: OnError::Continue,
             nls_date_format: "YYYY-MM-DD HH24:MI:SS".into(),
-            nls_timestamp_format: "YYYY-MM-DD HH24:MI:SS.FF3".into(),
+            // FF: the column's own precision, as SQL*Plus's default shows
+            // it (SYSTIMESTAMP: 6 digits).
+            nls_timestamp_format: "YYYY-MM-DD HH24:MI:SS.FF".into(),
             vertical: false,
             auto_vertical_output: false,
             binary_as_hex: true,
@@ -1208,8 +1210,8 @@ mod tests {
         assert_eq!(find(&list, "spool").read_only.as_deref(), Some("Default"));
         assert_eq!(c.session_setup(), [
             "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'",
-            "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'",
-            "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM'",
+            "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF'",
+            "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'",
         ]);
 
         // A typed SET counts as changed; its command is the normal path.
@@ -1255,6 +1257,7 @@ mod tests {
             note: None,
             kind: crate::engine::StatementKind::Ddl,
             warnings: 0,
+            sent: None,
         };
         c.observe(&ok("alter session set nls_date_format = 'DD-MON-RR'"), false);
         assert_eq!(c.settings().nls_date_format, "DD-MON-RR");

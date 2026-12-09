@@ -1199,6 +1199,7 @@ pub(crate) mod tests {
             note: None,
             kind: crate::engine::StatementKind::Read,
             warnings: 0,
+            sent: None,
         }
     }
 

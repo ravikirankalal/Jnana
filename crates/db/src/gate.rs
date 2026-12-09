@@ -88,6 +88,33 @@ pub enum Source {
 pub struct GateState {
     pub epoch: Epoch,
     pub txn: Option<TxnId>,
+    /// The open transaction's writes: (statements counted, writes the
+    /// server holds that were not counted). `None` when none is open. A
+    /// statement that commits by itself asks first while one is open, as
+    /// it would commit them ([`implicit_commit_question`]).
+    pub open: Option<(usize, bool)>,
+}
+
+impl GateState {
+    /// No transaction open.
+    pub fn idle(epoch: Epoch) -> Self {
+        GateState { epoch, txn: None, open: None }
+    }
+}
+
+/// The question for [`Reason::ImplicitCommit`]: `verb` commits by itself;
+/// `open`: the open transaction's writes as [`GateState::open`] has them.
+/// "ALTER TABLE commits by itself: it would commit the open transaction (2
+/// writes) first." / "(writes not counted)". `None` with no transaction
+/// open (the client's own copy then: "commits at once on X").
+pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
+    let (writes, uncounted) = open?;
+    let what = if uncounted {
+        "writes not counted".to_string()
+    } else {
+        format!("{writes} write{}", if writes == 1 { "" } else { "s" })
+    };
+    Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
 }
 
 // ---------------------------------------------------------------------------
@@ -384,6 +411,9 @@ pub fn evaluate(
             reasons.push(r);
         }
     };
+    // Whether a transaction is open before each statement (folded through
+    // the script, as for the refusals).
+    let mut open_before = state.txn.is_some();
     for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
@@ -391,12 +421,16 @@ pub fn evaluate(
         {
             add(Reason::UnboundedWrite { verb, table });
         }
-        if mode.confirm_commits
+        // It commits by itself: asked on a confirm-commits connection, and
+        // on any connection while a transaction is open (it would commit
+        // that transaction's writes too).
+        if (mode.confirm_commits || open_before)
             && matches!(source, Source::Typed | Source::Generated)
             && safety::implicit_commit(stmt, engine)
         {
             add(Reason::ImplicitCommit { verb: implicit_commit_verb(stmt), engine });
         }
+        open_before = fold(open_before, stmt, engine);
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
             add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
         }
@@ -694,11 +728,11 @@ mod tests {
     const QUIET: GatePrefs = GatePrefs { confirm_unbounded_writes: false };
 
     fn idle() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: None }
+        GateState::idle(Epoch::FIRST)
     }
 
     fn in_txn() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)) }
+        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)) }
     }
 
     fn eval(mode: Mode, engine: Engine, source: Source, script: &str) -> Verdict {
@@ -897,6 +931,40 @@ mod tests {
         assert_eq!(eval(PLAIN, MySql, Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
         assert_eq!(eval(CC, MySql, Source::Setup, "ALTER TABLE t ADD c int"), Verdict::Allow);
         assert_eq!(reasons(eval(CC, MySql, Source::Generated, "ALTER TABLE t ADD c int")), ["implicit commit"]);
+    }
+
+    /// A statement that commits by itself asks while a transaction is
+    /// open, Confirm commits or not: it would commit those writes too.
+    #[test]
+    fn implicit_commits_ask_while_a_transaction_is_open() {
+        for engine in [MySql, Oracle] {
+            let ddl = "ALTER TABLE t ADD c int";
+            assert_eq!(eval_in(PLAIN, engine, idle(), Source::Typed, ddl), Verdict::Allow, "{engine:?}: nothing open");
+            assert_eq!(reasons(eval_in(PLAIN, engine, in_txn(), Source::Typed, ddl)), ["implicit commit"], "{engine:?}");
+            assert_eq!(reasons(eval_in(PLAIN, engine, in_txn(), Source::Generated, ddl)), ["implicit commit"], "{engine:?}");
+            assert_eq!(eval_in(PLAIN, engine, in_txn(), Source::Setup, ddl), Verdict::Allow, "{engine:?}: setup SQL");
+            // Opened earlier in the same script.
+            assert_eq!(reasons(eval_in(PLAIN, engine, idle(), Source::Typed, "INSERT INTO t VALUES (1); ALTER TABLE t ADD c int")).len(), usize::from(engine == Oracle));
+            // Closed earlier in the script: nothing open when it runs.
+            assert_eq!(eval_in(PLAIN, engine, in_txn(), Source::Typed, "COMMIT; ALTER TABLE t ADD c int"), Verdict::Allow, "{engine:?}");
+        }
+        assert_eq!(reasons(eval_in(PLAIN, MySql, idle(), Source::Typed, "BEGIN; ALTER TABLE t ADD c int")), ["implicit commit"]);
+        // PostgreSQL's DDL is transactional: nothing to ask.
+        assert_eq!(eval_in(PLAIN, Postgres, in_txn(), Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
+        // The question.
+        assert_eq!(
+            implicit_commit_question("ALTER TABLE", Some((2, false))).as_deref(),
+            Some("ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first.")
+        );
+        assert_eq!(
+            implicit_commit_question("CREATE TABLE", Some((1, false))).as_deref(),
+            Some("CREATE TABLE commits by itself: it would commit the open transaction (1 write) first.")
+        );
+        assert_eq!(
+            implicit_commit_question("DROP TABLE", Some((0, true))).as_deref(),
+            Some("DROP TABLE commits by itself: it would commit the open transaction (writes not counted) first.")
+        );
+        assert_eq!(implicit_commit_question("ALTER TABLE", None), None);
     }
 
     #[test]

@@ -366,6 +366,10 @@ pub struct StatementResult {
     /// MySQL: the warnings the server counted for the statement (the
     /// client's "1 row in set, 1 warning"); 0 elsewhere.
     pub warnings: u32,
+    /// The SQL actually sent when Jnana rewrote the statement (Oracle's
+    /// LIMIT as FETCH FIRST, a terminal's bind-variable block); `None`
+    /// when it was sent as typed.
+    pub sent: Option<String>,
 }
 
 /// The outcome of a COMMIT the link dropped under (the approved "Outcome
@@ -2190,7 +2194,7 @@ pub(crate) struct SetupError {
 pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, info: &ServerInfo, tracer: &Tracer) -> Result<(), SetupError> {
     let mariadb = info.version.starts_with("MariaDB");
     let own = safety::session_sql(p);
-    let state = gate::GateState { epoch: Epoch::FIRST, txn: None };
+    let state = gate::GateState::idle(Epoch::FIRST);
     if let gate::Verdict::Refuse(r) =
         gate::evaluate(gate::Mode::of(p), p.engine, gate::prefs(), state, gate::Source::Setup, &own, &p.display_name())
     {
@@ -2281,6 +2285,9 @@ pub(crate) struct Executed {
     pub note: Option<String>,
     /// The statement reached the server.
     pub sent: bool,
+    /// The SQL sent, when it was a rewrite of what was typed
+    /// ([`StatementResult::sent`]).
+    pub rewritten: Option<String>,
 }
 
 /// What became of `stmt`, running when the link dropped: undone with the

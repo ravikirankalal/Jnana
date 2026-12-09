@@ -1509,6 +1509,52 @@ fn live_mysql_read_only_and_confirm_commits() {
     });
 }
 
+/// Live 9 Dec: `SELECT note::varchar2(10) FROM …` on Oracle ran for 120 s
+/// until stopped: `:varchar2` was taken for a bind with no value, and the
+/// server waited for it. Neither a `::` cast nor a typed `:name` with no
+/// value may wait: Oracle's own error, or ORA-01008 naming the bind, at once.
+#[test]
+fn live_oracle_unbound_binds_fail_fast() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let conn = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        let fast = |started: std::time::Instant, what: &str| {
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "{what}: took {:?}", started.elapsed());
+        };
+        // A PostgreSQL-style cast: no bind; Oracle says what is wrong.
+        let started = std::time::Instant::now();
+        let r = one(&conn, "SELECT dummy::varchar2(10) FROM dual", 10).await;
+        fast(started, "the :: cast");
+        let e = error(&r);
+        assert!(e.starts_with("ORA-") && !e.contains("ORA-01008") && !e.contains("ORA-01013"), "{e}");
+        // A real bind with no value: refused before it is sent.
+        let started = std::time::Instant::now();
+        let r = one(&conn, "SELECT :name FROM dual", 10).await;
+        fast(started, "an unbound :name");
+        assert!(error(&r).contains("ORA-01008") && error(&r).contains(":NAME has no value"), "{r:?}");
+        let r = one(&conn, "UPDATE jnana_nothing SET a = :a WHERE 1 = 0", 10).await;
+        assert!(error(&r).contains(":A has no value"), "{r:?}");
+        // The session is fine afterwards; sent as typed: no `sent`.
+        let r = one(&conn, "SELECT 1 FROM dual", 10).await;
+        assert!(matches!(r.outcome, Outcome::Rows(_)), "{r:?}");
+        assert_eq!(r.sent, None);
+        // A rewrite says what was sent: LIMIT as FETCH FIRST.
+        let r = one(&conn, "SELECT dummy FROM dual LIMIT 1", 10).await;
+        assert!(matches!(r.outcome, Outcome::Rows(_)), "{r:?}");
+        let sent = r.sent.as_deref().unwrap_or_else(|| panic!("the rewrite: {r:?}"));
+        assert!(sent.contains("FETCH FIRST 1 ROWS ONLY") && !sent.contains("LIMIT"), "{sent}");
+        // A PL/SQL assignment is no bind.
+        let r = one(&conn, "DECLARE n NUMBER; BEGIN n := 1; END;", 10).await;
+        assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+        if let Some(t) = conn.snapshot().txn {
+            step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        }
+        step("close", conn.close()).await;
+    });
+}
+
 #[test]
 fn live_oracle_safety() {
     if !enabled() || !oracle_up() {

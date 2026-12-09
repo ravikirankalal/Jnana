@@ -14,6 +14,9 @@ struct Moment {
     minute: u32,
     second: u32,
     micros: u32,
+    /// The fractional digits the text has: the column's precision (the
+    /// driver writes as many as it declares), which `FF` shows.
+    digits: usize,
     /// Minutes east of UTC (TIMESTAMP WITH TIME ZONE).
     offset: i32,
 }
@@ -58,7 +61,8 @@ fn parse(text: &str) -> Option<Moment> {
         None => 0,
     };
     let valid = (1..=12).contains(&month) && (1..=31).contains(&day) && hour < 24 && minute < 60 && second < 60;
-    valid.then_some(Moment { year, month, day, hour, minute, second, micros, offset })
+    let digits = frac.map_or(0, str::len);
+    valid.then_some(Moment { year, month, day, hour, minute, second, micros, digits, offset })
 }
 
 /// Days since 1970-01-01 (proleptic Gregorian).
@@ -169,7 +173,8 @@ pub(crate) fn format(text: &str, model: &str) -> Option<String> {
             "MI" => num(&mut out, i64::from(m.minute), 2, fill),
             "SS" => num(&mut out, i64::from(m.second), 2, fill),
             "SSSSS" => num(&mut out, i64::from(m.hour * 3600 + m.minute * 60 + m.second), 5, fill),
-            "FF" => out.push_str(&format!("{:06}", m.micros)),
+            // As SQL*Plus: the column's own precision.
+            "FF" => out.push_str(&format!("{:06}000", m.micros)[..m.digits]),
             ff if ff.starts_with("FF") => {
                 let n: usize = ff[2..].parse().ok()?;
                 out.push_str(&format!("{:06}000", m.micros)[..n]);
@@ -205,6 +210,11 @@ mod tests {
         assert_eq!(format("2026-12-04 18:31:49.407978", "YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM").as_deref(), Some("2026-12-04 18:31:49.407 +00:00"));
         assert_eq!(format("2026-12-04 18:31:49.407978 +05:30", "YYYY-MM-DD HH24:MI:SS.FF3 TZR").as_deref(), Some("2026-12-04 18:31:49.407 +05:30"));
         assert_eq!(format("2026-12-04 18:31:49.4 -03:00", "HH24:MI TZH:TZM").as_deref(), Some("18:31 -03:00"));
+        // FF: as many digits as the column's precision (the text's).
+        assert_eq!(format("2026-12-09 05:57:00.502318", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM").as_deref(), Some("2026-12-09 05:57:00.502318 +00:00"));
+        assert_eq!(format("2026-12-09 05:57:00.502", "HH24:MI:SS.FF").as_deref(), Some("05:57:00.502"));
+        assert_eq!(format("2026-12-09 05:57:00.502318000", "SS.FF").as_deref(), Some("00.502318000"));
+        assert_eq!(format("2026-12-09 05:57:00", "SS.FF").as_deref(), Some("00."));
         // DATE.
         assert_eq!(format("2026-02-28 00:05:09", "DD-MON-RR").as_deref(), Some("28-FEB-26"));
         assert_eq!(format("2024-12-31 00:05:09", "DDD J").as_deref(), Some("366 2460676"));

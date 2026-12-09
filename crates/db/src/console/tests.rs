@@ -488,6 +488,7 @@ fn sqlplus_whenever_sqlerror() {
         note: None,
         kind: crate::engine::StatementKind::Read,
         warnings: 0,
+        sent: None,
     };
     assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) });
     c.parse("WHENEVER SQLERROR CONTINUE");
@@ -515,6 +516,7 @@ fn ok(sql: &str) -> StatementResult {
         note: None,
         kind: crate::engine::StatementKind::Write,
         warnings: 0,
+        sent: None,
     }
 }
 
@@ -615,6 +617,7 @@ fn psql_marks_a_failed_transaction() {
         note: None,
         kind: crate::engine::StatementKind::Write,
         warnings: 0,
+        sent: None,
     };
     c.observe(&r("UPDATE t SET x = 1", false), true);
     assert!(c.txn_failed());

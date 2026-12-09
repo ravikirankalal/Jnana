@@ -244,6 +244,7 @@ mod tests {
             note: None,
             kind: crate::engine::StatementKind::Read,
             warnings: 0,
+            sent: None,
         };
         assert_eq!(r.db_error(Engine::Postgres).and_then(|e| e.position), Some(14));
     }
