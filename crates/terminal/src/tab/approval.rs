@@ -122,10 +122,23 @@ pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<S
     kept.iter().find(|t| coded(t)).or(kept.first()).map(|t| t.to_string())
 }
 
-/// The statements `sql` has on `engine`, as a script reads it (a last
-/// statement without a terminator counts; a PL/SQL block ends at its `/`).
+/// What [`TerminalTab::dry_run_outcome`] says of a dry run still running
+/// when the agent's wait ended.
+pub const DRY_RUN_RUNNING: &str = "The dry run is still running, so nothing was run for real yet; wait for it, or stop it.";
+
+/// The statements `sql` has on `engine`; a last statement without its
+/// terminator counts (the caller passes the agent's SQL with its final `;`
+/// trimmed). A PL/SQL block ends at its `/`.
 pub(crate) fn statement_count(sql: &str, engine: Engine) -> usize {
-    jnana_db::console::Console::new(engine).parse_script(sql).iter().filter(|s| matches!(s, Step::Sql { .. })).count()
+    let mut console = jnana_db::console::Console::new(engine);
+    // SQL*Plus keeps an unterminated last statement in its buffer, even in
+    // a script: a `/` line runs it (a SQL statement or a PL/SQL block).
+    let ended = if engine == Engine::Oracle && console.completeness(sql) == jnana_db::console::Completeness::NeedMore {
+        format!("{sql}\n/")
+    } else {
+        sql.to_string()
+    };
+    console.parse_script(&ended).iter().filter(|s| matches!(s, Step::Sql { .. })).count()
 }
 
 /// Why dry-run block `b` of the agent's `sql` proves nothing, when it ran
@@ -234,6 +247,12 @@ impl TerminalTab {
         Ok(())
     }
 
+    /// Whether block `id` (a dry run) still runs: the agent's wait ended
+    /// first, so the answer is `running` (with stop), not a failure.
+    pub fn dry_run_running(&self, id: u64) -> bool {
+        self.blocks.iter().any(|b| b.id == id && b.mark == crate::Mark::Running)
+    }
+
     /// How the dry run in block `id` of the agent's `sql` went.
     pub fn dry_run_outcome(&self, id: u64, sql: &str) -> DryRun {
         let Some(b) = self.blocks.iter().find(|b| b.id == id) else { return DryRun::Failed("The dry run didn't finish.".into()) };
@@ -243,6 +262,9 @@ impl TerminalTab {
             // nothing) showed nothing: never an OK for the real run.
             crate::Mark::Ok if let Some(why) = dry_run_short(sql, self.engine(), b) => DryRun::Failed(why),
             crate::Mark::Ok => DryRun::RolledBack(crate::WriteReport::of_block(b, sql, self.engine())),
+            // The wait ended first: the dry run goes on (never an OK, and
+            // not "It failed."). The caller answers it as running.
+            crate::Mark::Running => DryRun::Failed(DRY_RUN_RUNNING.into()),
             _ => DryRun::Failed(
                 failure_line(b.lines.iter().filter(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused)).map(|l| l.text.as_str()))
                     .unwrap_or_else(|| "It failed.".into()),
@@ -602,6 +624,27 @@ mod tests {
             added: added.iter().map(|s| s.to_string()).collect(),
         });
         b
+    }
+
+    #[test]
+    fn a_single_oracle_write_s_dry_run_counts_its_statement_after_the_run_trims_its_semicolon() {
+        // The live sequence: an unterminated SELECT (nothing ran), a PL/SQL
+        // dry run that failed (ORA-12899), then a plain INSERT whose dry run
+        // worked. The app passes the agent's SQL with its `;` trimmed.
+        assert_eq!(statement_count("SELECT id FROM jnana_o", Engine::Oracle), 1);
+        let plsql = "BEGIN UPDATE jnana_o SET note = 'way too long for twenty chars' WHERE id = 1; END;\n/";
+        assert_eq!(statement_count(plsql, Engine::Oracle), 1);
+        let insert = "INSERT INTO jnana_o (id, note) VALUES (3, '')";
+        assert_eq!(statement_count(insert, Engine::Oracle), 1, "the trimmed statement still counts");
+        let ok = dry_block(&["INSERT INTO jnana_o (id, note) VALUES (3, '')", "ROLLBACK"], &["ROLLBACK;"]);
+        assert_eq!(dry_run_short(insert, Engine::Oracle, &ok), None, "a dry run that ran it passes");
+        // A PL/SQL block without its `/` line counts as one too.
+        assert_eq!(statement_count("BEGIN NULL; END;", Engine::Oracle), 1);
+        // Several, the last without `;`.
+        assert_eq!(statement_count("INSERT INTO t VALUES (1);\nUPDATE t SET a = 2", Engine::Oracle), 2);
+        for engine in [Engine::Postgres, Engine::MySql] {
+            assert_eq!(statement_count("UPDATE t SET a = 1 WHERE id = 1", engine), 1, "{engine:?}");
+        }
     }
 
     #[test]

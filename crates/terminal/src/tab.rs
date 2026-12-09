@@ -24,7 +24,7 @@ mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use last_agent::{LastAgent, RolledBackWhen};
 pub use question::{QuestionAnswer, QuestionOption};
@@ -1398,7 +1398,13 @@ impl TerminalTab {
         // the block says so (an error), never an empty OK.
         let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
         let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore).then(|| no_terminator_text(self.engine));
-        let steps = self.console.parse(&input);
+        let mut steps = self.console.parse(&input);
+        if unended.is_some() {
+            // Nothing of it is kept for later: psql's and mysql's leftover
+            // would go back in the user's prompt (SQL*Plus keeps none of a
+            // typed input), and the agent's next run starts clean.
+            steps.retain(|s| !matches!(s, Step::Input(_)));
+        }
         let plan = self.plan_names(&input, &steps, from_settings, cx);
         let id = self.next_block;
         self.next_block += 1;
@@ -2540,7 +2546,7 @@ pub fn no_terminator_text(engine: Engine) -> String {
         Engine::Oracle => "add ; at the end, or a line holding only / after a PL/SQL block",
         Engine::Postgres | Engine::MySql => "add ; at the end",
     };
-    format!("No terminator: the last statement didn't run; {end}.")
+    format!("No terminator: the last statement didn't run and nothing was kept; {end}.")
 }
 
 /// The gate's line for a statement that commits by itself: db's question
@@ -2603,9 +2609,14 @@ mod tests {
         }
         assert_eq!(
             no_terminator_text(Engine::Oracle),
-            "No terminator: the last statement didn't run; add ; at the end, or a line holding only / after a PL/SQL block."
+            "No terminator: the last statement didn't run and nothing was kept; add ; at the end, or a line holding only / after a PL/SQL block."
         );
-        assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn't run; add ; at the end.");
+        assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn't run and nothing was kept; add ; at the end.");
+        // The next run starts clean: a typed input leaves nothing in the
+        // SQL*Plus buffer, and a bare / then has nothing to run.
+        let mut c = jnana_db::console::Console::new(Engine::Oracle);
+        assert!(c.parse("SELECT id FROM jnana_o").is_empty());
+        assert!(matches!(c.parse("/").as_slice(), [Step::Error(e)] if e.starts_with("SP2-0103")), "nothing kept");
     }
 
     #[test]
