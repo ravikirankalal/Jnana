@@ -221,6 +221,25 @@ pub enum Verdict {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConfirmToken(pub(crate) u64);
 
+#[cfg(feature = "test-support")]
+impl ConfirmToken {
+    /// A token for tests (a simulated run's `Gated::NeedsConfirmation`).
+    /// It is not in any connection's book, so presenting it to a real
+    /// connection is refused like any unknown token.
+    pub fn for_test(n: u64) -> Self {
+        ConfirmToken(n)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<T> Gated<T> {
+    /// A simulated run that stops at Jnana's question: `reasons` with a
+    /// test token (for a terminal's `Simulated` answer).
+    pub fn confirm_for_test(reasons: Vec<Reason>, token: u64) -> Self {
+        Gated::NeedsConfirmation(Confirmation { reasons, token: ConfirmToken::for_test(token) })
+    }
+}
+
 /// What the UI asks about, and the token to resubmit with once every reason
 /// is answered.
 #[derive(Debug, PartialEq, Eq)]
