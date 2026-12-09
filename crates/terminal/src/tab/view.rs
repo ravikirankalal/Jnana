@@ -884,8 +884,8 @@ impl TerminalTab {
             return Some((
                 Some(c.block),
                 bar(false, "Jnana asks before running this.".into(), "Run anyway sends it as typed; Esc leaves it.".into())
-                    .child(Button::new("terminal-confirm-cancel").label("Cancel").small().outline().on_click(cx.listener(|this, _, _, cx| this.dismiss_confirm(cx))))
-                    .child(Button::new("terminal-confirm-run").label("Run anyway").small().warning().on_click(cx.listener(|this, _, window, cx| this.confirm_run(window, cx))))
+                    .child(Button::new("terminal-confirm-cancel").label("Cancel").small().outline().on_click(cx.listener(|this, e, _, cx| this.dismiss_confirm_by(super::ConfirmBy::of_click(e), cx))))
+                    .child(Button::new("terminal-confirm-run").label("Run anyway").small().warning().on_click(cx.listener(|this, e, window, cx| this.confirm_run_by(super::ConfirmBy::of_click(e), window, cx))))
                     .into_any_element(),
             ));
         }

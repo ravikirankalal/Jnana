@@ -221,6 +221,45 @@ pub enum ConfirmAnswer {
     Esc,
 }
 
+/// How the answer was given, so the block can say it ("Run anyway · you,
+/// button"): a later look tells a click from a key (MariaDB retest: the
+/// user wasn't sure what they pressed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmBy {
+    /// The bar's button, clicked.
+    Click,
+    /// The bar's button, pressed with Enter or Space while it had focus
+    /// (Tab moves focus onto it; nothing focuses it by itself).
+    Key,
+    /// Esc (or ⌃C) in the terminal.
+    Esc,
+    /// The user ran something else (typed at the prompt, ⌃R's run, Commit
+    /// or Roll back) while the question was open: it was left.
+    OtherRun,
+    /// The agent's stop (or its dry run's undo) left it.
+    Agent,
+}
+
+impl ConfirmBy {
+    /// The block's line for `answer` given this way.
+    pub fn line(self, answer: ConfirmAnswer) -> &'static str {
+        match (answer, self) {
+            (ConfirmAnswer::RunAnyway, ConfirmBy::Key) => "Run anyway · you, Enter on the focused Run anyway button",
+            (ConfirmAnswer::RunAnyway, _) => "Run anyway · you, button",
+            (ConfirmAnswer::Esc, ConfirmBy::Esc) => "Not run · Esc",
+            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · Enter on the focused Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::OtherRun) => "Not run · you ran something else while Jnana asked",
+            (ConfirmAnswer::Esc, ConfirmBy::Agent) => "Not run · the agent's stop left it",
+        }
+    }
+
+    /// A button's answer: a click, or Enter/Space on it while focused.
+    pub fn of_click(e: &gpui_kit::ClickEvent) -> Self {
+        if e.is_keyboard() { ConfirmBy::Key } else { ConfirmBy::Click }
+    }
+}
+
 /// "2 statements after it not run.", under a block stopped at a question.
 fn not_run_line(n: usize) -> String {
     format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
@@ -267,8 +306,8 @@ pub struct TerminalTab {
     /// A Production terminal restored at launch: waits for Connect.
     held: bool,
     confirm: Option<PendingConfirm>,
-    /// The last question's answer, with its block.
-    last_confirm: Option<(u64, ConfirmAnswer)>,
+    /// The last question's answer, with its block and how it was given.
+    last_confirm: Option<(u64, ConfirmAnswer, ConfirmBy)>,
     /// psql: text typed before a meta-command goes back to the prompt.
     put_back: Option<String>,
     copy_format: CopyFormat,
@@ -1027,7 +1066,9 @@ impl TerminalTab {
         // The user may type in an agent's terminal (phase 9); what an ask
         // put in the prompt runs as assisted.
         self.take_ask_for_submit(text);
-        self.confirm = None;
+        // A question still open is left, and says so (it used to vanish
+        // with no answer, which the agent's run read as Run anyway).
+        self.dismiss_confirm_by(ConfirmBy::OtherRun, cx);
         // ↑ brings back the SQL only; the name stays with the run.
         self.recall.push(&names::strip_names(text));
         self.set_input("", window, cx);
@@ -1246,7 +1287,7 @@ impl TerminalTab {
             // The reset dialog's Cancel (Esc).
             self.cancel_reset(cx);
         } else if self.confirm.is_some() {
-            self.dismiss_confirm(cx);
+            self.dismiss_confirm_by(ConfirmBy::Esc, cx);
         } else if self.awaits_approval() {
             self.answer_approval(false, cx);
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
@@ -1393,12 +1434,19 @@ impl TerminalTab {
         self.submit(if commit { "COMMIT;" } else { "ROLLBACK;" }, window, cx);
     }
 
+    /// The agent's stop (or its dry run's undo) leaves the question: not run.
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_confirm_by(ConfirmBy::Agent, cx);
+    }
+
+    /// Leaves the question (Esc, Cancel, another run): its statement is not
+    /// run, and the block says how it was answered.
+    pub fn dismiss_confirm_by(&mut self, by: ConfirmBy, cx: &mut Context<Self>) {
         if let Some(c) = self.confirm.take() {
-            self.last_confirm = Some((c.block, ConfirmAnswer::Esc));
+            self.last_confirm = Some((c.block, ConfirmAnswer::Esc, by));
             if let Some(b) = self.block_mut(c.block) {
                 b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
-                b.lines.push(Line::muted("Not run."));
+                b.lines.push(Line::muted(by.line(ConfirmAnswer::Esc)));
                 self.save(cx);
             }
         }
@@ -1419,7 +1467,13 @@ impl TerminalTab {
 
     /// How the question on block `block` was answered, once it was.
     pub fn confirm_answer(&self, block: u64) -> Option<ConfirmAnswer> {
-        self.last_confirm.filter(|(b, _)| *b == block).map(|(_, a)| a)
+        self.last_confirm.filter(|(b, ..)| *b == block).map(|(_, a, _)| a)
+    }
+
+    /// How the question on block `block` was answered (a click, a key, Esc,
+    /// another run, the agent's stop), once it was.
+    pub fn confirm_by(&self, block: u64) -> Option<ConfirmBy> {
+        self.last_confirm.filter(|(b, ..)| *b == block).map(|(.., by)| by)
     }
 
     /// Whether the gate's question `reasons` on the agent's block `id` is
@@ -1449,20 +1503,26 @@ impl TerminalTab {
         writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
     }
 
-    /// Run anyway, after the gate asked.
+    /// Run anyway, after the gate asked (as the button's click).
     pub fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_run_by(ConfirmBy::Click, window, cx);
+    }
+
+    /// Run anyway, given `by` (the bar's button is the only way: clicked,
+    /// or Enter/Space while it has focus).
+    pub fn confirm_run_by(&mut self, by: ConfirmBy, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
         let Some(c) = self.confirm.take() else { return };
-        self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway));
+        self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway, by));
         let engine = self.engine;
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
         block.finished = None;
         // Answered: the hint goes; the question's notes stay above the run.
         block.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
-        block.lines.push(Line::muted("Run anyway: you chose to run it."));
+        block.lines.push(Line::muted(by.line(ConfirmAnswer::RunAnyway)));
         // A dry run's block carries on with the rest, its ROLLBACK included
         // (it shouldn't hold a question at all; see `run_queue`).
         let dry = block.agent.as_ref().filter(|a| a.dry_run).map(|a| dry_undo::DryRunGuard::resumed(engine, &a.added));
@@ -2959,6 +3019,23 @@ mod tests {
         assert_eq!(not_run_line(1), "1 statement after it not run.");
         assert_eq!(not_run_line(3), "3 statements after it not run.");
         assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
+    }
+
+    /// MariaDB retest: the block says how its question was answered, so a
+    /// later look tells a click from a key, and Esc from another run.
+    #[test]
+    fn a_question_s_block_says_how_it_was_answered() {
+        use ConfirmAnswer::{Esc, RunAnyway};
+        assert_eq!(ConfirmBy::Click.line(RunAnyway), "Run anyway · you, button");
+        assert_eq!(ConfirmBy::Key.line(RunAnyway), "Run anyway · you, Enter on the focused Run anyway button");
+        assert_eq!(ConfirmBy::Esc.line(Esc), "Not run · Esc");
+        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · Cancel button");
+        assert_eq!(ConfirmBy::OtherRun.line(Esc), "Not run · you ran something else while Jnana asked");
+        assert_eq!(ConfirmBy::Agent.line(Esc), "Not run · the agent's stop left it");
+        // Every way of leaving it says Not run; only the button says Run anyway.
+        for by in [ConfirmBy::Click, ConfirmBy::Key, ConfirmBy::Esc, ConfirmBy::OtherRun, ConfirmBy::Agent] {
+            assert!(by.line(Esc).starts_with("Not run · "), "{by:?}");
+        }
     }
 
     #[test]
