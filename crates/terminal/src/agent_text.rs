@@ -18,6 +18,8 @@ use crate::block::Block;
 pub const CELL_CHARS: usize = 500;
 /// A line's most characters outside a table.
 pub const LINE_CHARS: usize = 2000;
+/// The note on cut values, with how to read the rest.
+const CUT_NOTE: &str = "values longer than 500 characters are cut, marked …(N chars); read the rest in parts with substring(col, from, 500) (Oracle: DBMS_LOB.SUBSTR(col, 500, from))";
 
 /// A block's output for an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +32,9 @@ pub struct AgentOutput {
     pub truncated: bool,
     /// What was cut and how to get the rest; `None` when nothing was.
     pub note: Option<String>,
+    /// The statements db rewrote before sending, with what it sent (Oracle's
+    /// LIMIT as FETCH FIRST); empty when it sent them as typed.
+    pub ran_as: Vec<crate::block::RanAs>,
 }
 
 impl Block {
@@ -37,7 +42,7 @@ impl Block {
     /// (the footer and a "…" line among them).
     pub fn agent_output(&self, max_lines: usize) -> AgentOutput {
         let lines: Vec<&str> = self.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect();
-        agent_output(&lines, self.table.as_ref().map(|t| t.rows.len()), max_lines)
+        AgentOutput { ran_as: self.ran_as.clone(), ..agent_output(&lines, self.table.as_ref().map(|t| t.rows.len()), max_lines) }
     }
 }
 
@@ -177,7 +182,8 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
         // What each line's cell becomes, then the column's new width. The
         // cells are cut at display columns (an emoji takes two), as the
         // console aligned them.
-        let mut cells: Vec<Option<(String, Option<char>, bool)>> = Vec::with_capacity(s.end - s.start);
+        // (text, the rule's dash, more columns after it, the value was cut)
+        let mut cells: Vec<Option<(String, Option<char>, bool, bool)>> = Vec::with_capacity(s.end - s.start);
         for line in &lines[s.start..s.end] {
             if cols(line) <= from {
                 cells.push(None);
@@ -185,7 +191,7 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
             }
             let (_, seg, after) = split_cols(line, from, to);
             if is_rule(line) {
-                cells.push(Some((String::new(), Some(seg.chars().find(|c| is_dash(*c)).unwrap_or('-')), false)));
+                cells.push(Some((String::new(), Some(seg.chars().find(|c| is_dash(*c)).unwrap_or('-')), false, false)));
                 continue;
             }
             // The padding goes first (psql centres a header over the whole
@@ -193,14 +199,18 @@ fn narrow(lines: &mut [String], s: &Section) -> bool {
             let lead = seg.len() - seg.trim_start().len();
             let (value, was_cut) = cut(seg.trim(), CELL_CHARS);
             any |= was_cut;
-            cells.push(Some((format!("{}{value}", " ".repeat(lead.min(1))), None, !after.is_empty())));
+            cells.push(Some((format!("{}{value}", " ".repeat(lead.min(1))), None, !after.is_empty(), was_cut)));
         }
-        let width = cells.iter().flatten().filter(|c| c.1.is_none()).map(|c| cols(&c.0) + 1).max().unwrap_or(1).min(to - from);
+        // The column is as wide as its widest value that wasn't cut (a
+        // NULL row isn't padded to 500 spaces); a cut value runs past it.
+        let width = cells.iter().flatten().filter(|c| c.1.is_none() && !c.3).map(|c| cols(&c.0) + 1).max().unwrap_or(1).min(to - from);
         for (line, cell) in lines[s.start..s.end].iter_mut().zip(cells) {
-            let Some((text, rule, more)) = cell else { continue };
+            let Some((text, rule, more, was_cut)) = cell else { continue };
             let (before, _, after) = split_cols(line, from, to);
             let mid = if let Some(dash) = rule {
                 dash.to_string().repeat(width)
+            } else if more && was_cut {
+                format!("{text} ")
             } else if more {
                 // A column with more after it is padded to the new width.
                 format!("{text}{}", " ".repeat(width.saturating_sub(cols(&text))))
@@ -253,9 +263,9 @@ pub fn agent_output(lines: &[&str], rows: Option<usize>, max_lines: usize) -> Ag
         });
     }
     if cut_values {
-        notes.push(format!("values longer than {CELL_CHARS} characters are cut, marked …(N chars)"));
+        notes.push(CUT_NOTE.to_string());
     }
-    AgentOutput { text: text.join("\n"), lines: total, truncated, note: (!notes.is_empty()).then(|| notes.join("; ")) }
+    AgentOutput { text: text.join("\n"), lines: total, truncated, note: (!notes.is_empty()).then(|| notes.join("; ")), ran_as: Vec::new() }
 }
 
 #[cfg(test)]
@@ -277,6 +287,7 @@ mod tests {
             note: None,
             kind: StatementKind::Read,
             warnings: 0,
+            sent: None,
         };
         let mut b = Block::new(1, "shop=>".into(), sql.into());
         let mut prev = None;
@@ -377,22 +388,25 @@ mod tests {
         assert!(got[0].trim() == "repeat" && got[0].len() <= CELL_CHARS + 20, "the header's padding shrinks: {}", got[0].len());
         assert_eq!(got[3], "(1 row)");
         assert!(out.truncated);
-        assert_eq!(out.note.as_deref(), Some("values longer than 500 characters are cut, marked …(N chars)"));
+        assert_eq!(out.note.as_deref(), Some(CUT_NOTE));
+        assert!(CUT_NOTE.starts_with(&format!("values longer than {CELL_CHARS} characters")));
     }
 
     #[test]
-    fn a_wide_middle_column_keeps_the_columns_after_it_aligned() {
+    fn a_cut_middle_column_isn_t_padded_and_the_rest_stay_aligned() {
         let long = "y".repeat(900);
         let header = format!(" id | {:<900} | n ", "v");
         let rule = format!("----+{}+---", "-".repeat(902));
         let row = format!("  1 | {long} | 7");
-        let lines = [header.as_str(), rule.as_str(), row.as_str(), "(1 row)"];
-        let out = agent_output(&lines, Some(1), 200);
+        let null = format!("  2 | {:<900} | 8", "(null)");
+        let lines = [header.as_str(), rule.as_str(), row.as_str(), null.as_str(), "(2 rows)"];
+        let out = agent_output(&lines, Some(2), 200);
         let got: Vec<&str> = out.text.split('\n').collect();
         let bar = |l: &str| l.char_indices().filter(|(_, c)| *c == '|' || *c == '+').map(|(i, _)| l[..i].chars().count()).collect::<Vec<_>>();
-        assert_eq!(bar(got[0]), bar(got[2]), "header and row split at the same places");
-        assert_eq!(bar(got[0]), bar(got[1]), "and the rule");
-        assert!(got[2].ends_with("| 7"));
+        assert_eq!(bar(got[0]), bar(got[1]), "header and rule split at the same places");
+        assert_eq!(bar(got[0]), bar(got[3]), "and the NULL row");
+        assert_eq!(got[3], "  2 | (null) | 8", "no padding to the cut width");
+        assert_eq!(got[2], format!("  1 | {}…(900 chars) | 7", "y".repeat(CELL_CHARS)), "the cut value runs past, unpadded");
     }
 
     #[test]

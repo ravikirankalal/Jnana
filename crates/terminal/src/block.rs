@@ -358,6 +358,10 @@ pub struct Block {
     /// psql-style lines leave out. Not saved (`DbError` has no Deserialize).
     #[serde(skip)]
     pub db_error: Option<jnana_db::DbError>,
+    /// The statements db rewrote before sending, with what it sent
+    /// (`statements` keeps them as typed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran_as: Vec<RanAs>,
 }
 
 /// A block's query name and who gave it.
@@ -398,6 +402,14 @@ impl NameBy {
             NameBy::Agent(name) => name,
         }
     }
+}
+
+/// A statement of a block that db rewrote before sending (Oracle's LIMIT as
+/// FETCH FIRST, a bind block): as typed, and as sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanAs {
+    pub statement: String,
+    pub sent: String,
 }
 
 /// One write statement of a block and the rows it changed.
@@ -650,6 +662,14 @@ impl Block {
             affected: Vec::new(),
             name: None,
             db_error: None,
+            ran_as: Vec::new(),
+        }
+    }
+
+    /// Notes what db sent for statement `r` when it rewrote it.
+    pub fn record_sent(&mut self, r: &jnana_db::StatementResult) {
+        if let Some(sent) = r.sent.as_ref().filter(|s| s.trim() != r.sql.trim()) {
+            self.ran_as.push(RanAs { statement: r.sql.clone(), sent: sent.clone() });
         }
     }
 
@@ -825,7 +845,24 @@ mod tests {
             note: None,
             kind: jnana_db::StatementKind::Read,
             warnings: 0,
+            sent: None,
         }
+    }
+
+    #[test]
+    fn a_rewritten_statement_keeps_what_was_sent_for_the_agent() {
+        let mut b = Block::new(1, "SQL>".into(), "SELECT id FROM jnana_o LIMIT 1;".into());
+        let typed = "SELECT id FROM jnana_o LIMIT 1";
+        let sent = "SELECT id FROM jnana_o FETCH FIRST 1 ROWS ONLY";
+        b.record_sent(&jnana_db::StatementResult { sent: Some(sent.into()), ..result(typed, jnana_db::Outcome::Affected(0)) });
+        // Sent as typed (or no rewrite): nothing to note.
+        b.record_sent(&result("SELECT 1 FROM dual", jnana_db::Outcome::Affected(0)));
+        b.record_sent(&jnana_db::StatementResult { sent: Some("SELECT 2 FROM dual".into()), ..result("SELECT 2 FROM dual", jnana_db::Outcome::Affected(0)) });
+        assert_eq!(b.ran_as, vec![RanAs { statement: typed.into(), sent: sent.into() }]);
+        assert_eq!(b.agent_output(200).ran_as, b.ran_as, "the agent's answer carries it");
+        // Saved and read back with the block.
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.ran_as, b.ran_as);
     }
 
     #[test]

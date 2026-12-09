@@ -28,7 +28,7 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Affected, Block, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
+pub use block::{Affected, Block, RanAs, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
 /// Test support: what a chosen whole query shows at the prompt.
 #[cfg(any(test, feature = "test-support"))]
@@ -36,7 +36,7 @@ pub use tab::ReplaceShown;
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};
 pub use agent_text::AgentOutput;
-pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBackWhen, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{no_terminator_text, AgentLine,ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBackWhen, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,

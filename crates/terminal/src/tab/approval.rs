@@ -122,6 +122,32 @@ pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<S
     kept.iter().find(|t| coded(t)).or(kept.first()).map(|t| t.to_string())
 }
 
+/// The statements `sql` has on `engine`, as a script reads it (a last
+/// statement without a terminator counts; a PL/SQL block ends at its `/`).
+pub(crate) fn statement_count(sql: &str, engine: Engine) -> usize {
+    jnana_db::console::Console::new(engine).parse_script(sql).iter().filter(|s| matches!(s, Step::Sql { .. })).count()
+}
+
+/// Why dry-run block `b` of the agent's `sql` proves nothing, when it ran
+/// fewer of the agent's statements than `sql` has (the lines Jnana added
+/// don't count), or `sql` has none.
+pub(crate) fn dry_run_short(sql: &str, engine: Engine, b: &crate::Block) -> Option<String> {
+    let norm = |s: &str| s.trim().trim_end_matches(';').trim().to_ascii_lowercase();
+    let added: Vec<String> = b.agent.as_ref().map(|a| a.added.iter().map(|s| norm(s)).collect()).unwrap_or_default();
+    let ran = b.statements.iter().filter(|s| !added.contains(&norm(s))).count();
+    let expected = statement_count(sql, engine);
+    if expected == 0 {
+        Some("The dry run found no complete statement to run, so it shows nothing.".into())
+    } else if ran < expected {
+        Some(format!(
+            "The dry run ran {ran} of the {expected} statement{} in the input, so it shows nothing; check how the input ends (a PL/SQL block ends with a line holding only /).",
+            if expected == 1 { "" } else { "s" }
+        ))
+    } else {
+        None
+    }
+}
+
 fn engine_name(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgres => "PostgreSQL",
@@ -212,6 +238,10 @@ impl TerminalTab {
     pub fn dry_run_outcome(&self, id: u64, sql: &str) -> DryRun {
         let Some(b) = self.blocks.iter().find(|b| b.id == id) else { return DryRun::Failed("The dry run didn't finish.".into()) };
         match b.mark {
+            // A dry run that ran fewer of the agent's statements than its
+            // input has (a PL/SQL block cut off by a wrong terminator ran
+            // nothing) showed nothing: never an OK for the real run.
+            crate::Mark::Ok if let Some(why) = dry_run_short(sql, self.engine(), b) => DryRun::Failed(why),
             crate::Mark::Ok => DryRun::RolledBack(crate::WriteReport::of_block(b, sql, self.engine())),
             _ => DryRun::Failed(
                 failure_line(b.lines.iter().filter(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused)).map(|l| l.text.as_str()))
@@ -555,8 +585,47 @@ impl TerminalTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{engine_name, failure_line};
+    use super::{dry_run_short, engine_name, failure_line, statement_count};
+    use crate::block::{Block, BlockAgent};
     use jnana_db::Engine;
+
+    fn dry_block(statements: &[&str], added: &[&str]) -> Block {
+        let mut b = Block::new(1, "SQL>".into(), String::new());
+        b.statements = statements.iter().map(|s| s.to_string()).collect();
+        b.agent = Some(BlockAgent {
+            name: "Claude Code".into(),
+            reason: "r".into(),
+            step: None,
+            from_history: false,
+            dry_run: true,
+            approved: None,
+            added: added.iter().map(|s| s.to_string()).collect(),
+        });
+        b
+    }
+
+    #[test]
+    fn a_plsql_write_whose_dry_run_ran_nothing_is_a_failed_dry_run() {
+        let plsql = "BEGIN UPDATE jnana_o SET note = 't' WHERE id = 1; END;\n/";
+        assert_eq!(statement_count(plsql, Engine::Oracle), 1, "the block ends at its / line");
+        // The broken wrap ("…END;\n/;\nROLLBACK;"): only Jnana's ROLLBACK
+        // reached the server, so the UPDATE inside was never tried.
+        let nothing = dry_block(&["ROLLBACK"], &["ROLLBACK;"]);
+        let why = dry_run_short(plsql, Engine::Oracle, &nothing).expect("never an OK");
+        assert!(why.starts_with("The dry run ran 0 of the 1 statement in the input"), "{why}");
+        // Wrapped right: the block ran, then the ROLLBACK undid it.
+        let ran = dry_block(&["BEGIN UPDATE jnana_o SET note = 't' WHERE id = 1; END;", "ROLLBACK"], &["ROLLBACK;"]);
+        assert_eq!(dry_run_short(plsql, Engine::Oracle, &ran), None);
+        // Under a savepoint on PostgreSQL, two statements.
+        let pg = dry_block(
+            &["SAVEPOINT jnana_dry", "UPDATE t SET a = 1 WHERE id = 1", "ROLLBACK TO SAVEPOINT jnana_dry", "RELEASE SAVEPOINT jnana_dry"],
+            &["SAVEPOINT jnana_dry;", "ROLLBACK TO SAVEPOINT jnana_dry;", "RELEASE SAVEPOINT jnana_dry;"],
+        );
+        let two = "UPDATE t SET a = 1 WHERE id = 1; UPDATE t SET a = 2 WHERE id = 2";
+        assert!(dry_run_short(two, Engine::Postgres, &pg).is_some_and(|w| w.starts_with("The dry run ran 1 of the 2 statements")));
+        assert_eq!(dry_run_short("UPDATE t SET a = 1 WHERE id = 1", Engine::Postgres, &pg), None);
+        assert!(dry_run_short("  ", Engine::Postgres, &pg).is_some(), "no statement: no OK");
+    }
 
     #[test]
     fn engine_names() {

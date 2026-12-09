@@ -1393,6 +1393,11 @@ impl TerminalTab {
     /// Runs `input` as a new block; `from_settings`: the settings sheet ran
     /// it, and the block says so.
     fn launch_as(&mut self, input: String, from_settings: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // An agent's input with no terminator at the end: what's complete
+        // runs, the rest stays in the buffer as the client keeps it, and
+        // the block says so (an error), never an empty OK.
+        let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
+        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore).then(|| no_terminator_text(self.engine));
         let steps = self.console.parse(&input);
         let plan = self.plan_names(&input, &steps, from_settings, cx);
         let id = self.next_block;
@@ -1413,6 +1418,13 @@ impl TerminalTab {
                 .map(|(input, q)| PendingBlock { input, name: q.name.clone(), steps: VecDeque::from([q]), run_by: block.run_by, agent: block.agent.clone() })
                 .collect();
             queued.extend(first);
+        }
+        if let Some(text) = unended {
+            let err = Queued::named(Step::Error(text), None);
+            match self.rest.back_mut() {
+                Some(last) => last.steps.push_back(err),
+                None => queued.push_back(err),
+            }
         }
         block.name = block_name(&queued);
         self.blocks.push(block);
@@ -1732,6 +1744,7 @@ impl TerminalTab {
         let engine = self.engine;
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
+            b.record_sent(r);
             if failed {
                 b.record_error(r, engine);
             }
@@ -1761,18 +1774,24 @@ impl TerminalTab {
     fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
         let name = self.connection_name(cx);
         let engine = self.engine;
+        let open = match self.txn_shown(cx) {
+            TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
+            TxnShown::Idle | TxnShown::Failed => None,
+        };
         let truncates = c.reasons.iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { verb, .. } if is_truncate(verb)));
         let mut lines: Vec<Line> = c
             .reasons
             .iter()
             // TRUNCATE's own line already says whether it can be rolled back.
-            .filter(|r| !(truncates && matches!(r, jnana_db::Reason::ImplicitCommit { verb, .. } if is_truncate(verb))))
+            // (With a transaction open, the question about committing it
+            // stays.)
+            .filter(|r| !(truncates && open.is_none() && matches!(r, jnana_db::Reason::ImplicitCommit { verb, .. } if is_truncate(verb))))
             .map(|r| {
                 Line::new(
                     LineKind::Note,
                     match r {
                         jnana_db::Reason::UnboundedWrite { verb, table } => unbounded_text(verb, table.as_deref(), engine),
-                        jnana_db::Reason::ImplicitCommit { verb, .. } => format!("{verb} commits at once on {name}; it can't be rolled back."),
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => implicit_commit_text(verb, &name, open),
                         jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
                     },
                 )
@@ -2514,6 +2533,23 @@ fn keychain_line(waits: bool, connected: bool, held: bool) -> Option<&'static st
     (waits && !connected && !held).then_some(jnana_connections::KEYCHAIN_WAIT)
 }
 
+/// An agent's input that ends without a terminator: the error its block
+/// shows (the text stays in the buffer, as the client keeps it).
+pub fn no_terminator_text(engine: Engine) -> String {
+    let end = match engine {
+        Engine::Oracle => "add ; at the end, or a line holding only / after a PL/SQL block",
+        Engine::Postgres | Engine::MySql => "add ; at the end",
+    };
+    format!("No terminator: the last statement didn't run; {end}.")
+}
+
+/// The gate's line for a statement that commits by itself: db's question
+/// while a transaction is open (it would commit those writes first), else
+/// that it can't be rolled back.
+fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
+    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| format!("{verb} commits at once on {name}; it can't be rolled back."))
+}
+
 fn is_truncate(verb: &str) -> bool {
     verb.eq_ignore_ascii_case("TRUNCATE")
 }
@@ -2557,6 +2593,33 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_s_input_without_a_terminator_is_an_error_not_an_empty_ok() {
+        for engine in [Engine::Oracle, Engine::Postgres, Engine::MySql] {
+            let c = jnana_db::console::Console::new(engine);
+            assert_eq!(c.completeness("SELECT id FROM jnana_o"), Completeness::NeedMore, "{engine:?}");
+            assert_eq!(c.completeness("SELECT id FROM jnana_o;"), Completeness::Complete, "{engine:?}");
+        }
+        assert_eq!(
+            no_terminator_text(Engine::Oracle),
+            "No terminator: the last statement didn't run; add ; at the end, or a line holding only / after a PL/SQL block."
+        );
+        assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn't run; add ; at the end.");
+    }
+
+    #[test]
+    fn ddl_in_an_open_transaction_says_it_would_commit_it_first() {
+        assert_eq!(
+            implicit_commit_text("ALTER TABLE", "Local Oracle", Some((2, false))),
+            "ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first."
+        );
+        assert_eq!(
+            implicit_commit_text("ALTER TABLE", "Local Oracle", Some((0, true))),
+            "ALTER TABLE commits by itself: it would commit the open transaction (writes not counted) first."
+        );
+        assert_eq!(implicit_commit_text("ALTER TABLE", "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can't be rolled back.");
+    }
 
     #[test]
     fn truncate_says_it_empties_the_table_and_whether_it_can_be_undone() {
