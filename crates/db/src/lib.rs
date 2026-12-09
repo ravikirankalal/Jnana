@@ -42,7 +42,9 @@ pub use history::{
     History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
-pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
+pub use agents::{
+    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CoveredQuestion, YourAllow,
+};
 pub use catalog::{CatalogColumn, ForeignKey};
 pub use error::DbError;
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
