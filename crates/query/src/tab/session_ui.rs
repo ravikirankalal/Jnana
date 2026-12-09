@@ -479,7 +479,7 @@ impl QueryTab {
                     .into_iter()
                     .map(|r| {
                         let err = match r.outcome {
-                            Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
+                            Outcome::Error(e) | Outcome::Unknown(e) => Some(jnana_db::error::without_position(&e).into_owned()),
                             _ => None,
                         };
                         (r.sql, err)

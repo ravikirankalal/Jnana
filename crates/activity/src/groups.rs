@@ -219,7 +219,8 @@ impl QueryGroup {
             2 => "Failed twice".to_string(),
             n => format!("Failed {n} times"),
         };
-        let error = last.status.as_ref().err().and_then(|e| e.lines().next()).unwrap_or_default();
+        let error = last.status.as_ref().err().map(|e| jnana_db::error::without_position(e).into_owned()).unwrap_or_default();
+        let error = error.lines().next().unwrap_or_default();
         Some((count, format!("at {}: {error}", last.at.format("%H:%M"))))
     }
 }

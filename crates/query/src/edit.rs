@@ -278,7 +278,9 @@ impl ReviewPanel {
     /// The server's error after everything was rolled back.
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.applying = false;
-        self.error = Some(error.into());
+        let error: SharedString = error.into();
+        // Not PostgreSQL's "POSITION: n" line (it is for locating, not reading).
+        self.error = Some(jnana_db::error::without_position(&error).into_owned().into());
         cx.notify();
     }
 

@@ -1021,7 +1021,9 @@ impl ResultsControls {
                                     if let Some(window) = cx.active_window() {
                                         _ = window.update(cx, |_, window, cx| {
                                             window.push_notification(
-                                                gpui_kit::component::notification::Notification::error(SharedString::from(e)),
+                                                gpui_kit::component::notification::Notification::error(SharedString::from(
+                                                    jnana_db::error::without_position(&e).into_owned(),
+                                                )),
                                                 cx,
                                             )
                                         });

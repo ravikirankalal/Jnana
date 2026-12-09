@@ -50,11 +50,16 @@ pub struct Message {
 }
 
 impl Message {
+    /// `body` is shown without PostgreSQL's trailing "POSITION: n" line
+    /// (the server's error text carries it for locating, not reading).
     pub fn new(tone: Tone, title: impl Into<String>, body: Option<String>) -> Self {
         Self {
             tone,
             title: title.into(),
-            body,
+            body: body.map(|b| match jnana_db::error::without_position(&b) {
+                std::borrow::Cow::Borrowed(_) => b,
+                std::borrow::Cow::Owned(stripped) => stripped,
+            }),
             at: chrono::Local::now(),
             session_lost: false,
             offers_run_again: true,
@@ -296,6 +301,18 @@ mod tests {
         let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
+    }
+
+    /// PostgreSQL's "POSITION: n" line is for locating the error, never shown.
+    #[test]
+    fn a_failed_statement_shows_its_error_without_the_position_line() {
+        let err = "ERROR: column \"nmae\" does not exist\nSQLSTATE: 42703\nPOSITION: 8";
+        let m = for_summary(&result("select nmae from t", StreamOutcome::Error(err.into())), 1000);
+        assert_eq!(m.body.as_deref(), Some("ERROR: column \"nmae\" does not exist\nSQLSTATE: 42703"));
+        let m = Message::new(Tone::Error, "Couldn’t explain", Some("syntax error at or near \"form\"\nPOSITION: 10".into()));
+        assert_eq!(m.body.as_deref(), Some("syntax error at or near \"form\""));
+        // Text without one is kept as it is.
+        assert_eq!(Message::new(Tone::Error, "x", Some("ORA-00942: table or view does not exist".into())).body.as_deref(), Some("ORA-00942: table or view does not exist"));
     }
 
     #[test]
