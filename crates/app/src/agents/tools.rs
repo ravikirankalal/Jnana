@@ -1263,6 +1263,7 @@ pub(super) fn block_json(b: &Block) -> Value {
     // The terminal's text for an agent: long cells cut, the footer kept,
     // and a note on what was cut and how to get the rest.
     let out = b.agent_output(MAX_LINES);
+    let out_ran_as = out.ran_as.clone();
     let error = matches!(b.mark, jnana_terminal::Mark::Error | jnana_terminal::Mark::Refused | jnana_terminal::Mark::Cancelled).then(|| {
         // The driver's "POSITION: n" line is not for reading: dropped.
         let lines: Vec<(bool, &str)> = b
@@ -1318,16 +1319,19 @@ pub(super) fn block_json(b: &Block) -> Value {
         "rows_changed": b.rows_changed(),
     });
     // The input ended without a terminator: its last statement didn't run.
-    if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && l.text.starts_with(NO_TERMINATOR)) {
+    // The terminal's own text (the block doesn't say its engine: any of them).
+    let unended = |t: &str| [Engine::Postgres, Engine::MySql, Engine::Oracle].into_iter().any(|e| t == jnana_terminal::no_terminator_text(e));
+    if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && unended(&l.text)) {
         out["status"] = json!("incomplete");
         out["error"] = json!({ "code": "incomplete", "message": line.text });
         out["next"] = json!(INCOMPLETE_NEXT);
     }
+    // What db sent in place of a statement (Oracle's LIMIT as FETCH FIRST).
+    if !out_ran_as.is_empty() {
+        out["ran_as"] = json!(out_ran_as.iter().map(|r| json!({ "statement": r.statement, "sent": r.sent })).collect::<Vec<_>>());
+    }
     out
 }
-
-/// How the terminal's `no_terminator_text` begins.
-const NO_TERMINATOR: &str = "No terminator:";
 
 /// What an agent does with an input that wasn't ended.
 const INCOMPLETE_NEXT: &str = "add ; (or a / line after a PL/SQL block)";
@@ -1863,16 +1867,29 @@ mod tests {
 
     /// An input with no terminator: incomplete, in the terminal's words,
     /// with what to add.
+    /// What db sent in place of a statement is in the answer.
+    #[test]
+    fn a_rewritten_statement_says_what_was_sent() {
+        let mut b = Block::new(3, "ORA>".into(), "select * from orders limit 5".into());
+        b.mark = jnana_terminal::Mark::Ok;
+        b.ran_as.push(jnana_terminal::RanAs { statement: "select * from orders limit 5".into(), sent: "select * from orders FETCH FIRST 5 ROWS ONLY".into() });
+        let out = block_json(&b);
+        assert_eq!(out["ran_as"], json!([{ "statement": "select * from orders limit 5", "sent": "select * from orders FETCH FIRST 5 ROWS ONLY" }]));
+        // A plain message line saying "No terminator…" in the output isn't one.
+        let mut plain = Block::new(4, "ORA>".into(), "select 1 from dual;".into());
+        plain.mark = jnana_terminal::Mark::Ok;
+        plain.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, "No terminator: something else"));
+        assert_ne!(block_json(&plain)["status"], "incomplete");
+    }
+
     #[test]
     fn an_unended_input_is_incomplete() {
         let mut b = Block::new(2, "ORA>".into(), "update t set a = 1".into());
         b.mark = jnana_terminal::Mark::Error;
-        b.lines.push(jnana_terminal::Line::new(
-            jnana_terminal::LineKind::Error,
-            "No terminator: the last statement didn't run; add ; at the end, or a line holding only / after a PL/SQL block.",
-        ));
+        b.lines.push(jnana_terminal::Line::new(jnana_terminal::LineKind::Error, jnana_terminal::no_terminator_text(Engine::Oracle)));
         let out = block_json(&b);
         assert_eq!(out["status"], "incomplete");
+        assert!(out.get("ran_as").is_none(), "only when db rewrote one");
         assert_eq!(out["error"]["code"], "incomplete");
         assert!(out["error"]["message"].as_str().unwrap().starts_with("No terminator:"));
         assert_eq!(out["next"], INCOMPLETE_NEXT);
