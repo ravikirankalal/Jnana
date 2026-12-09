@@ -66,7 +66,8 @@ What each level means:
   - A strip at the top says whose tab it is, with Stop statement while something runs.
   - Since phase 9 the terminal is shared: the user types at their own prompt in it too (see `docs/PHASE9.md`).
 - **The reason.** Every input comes with the agent's reason, which is required. It is shown above the input in the tab, and in Activity next to the SQL.
-- **Activity.** The agent's statements are tagged with its name.
+- **Activity.** The agent's statements are tagged with its name. The list follows new entries from the bottom. **Open** on an entry (and ⌘K's recent queries) whose query no tab holds puts it into that connection's scratch file, unrun; it never runs on ↵.
+- **Engine marks.** Engine icons are drawn in the engine's brand colour, per theme (tabs, sidebar, status bar, palette, Connections page, start view, New connection dialog). The colours are in `jnana_ui::engine_color`.
 - **Refused writes.** A write outside the agent's access is not sent. The block says why; the agent can use `ask_to_run` so the user runs it themselves.
 - **Status bar.** It shows "Claude Code connected" with a Disconnect button. While an agent waits for a Commit, it says "{agent} is waiting for your Commit on {connection}".
 - **The Commit bar.** When the agent waits with `wait_transaction`, the Commit bar says "{agent} is waiting for your Commit or Roll back" (only "Roll back" once the transaction has failed). The Agent page says "{agent} is waiting for your Commit".
@@ -148,10 +149,10 @@ The tools are in `agents/tools.rs`:
 | Tool | Does |
 |---|---|
 | `list_connections` | The connections the agent may use: name, id, engine, database, environment, access, status |
-| `open_terminal` | Opens a terminal tab for the agent on a connection, in front, and waits for its session |
+| `open_terminal` | Opens a terminal tab for the agent on a connection, in front, and waits for its session. If the terminal's connection was lost it reconnects and waits; `connected` is true only when the session is ready |
 | `run` | `sql` and `reason` are required. Shows the input in the prompt for a moment, runs it as a block that carries the reason, waits (default 120 s), and returns the new blocks. Says when the user is asked to confirm |
 | `read_terminal` | The blocks of one of the agent's terminals (after `since_block`) |
-| `stop` | Cancels what the agent's terminal runs |
+| `stop` | Cancels what the agent's terminal runs, and says what it stopped (see Run answers) |
 | `recent_runs` | The latest Result history runs on connections the agent may use |
 
 Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`). Phase 14 adds the tools below (contracts in `docs/PHASE14.md`):
@@ -186,6 +187,20 @@ What `run`, `dry_run` and `read_terminal` send back, beyond the basics:
   - They never write for real: they run past Jnana's questions, then roll back.
   - They refuse statements that commit by themselves (DDL on MySQL and Oracle).
   - On PostgreSQL, DDL in a dry run runs and is rolled back.
+  - A PL/SQL block's dry run keeps its `/` line (never `/;`).
+  - A dry run that ran fewer statements than the input holds is `dry_run_failed`, not a pass.
+- **`position`.** A database error answer carries `error.position: {line, column}` when the database gave one (PostgreSQL). Jnana hides PostgreSQL's raw `POSITION` line in the error text.
+- **`status: "incomplete"`.** Input with no terminator (no `;`, and no line holding only `/` after a PL/SQL block) does not run its last statement. The answer says `status: "incomplete"` with `error.code: "incomplete"`, in the terminal's own words.
+- **`access_changed`.** When the user chose Always allow on a write's approval card, the answer says so: `{from: "ask_writes", to: "read_write", by: "user", message}`. A plain Run it approves that one write only.
+- **Transactions that can't be saved.** When a transaction is aborted, `transaction` also says `writes_lost: true` and `next: "ROLLBACK"`; the counts stay but nothing in it can be saved.
+- **Read-only transactions need no user.** A transaction with no writes (BEGIN; SELECT …) answers `waits_for_user: false` and `next: "ROLLBACK"`. The agent ends it itself, whatever Confirm commits says.
+- **Running and cancelled.** A block still running carries `elapsed_ms` (the time so far) and what to do next. A cancelled block's `error` has `cancelled_by`: `"agent"` if the agent stopped it, otherwise `"user"`.
+- **`stop`** answers `stopped` (true or false). When it stopped a run it also gives that run's `block`, `status` and `elapsed_ms`.
+- **What was sent.** Where Jnana rewrites a statement before sending it (Oracle's LIMIT as FETCH FIRST, a terminal's bind-variable block), the result keeps the SQL actually sent (`StatementResult.sent`), and the block's output says "Ran as …" (`ran_as`).
+- **Oracle.**
+  - `::` is not a bind. An unbound bind variable fails at once with ORA-01008.
+  - A timestamp shows the column's precision (FF by default).
+  - Oracle treats '' as NULL, so `check` adds a note on a write that sets '' ("this sets NULL, not an empty string").
 
 ### Names and handles
 
@@ -236,7 +251,7 @@ Each answer carries `writes`, `rows_changed` and `ended_by` (`user`, `agent` or 
 ```
 
 - `kind` is `read`, `write`, `ddl`, `command` or `transaction`.
-- `needs` is `nothing`, `approval`, `typed_name`, `confirm` or `ask_to_run`. `confirm` is for an UPDATE or DELETE with no WHERE, or a statement that commits by itself, when those preferences are on. Ask before writes gives `approval` (`typed_name` on Production); Read and write gives `nothing`. SET, SHOW and transaction control give `nothing`.
+- `needs` is `nothing`, `approval`, `typed_name`, `confirm` or `ask_to_run`. `confirm` is for an UPDATE or DELETE with no WHERE, TRUNCATE (an unbounded write on every engine), or a statement that commits by itself, when those preferences are on. A statement that commits by itself also asks while a transaction is open, whatever Confirm commits says. `check` follows the run's own gate, so its answer is the question the run would ask. Ask before writes gives `approval` (`typed_name` on Production); Read and write gives `nothing`. SET, SHOW and transaction control give `nothing`.
 - A refused statement has `allowed: false`, a `code` (`no_access`, `read_only`, or `transaction_open` for a PostgreSQL statement that can't run in a transaction while Confirm commits is on) and `needs: "ask_to_run"`.
 
 `batch` runs `check` over its `run` steps before it starts. If a step would be refused, nothing runs and the answer says so with that step's code (`Nothing ran: …`), unless `stop_on_error` is false.
@@ -279,6 +294,7 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 ### Terminals (14k)
 
 - `open_terminal` always sends `reused` and `adopted` (both false on a fresh open). It reuses the agent's terminal on that connection (`reused: true`). If a terminal of the same client expired or is resumable, it adopts it (`adopted: true`, with the last blocks). `new: true` opens another one instead, up to the cap.
+- **Connecting.** `open_terminal` never answers `connected: true` early. A terminal that is not connected yet answers `connected: false`; `run` on it sends nothing and says to call again. In the terminal, opening holds its lock only briefly, every step after login has a timeout, and a cancelled open leaves no session behind. A connect that takes longer than 25 s fails in the terminal with its reason and a Retry.
 - **Waiting for the keychain.** If the connection's saved password is still being read from the macOS keychain, `open_terminal` answers `connected: false` with `waiting_for: "keychain"`, the message "Waiting for macOS keychain access (answer the keychain prompt)" and `retry_after_ms: 3000`. `run` on such a terminal answers with code `connecting`, the same message and `retry_after_ms`. The agent tells the user, then calls again once `list_tabs` says the terminal is connected.
 - **Keychain denied.** If the user denies keychain access, connects fail with "Couldn't read saved passwords from the macOS keychain: <error>". The user can ask again from **Preferences › About › Passwords › Try again**.
 - The cap is **Preferences › Agents › Terminals per agent per connection**: 1 to 5, 2 by default. Past it, `too_many_terminals`.
@@ -289,7 +305,8 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 
 After each statement the user runs, Jnana asks the server on the same session whether a transaction is open and whether it wrote. This is not recorded in History or Activity. A plain read outside a transaction is not asked about.
 - PostgreSQL: `txid_current_if_assigned()`, and a check whether the transaction has started, so `BEGIN` followed by an `UPDATE` that changed 0 rows stays open (issue #111).
-- MySQL: `information_schema.innodb_trx` for the session. It needs the PROCESS privilege; without it the check turns itself off.
+- MariaDB: `@@in_transaction`. It needs no privilege, and says only whether a transaction is open, not whether it wrote (no "wrote" signal), so writes there are counted by Jnana alone.
+- MySQL proper has no server check; Jnana's own count stands. On MySQL and MariaDB the statement's warnings are read before any follow-up query, so the follow-up doesn't clear them.
 - Oracle: `DBMS_TRANSACTION.LOCAL_TRANSACTION_ID`.
 
 The server wins when the two disagree. A transaction the server says is open, with writes Jnana did not count, shows as "writes not counted" (`transaction.writes` is null and `uncounted` is true). A transaction the server says has ended clears the counts.

@@ -301,7 +301,7 @@ check { sql, connection | terminal }
 **From now on**, after every statement in a session (user, agent or file), the session asks the server whether a transaction is open, with one cheap query per engine on the same connection:
 - **Oracle:** `SELECT DBMS_TRANSACTION.LOCAL_TRANSACTION_ID FROM dual` (null means none);
 - **PostgreSQL:** `SELECT pg_current_xact_id_if_assigned()` (13+; `txid_current_if_assigned()` before that);
-- **MySQL/MariaDB:** `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()`.
+- **MySQL/MariaDB:** `SELECT COUNT(*) FROM information_schema.innodb_trx WHERE trx_mysql_thread_id = CONNECTION_ID()`. (Superseded: MariaDB uses `@@in_transaction`, and MySQL proper has no server check; see "Landed after the first build".)
 
 **How the answer is used:**
 - **The server's answer wins** for open versus closed:
@@ -472,3 +472,20 @@ The plan and decisions 1 to 11 were approved on 8 Dec. The canvas "Jnana phase 1
   - The empty state gets a second button, "New terminal ⌃`".
   - Keyboard shortcuts lists New terminal.
   - ⌃` with no connection open opens ⌘K on the connection list; the connection picked there opens with a terminal.
+- **Landed after the first build (9 Dec, commits 89612ce to 8bfd044).**
+  - **Transaction check.** MariaDB's server check is now `@@in_transaction`: no PROCESS privilege, and no "wrote" signal (open or not only). MySQL proper has no server check. Warnings are read before any follow-up query. This replaces the `innodb_trx` plan in 14n.
+  - **Terminal open.** The lock is held only briefly, every step after login has a timeout, and a cancelled open leaks no session. The terminal fails a connect after 25 s with its reason and a Retry. `open_terminal` reconnects and waits, and says `connected: true` only when the session is ready.
+  - **The gate.** TRUNCATE is an unbounded write on every engine (confirm). A statement that commits by itself asks while a transaction is open, whatever Confirm commits says. `check` follows the gate, so it reports the question the run asks.
+  - **Oracle.** `::` is no bind. A bind left unbound fails at once with ORA-01008. Timestamps show the column's precision (FF by default). `check` notes that '' is NULL.
+  - **Positions and what was sent.** `DbError.position` (PostgreSQL), and agents' `error.position`. `StatementResult.sent` and the block's `ran_as` keep the SQL Jnana actually sent when it rewrote a statement.
+  - **Agent answers.**
+    - Dry runs keep a PL/SQL `/` line, and a dry run that ran fewer statements than the input holds is `dry_run_failed`.
+    - `status: incomplete` for an input with no terminator.
+    - `access_changed` after Always allow on an approval card.
+    - `writes_lost` with `next: ROLLBACK` on an aborted transaction; a read-only transaction needs no user.
+    - `stop` says what it stopped, a cancelled block says `cancelled_by`, and a running block carries `elapsed_ms`.
+  - **UI.**
+    - The Activity list follows new entries from the bottom.
+    - ⌘K and Activity's Open put a query that no tab holds into the connection's scratch file, unrun.
+    - Engine marks are in the brand colour per theme (canvas option A; colours in `jnana_ui::engine_color`).
+  - **Docs.** `docs/archive/` now holds old screenshots (history only; see its README). Current shots are in `docs/screenshots/showcase/`.
