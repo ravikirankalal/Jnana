@@ -232,6 +232,15 @@ html { scroll-behavior: smooth; }
 
     <section id="goals">
       <h2>2. Goals and constraints</h2>
+      <h3>Core principle: transparent agency</h3>
+      <p>The first principle, and the one every agent feature and fix is judged against. Everything an agent does in Jnana happens in plain sight and is told truthfully, both ways.</p>
+      <ol>
+        <li><b>The user sees each agent action where it happens</b> (its tab, terminal or grid, its strip, Activity), with the SQL actually sent, who ran it and why. <i>Built as:</i> every agent run is a visible block in the agent&#x27;s terminal tab, marked with its agent and reason (D17); the approval card shows the dry run before a write; <code>ran_as</code> and <code>StatementResult.sent</code> keep the SQL Jnana actually sent when it rewrote a statement (D21); Activity lists every statement with its origin.</li>
+        <li><b>Nothing runs behind the user&#x27;s back or behind an open prompt, and an agent never applies what the user is asked to decide</b> (Review, Run it, Run anyway, a typed name). <i>Built as:</i> the approval cards and Production&#x27;s typed name (D16, D17); Jnana&#x27;s confirmations block its window, so a run, <code>run_file</code> or batch stops at that statement; while a prompt is open, any call that would act in that window answers <code>user_prompt_open</code> with the prompt and its request (D21).</li>
+        <li><b>The agent is told exactly what happened:</b> never a silent or empty answer, never &quot;success&quot; for something that failed, didn&#x27;t run, or still waits for the user. <i>Built as:</i> the one error shape with its codes and <code>needs_user</code> answers (D21); <code>not_run</code> lists the statements that never ran; <code>ran_as</code>, <code>dry_run_undone</code>, <code>aborted</code> and <code>ended</code> say what happened to the SQL and the transaction; the transaction state comes from the server (D23).</li>
+        <li><b>The user can always see, stop or take back what an agent is doing:</b> the agent strip, Release, Disconnect, Esc on a waiting dialog, the Commit bar for the open transaction, and Undo for what Jnana did on the user&#x27;s behalf. <i>Built as:</i> one agent per connection with Release (D21), the Commit and Roll back bar, and the dry run rolled back before any write (D23).</li>
+      </ol>
+      <p>The same four points are the agents&#x27; contract in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/AGENTS.md">AGENTS.md</a> (Run answers, Answers that need the user, Waiting for the user). Visual consequences, such as the result header and the Activity log, are in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>.</p>
       <h3>Goals</h3>
       <div class="cards">
         <div class="card"><h4>Responsive</h4><p>The interface never waits on a database server. Large results appear progressively and stay smooth to scroll.</p></div>
