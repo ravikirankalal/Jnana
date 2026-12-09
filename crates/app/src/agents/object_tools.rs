@@ -276,6 +276,15 @@ pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentE
 /// the input, and the lines Jnana added (drawn faint, "added by Jnana").
 /// `in_transaction` (14e): under the savepoint `jnana_dry` instead, undone
 /// with ROLLBACK TO SAVEPOINT and released where the engine has RELEASE.
+/// The agent's `sql` ended so what follows it is a statement of its own:
+/// kept as it is after a PL/SQL block's `/` line (a `;` there would make
+/// `/;`, which runs nothing) or a `;`, else with `;` added.
+pub(super) fn terminated(sql: &str) -> String {
+    let s = sql.trim_end();
+    let slash = s.lines().last().is_some_and(|l| l.trim() == "/");
+    if slash || s.ends_with(';') { s.to_string() } else { format!("{s};") }
+}
+
 pub(super) fn dry_run_input(engine: Engine, sql: &str, in_transaction: bool) -> (String, Vec<String>) {
     let (open, undo, release) = if in_transaction {
         let (open, undo) = jnana_db::savepoint_wrap(engine, jnana_db::DRY_RUN_SAVEPOINT);
@@ -293,7 +302,7 @@ pub(super) fn dry_run_input(engine: Engine, sql: &str, in_transaction: bool) -> 
     added.push(undo.clone());
     added.extend(release.iter().cloned());
     let mut lines: Vec<String> = open.into_iter().chain(preview).collect();
-    lines.push(format!("{sql};"));
+    lines.push(terminated(sql));
     lines.push(undo);
     lines.extend(release);
     (lines.join("\n"), added)
@@ -368,6 +377,25 @@ pub(super) fn outcome(tab: &Entity<TerminalTab>, ix: usize, text: String, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P0: a PL/SQL block ends with its / line, never "/;" (which ran
+    /// nothing and skipped the dry run); ROLLBACK follows on its own line.
+    #[test]
+    fn a_plsql_dry_run_keeps_its_slash_and_rolls_back() {
+        let block = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\nEND;\n/";
+        let (input, added) = dry_run_input(Engine::Oracle, block, false);
+        assert!(input.ends_with("END;\n/\nROLLBACK;"), "{input}");
+        assert!(!input.contains("/;"), "{input}");
+        assert_eq!(added, vec!["ROLLBACK;".to_string()]);
+        // As approval passes it: the agent's text with a trailing ; trimmed.
+        let body = format!("{block}\n").trim().trim_end_matches(';').trim().to_string();
+        assert!(dry_run_input(Engine::Oracle, &body, false).0.ends_with("END;\n/\nROLLBACK;"));
+        assert_eq!(terminated("UPDATE t SET a = 1"), "UPDATE t SET a = 1;");
+        assert_eq!(terminated("UPDATE t SET a = 1;  "), "UPDATE t SET a = 1;");
+        assert_eq!(terminated("BEGIN NULL; END;\n  /  "), "BEGIN NULL; END;\n  /");
+        let (pg, _) = dry_run_input(Engine::Postgres, "UPDATE t SET a = 1 WHERE id = 2", false);
+        assert!(pg.starts_with("BEGIN;") && pg.ends_with("UPDATE t SET a = 1 WHERE id = 2;\nROLLBACK;"), "{pg}");
+    }
 
     /// 14e: inside an open transaction, a dry run refuses what a savepoint
     /// can't undo, with transaction_open.

@@ -33,6 +33,10 @@ pub struct Rules {
     /// Preferences › Ask before an UPDATE or DELETE without WHERE (the
     /// run's gate asks Run anyway / Esc).
     pub confirm_unbounded: bool,
+    /// The session of the agent's terminal there, as the gate sees it (its
+    /// open transaction and writes): a statement that commits by itself
+    /// would commit that transaction first.
+    pub gate: jnana_db::gate::GateState,
 }
 
 /// One statement's verdict.
@@ -96,6 +100,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                 _ => ok(
                     "nothing",
                     Some(match implicit {
+                        Some(i) if rules.gate.open.is_some() => format!("{i}. It has no dry run."),
                         Some(i) => format!("{i}. It runs at once, with no dry run."),
                         None => "It is dry-run first and runs only if the dry run works.".into(),
                     }),
@@ -109,22 +114,36 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
 /// The question the run's gate asks before `sql` (Run anyway, or Esc), as
 /// the terminal words it: an UPDATE or DELETE without WHERE, or, with
 /// Confirm commits on, a statement that commits by itself.
+/// The run's gate decides (one rule): its first question, in the agent's
+/// words.
 fn confirmation(sql: &str, rules: Rules) -> Option<String> {
-    if rules.confirm_unbounded
-        && let Some((verb, table)) = jnana_db::gate::unbounded_write(sql)
-    {
-        let table = table.as_deref().unwrap_or("the table");
-        // PostgreSQL's TRUNCATE is transactional; elsewhere it commits.
-        return Some(if verb == "TRUNCATE" && rules.engine == Engine::Postgres {
-            format!("TRUNCATE empties {table}: every row goes. It's dry-run first, and it stays undoable until COMMIT. The run asks the user to Run anyway, or Esc")
-        } else if verb == "TRUNCATE" {
-            format!("TRUNCATE empties {table}: every row goes, and it can't be rolled back. The run asks the user to Run anyway, or Esc")
-        } else {
-            format!("{verb} has no WHERE: it changes every row of {table}. The run asks the user to Run anyway, or Esc")
-        });
-    }
-    (rules.confirms_commits && jnana_db::commits_implicitly(sql, rules.engine))
-        .then(|| format!("{} commits by itself, so the run asks the user to Run anyway, or Esc", jnana_db::gate::implicit_commit_verb(sql)))
+    use jnana_db::gate::{GatePrefs, Mode, Reason, Source, Verdict as GateVerdict, evaluate, implicit_commit_question};
+    // Access (read-only) is the agent's, checked before this; refusals are
+    // `verdict`'s.
+    let mode = Mode { read_only: false, confirm_commits: rules.confirms_commits, production: rules.production };
+    let prefs = GatePrefs { confirm_unbounded_writes: rules.confirm_unbounded };
+    let GateVerdict::Confirm(reasons) = evaluate(mode, rules.engine, prefs, rules.gate, Source::Typed, &[sql.to_string()], "") else { return None };
+    const ASKS: &str = "The run asks the user to Run anyway, or Esc";
+    reasons.into_iter().find_map(|r| match r {
+        Reason::UnboundedWrite { verb, table } => {
+            let table = table.as_deref().unwrap_or("the table");
+            // PostgreSQL's TRUNCATE is transactional; elsewhere it commits.
+            Some(if verb == "TRUNCATE" && rules.engine == Engine::Postgres {
+                format!("TRUNCATE empties {table}: every row goes. It stays undoable until COMMIT. {ASKS}")
+            } else if verb == "TRUNCATE" {
+                format!("TRUNCATE empties {table}: every row goes, and it can't be rolled back. {ASKS}")
+            } else {
+                format!("{verb} has no WHERE: it changes every row of {table}. {ASKS}")
+            })
+        }
+        // A transaction is open: it would commit it first, whatever
+        // Confirm commits says.
+        Reason::ImplicitCommit { verb, .. } => Some(match implicit_commit_question(&verb, rules.gate.open) {
+            Some(q) => format!("{q} {ASKS}; or end the transaction first"),
+            None => format!("{verb} commits by itself, so the run asks the user to Run anyway, or Esc"),
+        }),
+        Reason::AnalyzeRuns { .. } => None,
+    })
 }
 
 /// `v` with the gate's question: needs `confirm` where it needed nothing
@@ -139,6 +158,36 @@ fn with_confirmation(mut v: Verdict, question: Option<String>) -> Verdict {
         None => format!("{q}."),
     });
     v
+}
+
+/// Whether `stmt` gives a value as the empty string literal `''` (after
+/// `=`, `,` or `(`, before `,`, `)`, `;`, a space or the end), not a quote
+/// doubled inside a longer string ('it''s').
+fn sets_empty_string(stmt: &str) -> bool {
+    let b = stmt.as_bytes();
+    let mut in_string = false;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            if !in_string && b.get(i + 1) == Some(&b'\'') {
+                let before = stmt[..i].trim_end().chars().last();
+                let after = stmt[i + 2..].chars().next();
+                if matches!(before, Some('=' | ',' | '(')) && after.is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ')' | ';')) {
+                    return true;
+                }
+                i += 2;
+                continue;
+            }
+            // Inside a string, '' is a quote: skip it.
+            if in_string && b.get(i + 1) == Some(&b'\'') {
+                i += 2;
+                continue;
+            }
+            in_string = !in_string;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The server's name as the user knows it: MariaDB when a connect said so.
@@ -171,6 +220,9 @@ pub fn check_sql(args: &Value, sql: &str, rules: Rules) -> Result<Vec<Value>, Ag
             if let Some(code) = v.code {
                 out["code"] = json!(code.word());
             }
+            if rules.engine == Engine::Oracle && v.kind == CheckKind::Write && sets_empty_string(stmt) {
+                out["note"] = json!("On Oracle '' is NULL: this sets NULL, not an empty string (and fails on a NOT NULL column).");
+            }
             out
         })
         .collect())
@@ -194,7 +246,35 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
         }
     };
     let access = cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.access_to(&profile));
-    Ok(Rules { engine: profile.engine, mark: profile.mark(), access, production: profile.environment == Some(Environment::Production), confirms_commits: profile.confirms_commits(), confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes) })
+    // The transaction open where the agent would run it: the terminal
+    // named, else the agent's latest terminal on that connection.
+    let tab = match str_arg(args, "terminal") {
+        Some(_) => readable_terminal(client, args, t, cx).ok(),
+        None => cx.update(|cx| super::Hub::global(cx).read(cx).session_terminals_on(client, profile.id, cx).last().cloned()),
+    };
+    let gate = tab
+        .and_then(|tab| {
+            cx.update(|cx| {
+                let key = tab.read(cx).session_key()?;
+                let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+                let snap = registry.snapshot(key)?;
+                Some(jnana_db::gate::GateState {
+                    epoch: snap.epoch,
+                    txn: snap.txn.as_ref().map(|t| t.id),
+                    open: snap.txn.as_ref().map(|t| (t.writes.len(), t.uncounted())),
+                })
+            })
+        })
+        .unwrap_or_else(|| jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST));
+    Ok(Rules {
+        engine: profile.engine,
+        mark: profile.mark(),
+        access,
+        production: profile.environment == Some(Environment::Production),
+        confirms_commits: profile.confirms_commits(),
+        confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes),
+        gate,
+    })
 }
 
 fn check(client: ClientId, args: &Value, t: &Target, cx: &mut gpui_kit::AsyncApp) -> Res {
@@ -254,7 +334,18 @@ mod tests {
     use super::*;
 
     fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
-        Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, production, confirms_commits, confirm_unbounded: true }
+        Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, production, confirms_commits, confirm_unbounded: true, gate: idle() }
+    }
+
+    /// No transaction open.
+    fn idle() -> jnana_db::gate::GateState {
+        jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST)
+    }
+
+    /// A transaction open with `writes` (`uncounted`: more the parser
+    /// couldn't count).
+    fn open(writes: usize, uncounted: bool) -> jnana_db::gate::GateState {
+        jnana_db::gate::GateState { epoch: jnana_db::Epoch::FIRST, txn: Some(jnana_db::TxnId::for_test(1)), open: Some((writes, uncounted)) }
     }
 
     #[test]
@@ -291,11 +382,44 @@ mod tests {
 
     #[test]
     fn ddl_that_commits_says_so() {
-        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true });
+        let v = verdict("create table t (id int)", Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true, gate: idle() });
         assert_eq!(v.kind, CheckKind::Ddl);
         let why = v.why.unwrap();
         assert!(why.contains("can't be dry-run on Oracle: it commits by itself"), "{why}");
         assert!(!why.contains("dry-run first"), "the terminal refuses to dry-run it: {why}");
+    }
+
+    /// An UPDATE is uncommitted and the agent checks an ALTER TABLE: it would
+    /// commit that transaction first, so it needs confirm, with Confirm
+    /// commits off too; never "runs at once".
+    #[test]
+    fn ddl_with_a_transaction_open_would_commit_it_first() {
+        let oracle = |gate| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, access: AgentAccess::ReadWrite, production: false, confirms_commits: false, confirm_unbounded: true, gate };
+        let sql = "alter table orders add note varchar2(20)";
+        let v = verdict(sql, oracle(open(1, false)));
+        assert_eq!(v.needs, "confirm");
+        let why = v.why.unwrap();
+        assert!(why.contains("it would commit the open transaction (1 write) first"), "{why}");
+        assert!(!why.contains("runs at once"), "{why}");
+        assert!(why.contains("Run anyway, or Esc; or end the transaction first"), "{why}");
+        assert!(verdict(sql, oracle(open(3, false))).why.unwrap().contains("(3 writes)"));
+        assert!(verdict(sql, oracle(open(0, true))).why.unwrap().contains("(writes not counted)"));
+        let none = verdict(sql, oracle(idle()));
+        assert_eq!(none.needs, "nothing", "no transaction open: unchanged");
+        assert!(none.why.unwrap().contains("runs at once"));
+        // A plain write in the open transaction doesn't commit it.
+        assert_eq!(verdict("update orders set note = 'x' where id = 1", oracle(open(1, false))).needs, "nothing");
+    }
+
+    /// Oracle reads '' as NULL: a write that sets one says so.
+    #[test]
+    fn an_empty_string_on_oracle_is_noted_as_null() {
+        assert!(sets_empty_string("update orders set note = '' where id = 1"));
+        assert!(sets_empty_string("insert into t (a, b) values (1, '')"));
+        assert!(sets_empty_string("insert into t values ('', 2)"));
+        assert!(!sets_empty_string("update t set note = 'it''s' where id = 1"), "a doubled quote inside a string");
+        assert!(!sets_empty_string("update t set note = 'x' where id = 1"));
+        assert!(!sets_empty_string("update t set note = '''' where id = 1"), "a string holding one quote");
     }
 
     #[test]
@@ -354,7 +478,8 @@ mod tests {
         let v = verdict("truncate table orders", rules(AgentAccess::ReadWrite, false, false));
         assert_eq!(v.needs, "confirm");
         let why = v.why.unwrap();
-        assert!(why.contains("TRUNCATE empties orders: every row goes. It's dry-run first, and it stays undoable until COMMIT"), "{why}");
+        assert!(why.contains("TRUNCATE empties orders: every row goes. It stays undoable until COMMIT. The run asks"), "{why}");
+        assert_eq!(why.matches("dry-run first").count(), 1, "said once: {why}");
         assert!(!why.contains("can't be rolled back") && !why.contains("has no WHERE"), "{why}");
         // MySQL, MariaDB and Oracle: it commits by itself.
         for (engine, mark) in [(Engine::MySql, jnana_db::EngineMark::MySql), (Engine::MySql, jnana_db::EngineMark::MariaDb), (Engine::Oracle, jnana_db::EngineMark::Oracle)] {
@@ -370,7 +495,7 @@ mod tests {
     /// server named as MariaDB, and Confirm commits makes it need confirm.
     #[test]
     fn a_statement_that_commits_by_itself_is_never_said_to_dry_run() {
-        let maria = |access, confirms_commits| Rules { engine: Engine::MySql, mark: jnana_db::EngineMark::MariaDb, access, production: false, confirms_commits, confirm_unbounded: true };
+        let maria = |access, confirms_commits| Rules { engine: Engine::MySql, mark: jnana_db::EngineMark::MariaDb, access, production: false, confirms_commits, confirm_unbounded: true, gate: idle() };
         for sql in ["truncate table orders", "alter table orders add column note text"] {
             let v = verdict(sql, maria(AgentAccess::ReadWrite, false));
             let why = v.why.clone().unwrap();

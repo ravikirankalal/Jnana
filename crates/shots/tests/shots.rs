@@ -894,6 +894,7 @@ mod shots {
             note: None,
             kind,
             warnings: 0,
+            sent: None,
         }))
     }
 }

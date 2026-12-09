@@ -153,6 +153,7 @@ fn settings_a_fresh_session_did_not_restore_offer_replay(cx: &mut TestAppContext
         error_kind: err.map(|_| jnana_db::ErrorKind::Refused),
         note: None,
         warnings: 0,
+        sent: None,
     };
     let results = vec![
         result("SET search_path TO nfs, public", None),

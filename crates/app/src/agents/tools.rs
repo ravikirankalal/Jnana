@@ -793,7 +793,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 raised = always;
                 mark.approved = Some(how);
                 if commit {
-                    sql = format!("{}\nCOMMIT;", sql.trim_end());
+                    // Ended first (a PL/SQL block keeps its / line), so
+                    // COMMIT is a statement of its own.
+                    sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
                 }
             }
             super::approval::Approval::Stopped(reply) => return Ok(reply),
@@ -1294,7 +1296,7 @@ pub(super) fn block_json(b: &Block) -> Value {
         }
         e
     });
-    json!({
+    let mut out = json!({
         "block": b.id,
         // Phase 12: the query's name and who gave it (jnana, user, or an agent).
         "name": b.name(),
@@ -1314,8 +1316,21 @@ pub(super) fn block_json(b: &Block) -> Value {
         "statements": b.statements,
         "elapsed_ms": b.elapsed.as_millis() as u64,
         "rows_changed": b.rows_changed(),
-    })
+    });
+    // The input ended without a terminator: its last statement didn't run.
+    if let Some(line) = b.lines.iter().find(|l| matches!(l.kind, jnana_terminal::LineKind::Error | jnana_terminal::LineKind::Refused) && l.text.starts_with(NO_TERMINATOR)) {
+        out["status"] = json!("incomplete");
+        out["error"] = json!({ "code": "incomplete", "message": line.text });
+        out["next"] = json!(INCOMPLETE_NEXT);
+    }
+    out
 }
+
+/// How the terminal's `no_terminator_text` begins.
+const NO_TERMINATOR: &str = "No terminator:";
+
+/// What an agent does with an input that wasn't ended.
+const INCOMPLETE_NEXT: &str = "add ; (or a / line after a PL/SQL block)";
 
 fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
     let t = tab.read(cx);
@@ -1844,6 +1859,23 @@ mod tests {
         assert!(stop.get("next").is_none());
         let none = stop_answer(false, None);
         assert_eq!(none, json!({ "stopped": false }));
+    }
+
+    /// An input with no terminator: incomplete, in the terminal's words,
+    /// with what to add.
+    #[test]
+    fn an_unended_input_is_incomplete() {
+        let mut b = Block::new(2, "ORA>".into(), "update t set a = 1".into());
+        b.mark = jnana_terminal::Mark::Error;
+        b.lines.push(jnana_terminal::Line::new(
+            jnana_terminal::LineKind::Error,
+            "No terminator: the last statement didn't run; add ; at the end, or a line holding only / after a PL/SQL block.",
+        ));
+        let out = block_json(&b);
+        assert_eq!(out["status"], "incomplete");
+        assert_eq!(out["error"]["code"], "incomplete");
+        assert!(out["error"]["message"].as_str().unwrap().starts_with("No terminator:"));
+        assert_eq!(out["next"], INCOMPLETE_NEXT);
     }
 
     #[test]

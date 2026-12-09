@@ -238,6 +238,7 @@ fn open_answering(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
                     error_kind: None,
                     note: None,
                     warnings: 0,
+                    sent: None,
                 }))
             }))
         })
@@ -531,6 +532,7 @@ fn a_failed_dry_run_still_sends_the_savepoint_undo(cx: &mut TestAppContext) {
                     error_kind: None,
                     note: None,
                     warnings: 0,
+                    sent: None,
                 }))
             }))
         })
@@ -569,4 +571,63 @@ fn a_failed_dry_run_still_sends_the_savepoint_undo(cx: &mut TestAppContext) {
         Some(r) => assert!(at(r).is_some_and(|x| x > undo_at), "RELEASE after the undo on PostgreSQL: {sent:?}"),
         None => assert_eq!(engine, jnana_db::Engine::Oracle, "only Oracle has no RELEASE"),
     }
+}
+
+/// P0: an agent's PL/SQL write is dry-run as a block ended by its / line,
+/// then ROLLBACK on its own line (the app once made "/;", which ran nothing
+/// and reported ok). On a simulated Oracle terminal both are sent, in order.
+#[gpui_kit::test]
+fn a_plsql_dry_run_sends_the_block_then_rolls_back(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+
+    let ui = boot(cx);
+    let id = uuid::Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Oracle);
+        p.id = id;
+        p.name = format!("ora-{}", id.simple());
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "FREEPDB1".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    assert_eq!(tab.read_with(cx, |t, _| t.engine()), jnana_db::Engine::Oracle);
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql| {
+                log.borrow_mut().push(sql.trim().to_string());
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Write,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Affected(0),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    // What the app's dry run builds for `BEGIN … END;` + `/`.
+    let input = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\nEND;\n/\nROLLBACK;";
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.mark_next_run(jnana_terminal::RunMark { dry_run: true, added: vec!["ROLLBACK;".into()], ..Default::default() });
+            assert!(t.run_as_agent(input, "Try the update", Some(1), Some("Claude Code"), window, cx), "the agent's dry run starts");
+        })
+    });
+    cx.run_until_parked();
+
+    let sent = sent.borrow().clone();
+    assert_eq!(sent.len(), 2, "the block, then ROLLBACK: {sent:?}");
+    assert!(sent[0].starts_with("BEGIN") && sent[0].contains("UPDATE orders") && !sent[0].contains("ROLLBACK"), "{sent:?}");
+    assert!(sent[1].to_ascii_uppercase().starts_with("ROLLBACK"), "{sent:?}");
+    let last = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.mark)).expect("a block");
+    assert_ne!(last, jnana_terminal::Mark::Error, "not an incomplete input");
 }
