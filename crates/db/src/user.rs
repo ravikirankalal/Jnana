@@ -1199,7 +1199,11 @@ impl UserSession {
             }
         } else {
             let in_txn = self.in_transaction();
-            let guard = if source == gate::Source::Internal { gate::Guard::None } else { gate::guard(self.mode(), engine, class, in_txn) };
+            let guard = if source == gate::Source::Internal {
+                gate::Guard::None
+            } else {
+                gate::guard(self.mode(), engine, gate::guard_class(stmt, class), in_txn)
+            };
             let (before, after) = gate::guard_statements(guard, engine);
             let opened = match before {
                 Some(b) => {
@@ -1236,6 +1240,13 @@ impl UserSession {
                     };
                 }
                 Ok(()) => {
+                    // The transaction Jnana's own BEGIN just opened for this
+                    // statement alone.
+                    let guard_txn = if guard == gate::Guard::Begin {
+                        self.snapshot().txn.filter(|t| t.opened_by == session::TxnOrigin::Confirming).map(|t| t.id)
+                    } else {
+                        None
+                    };
                     let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone).await;
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
@@ -1244,6 +1255,20 @@ impl UserSession {
                     {
                         let mut s = stream::Sink::collect(0);
                         let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                    }
+                    // The statement failed (the server said so) and nothing
+                    // was written in that transaction: it ends now instead of
+                    // waiting for Commit (it could only roll back).
+                    if let Some(id) = guard_txn
+                        && sent
+                        && matches!(outcome, StreamOutcome::Error(_))
+                        && self.actor.usable()
+                        && self.snapshot().txn.is_some_and(|t| {
+                            guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
+                        })
+                        && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                    {
+                        note = Some(GUARD_ROLLED_BACK.to_string());
                     }
                     if kind.is_none()
                         && source != gate::Source::Internal
@@ -2014,6 +2039,18 @@ impl Drop for InUse {
     }
 }
 
+/// The run's note when Jnana rolled back the transaction its own BEGIN
+/// opened for a statement that failed.
+pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// Whether the transaction open after a guarded statement failed is the one
+/// Jnana's BEGIN opened for it (`same`, `Confirming`) and holds no write
+/// (none counted, none the server reported uncounted): only then is it
+/// rolled back at once. Never a user's or an agent's BEGIN.
+fn guard_rollback_due(same: bool, opened_by: session::TxnOrigin, writes: usize, uncounted: bool) -> bool {
+    same && opened_by == session::TxnOrigin::Confirming && writes == 0 && !uncounted
+}
+
 /// Oracle: a plain query (a top-level SELECT, or WITH … SELECT without
 /// a PL/SQL function or procedure in its WITH clause), whose DBMS_OUTPUT a
 /// query tab does not read right after it.
@@ -2021,6 +2058,22 @@ fn reads_no_output(stmt: &str) -> bool {
     let lead = crate::sql::leading_keywords(stmt, 2);
     let plsql_with = lead.first().is_some_and(|w| w == "WITH") && lead.get(1).is_some_and(|w| w == "FUNCTION" || w == "PROCEDURE");
     !plsql_with && crate::sql::first_keyword(stmt) == "SELECT"
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::guard_rollback_due;
+    use crate::session::TxnOrigin;
+
+    #[test]
+    fn only_jnanas_own_empty_guard_transaction_is_rolled_back() {
+        assert!(guard_rollback_due(true, TxnOrigin::Confirming, 0, false));
+        assert!(!guard_rollback_due(false, TxnOrigin::Confirming, 0, false), "another transaction");
+        assert!(!guard_rollback_due(true, TxnOrigin::User, 0, false), "the user's or an agent's BEGIN");
+        assert!(!guard_rollback_due(true, TxnOrigin::Implicit, 0, false));
+        assert!(!guard_rollback_due(true, TxnOrigin::Confirming, 1, false), "a write ran");
+        assert!(!guard_rollback_due(true, TxnOrigin::Confirming, 0, true), "the server holds uncounted writes");
+    }
 }
 
 #[cfg(test)]

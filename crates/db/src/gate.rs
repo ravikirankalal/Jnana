@@ -540,6 +540,49 @@ pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) ->
     }
 }
 
+/// The class [`guard`] wraps `stmt` as: its own, except a statement whose
+/// first word is a misspelled verb (`SELEC`, `UPDTE`, `DELTE`) that no
+/// server knows, which is wrapped as a read: the server rejects it, and
+/// should it run after all, the read-only transaction stops any write.
+/// (Unknown statements otherwise count as writes.)
+pub fn guard_class(stmt: &str, class: StatementClass) -> StatementClass {
+    if class == StatementClass::Write && misspelled_verb(stmt) { StatementClass::Read } else { class }
+}
+
+/// Whether `stmt` starts with a plain word (not a keyword the lexer knows)
+/// one edit (a letter added, dropped, changed or two swapped) away from a
+/// statement verb.
+fn misspelled_verb(stmt: &str) -> bool {
+    const VERBS: [&str; 10] = ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "TRUNCATE", "VALUES", "EXPLAIN"];
+    let first = sql::lex(stmt, sql::LexRules::hint(stmt))
+        .into_iter()
+        .find(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let Some(t) = first.filter(|t| t.kind == TokenKind::Ident) else { return false };
+    let word = stmt[t.start..t.end].to_ascii_uppercase();
+    word.len() >= 4 && VERBS.iter().any(|v| *v != word && one_edit(word.as_bytes(), v.as_bytes()))
+}
+
+/// Whether `a` and `b` are at most one insertion, deletion, substitution or
+/// adjacent transposition apart.
+fn one_edit(a: &[u8], b: &[u8]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    match long.len() - short.len() {
+        0 => {
+            let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+            match diff.as_slice() {
+                [] | [_] => true,
+                [i, j] => *j == i + 1 && a[*i] == b[*j] && a[*j] == b[*i],
+                _ => false,
+            }
+        }
+        1 => {
+            let i = (0..short.len()).find(|&i| short[i] != long[i]).unwrap_or(short.len());
+            short[i..] == long[i + 1..]
+        }
+        _ => false,
+    }
+}
+
 /// The statements `exec` sends around a statement for `guard`: before and
 /// after (all fixed text, logged as Internal).
 pub(crate) fn guard_statements(guard: Guard, engine: Engine) -> (Option<&'static str>, Option<&'static str>) {
@@ -1029,6 +1072,15 @@ mod tests {
         ] {
             assert!(unbounded_write(valid).is_some(), "{valid}");
         }
+        // A misspelled verb is guarded as a read (the server rejects it; a
+        // read-only transaction would stop a write), not with a BEGIN.
+        for typo in ["SELEC 1", "selcet * from t", "UPDTE t SET v = 1", "DELTE FROM t", "INSRT INTO t VALUES (1)", "-- x\nSELECTT 1"] {
+            assert_eq!(guard_class(typo, StatementClass::Write), StatementClass::Read, "{typo}");
+        }
+        for not_typo in ["UPDATE t SET v = 1", "VACUUM t", "COPY t FROM STDIN", "REFRESH MATERIALIZED VIEW v", "FOO 1", "SET x = 1"] {
+            assert_eq!(guard_class(not_typo, StatementClass::Write), StatementClass::Write, "{not_typo}");
+        }
+        assert_eq!(guard_class("SELEC 1", StatementClass::Ddl), StatementClass::Ddl, "only unknown writes");
         // TRUNCATE empties the table: asked like a DELETE with no WHERE.
         assert_eq!(unbounded_write("TRUNCATE orders"), Some(("TRUNCATE".into(), Some("orders".into()))));
         assert_eq!(unbounded_write("truncate table shop.orders"), Some(("TRUNCATE".into(), Some("shop.orders".into()))));
