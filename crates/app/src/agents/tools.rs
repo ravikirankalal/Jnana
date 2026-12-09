@@ -1524,6 +1524,15 @@ pub(super) fn add_error_parts(out: &mut Value, e: &jnana_db::DbError) {
     }
 }
 
+/// Who ran a block, in the agent's words: `user` (the user, never "you",
+/// which an agent reads as itself), `agent`, `assisted` or `jnana`.
+pub(super) fn run_by_word(by: jnana_terminal::RunBy) -> &'static str {
+    match by {
+        jnana_terminal::RunBy::You => "user",
+        other => other.word(),
+    }
+}
+
 /// `named_by` as every answer says it: `agent`, `jnana` or `user`.
 pub(super) fn named_by_word(by: &jnana_terminal::NameBy) -> &'static str {
     match by {
@@ -1583,7 +1592,7 @@ pub(super) fn block_json(b: &Block) -> Value {
         // One word everywhere: agent, jnana or user (never the agent's
         // own name, which `by` and the session give).
         "named_by": b.name.as_ref().map(|n| named_by_word(&n.by)),
-        "by": b.by().word(),
+        "by": run_by_word(b.by()),
         "input": b.input,
         "reason": b.agent.as_ref().map(|a| a.reason.clone()),
         "step": b.agent.as_ref().and_then(|a| a.step),

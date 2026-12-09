@@ -335,7 +335,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                         "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
                         "kind": kind,
                         // The scratch Jnana opens by itself on connect.
-                        "opened_by": opened_by(yours, kind == "scratch"),
+                        // Who opened it, not who works in it now.
+                        "opened_by": opened_by(yours && !super::file_tools::opened_by_user(f.entity_id(), cx), kind == "scratch"),
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
                         // A scratch's tab shows its first query's name:
@@ -721,7 +722,8 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let query = str_arg(args, "query").unwrap_or("").to_string();
     let by = match str_arg(args, "by") {
-        Some(w) => Some(RunBy::from_word(w).ok_or_else(|| bad_args("by", "\"by\" is one of you, agent, assisted, jnana"))?),
+        // "user" is the user's (RunBy::You); "you" is still understood.
+        Some(w) => Some(RunBy::from_word(if w == "user" { "you" } else { w }).ok_or_else(|| bad_args("by", "\"by\" is one of user, agent, assisted, jnana"))?),
         None => None,
     };
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
@@ -730,7 +732,7 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         let rows: Vec<Value> = hits
             .into_iter()
             .enumerate()
-            .map(|(i, h)| json!({ "index": i, "by": h.by.word(), "name": h.name, "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
+            .map(|(i, h)| json!({ "index": i, "by": super::tools::run_by_word(h.by), "name": h.name, "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
             .collect();
         json!({ "history": rows, "hint": "To run one, pass its sql to run with from_history: its index; your line shows it was recalled." })
     }))
@@ -813,12 +815,12 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "history_search",
-            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (you, agent, assisted, jnana) and the query's name.",
+            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Words that must all appear." },
-                    "by": { "type": "string", "enum": ["you", "agent", "assisted", "jnana"] },
+                    "by": { "type": "string", "enum": ["user", "agent", "assisted", "jnana"] },
                     "limit": { "type": "integer" },
                     "terminal": terminal,
                 },

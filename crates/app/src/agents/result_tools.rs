@@ -102,7 +102,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     // your terminal's session, which can't see the file's uncommitted rows:
     // refused while the file's transaction is open.
     let from_file = super::file_tools::file_statement(client, args, t, cx)?;
-    if let Some((_, Some(txn))) = &from_file {
+    if let Some(txn) = from_file.as_ref().and_then(|f| f.txn.as_ref()) {
         return Err(err(
             Code::TransactionOpen,
             "the file's session has a transaction open: export runs the query again in your terminal's session, which doesn't see its uncommitted rows, so the file would hold none of them",
@@ -110,7 +110,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
         .hint(format!("commit or roll back first (wait_transaction {{ \"file\": ... }}; writes: {}), then export", txn["writes"])));
     }
     let sql = match (from_file, str_arg(args, "sql")) {
-        (Some((sql, _)), _) => sql,
+        (Some(f), _) => f.sql,
         (None, Some(sql)) => sql.to_string(),
         (None, None) => {
             let block = block_of(&tab, args, cx).map_err(|_| bad_args("sql", "give \"sql\" (a query), or \"block\" (one of yours that ran one)"))?;

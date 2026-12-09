@@ -207,12 +207,18 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     // transaction isn't seen there).
     let from_file = super::file_tools::file_statement(client, args, t, cx)?;
     let sql = match &from_file {
-        Some((sql, _)) => sql.trim().trim_end_matches(';').trim().to_string(),
+        Some(f) => f.sql.trim().trim_end_matches(';').trim().to_string(),
         None => statement(args)?,
     };
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let engine = cx.update(|cx| tab.read(cx).engine());
-    let (name, by) = super::names::fill_one(args, &sql, engine)?;
+    // A file statement's plan keeps the name it has in the file, unless the
+    // agent gives one.
+    let (name, by) = match from_file.as_ref().and_then(|f| f.name.clone()).filter(|_| super::names::sent(args).iter().all(String::is_empty)) {
+        // Not Jnana's new name: the one the file already has.
+        Some(n) => (n, super::names::NamedBy::Agent),
+        None => super::names::fill_one(args, &sql, engine)?,
+    };
     let input = match engine {
         Engine::Oracle => format!("EXPLAIN PLAN FOR {sql};\nSELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY());"),
         _ => format!("EXPLAIN {sql};"),
@@ -225,7 +231,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     a["_sql"] = json!(sql);
     a["_tag"] = json!("explain");
     let mut out = super::tools::run_input(client, &a, t, cx).await?;
-    if let Some((_, Some(_))) = from_file {
+    if from_file.is_some_and(|f| f.txn.is_some()) {
         out["note"] = json!("Planned in your terminal's session: the file's open transaction (its uncommitted changes, a table it created) isn't seen there.");
     }
     Ok(out)

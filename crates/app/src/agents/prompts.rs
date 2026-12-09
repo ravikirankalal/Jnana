@@ -95,7 +95,9 @@ pub(super) fn request_waits(id: &str, cx: &App) -> bool {
 /// request }` (`kind`: confirm, or approval for the Run it card).
 pub(super) fn open_prompt(t: &Target, cx: &App) -> Option<Value> {
     let registered = cx.try_global::<Prompts>();
-    if let Some(r) = registered.and_then(|p| p.0.values().find(|r| r.file)) {
+    // Any question a run of an agent waits on (a file tab's, a terminal's
+    // Run anyway), in any tab of the window: nothing else acts behind it.
+    if let Some(r) = registered.and_then(|p| p.0.values().find(|r| r.file).or_else(|| p.0.values().next())) {
         return Some(prompt_json("confirm", &r.tab, Some(&r.statement), r.request.as_deref()));
     }
     let ws = t.startup.read(cx).workspace()?;

@@ -221,7 +221,10 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
 /// (its own transaction, as run_file left it). One step on the file.
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = super::file_tools::readable_file(client, args, t, cx)?;
-    let Some(key) = cx.update(|cx| file.read(cx).session_key(cx)) else {
+    // Its session now, else the one its last run used (a file tab may give
+    // its session back once nothing is open): how the last one ended.
+    let id = file.entity_id();
+    let Some(key) = cx.update(|cx| file.read(cx).session_key(cx).or_else(|| cx.try_global::<FileSessions>().and_then(|f| f.0.get(&id).copied()))) else {
         return Ok(no_transaction(None));
     };
     let open = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).txn(key).map(|t| t.id));
@@ -313,6 +316,17 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
 /// timed out, or the agent went).
 fn set_waiter(tab: &Entity<TerminalTab>, agent: Option<String>, cx: &mut AsyncApp) {
     cx.update(|cx| tab.update(cx, |t, cx| t.set_commit_waiter(agent.map(Into::into), cx)));
+}
+
+/// The session each file tab's last agent run used, so a later
+/// wait_transaction can say how its transaction ended.
+#[derive(Default)]
+struct FileSessions(HashMap<gpui_kit::EntityId, SessionKey>);
+impl Global for FileSessions {}
+
+/// Remembers the session file tab `file` ran on (run_file).
+pub(super) fn note_file_session(file: gpui_kit::EntityId, key: SessionKey, cx: &mut App) {
+    cx.default_global::<FileSessions>().0.insert(file, key);
 }
 
 /// No transaction open there: and how the last one ended, if Jnana saw it.
