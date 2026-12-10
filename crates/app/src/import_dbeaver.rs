@@ -58,6 +58,13 @@ struct Bring {
 /// One imported connection, for step 3.
 struct Imported {
     id: Uuid,
+    /// Already saved before the import: only its scripts came, to the
+    /// saved one.
+    saved_before: bool,
+    /// The saved connection its scripts went to: the one it was already
+    /// saved as, or the one the merge pass joined it into (QA N3). Said as
+    /// "Scripts added to Ledger", not as a connection imported.
+    added_to: Option<String>,
     name: String,
     environment: Option<Environment>,
     sign_in: SignIn,
@@ -84,10 +91,13 @@ pub struct ImportDialog {
     plan: Vec<PlanRow>,
     error: Option<String>,
     bring: Bring,
-    ticked: HashSet<String>,
-    sign_ins: HashMap<String, SignIn>,
-    queue: VecDeque<String>,
-    trying: HashMap<String, Task<()>>,
+    /// Step 2's rows by position in `plan` (sorted as shown): two DBeaver
+    /// connections can share a key (Ledger and ledger-dev, one saved
+    /// Ledger), so nothing here is keyed by it (last QA D2).
+    ticked: HashSet<usize>,
+    sign_ins: HashMap<usize, SignIn>,
+    queue: VecDeque<usize>,
+    trying: HashMap<usize, Task<()>>,
     imported: Vec<Imported>,
     undo: Option<usize>,
     undone: bool,
@@ -115,7 +125,27 @@ pub(crate) fn workspace_of(window: &Window, cx: &App) -> Option<WeakEntity<Works
 
 impl ImportDialog {
     fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+        let mut this = Self::bare(workspace);
+        let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
+        this._task = Some(cx.spawn(async move |this, cx| {
+            let (ws, looked) = task.await;
+            _ = this.update(cx, |this, cx| {
+                this.looked = looked;
+                match ws {
+                    Some(ws) => this.read_workspace(ws, cx),
+                    None => {
+                        this.page = Page::Find;
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        this
+    }
+
+    /// The dialog before it looks anywhere.
+    fn bare(workspace: Option<WeakEntity<Workspace>>) -> Self {
+        Self {
             page: Page::Looking,
             looked: Vec::new(),
             root: None,
@@ -133,22 +163,7 @@ impl ImportDialog {
             undo_left: Vec::new(),
             workspace,
             _task: None,
-        };
-        let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
-        this._task = Some(cx.spawn(async move |this, cx| {
-            let (ws, looked) = task.await;
-            _ = this.update(cx, |this, cx| {
-                this.looked = looked;
-                match ws {
-                    Some(ws) => this.read_workspace(ws, cx),
-                    None => {
-                        this.page = Page::Find;
-                        cx.notify();
-                    }
-                }
-            });
-        }));
-        this
+        }
     }
 
     /// Reads `ws` and plans the import against the saved connections.
@@ -169,7 +184,13 @@ impl ImportDialog {
                     });
                     this.page = Page::Find;
                 } else {
-                    this.ticked = plan.iter().filter(|r| r.existing.is_none()).map(|r| r.key.clone()).collect();
+                    // The order step 2 shows, so a row's position is its key.
+                    let mut plan = plan;
+                    sort_rows(&mut plan);
+                    this.ticked = first_ticks(&plan);
+                    this.sign_ins.clear();
+                    this.queue.clear();
+                    this.trying.clear();
                     this.root = Some(root);
                     this.found = Some(Arc::new(found));
                     this.plan = plan;
@@ -210,12 +231,12 @@ impl ImportDialog {
             self.sign_ins.clear();
             return;
         }
-        for row in &self.plan {
-            if self.sign_ins.contains_key(&row.key) || row.imported.profile.password.is_empty() || !row.imported.needs_you.is_empty() {
+        for (ix, row) in self.plan.iter().enumerate() {
+            if self.sign_ins.contains_key(&ix) || row.imported.profile.password.is_empty() || !row.imported.needs_you.is_empty() {
                 continue;
             }
-            self.sign_ins.insert(row.key.clone(), SignIn::Trying);
-            self.queue.push_back(row.key.clone());
+            self.sign_ins.insert(ix, SignIn::Trying);
+            self.queue.push_back(ix);
         }
         self.pump(cx);
     }
@@ -223,8 +244,8 @@ impl ImportDialog {
     fn pump(&mut self, cx: &mut Context<Self>) {
         while self.trying.len() < AT_ONCE {
             let Some(key) = self.queue.pop_front() else { return };
-            let Some(profile) = self.plan.iter().find(|r| r.key == key).map(|r| r.imported.profile.clone()) else { continue };
-            let k = key.clone();
+            let Some(profile) = self.plan.get(key).map(|r| r.imported.profile.clone()) else { continue };
+            let k = key;
             let task = cx.spawn(async move |this, cx| {
                 let result = jnana_ui::on_tokio(&(), async move { jnana_db::found::try_sign_in(&profile).await }).await;
                 _ = this.update(cx, |this, cx| {
@@ -260,10 +281,11 @@ impl ImportDialog {
         } else {
             Vec::new()
         };
-        // Phase 15e: a connection already saved is unticked, and its
-        // scripts still come (to the saved one).
-        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key) || (r.existing.is_some() && (bring.scripts || bring.statements))) {
-            let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
+        // Only the ticked rows come (QA N3: the footer and step 3 say what
+        // happened). A ticked row already saved adds its scripts to the
+        // saved one; an unticked one brings nothing.
+        for (ix, row) in self.plan.iter().enumerate().filter(|(ix, _)| self.ticked.contains(ix)) {
+            let sign_in = self.sign_ins.get(&ix).cloned().unwrap_or(SignIn::Untried);
             let id = match row.existing {
                 Some(id) => id,
                 None => {
@@ -303,8 +325,11 @@ impl ImportDialog {
             let extra_count = extra.len();
             scripts.extend(extra);
             tasks.push((imported.len(), crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx)));
+            let saved_name = row.existing.and_then(|e| store.read(cx).profile(e).map(|s| s.display_name()));
             imported.push(Imported {
                 id,
+                saved_before: row.existing.is_some(),
+                added_to: row.existing.map(|_| saved_name.unwrap_or_else(|| p.display_name())),
                 name: p.display_name(),
                 environment: Some(row.environment),
                 asks: p.password.is_empty() || !bring.passwords,
@@ -364,7 +389,14 @@ impl ImportDialog {
                 store.update(cx, |s, cx| s.run_pass(cx));
                 let mut imported = imported;
                 for row in &mut imported {
-                    row.id = store.read(cx).resolve(row.id);
+                    let resolved = store.read(cx).resolve(row.id);
+                    // QA N3: a row the pass joined into another connection
+                    // is said as scripts added to that one.
+                    if resolved != row.id || row.added_to.is_some() {
+                        let name = store.read(cx).profile(resolved).map(|p| p.display_name());
+                        row.added_to = name.or(row.added_to.take());
+                    }
+                    row.id = resolved;
                 }
                 this.imported = imported;
                 this.page = Page::Done;
@@ -429,23 +461,43 @@ fn env_color(env: Environment, theme: &Theme) -> Hsla {
 
 /// Step 2's order: folders as DBeaver lists them (connections outside one
 /// last), then by name ignoring case (QA 4, canvas order).
-fn sort_rows(plan: &mut [&PlanRow]) {
+fn sort_rows<R: std::borrow::Borrow<PlanRow>>(plan: &mut [R]) {
     let folder = |r: &PlanRow| (r.imported.folder.is_none(), r.imported.folder.as_deref().map(str::to_lowercase));
     plan.sort_by(|a, b| {
+        let (a, b) = (a.borrow(), b.borrow());
         folder(a).cmp(&folder(b)).then_with(|| a.imported.profile.display_name().to_lowercase().cmp(&b.imported.profile.display_name().to_lowercase()))
     });
 }
 
 /// The ochre line of a found connection already saved with other safety:
-/// it names the saved one, unless that has the row's own name (QA 4).
-fn safety_line(saved: &jnana_db::ConnectionProfile, row_name: &str) -> String {
+/// it names the saved one, unless that has the row's own name (QA 4), and
+/// what differs, the saved one's value first (last QA: "which is
+/// Production" said nothing when the row was Production too).
+fn safety_line(saved: &jnana_db::ConnectionProfile, copy: &jnana_db::ConnectionProfile, environment: Environment) -> String {
     let name = saved.display_name();
-    let env = saved.environment.map(|e| format!(", which is {}", e.label())).unwrap_or_default();
+    let row_name = copy.display_name();
+    let copy = in_environment(copy, environment);
+    let open = jnana_connections::merge::OpenState::default();
+    let words: Vec<String> = jnana_connections::merge::differences(saved, &copy, &open)
+        .iter()
+        .map(|d| {
+            let (there, here) = crate::merge::difference_values(d);
+            format!("{there} there, {here} here")
+        })
+        .collect();
+    let what = if words.is_empty() { String::new() } else { format!(" ({})", words.join("; ")) };
     if name == row_name {
-        format!("Already in Jnana with other safety{env}. Its script goes to the saved one; compare the two after import.")
+        format!("Already in Jnana with other safety{what}. Its script goes to the saved one; compare the two after import.")
     } else {
-        format!("Same database and user as {name}{env}. Its script goes to {name}; compare the two after import.")
+        format!("Same database and user as {name}, with other safety{what}. Its script goes to {name}; compare the two after import.")
     }
+}
+
+/// `copy` as it lands in `environment`.
+fn in_environment(copy: &jnana_db::ConnectionProfile, environment: Environment) -> jnana_db::ConnectionProfile {
+    let mut copy = copy.clone();
+    copy.environment = Some(environment);
+    copy
 }
 
 fn table(id: &'static str, theme: &Theme) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -669,11 +721,9 @@ impl ImportDialog {
         let Some(found) = self.found.clone() else { return div().into_any_element() };
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut folder: Option<Option<String>> = None;
-        let mut plan: Vec<&PlanRow> = self.plan.iter().collect();
-        // Folders first, as DBeaver lists them; connections outside one last.
-        // QA 4: by name, ignoring case, within each folder (canvas order).
-        sort_rows(&mut plan);
-        for (ix, row) in plan.into_iter().enumerate() {
+        // Sorted when read (folders first, by name ignoring case): a row's
+        // position is its key for its tick, sign-in and ids.
+        for (ix, row) in self.plan.iter().enumerate() {
             if folder.as_ref() != Some(&row.imported.folder) {
                 folder = Some(row.imported.folder.clone());
                 if let Some(name) = &row.imported.folder {
@@ -691,10 +741,9 @@ impl ImportDialog {
                 }
             }
             let p = &row.imported.profile;
-            let key = row.key.clone();
-            let ticked = self.ticked.contains(&row.key);
+            let ticked = self.ticked.contains(&ix);
             let existing = row.existing.is_some();
-            let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
+            let sign_in = self.sign_ins.get(&ix).cloned().unwrap_or(SignIn::Untried);
             let asks = !self.bring.passwords || p.password.is_empty();
             let (mark, words, color) =
                 status(&sign_in, asks, row.imported.needs_you.first().map(String::as_str), &p.host, p.ssh.is_some(), &theme);
@@ -713,7 +762,7 @@ impl ImportDialog {
             let comes = if let Some(s) = &saved {
                 let name = s.display_name();
                 if warn {
-                    safety_line(s, &p.display_name())
+                    safety_line(s, p, row.environment)
                 } else {
                     format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))
                 }
@@ -738,9 +787,9 @@ impl ImportDialog {
                             .accessibility_label(p.display_name())
                             .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                 if *on {
-                                    this.ticked.insert(key.clone());
+                                    this.ticked.insert(ix);
                                 } else {
-                                    this.ticked.remove(&key);
+                                    this.ticked.remove(&ix);
                                 }
                                 cx.notify();
                             })),
@@ -755,10 +804,13 @@ impl ImportDialog {
                             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(jnana_ui::engine_mark_label(p.mark()))),
                     )
                     .child(
+                        // Last QA D3: the full host:port, as the canvas
+                        // shows it; a long one wraps instead of being cut.
                         div()
-                            .w(rems(10.5))
+                            .id(("import-host", ix))
+                            .w(rems(12.5))
                             .flex_none()
-                            .truncate()
+                            .min_w_0()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .child(format!("{}:{}", p.host, p.port)),
@@ -772,7 +824,7 @@ impl ImportDialog {
                     )
                     .child(
                         h_flex()
-                            .w(rems(12.5))
+                            .w(rems(10.5))
                             .flex_none()
                             .min_w_0()
                             .gap_1p5()
@@ -809,7 +861,7 @@ impl ImportDialog {
                     )
                     .child(
                         div()
-                            .w(rems(10.5))
+                            .w(rems(12.5))
                             .flex_none()
                             .truncate()
                             .text_xs()
@@ -817,7 +869,7 @@ impl ImportDialog {
                             .child(u.location.clone()),
                     )
                     .child(div().w(rems(5.5)).flex_none().child("—"))
-                    .child(div().w(rems(12.5)).flex_none())
+                    .child(div().w(rems(10.5)).flex_none())
                     .child(div().flex_1().min_w_0().truncate().text_xs().child(format!("Jnana doesn’t do {}", u.kind)))
                     .into_any_element(),
             );
@@ -844,9 +896,9 @@ impl ImportDialog {
                         head_row(&theme)
                             .child(div().w(rems(1.)))
                             .child(div().w(rems(10.5)).flex_none().child("Name"))
-                            .child(div().w(rems(10.5)).flex_none().child("Host"))
+                            .child(div().w(rems(12.5)).flex_none().child("Host"))
                             .child(div().w(rems(5.5)).flex_none().child("Environment"))
-                            .child(div().w(rems(12.5)).flex_none().child("Sign-in, tried just now"))
+                            .child(div().w(rems(10.5)).flex_none().child("Sign-in, tried just now"))
                             .child(div().flex_1().child("Comes with")),
                     )
                     .children(rows),
@@ -862,7 +914,8 @@ impl ImportDialog {
         if self.page == Page::Importing {
             return div().text_sm().text_color(theme.muted_foreground).child("Importing…").into_any_element();
         }
-        let rows = self.imported.iter().map(|r| {
+        // QA N3: what was imported, and the saved ones that got scripts.
+        let rows = done_rows(&self.imported).enumerate().map(|(ix, r)| {
             let id = r.id;
             let (mark, words, color, fix): (&str, &str, Hsla, Option<String>) = match &r.sign_in {
                 SignIn::Ok { .. } => ("✓", "Signs in", theme.success, None),
@@ -908,16 +961,28 @@ impl ImportDialog {
                 line.push(format!("TNS alias {alias}"));
             }
             body_row(&theme)
-                .id(ElementId::Name(format!("import-done-{id}").into()))
+                // Last QA D1: ids by position. Two rows can name one saved
+                // connection (Ledger and ledger-dev both go to the saved
+                // Ledger, or the merge pass joins them), and a duplicate id
+                // aborts the accessibility tree.
+                .id(("import-done-row", ix))
+                .test_support()
                 .items_start()
-                .child(
-                    v_flex()
+                .child(match &r.added_to {
+                    // Not a connection imported: its scripts went to a
+                    // saved one.
+                    Some(to) => v_flex()
+                        .w(rems(10.))
+                        .flex_none()
+                        .child(div().truncate().child(r.name.clone()))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(added_words(r, to))),
+                    None => v_flex()
                         .w(rems(10.))
                         .flex_none()
                         .child(div().truncate().child(r.name.clone()))
                         .children(r.environment.map(|e| div().text_xs().text_color(env_color(e, &theme)).child(e.label())))
                         .child(h_flex().gap_1().text_xs().text_color(color).child(mark).child(words)),
-                )
+                })
                 .child(
                     v_flex()
                         .flex_1()
@@ -934,10 +999,10 @@ impl ImportDialog {
                                     .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(r.often.join(", "))),
                             )
                         })
-                        .children(fix.map(|f| div().text_color(theme.warning).child(f))),
+                        .children(fix.filter(|_| r.added_to.is_none()).map(|f| div().text_color(theme.warning).child(f))),
                 )
                 .child(
-                    Button::new(ElementId::Name(format!("import-open-{id}").into()))
+                    Button::new(("import-open", ix))
                         .ghost()
                         .small()
                         .label("Open")
@@ -950,11 +1015,10 @@ impl ImportDialog {
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.undone {
-                        "Import undone".to_string()
-                    } else {
-                        format!("Imported {} connections", self.imported.len())
-                    }))
+                    .child({
+                        let heading = if self.undone { "Import undone".to_string() } else { done_heading(&self.imported) };
+                        div().id("import-done-heading").test_support().aria_label(SharedString::from(heading.clone())).font_weight(FontWeight::SEMIBOLD).child(heading)
+                    })
                     .child(div().text_sm().text_color(theme.muted_foreground).child(if self.undone {
                         "The connections, their copied scripts and their statements are gone again."
                     } else {
@@ -999,27 +1063,33 @@ impl ImportDialog {
             }
             Page::Connections => {
                 let selected = self.ticked.len();
-                let of = |pred: fn(&SignIn) -> bool| {
-                    self.plan.iter().filter(|r| self.ticked.contains(&r.key) && self.sign_ins.get(&r.key).is_some_and(pred)).count()
-                };
+                let ticked_rows = || self.plan.iter().enumerate().filter(|(ix, _)| self.ticked.contains(ix));
+                let of = |pred: fn(&SignIn) -> bool| ticked_rows().filter(|(ix, _)| self.sign_ins.get(ix).is_some_and(pred)).count();
                 let ok = of(|s| matches!(s, SignIn::Ok { .. }));
                 let refused = of(|s| matches!(s, SignIn::Refused { .. }));
-                let not_saved = self
-                    .plan
-                    .iter()
-                    .filter(|r| self.ticked.contains(&r.key) && (r.imported.profile.password.is_empty() || !self.bring.passwords))
+                // QA N3: a password counts only for a connection saved
+                // new; a saved one keeps its own.
+                let not_saved = ticked_rows()
+                    .filter(|(_, r)| r.existing.is_none() && (r.imported.profile.password.is_empty() || !self.bring.passwords))
                     .count();
-                let need = self.plan.iter().filter(|r| self.ticked.contains(&r.key) && !r.imported.needs_you.is_empty()).count();
-                // Phase 15e: saved ones are unticked; their scripts still come.
+                let need = ticked_rows().filter(|(_, r)| !r.imported.needs_you.is_empty()).count();
+                // QA N3: only ticked saved ones add their scripts; the count
+                // follows the ticks.
                 let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
+                let adding = ticked_rows().filter(|(_, r)| r.existing.is_some()).count();
                 note = h_flex()
-                    .gap_1()
+                    .id("import-counts")
+                    .test_support()
+                    .aria_label(SharedString::from(counts_words(selected, saved, adding, not_saved, need)))
+                    .flex_wrap()
+                    .gap_x_1()
                     .child(format!("{selected} selected ·"))
-                    .when(saved > 0, |n| n.child(format!("{saved} already saved, their scripts come along ·")))
+                    .when(saved > 0, |n| n.child(format!("{} ·", saved_words(saved, adding))))
                     .child(div().text_color(theme.success).child(format!("{ok} signs in")))
                     .child("·")
                     .child(div().text_color(theme.danger).child(format!("{refused} refused")))
-                    .child(format!("· {not_saved} not saved · {need} need you"))
+                    .child(format!("· {}", passwords_words(not_saved)))
+                    .child(format!("· {need} need you"))
                     .into_any_element();
                 buttons.push(
                     Button::new("import-back")
@@ -1078,7 +1148,8 @@ impl ImportDialog {
             .w_full()
             .gap_2()
             .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(note))
-            .children(buttons)
+            // QA recheck 3: the counts wrap; they never run under Back.
+            .child(h_flex().flex_none().gap_2().children(buttons))
             .into_any_element()
     }
 }
@@ -1101,6 +1172,68 @@ impl Render for ImportDialog {
 pub fn open(window: &mut Window, cx: &mut App) {
     let workspace = cx.try_global::<Workspaces>().and_then(|w| w.0.get(&window.window_handle()).cloned());
     let view: Entity<ImportDialog> = cx.new(|cx| ImportDialog::new(workspace, cx));
+    show(view, window, cx);
+}
+
+/// For the headless tests (last QA D1, D2): Import's step 2 with `plan`
+/// as read (it is sorted as shown), over the window; nothing is looked
+/// for on this computer.
+#[doc(hidden)]
+pub fn open_plan_for_test(plan: Vec<PlanRow>, window: &mut Window, cx: &mut App) -> Entity<ImportDialog> {
+    let view = cx.new(|_| {
+        let mut d = ImportDialog::bare(None);
+        let mut plan = plan;
+        sort_rows(&mut plan);
+        d.ticked = first_ticks(&plan);
+        d.found = Some(Arc::new(Found::default()));
+        d.root = Some(PathBuf::new());
+        d.plan = plan;
+        d.page = Page::Connections;
+        d
+    });
+    show(view.clone(), window, cx);
+    view
+}
+
+/// For the headless tests (last QA D1): step 3 as Import would leave it,
+/// without saving anything: each ticked row as a new connection, each
+/// saved one under its saved id.
+#[doc(hidden)]
+pub fn show_done_for_test(view: &Entity<ImportDialog>, cx: &mut App) {
+    view.update(cx, |d, cx| {
+        let imported = d
+            .plan
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| d.ticked.contains(ix))
+            .map(|(_, r)| Imported {
+                id: r.existing.unwrap_or_else(Uuid::new_v4),
+                saved_before: r.existing.is_some(),
+                added_to: r.existing.map(|e| {
+                    ProfileStore::global(cx).read(cx).profile(e).map(|p| p.display_name()).unwrap_or_else(|| "the saved one".into())
+                }),
+                name: r.imported.profile.display_name(),
+                environment: Some(r.environment),
+                sign_in: SignIn::Untried,
+                asks: false,
+                scripts: r.scripts,
+                statements: r.statements,
+                session_sql: String::new(),
+                tnsalias: None,
+                often: Vec::new(),
+                host: r.imported.profile.host.clone(),
+                needs_you: None,
+                unlinked: 0,
+                opens_in: None,
+            })
+            .collect();
+        d.imported = imported;
+        d.page = Page::Done;
+        cx.notify();
+    });
+}
+
+fn show(view: Entity<ImportDialog>, window: &mut Window, cx: &mut App) {
     let width = rems(58.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, cx| {
         let theme = cx.theme().clone();
@@ -1119,6 +1252,64 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The first ticks, one rule (the user, after QA N3): every row ticked,
+/// new and saved; a saved one brings its scripts only while ticked.
+fn first_ticks(plan: &[PlanRow]) -> HashSet<usize> {
+    (0..plan.len()).collect()
+}
+
+/// Step 2's words for the saved rows: how many, and how many add their
+/// scripts (the ticked ones).
+fn saved_words(saved: usize, adding: usize) -> String {
+    match adding {
+        0 => format!("{saved} already saved, nothing added to them"),
+        n if n == saved => format!("{saved} already saved, their scripts come along"),
+        n => format!("{saved} already saved, {n} add their scripts"),
+    }
+}
+
+/// "1 password not saved", "3 passwords not saved".
+fn passwords_words(n: usize) -> String {
+    format!("{} not saved", plural(n, "password"))
+}
+
+/// Step 2's footer counts as one line (its accessible label).
+fn counts_words(selected: usize, saved: usize, adding: usize, not_saved: usize, need: usize) -> String {
+    let saved = if saved > 0 { format!(" · {}", saved_words(saved, adding)) } else { String::new() };
+    format!("{selected} selected{saved} · {} · {need} need you", passwords_words(not_saved))
+}
+
+/// Step 3's rows (QA N3): the connections imported, and the saved ones
+/// that got scripts (one the merge pass joined is said as such, always).
+fn done_rows(imported: &[Imported]) -> impl Iterator<Item = &Imported> {
+    imported.iter().filter(|r| !r.saved_before || r.scripts > 0 || r.statements > 0 || r.unlinked > 0)
+}
+
+/// A row whose scripts went to `to`: "Scripts added to Ledger", or, for
+/// one the merge pass joined, "Joined Ledger: scripts added".
+fn added_words(r: &Imported, to: &str) -> String {
+    let brought = r.scripts > 0 || r.statements > 0 || r.unlinked > 0;
+    match (r.saved_before, brought) {
+        (true, _) => format!("Scripts added to {to}"),
+        (false, true) => format!("Joined {to}: scripts added"),
+        (false, false) => format!("Joined {to}"),
+    }
+}
+
+/// Step 3's heading: the connections imported, then the saved ones that
+/// got scripts (QA N3: what happened, not what was ticked).
+fn done_heading(imported: &[Imported]) -> String {
+    let rows: Vec<&Imported> = done_rows(imported).collect();
+    let new = rows.iter().filter(|r| r.added_to.is_none()).count();
+    let along: HashSet<&str> = rows.iter().filter_map(|r| r.added_to.as_deref()).collect();
+    let head = if new == 1 { "Imported 1 connection".to_string() } else { format!("Imported {new} connections") };
+    match along.len() {
+        0 => head,
+        1 => format!("{head} · scripts added to 1 already saved"),
+        n => format!("{head} · scripts added to {n} already saved"),
+    }
+}
+
 /// "1 script", "3 scripts".
 fn plural(n: usize, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
@@ -1134,8 +1325,7 @@ fn saved_safety_differs(saved: &jnana_db::ConnectionProfile, row: &PlanRow) -> b
 
 /// `copy` landing in `environment` differs in safety from `saved`.
 fn copy_differs(saved: &jnana_db::ConnectionProfile, copy: &jnana_db::ConnectionProfile, environment: Environment) -> bool {
-    let mut copy = copy.clone();
-    copy.environment = Some(environment);
+    let copy = in_environment(copy, environment);
     let open = jnana_connections::merge::OpenState::default();
     !jnana_connections::merge::differences(saved, &copy, &open).is_empty()
 }
@@ -1195,9 +1385,107 @@ mod twin_tests {
         let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
         saved.name = "Ledger".into();
         saved.environment = Some(Environment::Production);
-        let own = safety_line(&saved, "Ledger");
-        assert!(!own.contains("as Ledger") && own.starts_with("Already in Jnana with other safety, which is Production."), "{own}");
-        let other = safety_line(&saved, "ledger-prod");
-        assert!(other.starts_with("Same database and user as Ledger, which is Production."), "{other}");
+        let mut copy = saved.clone();
+        copy.environment = None;
+        let own = safety_line(&saved, &copy, Environment::Development);
+        assert!(!own.contains("as Ledger") && own.starts_with("Already in Jnana with other safety (Production there, Development here)."), "{own}");
+        copy.name = "ledger-prod".into();
+        let other = safety_line(&saved, &copy, Environment::Development);
+        assert!(other.starts_with("Same database and user as Ledger, with other safety (Production there, Development here)."), "{other}");
+    }
+
+    /// QA N3: the saved count follows the ticks, and the password count
+    /// says what it counts.
+    #[test]
+    fn the_footer_counts_follow_the_ticks() {
+        assert_eq!(saved_words(2, 2), "2 already saved, their scripts come along");
+        assert_eq!(saved_words(2, 1), "2 already saved, 1 add their scripts");
+        assert_eq!(saved_words(2, 0), "2 already saved, nothing added to them");
+        assert_eq!(passwords_words(1), "1 password not saved");
+        assert_eq!(passwords_words(3), "3 passwords not saved");
+        assert_eq!(counts_words(3, 2, 1, 2, 0), "3 selected · 2 already saved, 1 add their scripts · 2 passwords not saved · 0 need you");
+        assert_eq!(counts_words(2, 0, 0, 0, 1), "2 selected · 0 passwords not saved · 1 need you");
+    }
+
+    /// QA N3: step 3 lists what was imported, and the saved ones that got
+    /// scripts; a row the merge pass joined says so; one rule for the
+    /// first ticks.
+    #[test]
+    fn step_3_says_what_happened() {
+        let row = |name: &str, saved_before: bool, added_to: Option<&str>, scripts: usize| Imported {
+            id: Uuid::new_v4(),
+            saved_before,
+            added_to: added_to.map(str::to_string),
+            name: name.into(),
+            environment: None,
+            sign_in: SignIn::Untried,
+            asks: false,
+            scripts,
+            statements: 0,
+            session_sql: String::new(),
+            tnsalias: None,
+            often: Vec::new(),
+            host: String::new(),
+            needs_you: None,
+            unlinked: 0,
+            opens_in: None,
+        };
+        let rows = [
+            row("Shop", false, None, 1),
+            row("Warehouse", false, None, 0),
+            row("ledger-dev", false, Some("Ledger"), 1),
+            row("Ledger", true, Some("Ledger"), 2),
+            row("Billing", true, Some("Billing"), 0),
+        ];
+        let names: Vec<&str> = done_rows(&rows).map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Shop", "Warehouse", "ledger-dev", "Ledger"], "a saved one that got nothing isn't listed");
+        assert_eq!(done_heading(&rows), "Imported 2 connections · scripts added to 1 already saved");
+        assert_eq!(added_words(&rows[2], "Ledger"), "Joined Ledger: scripts added");
+        assert_eq!(added_words(&rows[3], "Ledger"), "Scripts added to Ledger");
+        let mut joined = row("ledger-dev", false, Some("Ledger"), 0);
+        joined.statements = 0;
+        assert_eq!(added_words(&joined, "Ledger"), "Joined Ledger");
+
+        let plan_row = |existing: Option<Uuid>| {
+            let mut r = rows_plan_row();
+            r.existing = existing;
+            r
+        };
+        let plan = [plan_row(None), plan_row(Some(Uuid::new_v4())), plan_row(None)];
+        assert_eq!(first_ticks(&plan), HashSet::from([0, 1, 2]), "every row, the saved one too");
+    }
+
+    fn rows_plan_row() -> PlanRow {
+        PlanRow {
+            imported: dbeaver::Imported {
+                project: "General".into(),
+                dbeaver_id: "x".into(),
+                folder: None,
+                description: String::new(),
+                profile: jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres),
+                open_in: None,
+                brings: Vec::new(),
+                needs_you: Vec::new(),
+            },
+            key: "x".into(),
+            existing: None,
+            scripts: 0,
+            statements: 0,
+            environment: Environment::Development,
+        }
+    }
+
+    /// Last QA: both Production, read only on one side: the line names the
+    /// difference, not the environment they share.
+    #[test]
+    fn the_safety_line_names_what_differs() {
+        let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        saved.name = "Ledger".into();
+        saved.environment = Some(Environment::Production);
+        saved.read_only = true;
+        let mut copy = saved.clone();
+        copy.read_only = false;
+        let line = safety_line(&saved, &copy, Environment::Production);
+        assert!(line.contains("(Read only there, Read and write here)") && !line.contains("Production"), "{line}");
     }
 }

@@ -638,7 +638,8 @@ impl TerminalTab {
     /// Why ↵ didn't run, under the prompt.
     pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let note = self.offline.note.as_ref().filter(|_| self.session().is_none())?;
-        Some(div().text_color(cx.theme().muted_foreground).whitespace_nowrap().child(note.clone()).into_any_element())
+        // Wraps at the tab's edge (Phase 15 QA D4).
+        Some(div().w_full().text_color(cx.theme().muted_foreground).whitespace_normal().child(note.clone()).into_any_element())
     }
 
     /// The strip while an agent reconnects (board f1), in place of its

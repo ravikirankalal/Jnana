@@ -17,7 +17,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+use jnana_db::UserSession;
 
 use gpui_kit::{App, AsyncApp, Entity, EntityId, Global};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
@@ -174,7 +177,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
             "connection": name,
             "pid": pid_json(pid),
             "attempts": 0,
-            "note": format!("{name} was already connected; nothing was tried."),
+            "note": format!("{name} is connected: it answered just now. Nothing was tried."),
         })),
         Outcome::Connected { pid, attempts } => Ok(json!({
             "status": "connected",
@@ -292,11 +295,20 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
 /// another failure the run reports itself). `Some(Ok)`: the connected
 /// answer, for the run's `reconnected`; `Some(Err)`: what the run answers.
 pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reason: &str, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
-    let not_answering = cx.update(|cx| {
+    // QA N1 (recheck 3): connected only when the terminal's own session
+    // answers a round trip now; a session found lost or not answering,
+    // and a terminal whose connection closed or failed, reconnect first.
+    // Still opening (just opened) or a Production terminal waiting for the
+    // user's Connect: the run says so itself.
+    let (session, skip) = cx.update(|cx| {
         let t = tab.read(cx);
-        t.session().is_none() && !t.is_opening() && matches!(t.offline(cx), Some(jnana_terminal::Offline::NotAnswering))
+        (t.session().cloned(), t.is_opening() || t.is_held())
     });
-    if !not_answering {
+    let reconnect_first = match session {
+        Some(s) => live_pid(&s, cx).await.is_err(),
+        None => !skip,
+    };
+    if !reconnect_first {
         return None;
     }
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client))?;
@@ -324,13 +336,27 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
     let name = cx.update(|cx| name_of(connection, cx));
     let what = format!("{name}’s terminal");
     let now = SystemTime::now();
-    // Connected already: nothing to do.
-    if let Some(pid) = cx.update(|cx| {
-        let t = tab.read(cx);
-        t.session().is_some().then(|| t.pid(cx).unwrap_or_default())
-    }) {
-        return Outcome::Connected { pid, attempts: 0 };
+    // Connected already, and it answers now (QA N1: never "connected" on a
+    // session that went away): nothing to do, said in Activity (QA N2).
+    // A session that doesn't answer is reconnected in place.
+    let session = cx.update(|cx| tab.read(cx).session().cloned());
+    let alive = match &session {
+        Some(s) => live_pid(s, cx).await.ok(),
+        None => None,
+    };
+    if let Some(pid) = alive {
+        let outcome = Outcome::Connected { pid, attempts: 0 };
+        cx.update(|cx| {
+            let registry = ConnectionRegistry::global(cx);
+            if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
+                registry.update(cx, |r, cx| r.reconnect(connection, cx));
+            }
+        });
+        let (title, sub) = activity_words(agent, &what, why, &outcome);
+        record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, false, cx);
+        return outcome;
     }
+    let lost = session;
     cx.update(|cx| tab.update(cx, |t, cx| t.set_strip_note(None, cx)));
     let early = cx.update(|cx| {
         let t = tab.read(cx);
@@ -395,10 +421,34 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             tab.update(cx, |t, cx| {
                 t.set_agent_reconnect(Some(AgentReconnect { agent: agent.to_string().into(), attempt: n, of: ATTEMPTS, why: why.to_string().into() }), cx);
                 let line = t.push_status_line(pending, StatusTone::Normal, cx);
-                (line, t.reconnect_attempt(cx))
+                // A lost session is reconnected in place; reconnect_attempt
+                // would take the session for connected.
+                (line, lost.is_none().then(|| t.reconnect_attempt(cx)))
             })
         });
-        let result = race_stop(task, &stop, cx).await;
+        let result = match (task, &lost) {
+            (Some(task), _) => race_stop(task, &stop, cx).await,
+            // A session's reconnect can't be called back half way: Stop
+            // takes effect once it ends, and a session that came back is
+            // said as connected (it is).
+            (None, Some(s)) => {
+                let r = session_attempt(s.clone(), cx).await;
+                if stop.get() && r.is_err() { None } else { Some(r) }
+            }
+            (None, None) => unreachable!("an attempt either way"),
+        };
+        // QA N1 (recheck 3): an attempt that says it opened counts only
+        // when the terminal's own session answers now, with its live pid.
+        let result = match result {
+            Some(Ok(_)) => {
+                let now_session = cx.update(|cx| tab.read(cx).session().cloned());
+                Some(match now_session {
+                    Some(s) => live_pid(&s, cx).await,
+                    None => Err("No answer: the terminal has no session".to_string()),
+                })
+            }
+            other => other,
+        };
         match result {
             None => {
                 cx.update(|cx| {
@@ -448,6 +498,13 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             }
         });
         finish(key, &outcome, cx);
+        // QA recheck 4 (D-b): the server answers again, so the
+        // connection's other sessions found lost come back too (as the
+        // status bar's Reconnect): no "Session lost" left behind.
+        let registry = ConnectionRegistry::global(cx);
+        if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
+            registry.update(cx, |r, cx| r.reconnect(connection, cx));
+        }
     });
     let (title, sub) = activity_words(agent, &what, why, &outcome);
     let by_user = matches!(outcome, Outcome::Stopped { .. });
@@ -461,13 +518,34 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
     let key = Key::Connection(id);
     let name = cx.update(|cx| name_of(id, cx));
     let now = SystemTime::now();
+    // Connected, and it answers now (QA N1): nothing to do, said in
+    // Activity (QA N2). Found lost, or no answer to a ping: reconnected.
+    let live = cx.update(|cx| {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        (registry.status(id) == ConnStatus::Connected).then(|| (registry.is_lost(id), registry.connection(id)))
+    });
+    // QA N1 (recheck 3): a probe on one of its own query connections, a
+    // real round trip with that session's live pid; never the pid saved
+    // at connect.
+    let mut lost = false;
+    if let Some((is_lost, conn)) = live {
+        let alive = match conn {
+            _ if is_lost => None,
+            Some(conn) => probe(conn, cx).await.ok(),
+            // A simulated connection (headless tests) has no server to ask.
+            None => Some(String::new()),
+        };
+        if let Some(pid) = alive {
+            let outcome = Outcome::Connected { pid, attempts: 0 };
+            let (title, sub) = activity_words(agent, &name, why, &outcome);
+            record(agent, id, None, &title, why, sub, &outcome, &name, false, cx);
+            return outcome;
+        }
+        lost = true;
+    }
     let early = cx.update(|cx| {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let status = registry.status(id);
-        if status == ConnStatus::Connected {
-            let pid = registry.connection(id).map(|c| c.info.session_id.clone()).unwrap_or_default();
-            return Some(Outcome::Connected { pid, attempts: 0 });
-        }
         let production = registry.profile(id).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
         if production && status == ConnStatus::Idle {
             return Some(Outcome::WaitsForConnect);
@@ -503,8 +581,17 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         attempts += 1;
         let n = attempts;
         cx.update(|cx| set_attempt(key, n, cx));
-        let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
-        match race_stop(task, &stop, cx).await {
+        let result = if lost {
+            // Its lost sessions reconnected in place (as the status bar's
+            // Reconnect); that can't be called back half way, so Stop
+            // takes effect once it ends.
+            let r = lost_attempt(id, cx).await;
+            if stop.get() && r.is_err() { None } else { Some(r) }
+        } else {
+            let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
+            race_stop(task, &stop, cx).await
+        };
+        match result {
             None => {
                 cx.update(|cx| cancel_connection_open(id, cx));
                 break Outcome::Stopped { attempts: n };
@@ -541,13 +628,93 @@ async fn connection_attempt(id: Uuid, cx: &mut AsyncApp) -> Result<String, Strin
             (r.status(id), r.failed_at(id), r.connection(id).map(|c| c.info.session_id.clone()))
         });
         match state {
-            (ConnStatus::Connected, _, pid) => return Ok(pid.unwrap_or_default()),
+            // QA N1: connected once one of its sessions answers, with its pid.
+            (ConnStatus::Connected, _, pid) => {
+                return match cx.update(|cx| ConnectionRegistry::global(cx).read(cx).connection(id)) {
+                    Some(conn) => probe(conn, cx).await,
+                    None => landed(true, pid.unwrap_or_default()),
+                };
+            }
             // A failure from before this attempt isn't its answer.
             (ConnStatus::Failed(e), at, _) if at != before => return Err(e),
             _ => sleep(cx, Duration::from_millis(100)).await,
         }
     }
     Err("No answer: timed out".into())
+}
+
+/// `session`'s live pid: it isn't found lost, a ping (a real round trip on
+/// this very session) came back, and it has a pid. Else why not (QA N1:
+/// "connected" only when the exact session the agent uses answers).
+async fn live_pid(session: &Arc<UserSession>, cx: &AsyncApp) -> Result<String, String> {
+    if session.snapshot().link != jnana_db::Link::Connected {
+        return Err("No answer: the session was lost".into());
+    }
+    let s = session.clone();
+    jnana_ui::on_tokio(cx, async move {
+        let alive = s.ping().await.is_some();
+        landed(alive, s.server_info().session_id)
+    })
+    .await
+}
+
+/// An attempt's verdict: connected only with an answer and a pid (QA N1:
+/// an Ok without a pid is a failure).
+pub fn landed(alive: bool, pid: String) -> Result<String, String> {
+    match (alive, pid.trim().is_empty()) {
+        (false, _) => Err("No answer: the session didn't answer".into()),
+        (true, true) => Err("No answer: the session has no server pid".into()),
+        (true, false) => Ok(pid),
+    }
+}
+
+/// A borrower of the pool for the probe below (no tab's).
+const PROBE: jnana_db::Borrower = jnana_db::Borrower(u64::MAX - 0x5245_434f);
+
+/// A connection's probe: a query connection from its pool (opened when it
+/// has none), a round trip on it, and its pid; given back at once.
+async fn probe(conn: Arc<jnana_db::Connection>, cx: &AsyncApp) -> Result<String, String> {
+    let on = conn.clone();
+    let work = jnana_ui::on_tokio(cx, async move {
+        let lease = on.acquire(PROBE).await.map_err(|e| e.to_string())?;
+        let alive = lease.ping().await.is_some();
+        let pid = lease.server_info().session_id;
+        drop(lease);
+        on.release(PROBE);
+        landed(alive, pid)
+    });
+    let timer = cx.background_executor().timer(ATTEMPT_TIMEOUT);
+    match futures::future::select(Box::pin(work), timer).await {
+        futures::future::Either::Left((verdict, _)) => verdict,
+        futures::future::Either::Right(_) => {
+            // Its wait ends with it.
+            conn.release(PROBE);
+            Err("No answer: timed out".into())
+        }
+    }
+}
+
+/// One reconnect of a terminal's lost session, in place: its new pid, or
+/// the error.
+async fn session_attempt(session: Arc<UserSession>, cx: &AsyncApp) -> Result<String, String> {
+    jnana_ui::on_tokio(cx, async move {
+        session.reconnect_staged(|_, _| {}).await.map_err(|e| format!("{e:#}"))?;
+        Ok(session.server_info().session_id)
+    })
+    .await
+}
+
+/// One reconnect of a connection's lost sessions, in place, then the probe:
+/// the live pid, or why not (QA N1: a reconnect that closed its lost
+/// sessions instead of reopening them is not connected). A connection
+/// without a server (headless tests) doesn't answer.
+async fn lost_attempt(id: Uuid, cx: &AsyncApp) -> Result<String, String> {
+    let Some(conn) = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).connection(id)) else {
+        return Err("No answer: the session was lost".into());
+    };
+    let on = conn.clone();
+    jnana_ui::on_tokio(cx, async move { on.reconnect_lost().await.map_err(|e| format!("{e:#}")) }).await?;
+    probe(conn, cx).await
 }
 
 /// Called again before its `retry_after`: not tried.
@@ -582,12 +749,14 @@ fn finish(key: Key, outcome: &Outcome, cx: &mut App) {
 
 /// Waits `d` unless Stop comes first: whether it waited it out.
 async fn wait_unless_stopped(d: Duration, stop: &Rc<Cell<bool>>, cx: &mut AsyncApp) -> bool {
-    let begun = std::time::Instant::now();
-    while begun.elapsed() < d {
+    // The executor's clock (headless tests advance it).
+    let clock = cx.background_executor().clone();
+    let begun = clock.now();
+    while clock.now().saturating_duration_since(begun) < d {
         if stop.get() {
             return false;
         }
-        sleep(cx, STOP_POLL.min(d.saturating_sub(begun.elapsed()))).await;
+        sleep(cx, STOP_POLL.min(d.saturating_sub(clock.now().saturating_duration_since(begun)))).await;
     }
     !stop.get()
 }
@@ -619,17 +788,48 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
     }
 }
 
+/// Whether a terminal's reconnect also reconnects its connection's lost
+/// sessions: once it connected (the server answers) and some are lost.
+fn clears_lost(outcome: &Outcome, lost: bool) -> bool {
+    lost && matches!(outcome, Outcome::Connected { .. })
+}
+
+/// " · pid 41822", or nothing without one.
+fn pid_words(pid: &str) -> String {
+    if pid.trim().is_empty() { String::new() } else { format!(" · pid {}", pid.trim()) }
+}
+
+/// ", 2 s and 5 s apart": the gaps the attempts actually had.
+fn gaps_words(attempts: u8) -> String {
+    let gaps: Vec<String> = GAPS.iter().take(usize::from(attempts.saturating_sub(1))).map(|g| format!("{} s", g.as_secs())).collect();
+    match gaps.as_slice() {
+        [] => String::new(),
+        [one] => format!(", {one} apart"),
+        many => format!(", {} apart", many.join(" and ")),
+    }
+}
+
 /// Activity's header and line under it (board f4).
 pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> (String, String) {
     let why = format!("Why: “{}”", why.trim());
     match outcome {
-        Outcome::Connected { attempts, .. } => (
-            format!("{agent} reconnected {what}"),
-            format!("Attempt {attempts} of {ATTEMPTS} · the server wasn’t answering · {why}"),
+        // QA recheck 4 (D-a): each line from its own result; a failure is
+        // said only for the attempts that failed.
+        Outcome::Connected { pid, attempts: 0 } => (
+            format!("{agent}’s reconnect: already connected"),
+            format!("{what} answered just now{} · nothing was tried · {why}", pid_words(pid)),
         ),
+        Outcome::Connected { pid, attempts } => {
+            let before = match attempts - 1 {
+                0 => String::new(),
+                1 => " (attempt 1 didn’t answer)".to_string(),
+                n => format!(" (attempts 1 to {n} didn’t answer)"),
+            };
+            (format!("{agent} reconnected {what}"), format!("Reconnected on attempt {attempts} of {ATTEMPTS}{before}{} · {why}", pid_words(pid)))
+        }
         Outcome::NotConnected { reason: "not_answering", attempts, .. } if *attempts > 0 => (
             format!("{agent}’s reconnect: still not answering"),
-            format!("{attempts} of {ATTEMPTS} attempts, {} s and {} s apart · nothing ran · {why}", GAPS[0].as_secs(), GAPS[1].as_secs()),
+            format!("{attempts} of {ATTEMPTS} attempts{} · none answered · nothing ran · {why}", gaps_words(*attempts)),
         ),
         Outcome::NotConnected { attempts: 0, retry_after, .. } => (
             format!("{agent}’s reconnect: not tried again yet"),
@@ -701,6 +901,15 @@ pub fn tool_list() -> Vec<Value> {
 mod tests {
     use super::*;
 
+    /// QA N1 (recheck 3): connected only with an answer and a pid.
+    #[test]
+    fn an_attempt_without_an_answer_or_a_pid_is_not_connected() {
+        assert_eq!(landed(true, "32762".into()), Ok("32762".into()));
+        assert!(landed(true, String::new()).is_err(), "an Ok without a pid is a failure");
+        assert!(landed(true, "  ".into()).is_err());
+        assert!(landed(false, "32751".into()).is_err(), "a pid without an answer is a stale one");
+    }
+
     fn at(h: u32, m: u32, s: u32) -> SystemTime {
         use chrono::TimeZone as _;
         chrono::Local.with_ymd_and_hms(2026, 12, 10, h, m, s).single().expect("a local time").into()
@@ -760,13 +969,48 @@ mod tests {
     fn activity_says_who_why_and_how_it_went() {
         let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "check the orders count again after the restart", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
-        assert_eq!(sub, "Attempt 2 of 3 · the server wasn’t answering · Why: “check the orders count again after the restart”");
-        let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::Stopped { attempts: 1 });
+        assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “check the orders count again after the restart”");
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "y", &Outcome::Stopped { attempts: 1 });
         assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
         let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
-        assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · nothing ran"), "{sub}");
+        assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · none answered · nothing ran"), "{sub}");
+    }
+
+    /// QA recheck 4 (D-b): a connected terminal brings back its
+    /// connection's lost sessions; nothing else does.
+    #[test]
+    fn only_a_connected_reconnect_clears_the_lost_state() {
+        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, true));
+        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 0 }, true));
+        assert!(!clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, false), "nothing lost: nothing to do");
+        assert!(!clears_lost(&Outcome::Stopped { attempts: 1 }, true));
+        let later = SystemTime::now() + RETRY_AFTER;
+        assert!(!clears_lost(&Outcome::NotConnected { reason: "not_answering", detail: String::new(), attempts: 3, retry_after: later }, true));
+    }
+
+    /// QA recheck 4 (D-a): every kind of entry says its own result; only
+    /// the failed attempts are said as failed.
+    #[test]
+    fn each_activity_line_says_its_own_result() {
+        let sub = |o: Outcome| activity_words("Claude Code", "Shop Proxy", "y", &o).1;
+        let first = sub(Outcome::Connected { pid: "32762".into(), attempts: 1 });
+        assert_eq!(first, "Reconnected on attempt 1 of 3 · pid 32762 · Why: “y”");
+        assert!(!first.contains("answering") && !first.contains("didn’t"), "attempt 1 connected: no failure in its line");
+        assert_eq!(sub(Outcome::Connected { pid: "9".into(), attempts: 3 }), "Reconnected on attempt 3 of 3 (attempts 1 to 2 didn’t answer) · pid 9 · Why: “y”");
+        assert_eq!(sub(Outcome::Connected { pid: "32751".into(), attempts: 0 }), "Shop Proxy answered just now · pid 32751 · nothing was tried · Why: “y”");
+        let later = SystemTime::now() + RETRY_AFTER;
+        assert!(sub(Outcome::NotConnected { reason: "not_answering", detail: "x".into(), attempts: 0, retry_after: later }).starts_with("Called before "));
+        assert_eq!(
+            sub(Outcome::NotConnected { reason: "failed", detail: "database \"nope\" does not exist".into(), attempts: 1, retry_after: later }),
+            "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran · Why: “y”"
+        );
+        assert_eq!(sub(Outcome::Stopped { attempts: 2 }), "After attempt 2 · Try again stayed yours");
+        assert!(sub(Outcome::PasswordRefused { refused_at: later }).starts_with("The password was refused at "));
+        assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect · Why: “y”");
+        assert_eq!(gaps_words(1), "");
+        assert_eq!(gaps_words(2), ", 2 s apart");
     }
 
     #[test]

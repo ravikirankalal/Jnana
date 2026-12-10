@@ -20,6 +20,7 @@ use gpui_kit::{
     KeyBinding, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
+use gpui_kit::base::TestSupportExt as _;
 use jnana_connections::ProfileStore;
 use jnana_connections::merge::{self, Difference, EnvChoice, MergeChoice, MergePlan, OpenState, PasswordPick, Safety};
 use jnana_db::{AgentAccess, ConnectionProfile, Environment};
@@ -154,6 +155,12 @@ impl SheetModel {
             return None;
         }
         Some(self.stricter_side().unwrap_or(SafetyPick::Stricter))
+    }
+
+    /// Both copies have the same safety (the environment aside, which the
+    /// question above decides): the sheet offers no safety choice.
+    pub fn same_safety(&self) -> bool {
+        self.stricter_tag().is_none()
     }
 
     /// The question above decides the environment; the choices compare the
@@ -325,7 +332,7 @@ pub fn safety_summary(s: &Safety) -> String {
 }
 
 /// The difference's two values, for "Choose each setting…".
-fn difference_values(d: &Difference) -> (String, String) {
+pub(crate) fn difference_values(d: &Difference) -> (String, String) {
     let yes_no = |b: bool, yes: &str, no: &str| if b { yes.to_string() } else { no.to_string() };
     match d {
         Difference::Environment { kept, dropped } => (env_word(*kept), env_word(*dropped)),
@@ -683,6 +690,25 @@ impl MergeSheet {
                 )
                 .when(tagged, |c| c.child(div().flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child("Stricter")))
         };
+        // Last QA: both copies' safety is the same (the environment is the
+        // question above): nothing to choose, so no radios; it says so.
+        if m.same_safety() {
+            let password = self.render_password(theme, cx);
+            return v_flex()
+                .gap_2()
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("Safety"))
+                .child(
+                    div()
+                        .id("merge-safety-same")
+                        .test_support()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Both have the same safety: {}.", safety_summary(&m.safety_of(&m.kept)).trim_end_matches('.'))),
+                )
+                .child(bullets(m.merge_lines(), theme))
+                .children(password)
+                .into_any_element();
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
         if strict.is_none() {
             rows.push(choice(rows.len(), SafetyPick::Stricter, "The stricter of each.".into(), safety_summary(&m.stricter()), cx).into_any_element());
@@ -726,7 +752,21 @@ impl MergeSheet {
                 .into_any_element(),
             Some(list) => self.render_each(list, theme, cx),
         };
-        let password = m.asks_password().then(|| {
+        let password = self.render_password(theme, cx);
+        v_flex()
+            .gap_2()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("Safety"))
+            .child(v_flex().id("merge-safety").rounded(theme.radius).border_1().border_color(theme.border).overflow_hidden().children(rows))
+            .child(each)
+            .child(bullets(m.merge_lines(), theme))
+            .children(password)
+            .into_any_element()
+    }
+
+    /// Which copy's password, when both sign in with different ones.
+    fn render_password(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = &self.model;
+        m.asks_password().then(|| {
             let opt = |ix: usize, pick: PasswordPick, name: String, cx: &mut Context<Self>| {
                 Radio::new(("merge-password", ix))
                     .label(format!("{name}’s"))
@@ -741,15 +781,8 @@ impl MergeSheet {
                 .child(opt(0, PasswordPick::Kept, m.kept.display_name(), cx))
                 .child(opt(1, PasswordPick::Dropped, m.dropped.display_name(), cx))
                 .child(div().text_xs().text_color(theme.muted_foreground).child("Both sign in."))
-        });
-        v_flex()
-            .gap_2()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("Safety"))
-            .child(v_flex().id("merge-safety").rounded(theme.radius).border_1().border_color(theme.border).overflow_hidden().children(rows))
-            .child(each)
-            .child(bullets(m.merge_lines(), theme))
-            .children(password)
-            .into_any_element()
+                .into_any_element()
+        })
     }
 
     /// "Choose each setting…": one row per difference, each copy's value.

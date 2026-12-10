@@ -431,9 +431,12 @@ impl TerminalTab {
             LineKind::Note => theme.warning,
         };
         let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
+        // Results keep their columns (one line each); a not-connected
+        // "Not run · …" line is prose and wraps at the tab's edge (Phase 15
+        // QA D4).
+        let wraps = l.kind == LineKind::Refused && l.text.starts_with(super::offline::NOT_CONNECTED);
         let line = div()
-            .flex_none()
-            .whitespace_nowrap()
+            .map(|d| if wraps { d.w_full().min_w_0().whitespace_normal() } else { d.flex_none().whitespace_nowrap() })
             .text_color(color)
             .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
         if l.link.is_none()
@@ -828,13 +831,16 @@ impl TerminalTab {
                     .min_w_0()
                     .text_color(theme.muted_foreground)
                     .child(div().whitespace_nowrap().text_color(theme.foreground).child(first))
-                    .children(failed.into_iter().map(|(l, c)| div().whitespace_nowrap().text_color(c).child(l)))
-                    .children(held.map(|h| div().whitespace_nowrap().child(h)))
+                    // Phase 15 QA D4: the failure, its hint and the
+                    // connection lines wrap at the tab's edge (a server's
+                    // message can be long); the fixed lines stay one line.
+                    .children(failed.into_iter().map(|(l, c)| div().w_full().whitespace_normal().text_color(c).child(l)))
+                    .children(held.map(|h| div().w_full().whitespace_normal().child(h)))
                     .child(div().whitespace_nowrap().child(format!("{pid}SQL only: it never starts programs.")))
                     .when_some(self.keychain_wait(cx), |d, wait| d.child(div().whitespace_nowrap().child(wait)))
                     .child(div().whitespace_nowrap().child(help))
                     .child(div().whitespace_nowrap().child(keys))
-                    .children(after.into_iter().map(|(l, c)| div().whitespace_nowrap().text_color(c).child(l))),
+                    .children(after.into_iter().map(|(l, c)| div().w_full().whitespace_normal().text_color(c).child(l))),
             )
     }
 

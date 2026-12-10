@@ -67,7 +67,7 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
     // A scan ran, this run or before (its end time may not be kept), as the
     // Connections page and the palette read it (QA 11e).
     let scanned = discovery.read(cx).has_scanned() || progress.done > 0 || progress.finished_at.is_some();
-    let title = header_title(progress.running, scanned, total);
+    let title = if crate::discovery::scanning_off() && !progress.running { OFF_TITLE.to_string() } else { header_title(progress.running, scanned, total) };
     let right: AnyElement = if progress.running {
         let discovery = discovery.clone();
         h_flex()
@@ -102,6 +102,10 @@ pub fn header(progress: &Progress, discovery: &Entity<Discovery>, theme: &Theme,
         )
         .child(ProgressBar::new("places-progress").xsmall().value(value).accessibility_label("Places read"))
 }
+
+/// The places header while looking is switched off for this run
+/// (`JNANA_NO_DISCOVERY`; last QA: it said "17 places to look in").
+pub(crate) const OFF_TITLE: &str = "Looking is off for this run";
 
 /// "Looking in 17 places", "Looked in 17 places", or before any scan
 /// "17 places to look in".

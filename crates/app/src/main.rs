@@ -7,6 +7,12 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
 fn main() {
+    // `jnana --version` / `-V`: prints and exits before anything starts
+    // (QA: it opened a window on the user's store).
+    if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
+        println!("Jnana {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     // The splash shows only when opening takes long, counted from here.
     let launched = std::time::Instant::now();
     logging::init();

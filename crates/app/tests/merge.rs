@@ -201,6 +201,27 @@ fn the_toast_goes_when_its_merge_is_undone_from_the_row_menu(cx: &mut TestAppCon
     clean_up(cx, twin);
 }
 
+/// Last QA: two copies with the same safety (only a non-Production label
+/// differs) get no safety radios; the sheet says it is the same.
+#[gpui_kit::test]
+fn the_same_safety_on_both_offers_no_safety_choice(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (kept, twin) = own_pair(cx, "Shop same", |p| p.environment = Some(jnana_db::Environment::Staging));
+    ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
+    settle(&ui, cx);
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "merge-safety-same"), "it says both are the same");
+        assert!(!shown(w, ("merge-safety-radio", 0usize)) && !shown(w, "merge-choose-each"), "nothing to choose");
+    });
+    ui.act(cx, |window, cx| window.close_sheet(cx));
+    cx.update(|cx| {
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.delete(twin, cx);
+            s.delete(kept, cx);
+        })
+    });
+}
+
 /// QA D-A: an agent holding the merged-away copy keeps its hold, now on
 /// the kept connection, and every answer for the old id (success or
 /// refusal) carries `connection_merged`; a refusal names the kept one.

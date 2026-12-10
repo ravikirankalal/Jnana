@@ -460,14 +460,41 @@ fn detail(label: &'static str, value: impl Into<SharedString>, theme: &Theme) ->
         .child(div().text_sm().truncate().child(value.into()))
 }
 
+/// What the Start view and the New connection dialog say while looking is
+/// switched off for this run (`JNANA_NO_DISCOVERY`).
+pub(crate) const LOOKING_OFF: &str = "Looking for databases on this computer is off for this run.";
+/// The way on when nothing was looked for or found.
+pub(crate) const MAKE_ONE: &str = "Make one yourself: it takes a host, a user and a password.";
+
+/// The header's line under its title. With looking switched off for this
+/// run (last QA), it says so rather than "found no databases".
+fn header_subtitle(nothing: bool, off: bool) -> &'static str {
+    match (nothing, off) {
+        (true, true) => "Looking for databases on this computer is off for this run. Make one yourself: it takes a host, a user and a password.",
+        (true, false) => "Jnana found no databases on this computer. Make one yourself: it takes a host, a user and a password.",
+        (false, _) => "Connect opens one; Edit changes it first.",
+    }
+}
+
+/// The line under the places list.
+fn places_note(running: bool, first: bool, nothing: bool, off: bool) -> &'static str {
+    if off && !running {
+        "Looking is off for this run: nothing was looked for."
+    } else if running && first {
+        "Started by itself on first run. Only read, on this computer; nothing leaves it."
+    } else if running {
+        "Only read, on this computer; nothing leaves it."
+    } else if nothing {
+        "Nothing found."
+    } else {
+        "Rescans only when you ask. New ones show up tinted “just found”."
+    }
+}
+
 impl StartView {
     fn render_header(&self, nothing: bool, progress: &Progress, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let subtitle = if nothing {
-            "Jnana found no databases on this computer. Make one yourself: it takes a host, a user and a password."
-        } else {
-            "Connect opens one; Edit changes it first."
-        };
+        let subtitle = header_subtitle(nothing, crate::discovery::scanning_off());
         let scan = Discovery::try_global(cx);
         h_flex()
             .items_start()
@@ -1121,15 +1148,7 @@ impl StartView {
         let theme = cx.theme().clone();
         let Some(discovery) = Discovery::try_global(cx) else { return div().into_any_element() };
         let first = !discovery.read(cx).has_scanned();
-        let note = if progress.running && first {
-            "Started by itself on first run. Only read, on this computer; nothing leaves it."
-        } else if progress.running {
-            "Only read, on this computer; nothing leaves it."
-        } else if nothing {
-            "Nothing found."
-        } else {
-            "Rescans only when you ask. New ones show up tinted “just found”."
-        };
+        let note = places_note(progress.running, first, nothing, crate::discovery::scanning_off());
         v_flex()
             .id("start-places")
             .test_support()
@@ -1261,6 +1280,16 @@ mod tests {
     }
 
     /// Phase 15e: the notice's line, with "and N more" for more pairs.
+    /// Last QA: with looking off for this run, it doesn't say it found
+    /// nothing; it says it didn't look.
+    #[test]
+    fn looking_off_says_so_instead_of_nothing_found() {
+        assert!(header_subtitle(true, true).starts_with("Looking for databases on this computer is off for this run."));
+        assert!(header_subtitle(true, false).starts_with("Jnana found no databases"));
+        assert_eq!(places_note(false, true, true, true), "Looking is off for this run: nothing was looked for.");
+        assert_eq!(places_note(false, false, true, false), "Nothing found.");
+    }
+
     #[test]
     fn the_twin_notice_names_the_first_pair() {
         let mut a = ConnectionProfile::new(Engine::Postgres);
