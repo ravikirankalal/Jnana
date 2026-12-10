@@ -112,9 +112,14 @@ The first four are settings in Preferences › Agents › Code runs (decision 10
 |---|---|---|
 | Code time | 30 s of JavaScript running, not counting waits for the database or the user | `stopped`, `by: "limit"` |
 | Whole run | 30 min while the agent is present | `stopped`, `by: "limit"` |
-| Memory | 64 MB | `error` |
+| Memory | 64 MB, a ceiling on the run's JavaScript heap, not a reservation (a typical run uses a few MB); setting range 16 to 256 MB | `error` |
 | Steps | 200 calls of `jnana.*` | `stopped`, `by: "limit"`; the hint suggests splitting the work |
 | Network, files, processes, timers | none, not a setting: QuickJS has no such API and Jnana adds none | — |
+
+Disk is not a setting: code can't write files. What Jnana itself stores for code mode is small and bounded by fixed caps:
+
+- Saved code: at most 64 KB each and 200 pieces. Over that, `codemode.save` throws with a hint to replace or drop older code (the agent can save under an existing name).
+- Run records: one file per distinct code (by hash, so a run repeated 100 times is stored once), at most 64 KB each, pruned with Activity's retention.
 
 ## What the user sees (decision 6)
 
