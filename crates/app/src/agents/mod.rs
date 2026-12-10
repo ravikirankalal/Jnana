@@ -29,6 +29,7 @@ mod result_tools;
 mod table_tools;
 mod peer;
 mod prompts;
+pub mod reconnect;
 pub(crate) mod release;
 mod resume;
 mod requests;
@@ -1088,6 +1089,17 @@ pub fn answer_for_test(args: &Value, result: Result<Value, AgentError>, cx: &App
         Some((was, now, name)) => tools::mark_merged(result, was, now, &name),
         None => result,
     }
+}
+
+/// For the headless tests (canvas terminal-offline): `agent`'s reconnect
+/// of `connection` with `why`, answered as the tool answers it.
+#[doc(hidden)]
+pub async fn reconnect_connection_for_test(agent: &str, connection: uuid::Uuid, why: &str, cx: &mut gpui_kit::AsyncApp) -> Result<Value, AgentError> {
+    let name = cx.update(|cx| {
+        jnana_connections::ProfileStore::global(cx).read(cx).profile(connection).map(tools::agent_name).unwrap_or_default()
+    });
+    let outcome = reconnect::reconnect_connection_now(agent, connection, why, cx).await;
+    reconnect::answer(&outcome, &name)
 }
 
 /// Who holds `connection` now (the Agent page): the agent and since when.

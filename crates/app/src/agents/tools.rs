@@ -26,7 +26,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -141,6 +141,36 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
     {
         return Err(super::prompts::refusal(&prompt));
     }
+    // Canvas terminal-offline (f1): run reconnects by itself when its
+    // terminal's server wasn't answering, within reconnect's limits, in
+    // plain sight; the answer says so in `reconnected`.
+    if tool == "run"
+        && args.get("_request").is_none()
+        && let Ok((tab, _)) = runnable_terminal(client, args, t, cx)
+    {
+        let reason = str_arg(args, "reason").unwrap_or("").to_string();
+        if let Some(reconnected) = super::reconnect::before_run(client, &tab, &reason, t, cx).await {
+            let reconnected = reconnected?;
+            let mut out = Box::pin(run_tool_now(client, tool, args, t, cx)).await;
+            match &mut out {
+                Ok(v) if v.is_object() => v["reconnected"] = reconnected,
+                Err(e) => {
+                    let mut extra = match e.extra.take() {
+                        Some(Value::Object(o)) => o,
+                        _ => serde_json::Map::new(),
+                    };
+                    extra.insert("reconnected".into(), reconnected);
+                    e.extra = Some(Value::Object(extra));
+                }
+                _ => {}
+            }
+            return out;
+        }
+    }
+    run_tool_now(client, tool, args, t, cx).await
+}
+
+async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // 14b: async: true runs a waiting tool as a request of the session.
     if super::requests::wants_request(tool, args) {
         return super::wait_tools::start_request(client, tool, args, t, cx);
@@ -231,7 +261,10 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
                                     Some(res) => res,
                                     None => match Box::pin(super::catalog_tools::run(client, other, args, t, cx)).await {
                                         Some(res) => res,
-                                        None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                        None => match Box::pin(super::reconnect::run(client, other, args, t, cx)).await {
+                                            Some(res) => res,
+                                            None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                        },
                                     },
                                 },
                             },
@@ -2534,6 +2567,7 @@ pub fn tool_list() -> Vec<Value> {
     .chain(super::wait_tools::tool_list())
     .chain(super::check_tools::tool_list())
     .chain(super::catalog_tools::tool_list())
+    .chain(super::reconnect::tool_list())
     .collect()
 }
 
@@ -2832,8 +2866,11 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).chain(super::super::reconnect::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
+        // Canvas terminal-offline: reconnect always says why.
+        let reconnect = list.iter().find(|t| t["name"] == "reconnect").unwrap();
+        assert_eq!(reconnect["inputSchema"]["required"], json!(["why"]));
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
         // 14c: every tool that takes SQL takes a name, but none requires it.

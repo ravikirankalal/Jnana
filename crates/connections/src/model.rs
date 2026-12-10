@@ -205,6 +205,9 @@ pub struct ConnectionRegistry {
     /// Schemas to switch to once the connection opens (the dialog's
     /// "Choose a database" step).
     pending_schema: HashMap<Uuid, SharedString>,
+    /// When each connection last failed to connect (an agent's reconnect
+    /// reads it as `refused_at` for a refused password).
+    failed_at: HashMap<Uuid, std::time::SystemTime>,
     _profiles: gpui_kit::Subscription,
 }
 
@@ -240,6 +243,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             hold: Default::default(),
             keychain_waits: Default::default(),
             pending_schema: HashMap::new(),
+            failed_at: HashMap::new(),
             _profiles: cx.subscribe(&profiles, ConnectionRegistry::on_profiles),
         }
     });
@@ -382,6 +386,21 @@ impl ConnectionRegistry {
             vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: jnana_db::SessionId::FIRST, info: ServerInfo::default() }],
             true,
         );
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// When `id` last failed to connect.
+    pub fn failed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
+        self.failed_at.get(&id).copied()
+    }
+
+    /// For headless tests: `id` failed to connect with `error`, at `at`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_for_test(&mut self, id: Uuid, error: &str, at: std::time::SystemTime, cx: &mut Context<Self>) {
+        self.tasks.remove(&id);
+        self.failed_at.insert(id, at);
+        self.sessions.insert(id, Session::Failed(error.to_string()));
         cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
     }
@@ -718,6 +737,9 @@ impl ConnectionRegistry {
                 {
                     d.update(cx, |d, cx| d.note_reach(id, reach, cx));
                 }
+                if matches!(status, Session::Failed(_)) {
+                    this.failed_at.insert(id, std::time::SystemTime::now());
+                }
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
                 if let Some(schema) = this.pending_schema.remove(&id)
@@ -897,6 +919,7 @@ impl ConnectionRegistry {
                     && !any_alive
                 {
                     let with_txn = this.projection.remove(id);
+                    this.failed_at.insert(id, std::time::SystemTime::now());
                     this.sessions.insert(id, Session::Failed(e));
                     cx.emit(RegistryEvent::StatusChanged(id));
                     cx.emit(RegistryEvent::SessionsChanged(id));

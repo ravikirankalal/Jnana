@@ -19,6 +19,7 @@ mod layout_memory;
 mod merge;
 mod palette;
 mod palette_focus;
+mod reconnect;
 mod reopen_tabs;
 mod scratch;
 mod session_events;

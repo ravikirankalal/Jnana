@@ -2982,10 +2982,17 @@ impl Workspace {
                 .on_click(move |_, _, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx)))
         };
         let foreground = cx.theme().foreground;
+        // Canvas terminal-offline (f1): an agent reconnecting leads the bar.
+        let reconnecting = crate::agents::reconnect::status_line(cx).map(|line| {
+            div().id("status-agent-reconnect").test_support().aria_label(SharedString::from(line.clone())).px_2().text_xs().text_color(cx.theme().warning).truncate().child(line)
+        });
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let dark = cx.theme().is_dark();
         let mut bar = StatusBar::new();
+        if let Some(segment) = reconnecting {
+            bar = bar.left(segment);
+        }
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
         let now = std::time::Instant::now();

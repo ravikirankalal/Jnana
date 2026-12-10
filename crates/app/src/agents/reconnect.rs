@@ -1,0 +1,731 @@
+//! An agent reconnects by itself (the user, 10 Dec: "claude should be able
+//! to reconnect by itself"; canvas "terminal not connected", boards f1–f4).
+//!
+//! `reconnect` (with a `why`) on one of its terminals or on a connection,
+//! and `run` by itself when its terminal's server wasn't answering. Both
+//! within the same limits: up to [`ATTEMPTS`] attempts per call, [`GAPS`]
+//! apart, then `retry_after` ([`RETRY_AFTER`] later). A refused password is
+//! never sent again by an agent: its reconnect is not run until the saved
+//! password changed since the refusal (Enter password… is the user's). It
+//! never enters or sees a password and never edits the connection.
+//!
+//! In plain sight: the terminal's strip and prompt pill ("Reconnecting… 2
+//! of 3 · Claude Code", with Stop), a transcript line per attempt, the
+//! status bar, and Activity with who, why and the exact answer. Stop ends
+//! the attempts at once; the agent is told `stopped`.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
+
+use gpui_kit::{App, AsyncApp, Entity, EntityId, Global};
+use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use jnana_terminal::{AgentReconnect, RunBy, StatusTone, TerminalTab};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::errors::{Code, bad_args, client_gone, err};
+use super::tools::{Res, agent_name, own_terminal, resolve_connection, show_tab, sleep, str_arg};
+use super::{ClientId, Hub, Target};
+use crate::agent_steps::{AgentSteps, Entry, Told};
+
+/// The agent's reconnect tool.
+pub const TOOLS: [&str; 1] = ["reconnect"];
+
+/// Attempts per call.
+pub const ATTEMPTS: u8 = 3;
+/// The waits before the second and the third attempt.
+pub const GAPS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// After the attempts of a call, when the agent may call again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// How long one attempt on a connection may take before it counts as not
+/// answering.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often a wait looks at Stop.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// What is reconnected: one of the agent's terminals, or a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    Terminal(EntityId),
+    Connection(Uuid),
+}
+
+/// A reconnect in progress, for the status bar and Stop.
+#[derive(Clone)]
+pub struct Live {
+    pub key: Key,
+    pub agent: String,
+    /// "Shop Bad’s terminal", or "Shop Bad".
+    pub what: String,
+    pub attempt: u8,
+    stop: Rc<Cell<bool>>,
+}
+
+/// The reconnects running now, and when each target may be tried again.
+#[derive(Default)]
+pub struct Reconnects {
+    live: Vec<Live>,
+    retry_after: HashMap<Key, SystemTime>,
+}
+
+impl Global for Reconnects {}
+
+impl Reconnects {
+    fn get(cx: &mut App) -> &mut Reconnects {
+        cx.default_global::<Reconnects>()
+    }
+}
+
+/// The status bar's line while an agent reconnects (board f1): "Claude
+/// Code is reconnecting Shop Bad’s terminal · attempt 2 of 3".
+pub fn status_line(cx: &App) -> Option<String> {
+    let live = cx.try_global::<Reconnects>()?.live.first()?;
+    Some(format!("{} is reconnecting {} · attempt {} of {ATTEMPTS}", live.agent, live.what, live.attempt))
+}
+
+/// Stop, on the terminal's strip or prompt: ends that terminal's attempts
+/// at once. Whether one was running.
+pub fn stop_terminal(tab: &Entity<TerminalTab>, cx: &mut App) -> bool {
+    stop(Key::Terminal(tab.entity_id()), cx)
+}
+
+/// Ends the attempts on `key` at once; the agent is told `stopped`.
+pub fn stop(key: Key, cx: &mut App) -> bool {
+    let Some(live) = cx.try_global::<Reconnects>().and_then(|r| r.live.iter().find(|l| l.key == key)) else { return false };
+    live.stop.set(true);
+    true
+}
+
+/// How a reconnect ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Connected on attempt `attempts` (0: it already was).
+    Connected { pid: String, attempts: u8 },
+    /// Not connected after `attempts` (0: called again before
+    /// `retry_after`). `reason`: `not_answering`, or `failed` for any other
+    /// error (not retried: trying again wouldn't change it).
+    NotConnected { reason: &'static str, detail: String, attempts: u8, retry_after: SystemTime },
+    /// The user stopped it after `attempts`.
+    Stopped { attempts: u8 },
+    /// Not run: the password was refused at `refused_at` and hasn't
+    /// changed since.
+    PasswordRefused { refused_at: SystemTime },
+    /// Not run: a Production connection waits for the user's Connect.
+    WaitsForConnect,
+}
+
+/// "16:44:51".
+fn clock_s(at: SystemTime) -> String {
+    chrono::DateTime::<chrono::Local>::from(at).format("%H:%M:%S").to_string()
+}
+
+/// A pid as the database gives it: a number when it is one.
+fn pid_json(pid: &str) -> Value {
+    pid.trim().parse::<u64>().map(Value::from).unwrap_or_else(|_| json!(pid))
+}
+
+/// The answer the agent gets (board f4), in the one error shape for all
+/// but `connected`.
+pub fn answer(outcome: &Outcome, name: &str) -> Res {
+    match outcome {
+        Outcome::Connected { pid, attempts: 0 } => Ok(json!({
+            "status": "connected",
+            "connection": name,
+            "pid": pid_json(pid),
+            "attempts": 0,
+            "note": format!("{name} was already connected; nothing was tried."),
+        })),
+        Outcome::Connected { pid, attempts } => Ok(json!({
+            "status": "connected",
+            "connection": name,
+            "pid": pid_json(pid),
+            "attempts": attempts,
+            "by": "agent",
+        })),
+        Outcome::NotConnected { reason, detail, attempts, retry_after } => {
+            let at = clock_s(*retry_after);
+            let note = match (*reason, *attempts) {
+                (_, 0) => format!("Not tried: your last reconnect of {name} used its {ATTEMPTS} attempts. Nothing ran. Try again after {at}, or ask the user to start the server."),
+                ("not_answering", _) => format!("{name} is not answering. Nothing ran. Try again after {at}, or ask the user to start the server."),
+                _ => format!("{name} didn't connect: {detail}. Nothing ran. Try again after {at}, or ask the user to check the connection."),
+            };
+            let ms = retry_after.duration_since(SystemTime::now()).unwrap_or_default().as_millis() as u64;
+            Err(err(Code::Disconnected, note.clone()).retry_after(ms).with(json!({
+                "status": "not_connected",
+                "reason": reason,
+                "detail": detail,
+                "attempts": attempts,
+                "retry_after": at,
+                "note": note,
+            })))
+        }
+        Outcome::Stopped { attempts } => {
+            let note = "The user stopped your reconnect. Nothing ran.";
+            Err(err(Code::Declined, note).with(json!({ "status": "stopped", "by": "user", "attempts": attempts, "note": note })))
+        }
+        Outcome::PasswordRefused { refused_at } => {
+            let note = "Not run: the password was refused and hasn't changed since. The user has to choose Enter password…; you can't enter or see it.";
+            Err(err(Code::NeedsUser, note).with(json!({
+                "status": "not_run",
+                "reason": "password_refused",
+                "refused_at": jnana_ui::status::clock(*refused_at),
+                "note": note,
+            })))
+        }
+        Outcome::WaitsForConnect => {
+            let note = format!("Not run: {name} is Production and waits for the user's Connect. Nothing ran.");
+            Err(err(Code::NeedsUser, note.clone()).with(json!({ "status": "not_run", "reason": "waits_for_connect", "note": note })))
+        }
+    }
+}
+
+/// Whether a refused password may be tried again: only once the saved
+/// password changed after the refusal.
+pub fn may_retry_refused(refused_at: SystemTime, changed_at: Option<SystemTime>) -> bool {
+    changed_at.is_some_and(|c| c > refused_at)
+}
+
+/// What a failed attempt means: refused (never retried), not answering
+/// (retried), or another failure (not retried).
+fn kind_of(error: &str) -> &'static str {
+    if jnana_ui::status::is_refused_sign_in(error) {
+        "password_refused"
+    } else if jnana_ui::status::is_not_answering(error) {
+        "not_answering"
+    } else {
+        "failed"
+    }
+}
+
+/// The error's first line, as the server said it.
+fn detail_of(error: &str) -> String {
+    let first = error.lines().next().unwrap_or_default().trim();
+    // The server's words, without the driver's "error connecting to server:".
+    first.rsplit_once(": ").filter(|(_, rest)| !rest.is_empty()).map_or(first, |(_, rest)| rest).trim_end_matches('.').to_string()
+}
+
+/// What is reconnected, resolved from the call.
+enum Subject {
+    Terminal(Entity<TerminalTab>),
+    Connection(Uuid),
+}
+
+/// `reconnect`: on `terminal` (one of the agent's, the latest by default)
+/// or on `connection`.
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    (tool == "reconnect").then_some(())?;
+    Some(reconnect(client, args, t, cx).await)
+}
+
+async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let why = str_arg(args, "why")
+        .ok_or_else(|| bad_args("why", "\"why\" is required: say in one sentence why you reconnect. The user reads it in the terminal's strip and in Activity."))?
+        .chars()
+        .take(300)
+        .collect::<String>();
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    let subject = match (str_arg(args, "connection"), args.get("terminal").is_some_and(|v| !v.is_null())) {
+        (Some(arg), false) => {
+            let (profile, _) = cx.update(|cx| resolve_connection(arg, cx))?;
+            cx.update(|cx| super::check_hold(client, profile.id, cx))?;
+            Subject::Connection(profile.id)
+        }
+        _ => Subject::Terminal(cx.update(|cx| own_terminal(client, args, cx))?),
+    };
+    match subject {
+        Subject::Terminal(tab) => {
+            let outcome = reconnect_terminal(&agent, &tab, &why, t, cx).await;
+            let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));
+            answer(&outcome, &name)
+        }
+        Subject::Connection(id) => {
+            let outcome = reconnect_connection(&agent, id, &why, cx).await;
+            let name = cx.update(|cx| name_of(id, cx));
+            answer(&outcome, &name)
+        }
+    }
+}
+
+/// `run` in a terminal whose server wasn't answering: reconnects first,
+/// within the same limits. `None`: nothing to do (connected, opening, or
+/// another failure the run reports itself). `Some(Ok)`: the connected
+/// answer, for the run's `reconnected`; `Some(Err)`: what the run answers.
+pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reason: &str, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    let not_answering = cx.update(|cx| {
+        let t = tab.read(cx);
+        t.session().is_none() && !t.is_opening() && matches!(t.offline(cx), Some(jnana_terminal::Offline::NotAnswering))
+    });
+    if !not_answering {
+        return None;
+    }
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client))?;
+    let why = if reason.trim().is_empty() { "to run its statement".to_string() } else { format!("to run: {}", reason.trim()) };
+    let outcome = reconnect_terminal(&agent, tab, &why, t, cx).await;
+    let name = cx.update(|cx| name_of(tab.read(cx).connection(), cx));
+    Some(match answer(&outcome, &name) {
+        Ok(v) => Ok(v),
+        Err(mut e) => {
+            e.message = format!("Your run didn't run: {}", e.message);
+            Err(e)
+        }
+    })
+}
+
+fn name_of(connection: Uuid, cx: &App) -> String {
+    ProfileStore::try_global(cx).and_then(|s| s.read(cx).profile(connection).map(agent_name)).unwrap_or_else(|| connection.to_string())
+}
+
+/// One reconnect of an agent's terminal: its strip, pill and lines, the
+/// status bar, and Activity.
+async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t: &Target, cx: &mut AsyncApp) -> Outcome {
+    let key = Key::Terminal(tab.entity_id());
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    let name = cx.update(|cx| name_of(connection, cx));
+    let what = format!("{name}’s terminal");
+    let now = SystemTime::now();
+    // Connected already: nothing to do.
+    if let Some(pid) = cx.update(|cx| {
+        let t = tab.read(cx);
+        t.session().is_some().then(|| t.pid(cx).unwrap_or_default())
+    }) {
+        return Outcome::Connected { pid, attempts: 0 };
+    }
+    cx.update(|cx| tab.update(cx, |t, cx| t.set_strip_note(None, cx)));
+    let early = cx.update(|cx| {
+        let t = tab.read(cx);
+        if matches!(t.offline(cx), Some(jnana_terminal::Offline::PasswordRefused)) {
+            let refused_at = t.open_failed_at().or_else(|| ConnectionRegistry::global(cx).read(cx).failed_at(connection)).unwrap_or(now);
+            let changed = ProfileStore::global(cx).read(cx).password_changed_at(connection);
+            if !may_retry_refused(refused_at, changed) {
+                return Some(Outcome::PasswordRefused { refused_at });
+            }
+        }
+        waiting(key, cx)
+    });
+    if let Some(outcome) = early {
+        if let Outcome::PasswordRefused { refused_at } = &outcome {
+            let line = format!(
+                "{agent} asked to reconnect {} · not run: the password was refused and hasn’t changed since.",
+                jnana_ui::status::clock(now)
+            );
+            let at = *refused_at;
+            cx.update(|cx| {
+                tab.update(cx, |t, cx| {
+                    t.push_status_line(line, StatusTone::Normal, cx);
+                    // Board f3.
+                    t.set_strip_note(Some("asked to reconnect: not run. The password was refused and hasn’t changed since; Enter password… is yours.".into()), cx);
+                });
+            });
+            let sub = format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(at));
+            record(agent, connection, Some(tab), &format!("{agent}’s reconnect: not run"), why, sub, &outcome, &name, true, cx);
+        } else {
+            record(agent, connection, Some(tab), &format!("{agent}’s reconnect: not tried again yet"), why, "Called again before its retry_after · nothing ran".into(), &outcome, &name, true, cx);
+        }
+        return outcome;
+    }
+    // The agent never works in a tab the user can't see.
+    _ = show_tab(tab, t, cx);
+    let stop = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        Reconnects::get(cx).live.push(Live { key, agent: agent.to_string(), what: what.clone(), attempt: 1, stop: stop.clone() });
+    });
+    let mut attempts = 0u8;
+    let mut last_error = String::new();
+    let outcome = loop {
+        if attempts == ATTEMPTS {
+            break Outcome::NotConnected { reason: "not_answering", detail: detail_of(&last_error), attempts, retry_after: SystemTime::now() + RETRY_AFTER };
+        }
+        let after = (attempts > 0).then(|| GAPS[usize::from(attempts) - 1]);
+        if let Some(gap) = after
+            && !wait_unless_stopped(gap, &stop, cx).await
+        {
+            break Outcome::Stopped { attempts };
+        }
+        attempts += 1;
+        let n = attempts;
+        let started = SystemTime::now();
+        let pending = format!(
+            "{agent} reconnecting, attempt {n} of {ATTEMPTS} · {}{}…",
+            clock_s(started),
+            after.map(|g| format!(" (after {} s)", g.as_secs())).unwrap_or_default()
+        );
+        let (line, task) = cx.update(|cx| {
+            set_attempt(key, n, cx);
+            tab.update(cx, |t, cx| {
+                t.set_agent_reconnect(Some(AgentReconnect { agent: agent.to_string().into(), attempt: n, of: ATTEMPTS, why: why.to_string().into() }), cx);
+                let line = t.push_status_line(pending, StatusTone::Normal, cx);
+                (line, t.reconnect_attempt(cx))
+            })
+        });
+        let result = race_stop(task, &stop, cx).await;
+        match result {
+            None => {
+                cx.update(|cx| {
+                    tab.update(cx, |t, cx| {
+                        t.update_status_line(line, format!("{agent} reconnecting, attempt {n} of {ATTEMPTS} · {} · stopped by you", clock_s(started)), StatusTone::Muted, cx);
+                    })
+                });
+                break Outcome::Stopped { attempts: n };
+            }
+            Some(Ok(pid)) => {
+                let back = SystemTime::now();
+                let text = format!("Reconnected by {agent} {} · own connection, pid {pid}.", clock_s(back));
+                cx.update(|cx| {
+                    tab.update(cx, |t, cx| {
+                        t.update_status_line(line, format!("{agent} reconnecting, attempt {n} of {ATTEMPTS} · {}", clock_s(started)), StatusTone::Muted, cx);
+                        t.push_status_line(text, StatusTone::Success, cx);
+                        // Board f2.
+                        t.set_strip_note(Some(format!("reconnected this terminal at {} and is working in it.", jnana_ui::status::clock(back))), cx);
+                    })
+                });
+                break Outcome::Connected { pid, attempts: n };
+            }
+            Some(Err(e)) => {
+                let detail = detail_of(&e);
+                cx.update(|cx| {
+                    tab.update(cx, |t, cx| {
+                        t.update_status_line(line, format!("{agent} reconnecting, attempt {n} of {ATTEMPTS} · {} · {detail}", clock_s(started)), StatusTone::Muted, cx);
+                    })
+                });
+                match kind_of(&e) {
+                    "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                    "failed" => break Outcome::NotConnected { reason: "failed", detail, attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
+                    _ => last_error = e,
+                }
+            }
+        }
+    };
+    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            t.set_agent_reconnect(None, cx);
+            if let Some(line) = end_line(agent, &outcome) {
+                t.push_status_line(line, StatusTone::Normal, cx);
+            }
+        });
+        finish(key, &outcome, cx);
+    });
+    let (title, sub) = activity_words(agent, &what, why, &outcome);
+    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    record(agent, connection, Some(tab), &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
+    outcome
+}
+
+/// One reconnect of a connection (no terminal): the status bar and
+/// Activity.
+async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncApp) -> Outcome {
+    let key = Key::Connection(id);
+    let name = cx.update(|cx| name_of(id, cx));
+    let now = SystemTime::now();
+    let early = cx.update(|cx| {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let status = registry.status(id);
+        if status == ConnStatus::Connected {
+            let pid = registry.connection(id).map(|c| c.info.session_id.clone()).unwrap_or_default();
+            return Some(Outcome::Connected { pid, attempts: 0 });
+        }
+        let production = registry.profile(id).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
+        if production && status == ConnStatus::Idle {
+            return Some(Outcome::WaitsForConnect);
+        }
+        if let ConnStatus::Failed(e) = &status
+            && jnana_ui::status::is_refused_sign_in(e)
+        {
+            let refused_at = registry.failed_at(id).unwrap_or(now);
+            if !may_retry_refused(refused_at, ProfileStore::global(cx).read(cx).password_changed_at(id)) {
+                return Some(Outcome::PasswordRefused { refused_at });
+            }
+        }
+        waiting(key, cx)
+    });
+    if let Some(outcome) = early {
+        if !matches!(outcome, Outcome::Connected { .. }) {
+            let (title, sub) = activity_words(agent, &name, why, &outcome);
+            record(agent, id, None, &title, why, sub, &outcome, &name, true, cx);
+        }
+        return outcome;
+    }
+    let stop = Rc::new(Cell::new(false));
+    cx.update(|cx| Reconnects::get(cx).live.push(Live { key, agent: agent.to_string(), what: name.clone(), attempt: 1, stop: stop.clone() }));
+    let mut attempts = 0u8;
+    let mut last_error = String::new();
+    let outcome = loop {
+        if attempts == ATTEMPTS {
+            break Outcome::NotConnected { reason: "not_answering", detail: detail_of(&last_error), attempts, retry_after: SystemTime::now() + RETRY_AFTER };
+        }
+        if attempts > 0 && !wait_unless_stopped(GAPS[usize::from(attempts) - 1], &stop, cx).await {
+            break Outcome::Stopped { attempts };
+        }
+        attempts += 1;
+        let n = attempts;
+        cx.update(|cx| set_attempt(key, n, cx));
+        let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
+        match race_stop(task, &stop, cx).await {
+            None => break Outcome::Stopped { attempts: n },
+            Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
+            Some(Err(e)) => match kind_of(&e) {
+                "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
+                "failed" => break Outcome::NotConnected { reason: "failed", detail: detail_of(&e), attempts: n, retry_after: SystemTime::now() + RETRY_AFTER },
+                _ => last_error = e,
+            },
+        }
+    };
+    cx.update(|cx| finish(key, &outcome, cx));
+    let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
+    let (title, sub) = activity_words(agent, &name, why, &outcome);
+    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    record(agent, id, None, &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
+    outcome
+}
+
+/// [`reconnect_connection`], for the headless tests' hook.
+pub(super) async fn reconnect_connection_now(agent: &str, id: Uuid, why: &str, cx: &mut AsyncApp) -> Outcome {
+    reconnect_connection(agent, id, why, cx).await
+}
+
+/// Connects `id` once and waits for how it ends: its pid, or the error.
+async fn connection_attempt(id: Uuid, cx: &mut AsyncApp) -> Result<String, String> {
+    let before = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).failed_at(id));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < ATTEMPT_TIMEOUT {
+        let state = cx.update(|cx| {
+            let r = ConnectionRegistry::global(cx).read(cx);
+            (r.status(id), r.failed_at(id), r.connection(id).map(|c| c.info.session_id.clone()))
+        });
+        match state {
+            (ConnStatus::Connected, _, pid) => return Ok(pid.unwrap_or_default()),
+            // A failure from before this attempt isn't its answer.
+            (ConnStatus::Failed(e), at, _) if at != before => return Err(e),
+            _ => sleep(cx, Duration::from_millis(100)).await,
+        }
+    }
+    Err("No answer: timed out".into())
+}
+
+/// Called again before its `retry_after`: not tried.
+fn waiting(key: Key, cx: &App) -> Option<Outcome> {
+    let until = *cx.try_global::<Reconnects>()?.retry_after.get(&key)?;
+    (until > SystemTime::now()).then(|| Outcome::NotConnected { reason: "not_answering", detail: "Not tried again yet".into(), attempts: 0, retry_after: until })
+}
+
+fn set_attempt(key: Key, n: u8, cx: &mut App) {
+    if let Some(l) = Reconnects::get(cx).live.iter_mut().find(|l| l.key == key) {
+        l.attempt = n;
+    }
+    cx.refresh_windows();
+}
+
+/// The reconnect on `key` ended: off the status bar, and its
+/// `retry_after` kept when it didn't connect.
+fn finish(key: Key, outcome: &Outcome, cx: &mut App) {
+    let r = Reconnects::get(cx);
+    r.live.retain(|l| l.key != key);
+    match outcome {
+        Outcome::NotConnected { retry_after, attempts, .. } if *attempts > 0 => {
+            r.retry_after.insert(key, *retry_after);
+        }
+        Outcome::Connected { .. } => {
+            r.retry_after.remove(&key);
+        }
+        _ => {}
+    }
+    cx.refresh_windows();
+}
+
+/// Waits `d` unless Stop comes first: whether it waited it out.
+async fn wait_unless_stopped(d: Duration, stop: &Rc<Cell<bool>>, cx: &mut AsyncApp) -> bool {
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < d {
+        if stop.get() {
+            return false;
+        }
+        sleep(cx, STOP_POLL.min(d.saturating_sub(begun.elapsed()))).await;
+    }
+    !stop.get()
+}
+
+/// `task`'s result, unless Stop comes first (`None`).
+async fn race_stop<T: 'static>(task: gpui_kit::Task<T>, stop: &Rc<Cell<bool>>, cx: &mut AsyncApp) -> Option<T> {
+    let stop = stop.clone();
+    let executor = cx.background_executor().clone();
+    let watch = Box::pin(async move {
+        while !stop.get() {
+            executor.timer(STOP_POLL).await;
+        }
+    });
+    match futures::future::select(Box::pin(task), watch).await {
+        futures::future::Either::Left((value, _)) => Some(value),
+        futures::future::Either::Right(_) => None,
+    }
+}
+
+/// The terminal's closing line when it didn't connect.
+fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::NotConnected { retry_after, attempts, .. } => {
+            Some(format!("{agent}’s reconnect: not connected after {attempts} of {ATTEMPTS} attempts · nothing ran. It may try again after {}.", clock_s(*retry_after)))
+        }
+        Outcome::Stopped { attempts } => Some(format!("You stopped {agent}’s reconnect after attempt {attempts} · nothing ran. Try again is yours.")),
+        Outcome::PasswordRefused { .. } => Some(format!("{agent}’s reconnect: the password was refused · nothing ran. Enter password… is yours.")),
+        _ => None,
+    }
+}
+
+/// Activity's header and line under it (board f4).
+pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> (String, String) {
+    let why = format!("Why: “{}”", why.trim());
+    match outcome {
+        Outcome::Connected { attempts, .. } => (
+            format!("{agent} reconnected {what}"),
+            format!("Attempt {attempts} of {ATTEMPTS} · the server wasn’t answering · {why}"),
+        ),
+        Outcome::NotConnected { reason: "not_answering", attempts, .. } if *attempts > 0 => (
+            format!("{agent}’s reconnect: still not answering"),
+            format!("{attempts} of {ATTEMPTS} attempts, {} s and {} s apart · nothing ran · {why}", GAPS[0].as_secs(), GAPS[1].as_secs()),
+        ),
+        Outcome::NotConnected { attempts: 0, retry_after, .. } => (
+            format!("{agent}’s reconnect: not tried again yet"),
+            format!("Called before {} · nothing ran · {why}", clock_s(*retry_after)),
+        ),
+        Outcome::NotConnected { detail, attempts, .. } => (
+            format!("{agent}’s reconnect: didn’t connect"),
+            format!("Attempt {attempts} of {ATTEMPTS} · {detail} · nothing ran · {why}"),
+        ),
+        Outcome::Stopped { attempts } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · Try again stayed yours")),
+        Outcome::PasswordRefused { refused_at } => (
+            format!("{agent}’s reconnect: not run"),
+            format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
+        ),
+        Outcome::WaitsForConnect => (format!("{agent}’s reconnect: not run"), format!("{what} is Production and waits for your Connect · {why}")),
+    }
+}
+
+/// Activity: who, why, and the exact answer sent.
+#[allow(clippy::too_many_arguments)]
+fn record(agent: &str, connection: Uuid, tab: Option<&Entity<TerminalTab>>, title: &str, why: &str, sub: String, outcome: &Outcome, name: &str, failed: bool, cx: &mut AsyncApp) {
+    let sent = match answer(outcome, name) {
+        Ok(v) => v,
+        Err(e) => e.to_json(),
+    };
+    let by_user = matches!(outcome, Outcome::Stopped { .. });
+    let title = title.to_string();
+    let why = why.to_string();
+    let agent = agent.to_string();
+    let tab = tab.map(|t| t.downgrade());
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(connection, &agent, cx);
+            let step = (!by_user).then(|| s.next_step(connection));
+            let entry = Entry {
+                step,
+                by: if by_user { RunBy::You } else { RunBy::Agent },
+                title,
+                reason: why,
+                tab,
+                block: None,
+                file: None,
+                outcome: None,
+                name: None,
+                sql: None,
+                tag: None,
+                queries: Vec::new(),
+            };
+            let told = Told { sub, answer: sent.to_string(), at: chrono::Local::now(), failed };
+            s.push_told(connection, entry, told, cx);
+        })
+    });
+}
+
+/// The tool's schema.
+pub fn tool_list() -> Vec<Value> {
+    vec![json!({
+        "name": "reconnect",
+        "description": "Opens again the connection of one of your terminals (terminal; the latest you opened by default) or a connection (connection: its name or id) when it isn't connected. why is required: the user reads it in the terminal's strip and in Activity. Up to 3 attempts, 2 s then 5 s apart; the user sees each and can Stop them. Answers status connected {connection, pid, attempts, by}; or, in the error shape, not_connected {reason not_answering, detail, attempts, retry_after, note} (call again only after retry_after), stopped {by user, attempts, note}, or not_run {reason password_refused, refused_at, note}: a refused password is not tried again until the user changes it (Enter password…); you never enter or see it. run reconnects by itself, within the same limits, when your terminal's server wasn't answering.",
+        "inputSchema": { "type": "object", "properties": {
+            "terminal": { "type": ["integer", "string"], "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened." },
+            "connection": { "type": "string", "description": "A connection's name or id from list_connections, instead of a terminal." },
+            "why": { "type": "string", "description": "One sentence: why you reconnect. The user reads it." },
+        }, "required": ["why"] },
+    })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(h: u32, m: u32, s: u32) -> SystemTime {
+        use chrono::TimeZone as _;
+        chrono::Local.with_ymd_and_hms(2026, 12, 10, h, m, s).single().expect("a local time").into()
+    }
+
+    #[test]
+    fn connected_says_who_and_how_many_attempts() {
+        let v = answer(&Outcome::Connected { pid: "41822".into(), attempts: 2 }, "Shop Bad").expect("connected");
+        assert_eq!(v, json!({ "status": "connected", "connection": "Shop Bad", "pid": 41822, "attempts": 2, "by": "agent" }));
+    }
+
+    #[test]
+    fn still_not_answering_says_when_to_try_again() {
+        let later = SystemTime::now() + Duration::from_secs(30);
+        let e = answer(&Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later }, "Shop Bad").unwrap_err();
+        let v = e.to_json();
+        assert_eq!(v["code"], "disconnected");
+        assert_eq!(v["status"], "not_connected");
+        assert_eq!(v["reason"], "not_answering");
+        assert_eq!(v["detail"], "Connection refused");
+        assert_eq!(v["attempts"], 3);
+        assert_eq!(v["retry_after"], clock_s(later));
+        assert!(v["retry_after_ms"].as_u64().is_some_and(|ms| ms > 25_000 && ms <= 30_000));
+        let note = v["note"].as_str().unwrap();
+        assert!(note.starts_with("Shop Bad is not answering. Nothing ran. Try again after "), "{note}");
+        assert_eq!(v["message"], v["note"], "the one error shape's message is the note");
+    }
+
+    #[test]
+    fn stopped_and_refused_answer_as_board_f4() {
+        let v = answer(&Outcome::Stopped { attempts: 1 }, "Shop Bad").unwrap_err().to_json();
+        assert_eq!((v["status"].as_str(), v["by"].as_str(), v["attempts"].as_u64()), (Some("stopped"), Some("user"), Some(1)));
+        assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
+        let v = answer(&Outcome::PasswordRefused { refused_at: at(16, 42, 7) }, "Shop Bad").unwrap_err().to_json();
+        assert_eq!(v["code"], "needs_user");
+        assert_eq!((v["status"].as_str(), v["reason"].as_str(), v["refused_at"].as_str()), (Some("not_run"), Some("password_refused"), Some("16:42")));
+        assert!(v["note"].as_str().unwrap().contains("The user has to choose Enter password…; you can't enter or see it."));
+    }
+
+    #[test]
+    fn a_refused_password_waits_for_a_change_after_the_refusal() {
+        let refused = at(16, 42, 0);
+        assert!(!may_retry_refused(refused, None), "never changed");
+        assert!(!may_retry_refused(refused, Some(at(16, 40, 0))), "changed before the refusal");
+        assert!(may_retry_refused(refused, Some(at(16, 44, 0))), "Enter password… after it");
+    }
+
+    #[test]
+    fn failures_are_sorted_into_refused_not_answering_and_other() {
+        assert_eq!(kind_of("FATAL 28P01: password authentication failed for user \"postgres\""), "password_refused");
+        assert_eq!(kind_of("error connecting to server: Connection refused (os error 61)"), "not_answering");
+        assert_eq!(kind_of("database \"nope\" does not exist"), "failed");
+        assert_eq!(detail_of("error connecting to server: Connection refused (os error 61)\nmore"), "Connection refused (os error 61)");
+    }
+
+    #[test]
+    fn activity_says_who_why_and_how_it_went() {
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "check the orders count again after the restart", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
+        assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
+        assert_eq!(sub, "Attempt 2 of 3 · the server wasn’t answering · Why: “check the orders count again after the restart”");
+        let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::Stopped { attempts: 1 });
+        assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
+        let later = SystemTime::now() + RETRY_AFTER;
+        let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
+        assert_eq!(head, "Claude Code’s reconnect: still not answering");
+        assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · nothing ran"), "{sub}");
+    }
+
+    #[test]
+    fn the_limits_are_the_canvas_ones() {
+        assert_eq!((ATTEMPTS, GAPS, RETRY_AFTER), (3, [Duration::from_secs(2), Duration::from_secs(5)], Duration::from_secs(30)));
+    }
+}

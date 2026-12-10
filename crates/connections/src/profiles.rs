@@ -2,7 +2,7 @@
 //! live in (phase 4 step 7.1). Nothing here knows about live sessions; the
 //! [`crate::ConnectionRegistry`] follows it through [`ProfileEvent`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
 use jnana_db::{ConnectionProfile, Store};
@@ -87,6 +87,10 @@ pub struct ProfileStore {
     /// Passwords typed for this run only (the sign-in prompt with "Save it
     /// in the keychain" unticked): used, never written.
     session_passwords: HashSet<Uuid>,
+    /// When the user last changed each connection's password this run
+    /// (Enter password…, Edit): an agent's reconnect after a refused
+    /// password waits for a change made after the refusal.
+    password_changed: HashMap<Uuid, std::time::SystemTime>,
     /// Profiles gone from the list (deleted, merged away, Undo import)
     /// whose saved secrets the next save removes, so "Jnana forgets its
     /// saved password" is true. A profile back by then (Undo) keeps them.
@@ -249,6 +253,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         pass: None,
         asking: Vec::new(),
         session_passwords: HashSet::new(),
+        password_changed: HashMap::new(),
         forget_secrets: Vec::new(),
         secret_clears: Vec::new(),
     };
@@ -285,6 +290,9 @@ impl ProfileStore {
         }
         if let Some(old) = self.profile(profile.id) {
             let clears = secret_clears(old, &profile);
+            if old.password != profile.password || old.password_source != profile.password_source {
+                self.password_changed.insert(profile.id, std::time::SystemTime::now());
+            }
             self.secret_clears.extend(clears);
         }
         // An edit of a merged connection: its merge's Undo would undo the
@@ -306,8 +314,14 @@ impl ProfileStore {
         let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
         p.password = password;
         self.session_passwords.insert(id);
+        self.password_changed.insert(id, std::time::SystemTime::now());
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// When the user last changed `id`'s password this run.
+    pub fn password_changed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
+        self.password_changed.get(&id).copied()
     }
 
     /// Whether `id`'s password is for this run only.
@@ -812,6 +826,27 @@ mod tests {
         cx.update(|cx| store.update(cx, |s, cx| s.delete(id, cx)));
         cx.update(|cx| assert!(store.read(cx).profiles().is_empty()));
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
+    }
+
+    /// An agent's reconnect after a refused password waits for a change:
+    /// only a new password (or where it comes from) counts.
+    #[gpui_kit::test]
+    fn only_a_new_password_counts_as_changed(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| install(cx, None));
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "old".into();
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        cx.update(|cx| assert_eq!(store.read(cx).password_changed_at(id), None, "a new connection"));
+        p.name = "renamed".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        cx.update(|cx| assert_eq!(store.read(cx).password_changed_at(id), None, "a rename isn't a password"));
+        p.password = "new".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        let saved = cx.update(|cx| store.read(cx).password_changed_at(id)).expect("a saved new password");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
+        assert!(cx.update(|cx| store.read(cx).password_changed_at(id)).is_some_and(|t| t > saved), "typed for this run");
     }
 
     /// `insert_for_test` adds or replaces in memory only, and announces it.
