@@ -30,7 +30,7 @@
           <div role="row" style="{{s.row}}">
             <span style="{{s.cConn}}"><span>{{r.conn}}</span><span style="{{s.sub}}">{{r.env}}</span></span>
             <sc-for list="{{r.kinds}}" as="k" hint-placeholder-count="4"><span style="{{s.cSw}}"><span role="switch" aria-checked="{{k.aria}}" aria-label="{{k.label}}" style="{{k.sw}}"><span style="{{k.knob}}"></span></span><span style="{{k.text}}">{{k.word}}</span></span></sc-for>
-            <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Take back</button></span>
+            <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Revoke</button></span>
           </div>
         </sc-for>
       </div>
@@ -45,7 +45,7 @@
             <div role="row" style="{{s.rowIn}}">
               <span style="{{s.cConn}}"><span style="display: flex; align-items: center; gap: 6px; font-weight: 500"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{r.caret}}"></path></svg>{{r.agent}}</span><span style="{{s.sub}}">{{r.conn}}</span></span>
               <sc-for list="{{r.kinds}}" as="k" hint-placeholder-count="4"><span style="{{s.cSw}}"><span role="switch" aria-checked="{{k.aria}}" aria-label="{{k.label}}" style="{{k.sw}}"><span style="{{k.knob}}"></span></span><span style="{{k.text}}">{{k.word}}</span></span></sc-for>
-              <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Take back</button></span>
+              <span style="{{s.cBtn}}"><button type="button" style="{{s.btnSm}}">Revoke</button></span>
             </div>
             <sc-if value="{{r.open}}" hint-placeholder-val="{{ false }}">
               <div style="{{s.cover}}">

@@ -12,7 +12,7 @@
 <style>body{margin:0}</style>
 </helmet>
 <div style="width: 1280px; height: 1040px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
-  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where Allow and Always allow appear, and where they’re taken back</h1>
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where Allow and Always allow appear, and where they’re revoked</h1>
   <div style="color: #5B616C; margin-top: 4px">No new shortcut. Esc stays Don’t run on the card and Cancel on Jnana’s questions; Always allow is click only, never a key. ⌘↵ and ⌘⇧↵ keep running statements and scripts.</div>
   <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
     <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 330px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it shows or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
@@ -38,14 +38,14 @@ renderVals() {
     row('Close or reconnect with a transaction open (guard)', 'Cancel · Roll back · Commit; names the agent’s writes. Never covered: you started this question', 'Changes'),
     row('Jnana’s questions: no WHERE, DROP, commits by itself', 'The card or dialog asks with Run anyway unless the kind’s switch in Preferences covers it (off by default). Yours: your own switches there', 'Changes'),
     row('PL/SQL, DO blocks, procedure calls', 'Don’t run · Allow; can’t be dry-run, so no Always allow', 'Changes'),
-    row('Agent strip (terminal and query tab) › allowance chip', '“Always allowed: edits, commits” when any is on. Opens switches per kind: edits, deletes, schema changes, commits; off takes it back at once', 'New'),
-    row('Agent page header › allowance chip and Take back', 'The same chip and the same switches', 'New'),
-    row('Preferences › Agents › Always allow', 'Yours (per connection) and Agents (per agent and connection, a switch per kind, Take back); an agent row opens which of Jnana’s questions each kind covers. Replaces “Set on their own”. Opens from ⌘, ⌘; and the chip', 'New'),
+    row('Agent strip (terminal and query tab) › allowance chip', '“Always allowed: edits, commits” when any is on. Opens switches per kind: edits, deletes, schema changes, commits; off revokes it at once', 'New'),
+    row('Agent page header › allowance chip and Revoke', 'The same chip and the same switches', 'New'),
+    row('Preferences › Agents › Always allow', 'Yours (per connection) and Agents (per agent and connection, a switch per kind, Revoke); an agent row opens which of Jnana’s questions each kind covers. Replaces “Set on their own”. Opens from ⌘, ⌘; and the chip', 'New'),
     row('Preferences › Agents › Allowed clients', 'The client switch is renamed Agent mode without asking, so it isn’t mistaken for these', 'Changes'),
     row('Each run under Always allow', 'Terminal block tagged Always allowed; a line in Messages or the terminal: “Committed automatically · Always allow for Claude Code · 17:06”; Activity says the same', 'New'),
-    row('Activity, your choice', '“You chose Always allow Claude Code’s edits on Staging Postgres · 16:58”, and a line when you take one back', 'New'),
+    row('Activity, your choice', '“You chose Always allow Claude Code’s edits on Staging Postgres · 16:58”, and a line when you revoke one', 'New'),
     row('Your strip and Messages under your own Always allow', 'A neutral chip “Your commits: always allowed” next to the agent’s blue one; “Committed automatically · your Always allow · time”', 'New'),
-    row('The agent (MCP answers)', 'Told which kinds are now allowed, and when one is taken back; never told a waiting write ran', 'Changes'),
+    row('The agent (MCP answers)', 'Told which kinds are now allowed, and when one is revoked; never told a waiting write ran', 'Changes'),
     row('Access by environment, Production', 'Never always-allowed, for writes or commits', 'Unchanged')
   ];
   return { rows };

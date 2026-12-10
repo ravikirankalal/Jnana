@@ -24,7 +24,7 @@
         <div style="{{s.chipRow}}">
           <span style="{{s.chip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="m10.7 12.3 8.8-8.8M16 7l3 3M19 4l2 2"></path></svg>{{chip.text}}</span>
           <span style="flex: 1"></span>
-          <button type="button" style="{{s.btnXs}}">Take back</button>
+          <button type="button" style="{{s.btnXs}}">Revoke</button>
         </div>
       </sc-if>
     </div>
@@ -232,7 +232,7 @@ class Component extends DCLogic {
         ],
         typed: '', typedHint: '', foot: cardFoot(t.warnLine), note: 'Claude Code waits for your answer. Esc is Don’t run.',
         btns: [{ label: 'Don’t run', style: B.outline, tip: '' }, { label: 'Always allow Claude Code’s edits', style: B.always, tip: '' }, { label: 'Allow', style: B.primary, tip: '' }],
-        tip: 'Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Deletes, schema changes and commits still ask. Each edit still dry-runs first. Take it back from the strip or Preferences › Agents.',
+        tip: 'Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Deletes, schema changes and commits still ask. Each edit still dry-runs first. Revoke it from the strip or Preferences › Agents.',
         tipStyle: tipBox(66, 40)
       };
       acts = early.concat([waitRow({ head: 'Put customer 4410’s pending orders on hold', sql: holdSql, sub: 'Step 3 · Wants to update', line: 'Dry run: would update 3 rows. Waits for your OK.',

@@ -14,7 +14,7 @@
     "AllowedDark.dc.html": { "x": 0, "y": 3700, "w": 1280, "h": 800, "title": "Allowed, dark" },
     "Prefs.dc.html": { "x": 1360, "y": 3700, "w": 1280, "h": 1040, "title": "Preferences › Agents › Always allow: yours, agents’, and which of Jnana’s questions each kind covers (light)" },
     "AsksEveryTime.dc.html": { "x": 0, "y": 5160, "w": 1280, "h": 1040, "title": "Jnana’s questions and the ones that always ask (light)" },
-    "EntryPoints.dc.html": { "x": 1360, "y": 5160, "w": 1280, "h": 1040, "title": "Every place these appear and are taken back (light)" },
+    "EntryPoints.dc.html": { "x": 1360, "y": 5160, "w": 1280, "h": 1040, "title": "Every place these appear and are revoked (light)" },
     "Scene.dc.html": { "x": 0, "y": 6620, "w": 1280, "h": 800, "title": "Component: Agent page with its terminal" },
     "GateAsk.dc.html": { "x": 1360, "y": 6620, "w": 1280, "h": 800, "title": "GateAsk: a delete on every row, not covered by Claude Code’s deletes, asks with Run anyway (light)" }
   },
