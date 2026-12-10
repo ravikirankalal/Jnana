@@ -460,6 +460,12 @@ fn detail(label: &'static str, value: impl Into<SharedString>, theme: &Theme) ->
         .child(div().text_sm().truncate().child(value.into()))
 }
 
+/// What the Start view and the New connection dialog say while looking is
+/// switched off for this run (`JNANA_NO_DISCOVERY`).
+pub(crate) const LOOKING_OFF: &str = "Looking for databases on this computer is off for this run.";
+/// The way on when nothing was looked for or found.
+pub(crate) const MAKE_ONE: &str = "Make one yourself: it takes a host, a user and a password.";
+
 /// The header's line under its title. With looking switched off for this
 /// run (last QA), it says so rather than "found no databases".
 fn header_subtitle(nothing: bool, off: bool) -> &'static str {

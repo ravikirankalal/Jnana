@@ -36,6 +36,15 @@ pub(crate) enum Scan {
     Scanning,
     Found(Vec<Found>),
     Nothing,
+    /// Looking is switched off for this run (`JNANA_NO_DISCOVERY`): nothing
+    /// was looked for, and it says so (last QA).
+    Off,
+}
+
+/// The local scan panel's title when it ends with nothing: that nothing
+/// was found, or, with looking off, the Start view's words for it.
+fn nothing_title(off: bool) -> &'static str {
+    if off { crate::start_view::LOOKING_OFF } else { "Nothing found on this computer." }
 }
 
 pub struct StartPanel {
@@ -108,6 +117,11 @@ impl StartPanel {
     }
 
     pub(crate) fn scan(&mut self, cx: &mut Context<Self>) {
+        if crate::discovery::scanning_off() {
+            self.scan = Scan::Off;
+            cx.notify();
+            return;
+        }
         self.scan = Scan::Scanning;
         let task = jnana_ui::on_tokio(cx, jnana_db::discover::local());
         self._scan_task = Some(cx.spawn(async move |this, cx| {
@@ -190,7 +204,7 @@ impl StartPanel {
                 .gap_1()
                 .p_3()
                 .text_sm()
-                .child(div().font_weight(FontWeight::MEDIUM).child("Nothing found on this computer."))
+                .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(false)))
                 .child(hint("Is the database running in Docker or on another port?", &theme))
                 .child(
                     h_flex()
@@ -203,6 +217,24 @@ impl StartPanel {
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Manual))),
                         )
                         .child(Button::new("none-rescan").ghost().label("Scan again").on_click(cx.listener(|this, _, _, cx| this.scan(cx)))),
+                )
+                .into_any_element(),
+            // Looking is off for this run: no Scan again (it would do
+            // nothing), only the way to make one.
+            Scan::Off => panel(&theme)
+                .id("local-off")
+                .gap_1()
+                .p_3()
+                .text_sm()
+                .child(div().font_weight(FontWeight::MEDIUM).child(nothing_title(true)))
+                .child(hint(crate::start_view::MAKE_ONE, &theme))
+                .child(
+                    h_flex().pt_1().child(
+                        Button::new("off-manual")
+                            .outline()
+                            .label("Enter details manually")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(StartEvent::Manual))),
+                    ),
                 )
                 .into_any_element(),
             Scan::Found(found) => {
@@ -350,5 +382,19 @@ impl Render for StartPanel {
             .child(self.render_engines(cx))
             .child(self.render_actions(cx))
             .children(self.render_scan(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Last QA: with looking off for this run, the dialog's local scan says
+    /// so in the Start view's words, not "Nothing found".
+    #[test]
+    fn looking_off_says_so_in_the_start_views_words() {
+        assert_eq!(nothing_title(false), "Nothing found on this computer.");
+        assert_eq!(nothing_title(true), "Looking for databases on this computer is off for this run.");
+        assert_eq!(crate::start_view::MAKE_ONE, "Make one yourself: it takes a host, a user and a password.");
     }
 }
