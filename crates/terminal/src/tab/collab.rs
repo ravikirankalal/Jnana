@@ -97,6 +97,7 @@ pub(crate) struct NextRun {
     /// An ask's name, when the user runs what the agent put in the prompt.
     pub ask_name: Option<String>,
     pub always_allowed: Option<String>,
+    pub sent_by: Option<String>,
     pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
@@ -115,6 +116,8 @@ pub struct RunMark {
     /// block head's Always allowed tag and its line ("Always allowed ·
     /// Claude Code's edits since 16:58"). Never on a dry run.
     pub always_allowed: Option<String>,
+    /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
+    pub sent_by: Option<String>,
     /// The gate's reasons the user answered Run anyway to on the card
     /// (`set_approval_question`): the run goes past exactly that
     /// question; any other still stops it.
@@ -205,7 +208,7 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), confirmed: mark.confirmed });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -239,7 +242,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, confirmed: None });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -334,7 +337,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, confirmed: None });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None });
         }
     }
 
@@ -359,6 +362,7 @@ impl TerminalTab {
                 approved: n.approved.clone(),
                 added: n.added.clone(),
                 always_allowed: n.always_allowed.clone(),
+                sent_by: n.sent_by.clone(),
                 confirmed: n.confirmed.clone(),
             });
         }

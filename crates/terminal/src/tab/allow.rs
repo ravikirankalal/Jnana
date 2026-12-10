@@ -98,6 +98,11 @@ pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, produc
 /// The answer line of Always allow: "Always allow Claude Code's edits ·
 /// from now on its edits on Staging Postgres run without asking, after a
 /// dry run" (schema changes can't be dry-run everywhere: no "after").
+/// Who sent an automatic COMMIT for `agent`: Jnana, under its allowance.
+pub(crate) fn jnana_sent_by(agent: &str) -> String {
+    format!("Jnana, under Always allow commits for {agent}")
+}
+
 pub(crate) fn always_answer(agent: &str, kind: AllowKind, connection: &str) -> String {
     let word = kind.word();
     let after = if kind == AllowKind::Schema { "" } else { ", after a dry run" };
@@ -228,7 +233,13 @@ impl TerminalTab {
                 let Some(since) = self.allowance_for(&agent).and_then(|a| a.since(AllowKind::Commits)).map(str::to_string) else { return AutoCommit::No };
                 let guest = self.agent.is_none().then(|| agent.clone());
                 let reason = if asked { format!("Committed · Always allow for {agent}") } else { format!("Committed automatically · Always allow for {agent}") };
-                self.mark_next_run(RunMark { always_allowed: Some(format!("Always allowed · {agent}'s commits since {since}")), ..Default::default() });
+                // Jnana sends this COMMIT, not the agent: the block and its
+                // transaction's outcome credit Jnana (explore-pg trace).
+                self.mark_next_run(RunMark {
+                    always_allowed: Some(format!("Always allowed · {agent}'s commits since {since}")),
+                    sent_by: Some(jnana_sent_by(&agent)),
+                    ..Default::default()
+                });
                 if !self.run_as_agent("COMMIT;", &reason, step, guest.as_deref(), window, cx) {
                     self.mark_next_run(RunMark::default());
                     return AutoCommit::No;
@@ -375,6 +386,11 @@ mod tests {
 
     fn claude(kinds: &[(AllowKind, &str)], covered: &[CoveredQuestion]) -> AgentAllowance {
         AgentAllowance { name: "Claude Code".into(), kinds: kinds.iter().map(|(k, s)| (*k, s.to_string())).collect(), covered: covered.to_vec() }
+    }
+
+    #[test]
+    fn jnana_s_automatic_commit_credits_jnana() {
+        assert_eq!(jnana_sent_by("Claude Code"), "Jnana, under Always allow commits for Claude Code");
     }
 
     #[test]

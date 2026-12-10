@@ -790,7 +790,9 @@ impl TerminalTab {
             let by = if auto {
                 None
             } else {
+                // Jnana's automatic COMMIT for the agent credits Jnana.
                 self.blocks.last().map(|b| match b.run_by {
+                    _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
                     block::RunBy::Agent => b.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into()),
                     block::RunBy::Jnana => "Jnana".into(),
                     block::RunBy::You | block::RunBy::Assisted => "you".into(),
@@ -2980,6 +2982,7 @@ mod tests {
                     approved: None,
                     added: Vec::new(),
                     always_allowed: None,
+                    sent_by: None,
                     confirmed: None,
                 });
             }

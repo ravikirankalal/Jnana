@@ -575,6 +575,11 @@ pub struct BlockAgent {
     /// draws the Always allowed tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always_allowed: Option<String>,
+    /// Jnana sent it for the agent, not the agent itself: the automatic
+    /// COMMIT under its Always allow commits ("Jnana, under Always allow
+    /// commits for Claude Code").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<String>,
     /// The gate's reasons the user already answered Run anyway to on the
     /// agent's card: the run goes past exactly that question. Not saved.
     #[serde(skip)]
@@ -606,6 +611,19 @@ pub struct TxnEnd {
 }
 
 impl Block {
+    /// Who sent it when Jnana did for the agent ("Jnana, under Always
+    /// allow commits for Claude Code"): the automatic COMMIT.
+    pub fn sent_by(&self) -> Option<&str> {
+        self.agent.as_ref().and_then(|a| a.sent_by.as_deref())
+    }
+
+    /// The line under a write block saying how its transaction ended
+    /// ("Saved · committed 17:42 · by Jnana, under Always allow commits
+    /// for Claude Code"), once it ended.
+    pub fn txn_line(&self) -> Option<String> {
+        self.txn_end.as_ref().map(TxnEnd::line)
+    }
+
     /// Whether one of the block's statements writes (`engine`'s rules).
     pub fn writes(&self, engine: jnana_db::Engine) -> bool {
         self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine))
@@ -1036,6 +1054,12 @@ mod tests {
         assert_eq!(you(false).line(), "Rolled back at 17:43 · by you · nothing from it was saved");
         assert_eq!(you(true).line(), "Saved · committed 17:43 · by you");
         assert_eq!(TxnEnd { committed: false, at: "15:58".into(), by: None }.line(), "Rolled back at 15:58 · automatically · nothing from it was saved");
+        // Jnana's automatic COMMIT under the agent's allowance credits Jnana.
+        let mut write = at(1, true);
+        write.txn_end = Some(TxnEnd { committed: true, at: "17:44".into(), by: Some("Jnana, under Always allow commits for Claude Code".into()) });
+        assert_eq!(write.txn_line().as_deref(), Some("Saved · committed 17:44 · by Jnana, under Always allow commits for Claude Code"));
+        assert_eq!(at(2, false).txn_line(), None);
+        assert_eq!(write.sent_by(), None);
     }
 
     #[test]
@@ -1055,7 +1079,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, confirmed: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);

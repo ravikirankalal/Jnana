@@ -726,6 +726,7 @@ mod tests {
             approved: None,
             added: added.iter().map(|s| s.to_string()).collect(),
             always_allowed: None,
+            sent_by: None,
             confirmed: None,
         });
         b
