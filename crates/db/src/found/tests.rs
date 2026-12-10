@@ -42,17 +42,20 @@ fn targets(hits: &[Hit]) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn keys_treat_loopback_alike_and_ignore_case() {
+fn keys_treat_loopback_alike_and_keep_case_where_the_engine_does() {
     let mut a = ConnectionProfile::new(Engine::Postgres);
     a.host = "LocalHost".into();
-    a.database = "Shop".into();
-    a.user = "Jnana".into();
+    a.database = "shop".into();
+    a.user = "jnana".into();
     let mut b = a.clone();
     b.host = "127.0.0.1".into();
-    b.database = "shop".into();
-    b.user = "jnana".into();
     assert_eq!(key(&a), key(&b));
     assert_eq!(key(&a), "postgres://jnana@localhost:5432/shop");
+    // PostgreSQL names keep their case (phase 15a).
+    let mut upper = a.clone();
+    upper.database = "Shop".into();
+    upper.user = "Jnana".into();
+    assert_eq!(key(&upper), "postgres://Jnana@localhost:5432/Shop");
     let mut c = b.clone();
     c.port = 5433;
     assert_ne!(key(&b), key(&c));
@@ -66,6 +69,129 @@ fn keys_treat_loopback_alike_and_ignore_case() {
     t.database.clear();
     t.engine_settings.oracle.connect_by = OracleConnectBy::Tns("BILL".into());
     assert!(key(&t).ends_with("/tns:bill"), "{}", key(&t));
+}
+
+fn at(engine: Engine, host: &str, user: &str, database: &str) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(engine);
+    p.host = host.into();
+    p.user = user.into();
+    p.database = database.into();
+    p
+}
+
+#[test]
+fn same_target_loopback_and_host_case() {
+    let pg = Engine::Postgres;
+    let base = at(pg, "localhost", "jnana", "shop");
+    for host in ["127.0.0.1", "::1", "[::1]", "0.0.0.0", "host.docker.internal", "LocalHost", "127.0.1.1", ""] {
+        assert!(same_target(&base, &at(pg, host, "jnana", "shop")), "{host}");
+    }
+    assert!(same_target(&at(pg, "DB.Example.COM", "jnana", "shop"), &at(pg, "db.example.com", "jnana", "shop")));
+    assert!(!same_target(&base, &at(pg, "db.example.com", "jnana", "shop")));
+}
+
+#[test]
+fn same_target_case_follows_the_engine() {
+    // Oracle ignores case in unquoted users and services; a quoted one keeps it.
+    let o = Engine::Oracle;
+    assert!(same_target(&at(o, "localhost", "APP", "FREEPDB1"), &at(o, "localhost", "app", "freepdb1")));
+    assert!(case_only_match(&at(o, "localhost", "APP", "FREEPDB1"), &at(o, "localhost", "app", "FREEPDB1")));
+    assert!(!case_only_match(&at(o, "localhost", "app", "FREEPDB1"), &at(o, "127.0.0.1", "app", "FREEPDB1")), "the host, not case");
+    assert!(!same_target(&at(o, "localhost", "\"App\"", "FREEPDB1"), &at(o, "localhost", "\"APP\"", "FREEPDB1")));
+    // PostgreSQL and MySQL compare exactly.
+    let pg = Engine::Postgres;
+    assert!(!same_target(&at(pg, "localhost", "App", "shop"), &at(pg, "localhost", "app", "shop")));
+    assert!(!case_only_match(&at(pg, "localhost", "App", "shop"), &at(pg, "localhost", "app", "shop")));
+    let my = Engine::MySql;
+    assert!(!same_target(&at(my, "localhost", "jnana", "Shop"), &at(my, "localhost", "jnana", "shop")));
+    // A proxy user is not the user it proxies through.
+    assert!(!same_target(&at(o, "localhost", "A[B]", "FREEPDB1"), &at(o, "localhost", "A", "FREEPDB1")));
+    assert!(same_target(&at(o, "localhost", "A[B]", "FREEPDB1"), &at(o, "localhost", "a[b]", "FREEPDB1")));
+}
+
+#[test]
+fn same_target_ssh_tns_and_what_does_not_count() {
+    let pg = Engine::Postgres;
+    let direct = at(pg, "localhost", "jnana", "shop");
+    let mut tunnel = direct.clone();
+    tunnel.ssh = Some(SshTunnel::new("bastion.example.net", "ops"));
+    assert!(!same_target(&direct, &tunnel), "localhost on a bastion is not this computer");
+    // A TNS alias with its host, port and service filled is that target;
+    // without them, only the alias.
+    let o = Engine::Oracle;
+    let service = at(o, "ora-bill", "bill", "BILL");
+    let mut resolved = service.clone();
+    resolved.engine_settings.oracle.connect_by = OracleConnectBy::Tns("BILL".into());
+    assert!(same_target(&service, &resolved));
+    let mut alias_only = at(o, "", "bill", "");
+    alias_only.engine_settings.oracle.connect_by = OracleConnectBy::Tns("bill".into());
+    assert!(!same_target(&service, &alias_only));
+    let mut alias_upper = alias_only.clone();
+    alias_upper.engine_settings.oracle.connect_by = OracleConnectBy::Tns("BILL".into());
+    assert!(same_target(&alias_only, &alias_upper));
+    // The password and the name don't matter; engine, port and user do.
+    let mut other = direct.clone();
+    other.password = "secret".into();
+    other.name = "Local shop".into();
+    other.id = uuid::Uuid::new_v4();
+    assert!(same_target(&direct, &other));
+    let mut port = direct.clone();
+    port.port = 5433;
+    assert!(!same_target(&direct, &port));
+    assert!(!same_target(&direct, &at(pg, "localhost", "postgres", "shop")));
+    let mut my = at(Engine::MySql, "localhost", "jnana", "shop");
+    my.port = direct.port;
+    assert!(!same_target(&direct, &my));
+}
+
+#[test]
+fn tls_is_not_identity_but_differs() {
+    let pg = Engine::Postgres;
+    let a = at(pg, "db.example.com", "jnana", "shop");
+    let mut b = a.clone();
+    b.tls_mode = TlsMode::VerifyFull;
+    assert!(same_target(&a, &b));
+    assert!(tls_differs(&a, &b), "mode");
+    let mut c = a.clone();
+    c.ca_cert = Some("/etc/ssl/ca.pem".into());
+    assert!(tls_differs(&a, &c), "CA");
+    let mut d = a.clone();
+    d.client_cert = Some("/etc/ssl/me.pem".into());
+    d.client_key = Some("/etc/ssl/me.key".into());
+    assert!(tls_differs(&a, &d), "client certificate");
+    assert!(!tls_differs(&a, &a.clone()));
+    // Oracle's Prefer is plain TCP, as Off.
+    let mut o1 = at(Engine::Oracle, "ora", "app", "FREEPDB1");
+    o1.tls_mode = TlsMode::Prefer;
+    let mut o2 = o1.clone();
+    o2.tls_mode = TlsMode::Off;
+    assert!(!tls_differs(&o1, &o2));
+}
+
+#[test]
+fn a_stored_old_key_is_recomputed_on_load() {
+    // Saved before phase 15a: everything lower-cased, and the host edited
+    // since (E5).
+    let id = uuid::Uuid::new_v4();
+    let json = format!(
+        r#"{{"id": "{id}", "engine": "postgres", "host": "pg2.example.com", "port": 5432, "database": "Shop", "user": "App",
+            "origin": {{"key": "postgres://app@pg1.example.com:5432/shop", "imported_at": {{"secs_since_epoch": 0, "nanos_since_epoch": 0}}}}}}"#
+    );
+    let p: ConnectionProfile = serde_json::from_str(&json).unwrap();
+    let candidate = at(Engine::Postgres, "PG2.example.com", "App", "Shop");
+    assert_eq!(p.origin.as_ref().unwrap().key, key(&candidate));
+    assert!(same_target(&p, &candidate));
+    assert!(p.also_in.is_none(), "old files have no also_in");
+    // A user's own profile with places found elsewhere round-trips.
+    let mut mine = at(Engine::Postgres, "localhost", "jnana", "shop");
+    mine.also_in = Some(AlsoIn {
+        sources: vec![SourceRef { place: "other", label: "SQL Developer".into(), detail: None, has_password: false }],
+        scripts: 2,
+        history: 5,
+    });
+    let back: ConnectionProfile = serde_json::from_str(&serde_json::to_string(&mine).unwrap()).unwrap();
+    assert_eq!(back.also_in, mine.also_in);
+    assert!(back.origin.is_none());
 }
 
 #[test]

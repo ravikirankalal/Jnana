@@ -33,6 +33,10 @@ pub(crate) enum Msg {
     RemoveImported { from: String, connection: uuid::Uuid, ack: mpsc::SyncSender<Result<usize>> },
     /// Who wrote a query's name ([`super::History::record_name`]).
     Name(NameRow),
+    /// A connection merge: `from`'s history moves to `to` (phase 15a).
+    Move { from: uuid::Uuid, to: uuid::Uuid, engine: crate::Engine, ack: mpsc::SyncSender<Result<super::MovedHistory>> },
+    /// Its undo.
+    UndoMove(Box<super::MovedHistory>, mpsc::SyncSender<Result<()>>),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -384,11 +388,13 @@ impl Writer {
         let mut flushes = Vec::new();
         let mut clears = Vec::new();
         let mut counted: Vec<(mpsc::SyncSender<Result<usize>>, usize)> = Vec::new();
+        let mut moves: Vec<(mpsc::SyncSender<Result<super::MovedHistory>>, Result<super::MovedHistory>)> = Vec::new();
+        let mut undos: Vec<(mpsc::SyncSender<Result<()>>, Result<()>)> = Vec::new();
         let before = self.stats;
         let r: Result<bool> = (|| {
             // Takes the write lock up front: another process sharing the
             // file then waits (busy timeout) rather than failing midway.
-            let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let mut tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut cleared = false;
             for msg in batch {
                 match msg {
@@ -447,6 +453,34 @@ impl Writer {
                             log::warn!("history: recording a name: {e:#}");
                         }
                     }
+                    Msg::Move { from, to, engine, ack } => {
+                        // In its own savepoint: a failure leaves the rest of
+                        // the batch and this connection's history as they were.
+                        let sp = tx.savepoint()?;
+                        match super::moves::move_connection(&sp, from, to, engine) {
+                            Ok(m) => {
+                                sp.commit()?;
+                                moves.push((ack, Ok(m)));
+                            }
+                            Err(e) => {
+                                drop(sp);
+                                moves.push((ack, Err(e)));
+                            }
+                        }
+                    }
+                    Msg::UndoMove(moved, ack) => {
+                        let sp = tx.savepoint()?;
+                        match super::moves::undo_move(&sp, &moved) {
+                            Ok(()) => {
+                                sp.commit()?;
+                                undos.push((ack, Ok(())));
+                            }
+                            Err(e) => {
+                                drop(sp);
+                                undos.push((ack, Err(e)));
+                            }
+                        }
+                    }
                     Msg::Flush(ack) => flushes.push(ack),
                 }
             }
@@ -466,6 +500,12 @@ impl Writer {
                 for (c, n) in counted {
                     let _ = c.send(Ok(n));
                 }
+                for (c, r) in moves {
+                    let _ = c.send(r);
+                }
+                for (c, r) in undos {
+                    let _ = c.send(r);
+                }
             }
             Err(e) => {
                 log::warn!("history: {e:#}");
@@ -474,6 +514,12 @@ impl Writer {
                     let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
                 }
                 for (c, _) in counted {
+                    let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
+                }
+                for (c, _) in moves {
+                    let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
+                }
+                for (c, _) in undos {
                     let _ = c.send(Err(anyhow::anyhow!("{e:#}")));
                 }
             }

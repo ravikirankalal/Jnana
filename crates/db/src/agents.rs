@@ -319,6 +319,23 @@ impl YourAllow {
     }
 }
 
+/// What [`AgentPrefs::merge_connection`] changed, for its undo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedAgentPrefs {
+    kept: uuid::Uuid,
+    dropped: uuid::Uuid,
+    /// The dropped id's access, and whether it became the kept id's.
+    access: Option<AgentAccess>,
+    access_moved: bool,
+    /// The dropped id's Always allow entries, and the agents whose entry
+    /// moved to the kept id.
+    agent_allow: Vec<AgentAllow>,
+    agent_allow_moved: Vec<String>,
+    /// The dropped id's Yours, and whether it moved.
+    your_allow: Option<BTreeMap<YourAllow, String>>,
+    your_allow_moved: bool,
+}
+
 fn on_production(profile: &ConnectionProfile) -> bool {
     profile.environment == Some(Environment::Production)
 }
@@ -526,6 +543,74 @@ impl AgentPrefs {
     /// Never ANALYZE, never on Production.
     pub fn you_covered(&self, profile: &ConnectionProfile, reason: &Reason) -> bool {
         YourAllow::of_reason(reason).is_some_and(|w| self.you_allowed(profile, w).is_some())
+    }
+
+    /// A connection merge (phase 15a): `dropped` went into `kept`. The kept
+    /// id keeps its own per-connection access; the dropped id's is used only
+    /// when `use_dropped` (the user chose it in the merge sheet) and the kept
+    /// id has none. The same rule moves the dropped id's Always allow (each
+    /// agent's, and Yours). On Production nothing moves: Always allow never
+    /// applies there (phase 14). The dropped id's entries are removed either
+    /// way and kept in the result for [`AgentPrefs::undo_merge_connection`].
+    pub fn merge_connection(&mut self, kept: &ConnectionProfile, dropped: uuid::Uuid, use_dropped: bool) -> MovedAgentPrefs {
+        let to = kept.id;
+        let moves = use_dropped && !on_production(kept) && dropped != to;
+        let mut moved = MovedAgentPrefs {
+            kept: to,
+            dropped,
+            access: self.per_connection.remove(&dropped),
+            access_moved: false,
+            agent_allow: Vec::new(),
+            agent_allow_moved: Vec::new(),
+            your_allow: self.your_allow.remove(&dropped),
+            your_allow_moved: false,
+        };
+        if dropped == to {
+            return moved;
+        }
+        if moves && let Some(a) = moved.access.filter(|_| !self.per_connection.contains_key(&to)) {
+            self.per_connection.insert(to, a);
+            moved.access_moved = true;
+        }
+        let (theirs, rest): (Vec<AgentAllow>, Vec<AgentAllow>) =
+            std::mem::take(&mut self.agent_allow).into_iter().partition(|a| a.connection == dropped);
+        self.agent_allow = rest;
+        for a in theirs {
+            if moves && self.agent_allows(&a.agent, to).is_none() {
+                self.agent_allow.push(AgentAllow { connection: to, ..a.clone() });
+                moved.agent_allow_moved.push(a.agent.clone());
+            }
+            moved.agent_allow.push(a);
+        }
+        if moves && let Some(y) = moved.your_allow.clone().filter(|_| !self.your_allow.contains_key(&to)) {
+            self.your_allow.insert(to, y);
+            moved.your_allow_moved = true;
+        }
+        moved
+    }
+
+    /// Undo of [`AgentPrefs::merge_connection`]: what moved to the kept id
+    /// leaves it, and the dropped id's entries are back.
+    pub fn undo_merge_connection(&mut self, moved: &MovedAgentPrefs) {
+        let (to, dropped) = (moved.kept, moved.dropped);
+        if moved.access_moved {
+            self.per_connection.remove(&to);
+        }
+        if let Some(a) = moved.access {
+            self.per_connection.insert(dropped, a);
+        }
+        self.agent_allow.retain(|a| !(a.connection == to && moved.agent_allow_moved.contains(&a.agent)));
+        for a in &moved.agent_allow {
+            if self.agent_allows(&a.agent, dropped).is_none() {
+                self.agent_allow.push(a.clone());
+            }
+        }
+        if moved.your_allow_moved {
+            self.your_allow.remove(&to);
+        }
+        if let Some(y) = &moved.your_allow {
+            self.your_allow.insert(dropped, y.clone());
+        }
     }
 
     /// Turns one of Yours on or off on `connection` (`now`: RFC 3339).
@@ -747,6 +832,49 @@ mod tests {
         prefs.set_you_allowed(p.id, YourAllow::Commits, false, NOW);
         prefs.set_you_allowed(p.id, YourAllow::EveryRowWrites, false, NOW);
         assert!(prefs.your_allow.is_empty());
+    }
+
+    #[test]
+    fn a_merge_keeps_the_kept_access_and_never_moves_onto_production() {
+        let kept = on(Some(Environment::Staging));
+        let dropped = uuid::Uuid::new_v4();
+        let mut prefs = AgentPrefs::default();
+        prefs.per_connection.insert(dropped, AgentAccess::ReadWrite);
+        prefs.set_allowed("Claude Code", dropped, AllowKind::Edits, true, NOW);
+        prefs.set_you_allowed(dropped, YourAllow::Commits, true, NOW);
+        let before = prefs.clone();
+
+        // Not chosen in the sheet: the dropped entries go, nothing moves.
+        let m = prefs.merge_connection(&kept, dropped, false);
+        assert_eq!(prefs.access_to(&kept), AgentAccess::AskWrites, "the environment's default");
+        assert!(prefs.agent_allow.is_empty() && prefs.your_allow.is_empty() && prefs.per_connection.is_empty());
+        prefs.undo_merge_connection(&m);
+        assert_eq!(prefs, before);
+
+        // Chosen, and the kept id has none: it moves.
+        let m = prefs.merge_connection(&kept, dropped, true);
+        assert_eq!(prefs.access_to(&kept), AgentAccess::ReadWrite);
+        assert_eq!(prefs.allowed("Claude Code", &kept, AllowKind::Edits), Some(NOW));
+        assert_eq!(prefs.you_allowed(&kept, YourAllow::Commits), Some(NOW));
+        prefs.undo_merge_connection(&m);
+        assert_eq!(prefs, before);
+
+        // The kept id's own entry wins.
+        prefs.per_connection.insert(kept.id, AgentAccess::ReadOnly);
+        let m = prefs.merge_connection(&kept, dropped, true);
+        assert_eq!(prefs.access_to(&kept), AgentAccess::ReadOnly);
+        prefs.undo_merge_connection(&m);
+        prefs.per_connection.remove(&kept.id);
+        assert_eq!(prefs, before);
+
+        // Production: nothing moves.
+        let mut prod = kept.clone();
+        prod.environment = Some(Environment::Production);
+        let m = prefs.merge_connection(&prod, dropped, true);
+        assert!(!prefs.per_connection.contains_key(&prod.id));
+        assert!(prefs.agent_allow.is_empty() && prefs.your_allow.is_empty());
+        prefs.undo_merge_connection(&m);
+        assert_eq!(prefs, before);
     }
 
     #[test]

@@ -217,11 +217,32 @@ impl SignInKind {
     }
 }
 
-/// Engine + host + port + database + user, lowercased; "localhost",
-/// "127.0.0.1" and "::1" are the same host. A TNS alias counts as its host,
-/// port and service when the reader filled them, else as the alias. Behind
-/// an SSH tunnel, "localhost" is the tunnel host's own loopback, so the
-/// tunnel host stands in for it (`localhost` on a bastion is not this computer).
+/// Where else a connection the user made was found (phase 15a): the places
+/// and what they hold, so it can say "also in SQL Developer" and bring its
+/// scripts. A found profile keeps these in its [`Origin`] instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlsoIn {
+    #[serde(default)]
+    pub sources: Vec<SourceRef>,
+    #[serde(default)]
+    pub scripts: usize,
+    #[serde(default)]
+    pub history: usize,
+}
+
+/// Engine + host + port + database + user: the stored form of a
+/// connection's target (`engine://user@host:port/database`), which
+/// [`same_target`] compares.
+/// - The host ignores case; "localhost", "127.x", "::1", "0.0.0.0",
+///   "host.docker.internal" and an empty host are one host. Behind an SSH
+///   tunnel, "localhost" is the tunnel host's own loopback, so the tunnel
+///   host stands in for it (`localhost` on a bastion is not this computer).
+/// - Oracle ignores case in an unquoted user and service (or SID); a part
+///   in double quotes keeps its case. A proxy user `A[B]` stays `A[B]`.
+/// - PostgreSQL and MySQL users and databases keep their case.
+/// - A TNS alias counts as its host, port and service when the reader
+///   filled them, else as the alias (aliases ignore case).
+/// - The password, the name and TLS are not part of it ([`tls_differs`]).
 pub fn key(p: &ConnectionProfile) -> String {
     let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal") || h.starts_with("127.");
     let host = p.host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
@@ -235,11 +256,62 @@ pub fn key(p: &ConnectionProfile) -> String {
         Engine::MySql => "mysql",
         Engine::Oracle => "oracle",
     };
-    let database = match (&p.engine_settings.oracle.connect_by, p.engine) {
-        (OracleConnectBy::Tns(alias), Engine::Oracle) if p.database.is_empty() => format!("tns:{alias}"),
-        _ => p.database.clone(),
+    let (user, database) = match p.engine {
+        Engine::Oracle => {
+            let database = match &p.engine_settings.oracle.connect_by {
+                OracleConnectBy::Tns(alias) if p.database.trim().is_empty() => format!("tns:{}", alias.trim().to_ascii_lowercase()),
+                _ => oracle_fold(p.database.trim()),
+            };
+            (oracle_fold(p.user.trim()), database)
+        }
+        Engine::Postgres | Engine::MySql => (p.user.trim().to_string(), p.database.trim().to_string()),
     };
-    format!("{engine}://{}@{host}:{}/{}", p.user.trim(), p.port, database.trim()).to_ascii_lowercase()
+    format!("{engine}://{user}@{host}:{}/{database}", p.port)
+}
+
+/// Oracle's case rule for a name: lower-cased outside double quotes, kept
+/// inside them (`"App"[x]` → `"App"[x]`, `APP` → `app`).
+fn oracle_fold(s: &str) -> String {
+    let mut quoted = false;
+    s.chars()
+        .map(|c| {
+            if c == '"' {
+                quoted = !quoted;
+                c
+            } else if quoted {
+                c
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+/// Whether `a` and `b` reach the same database as the same user (phase 15,
+/// decision 1): the one comparison Discovery, the DBeaver plan, the dialog
+/// and the merge planner use. See [`key`] for the rules.
+pub fn same_target(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    key(a) == key(b)
+}
+
+/// Whether `a` and `b` protect their traffic differently: the TLS mode
+/// (Oracle's Prefer is plain TCP, as Off), the CA certificate, or the client
+/// certificate and key. Not part of the identity; a safety difference
+/// (decision 13).
+pub fn tls_differs(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    let mode = |p: &ConnectionProfile| match (p.engine, p.tls_mode) {
+        (Engine::Oracle, crate::TlsMode::Prefer) => crate::TlsMode::Off,
+        (_, m) => m,
+    };
+    mode(a) != mode(b) || a.ca_cert != b.ca_cert || a.client_cert != b.client_cert || a.client_key != b.client_key
+}
+
+/// Whether `a` and `b` are the same target only because Oracle ignores case
+/// in their user or service as typed ("(Oracle users ignore case)").
+pub fn case_only_match(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    a.engine == Engine::Oracle
+        && same_target(a, b)
+        && (a.user.trim() != b.user.trim() || a.database.trim() != b.database.trim())
 }
 
 /// Every place on this platform, in the order "Where Jnana looks" lists them.

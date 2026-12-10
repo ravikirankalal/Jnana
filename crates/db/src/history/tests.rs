@@ -1016,3 +1016,54 @@ fn another_handles_writes_refresh_the_suggestions() {
     two.flush();
     assert_eq!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap()[0].insert, "where total > 5");
 }
+
+/// Phase 15a: a merge moves one connection's history to the other. Queries
+/// are rehashed; one both ran merges (runs joined, counts added); names and
+/// kept results follow; Undo splits them back and nothing is lost.
+#[test]
+fn move_connection_rehashes_merges_and_undoes() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (from, to, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    // Both ran "orders"; only `from` ran "refunds" (a write) and named it.
+    h.record_run(read(to, "SELECT * FROM orders", 0, answer(2, "a")));
+    h.record_run(read(from, "select * from ORDERS;", 10, answer(3, "b")));
+    h.record_run(read(from, "SELECT * FROM orders", 20, answer(3, "b")));
+    h.record_run(write(from, "UPDATE refunds SET done = true WHERE id = 1", 30));
+    h.record_run(read(other, "SELECT * FROM orders", 40, answer(1, "c")));
+    h.record_name(from, Some(Engine::Postgres), "UPDATE refunds SET done = true WHERE id = 1", "Close refund", NamedBy::User);
+    h.record_name(from, Some(Engine::Postgres), "SELECT * FROM orders", "Orders", NamedBy::User);
+    h.record_name(to, Some(Engine::Postgres), "SELECT * FROM orders", "Orders", NamedBy::Jnana);
+    h.flush();
+    let runs_of = |k: QueryKey| h.runs(k, &RunFilter::default(), None, 100).unwrap().runs;
+    let total_runs = |c| h.recent_queries(Some(c), 100).unwrap().iter().map(|q| q.run_count).sum::<u64>();
+    assert_eq!((total_runs(from), total_runs(to)), (3, 1));
+
+    let moved = h.move_connection(from, to, Engine::Postgres).unwrap();
+    assert_eq!((moved.from(), moved.to(), moved.queries(), moved.merged()), (from, to, 2, 1));
+    let queries = h.recent_queries(Some(to), 100).unwrap();
+    assert_eq!(queries.len(), 2, "orders once, refunds");
+    let orders = queries.iter().find(|q| q.key == key(to, "SELECT * FROM orders")).expect("rehashed onto the kept id");
+    assert_eq!(orders.run_count, 3, "counts added");
+    assert_eq!(runs_of(orders.key).len(), 3, "the runs joined");
+    assert_eq!(orders.first_run, base(), "the earliest run of the two");
+    assert!(runs_of(key(to, "UPDATE refunds SET done = true WHERE id = 1")).len() == 1);
+    assert!(h.recent_queries(Some(from), 100).unwrap().is_empty());
+    assert_eq!(h.name_record(to, "Close refund").unwrap().map(|r| r.by), Some(NamedBy::User), "a name moves");
+    assert_eq!(h.name_record(to, "Orders").unwrap().map(|r| r.by), Some(NamedBy::Jnana), "the kept name wins");
+    assert!(h.name_record(from, "Orders").unwrap().is_none());
+    assert_eq!(total_runs(other), 1, "other connections untouched");
+    // The kept results came along with their runs.
+    assert!(runs_of(orders.key).iter().all(|r| matches!(r.result, ResultState::Kept(_))), "{:?}", runs_of(orders.key));
+
+    // Undo: both histories as they were.
+    h.undo_move(&moved).unwrap();
+    assert_eq!((total_runs(from), total_runs(to)), (3, 1));
+    assert_eq!(runs_of(key(from, "SELECT * FROM orders")).len(), 2);
+    assert_eq!(runs_of(key(to, "SELECT * FROM orders")).len(), 1);
+    assert_eq!(runs_of(key(from, "UPDATE refunds SET done = true WHERE id = 1")).len(), 1);
+    assert_eq!(h.name_record(from, "Orders").unwrap().map(|r| r.by), Some(NamedBy::User));
+    assert_eq!(h.name_record(from, "Close refund").unwrap().map(|r| r.by), Some(NamedBy::User));
+    assert!(h.name_record(to, "Close refund").unwrap().is_none());
+    // Moving nowhere does nothing.
+    assert!(h.move_connection(to, to, Engine::Postgres).unwrap().is_empty());
+}

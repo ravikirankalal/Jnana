@@ -25,6 +25,7 @@ mod codec;
 mod diff;
 mod columns;
 mod identity;
+mod moves;
 mod shape;
 mod tables;
 mod writer;
@@ -64,6 +65,7 @@ pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
 }
 pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
+pub use moves::MovedHistory;
 pub(crate) use identity::{NormWord, norm_words};
 pub use columns::columns_used;
 pub use tables::tables_used;
@@ -1511,6 +1513,32 @@ impl History {
     /// still points at it. Waits until it is committed.
     pub fn clear_connection(&self, connection: uuid::Uuid) -> Result<()> {
         self.clear_where(Some(connection))
+    }
+
+    /// A connection merge (phase 15a): `from`'s queries, runs, kept results,
+    /// names and Keep results log become `to`'s, in one transaction. Query
+    /// keys include the connection, so moved queries are rehashed; one the
+    /// kept connection already had merges with it (its runs join, the run
+    /// counts add up, its name stays). `engine` is the two connections'
+    /// engine (their keys were made by its rules). Waits until committed;
+    /// the result is what [`History::undo_move`] splits back.
+    pub fn move_connection(&self, from: uuid::Uuid, to: uuid::Uuid, engine: crate::Engine) -> Result<MovedHistory> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if !self.send(writer::Msg::Move { from, to, engine, ack: tx }) {
+            anyhow::bail!("the history writer stopped");
+        }
+        rx.recv().context("the history writer stopped")?
+    }
+
+    /// Undo of [`History::move_connection`]: the moved queries, runs, names
+    /// and log rows are `from`'s again. Runs made on the kept connection
+    /// since stay with it.
+    pub fn undo_move(&self, moved: &MovedHistory) -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if !self.send(writer::Msg::UndoMove(Box::new(moved.clone()), tx)) {
+            anyhow::bail!("the history writer stopped");
+        }
+        rx.recv().context("the history writer stopped")?
     }
 
     fn clear_where(&self, connection: Option<uuid::Uuid>) -> Result<()> {

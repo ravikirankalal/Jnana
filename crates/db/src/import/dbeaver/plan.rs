@@ -14,8 +14,9 @@ pub struct PlanRow {
     pub imported: Imported,
     /// [`crate::found::key`] of its profile.
     pub key: String,
-    /// A connection already in Jnana with the same key: the import adds
-    /// only its scripts and statements.
+    /// A connection already in Jnana with the same target
+    /// ([`crate::found::same_target`]): the import adds only its scripts and
+    /// statements.
     pub existing: Option<uuid::Uuid>,
     /// Its scripts in DBeaver.
     pub scripts: usize,
@@ -37,7 +38,7 @@ pub fn plan(found: &Found, existing: &[ConnectionProfile]) -> Vec<PlanRow> {
             let statements = mine.iter().map(|s| statements_as(s, c.profile.engine).len()).sum();
             PlanRow {
                 key: key.clone(),
-                existing: existing.iter().find(|p| crate::found::key(p) == key).map(|p| p.id),
+                existing: existing.iter().find(|p| crate::found::same_target(p, &c.profile)).map(|p| p.id),
                 scripts: mine.len(),
                 statements,
                 environment: c.profile.environment.or_else(|| Environment::guess(&c.profile.host)).unwrap_or(Environment::Development),

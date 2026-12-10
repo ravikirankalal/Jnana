@@ -37,6 +37,8 @@ const HINT_USES_FILE: &str = "hint-uses.json";
 /// Pin sets kept; beyond this the least recently changed ones are dropped.
 const COLUMN_PINS_MAX: usize = 500;
 const FAVORITES_FILE: &str = "favorites.json";
+/// Kept-both pairs and merge aliases (phase 15a).
+const LINKS_FILE: &str = "connection-links.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -243,6 +245,25 @@ impl ColumnPins {
         if !columns.is_empty() {
             self.sets.insert(0, PinnedSet { key: key.to_string(), columns });
             self.sets.truncate(COLUMN_PINS_MAX);
+        }
+    }
+
+    /// The keys in stored order, most recent first.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.sets.iter().map(|s| s.key.as_str())
+    }
+
+    /// Moves the set under `from` to `to`, keeping its place in the order
+    /// (a connection merge, phase 15g). When `to` already has a set, that one
+    /// wins and `from`'s is dropped; an absent `from` changes nothing.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        if self.sets.iter().any(|s| s.key == to) {
+            self.sets.retain(|s| s.key != from);
+        } else if let Some(s) = self.sets.iter_mut().find(|s| s.key == from) {
+            s.key = to.to_string();
         }
     }
 
@@ -746,6 +767,167 @@ impl Store {
 
     pub fn save_favorites(&self, favorites: &FavoriteTables) -> Result<()> {
         write_json(&self.dir, FAVORITES_FILE, favorites)
+    }
+
+    pub fn links_path(&self) -> PathBuf {
+        self.dir.join(LINKS_FILE)
+    }
+
+    /// The kept-both pairs and merge aliases (phase 15a); empty when none
+    /// are saved yet. A file that cannot be parsed is an error, so it is
+    /// never silently overwritten.
+    pub fn load_links(&self) -> Result<ConnectionLinks> {
+        Ok(read_json(&self.links_path())?.unwrap_or_default())
+    }
+
+    pub fn save_links(&self, links: &ConnectionLinks) -> Result<()> {
+        write_json(&self.dir, LINKS_FILE, links)
+    }
+
+    /// Reads the links, applies `f` and saves them when they changed.
+    pub fn update_links<R>(&self, f: impl FnOnce(&mut ConnectionLinks) -> R) -> Result<R> {
+        let mut links = self.load_links()?;
+        let before = links.clone();
+        let r = f(&mut links);
+        if links != before {
+            self.save_links(&links)?;
+        }
+        Ok(r)
+    }
+}
+
+/// How saved connections relate beyond their own profiles (phase 15a), in
+/// `connection-links.json` beside `connections.json` (which stays a plain
+/// list, so an older Jnana still reads it):
+/// - pairs of connections to the same target the user chose to keep both
+///   ("Keep both", "Save anyway", Duplicate…), which are never merged by
+///   themselves;
+/// - merge aliases: a dropped id and the kept id it went into, so agent
+///   sessions, remembered tabs and anything else holding an old id still
+///   find their connection. Removed on Undo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectionLinks {
+    kept_both: std::collections::BTreeSet<(uuid::Uuid, uuid::Uuid)>,
+    merged_into: std::collections::BTreeMap<uuid::Uuid, uuid::Uuid>,
+}
+
+impl ConnectionLinks {
+    fn pair(a: uuid::Uuid, b: uuid::Uuid) -> (uuid::Uuid, uuid::Uuid) {
+        if a <= b { (a, b) } else { (b, a) }
+    }
+
+    /// The kept-both pairs, each with the smaller id first.
+    pub fn kept_both(&self) -> &std::collections::BTreeSet<(uuid::Uuid, uuid::Uuid)> {
+        &self.kept_both
+    }
+
+    /// Whether the user chose to keep `a` and `b` both (in either order).
+    pub fn is_kept_both(&self, a: uuid::Uuid, b: uuid::Uuid) -> bool {
+        self.kept_both.contains(&Self::pair(a, b))
+    }
+
+    /// Records the pair; false when it already was one (or `a == b`).
+    pub fn keep_both(&mut self, a: uuid::Uuid, b: uuid::Uuid) -> bool {
+        a != b && self.kept_both.insert(Self::pair(a, b))
+    }
+
+    /// Forgets the pair ("Merge with…" on a kept-both pair); false when it
+    /// was not one.
+    pub fn forget_kept_both(&mut self, a: uuid::Uuid, b: uuid::Uuid) -> bool {
+        self.kept_both.remove(&Self::pair(a, b))
+    }
+
+    /// Dropped id → the kept id it was merged into.
+    pub fn merged_into(&self) -> &std::collections::BTreeMap<uuid::Uuid, uuid::Uuid> {
+        &self.merged_into
+    }
+
+    /// Records that `dropped` was merged into `kept`. Older aliases that
+    /// pointed at `dropped` now point at `kept`, so every old id resolves in
+    /// one step.
+    pub fn add_merged(&mut self, dropped: uuid::Uuid, kept: uuid::Uuid) {
+        if dropped == kept {
+            return;
+        }
+        for to in self.merged_into.values_mut() {
+            if *to == dropped {
+                *to = kept;
+            }
+        }
+        self.merged_into.remove(&kept);
+        self.merged_into.insert(dropped, kept);
+    }
+
+    /// Undo of a merge: forgets the alias of `dropped`; the id it pointed at.
+    pub fn remove_merged(&mut self, dropped: uuid::Uuid) -> Option<uuid::Uuid> {
+        self.merged_into.remove(&dropped)
+    }
+
+    /// The id `id` now goes by: through the aliases (chains followed, a
+    /// cycle stops), else `id` itself.
+    pub fn resolve(&self, id: uuid::Uuid) -> uuid::Uuid {
+        let mut at = id;
+        for _ in 0..=self.merged_into.len() {
+            match self.merged_into.get(&at) {
+                Some(next) if *next != id => at = *next,
+                _ => break,
+            }
+        }
+        at
+    }
+}
+
+/// What [`FavoriteTables::move_connection`] changed, for its undo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedFavorites {
+    from: uuid::Uuid,
+    to: uuid::Uuid,
+    /// (schema, name) of the favorites now under `to` that were `from`'s.
+    moved: Vec<(String, String)>,
+    /// `from`'s favorites `to` already had, with their places in the list.
+    dropped: Vec<(usize, FavoriteTable)>,
+}
+
+impl FavoriteTables {
+    /// A connection merge (phase 15a): `from`'s favorites become `to`'s, in
+    /// place; one both had stays once (`to`'s).
+    pub fn move_connection(&mut self, from: uuid::Uuid, to: uuid::Uuid) -> MovedFavorites {
+        let mut moved = MovedFavorites { from, to, moved: Vec::new(), dropped: Vec::new() };
+        if from == to {
+            return moved;
+        }
+        let theirs: std::collections::HashSet<(String, String)> =
+            self.of(to).map(|f| (f.schema.clone(), f.name.clone())).collect();
+        let mut kept = Vec::with_capacity(self.favorites.len());
+        for (i, f) in std::mem::take(&mut self.favorites).into_iter().enumerate() {
+            if f.connection != from {
+                kept.push(f);
+            } else if theirs.contains(&(f.schema.clone(), f.name.clone())) {
+                moved.dropped.push((i, f));
+            } else {
+                moved.moved.push((f.schema.clone(), f.name.clone()));
+                kept.push(FavoriteTable { connection: to, ..f });
+            }
+        }
+        self.favorites = kept;
+        moved
+    }
+
+    /// Splits a [`FavoriteTables::move_connection`] back: the moved ones are
+    /// `from`'s again and the dropped ones return to their places.
+    pub fn undo_move(&mut self, moved: &MovedFavorites) {
+        for f in self.favorites.iter_mut() {
+            if f.connection == moved.to && moved.moved.iter().any(|(s, n)| *s == f.schema && *n == f.name) {
+                f.connection = moved.from;
+            }
+        }
+        for (i, f) in &moved.dropped {
+            if !self.contains(f.connection, &f.schema, &f.name) {
+                let at = (*i).min(self.favorites.len());
+                self.favorites.insert(at, f.clone());
+            }
+        }
     }
 }
 
@@ -1320,6 +1502,76 @@ mod tests {
         pins.set("k10", Vec::new());
         assert!(pins.get("k10").is_empty());
         assert_eq!(pins.len(), COLUMN_PINS_MAX - 1);
+    }
+
+    #[test]
+    fn favorites_move_once_and_undo_splits_them_back() {
+        let (from, to, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut favs = FavoriteTables::default();
+        favs.add(FavoriteTable::new(from, "shop", "orders", ObjectKind::Table));
+        favs.add(FavoriteTable::new(other, "shop", "orders", ObjectKind::Table));
+        favs.add(FavoriteTable::new(from, "shop", "customers", ObjectKind::Table));
+        favs.add(FavoriteTable::new(to, "shop", "customers", ObjectKind::View));
+        let before = favs.clone();
+        let moved = favs.move_connection(from, to);
+        let names = |favs: &FavoriteTables, id| favs.of(id).map(|f| format!("{}.{}", f.schema(), f.name())).collect::<Vec<_>>();
+        assert_eq!(names(&favs, from), Vec::<String>::new());
+        assert_eq!(names(&favs, to), ["shop.orders", "shop.customers"], "both had customers: once, the kept one's");
+        assert_eq!(favs.of(to).nth(1).unwrap().kind(), ObjectKind::View);
+        assert_eq!(names(&favs, other), ["shop.orders"], "other connections untouched");
+        favs.undo_move(&moved);
+        assert_eq!(favs, before);
+    }
+
+    #[test]
+    fn column_pins_rename_keeps_the_place_and_the_kept_set_wins() {
+        let mut pins = ColumnPins::default();
+        pins.set("a|t", vec!["x".into()]);
+        pins.set("b|t", vec!["y".into()]);
+        pins.set("c|t", vec!["z".into()]);
+        assert_eq!(pins.keys().collect::<Vec<_>>(), ["c|t", "b|t", "a|t"]);
+        pins.rename("b|t", "d|t");
+        assert_eq!(pins.keys().collect::<Vec<_>>(), ["c|t", "d|t", "a|t"]);
+        pins.rename("a|t", "c|t");
+        assert_eq!(pins.keys().collect::<Vec<_>>(), ["c|t", "d|t"]);
+        assert_eq!(pins.get("c|t"), ["z"]);
+        pins.rename("missing", "e|t");
+        assert_eq!(pins.len(), 2);
+    }
+
+    #[test]
+    fn links_round_trip_and_an_old_store_has_none() {
+        let store = temp_store();
+        assert_eq!(store.load_links().unwrap(), ConnectionLinks::default());
+        let (a, b, c) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        assert!(store.update_links(|l| l.keep_both(b, a)).unwrap());
+        assert!(!store.update_links(|l| l.keep_both(a, b)).unwrap(), "unordered");
+        let links = store.load_links().unwrap();
+        assert!(links.is_kept_both(a, b) && links.is_kept_both(b, a));
+        assert_eq!(links.kept_both().len(), 1);
+        assert!(store.update_links(|l| l.forget_kept_both(a, b)).unwrap());
+        assert!(store.load_links().unwrap().kept_both().is_empty());
+
+        // Aliases: c went into b, then b into a; both resolve to a.
+        store.update_links(|l| l.add_merged(c, b)).unwrap();
+        store.update_links(|l| l.add_merged(b, a)).unwrap();
+        let links = store.load_links().unwrap();
+        assert_eq!((links.resolve(c), links.resolve(b), links.resolve(a)), (a, a, a));
+        assert_eq!(links.merged_into().len(), 2);
+        // Undo of the second merge.
+        assert_eq!(store.update_links(|l| l.remove_merged(b)).unwrap(), Some(a));
+        assert_eq!(store.load_links().unwrap().resolve(b), b);
+        // A cycle written by hand stops.
+        let mut cyc = ConnectionLinks::default();
+        cyc.merged_into.insert(a, b);
+        cyc.merged_into.insert(b, a);
+        let _ = cyc.resolve(a);
+        // connections.json stays a plain list.
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = a;
+        store.upsert_profile(p).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(store.connections_path()).unwrap()).unwrap();
+        assert!(raw.is_array());
     }
 
     #[test]
