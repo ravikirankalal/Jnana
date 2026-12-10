@@ -44,7 +44,7 @@
           </div>
         </sc-for>
       </div>
-      <div style="font-size: 12px; color: #E0AE5C">Memory applies to the next run. Code run c3, running now, keeps 64 MB.</div>
+      <div style="font-size: 12px; color: #9AA0AB">Memory applies to the next run. Code run c4, running now, keeps 64 MB.</div>
     </section>
     <div style="display: flex; align-items: center; gap: 8px; padding: 2px 0">
       <span>Agents saved 4 pieces of code for reuse</span><span style="color: #9AA0AB">·</span>
@@ -78,7 +78,7 @@ renderVals() {
   const reset = (on) => 'flex: none; height: 24px; padding: 0 8px; border-radius: 6px; font: 500 12px Inter, sans-serif; ' + (on ? 'border: 1px solid #2C3039; background: #17191E; color: #E4E2DC;' : 'border: 1px solid #2C3039; background: transparent; color: #9AA0AB; opacity: 0.5;');
   const limits = [
     { id: 'lim-time', label: 'Code time', note: 'JavaScript running, not counting waits for the database or for you. Default 30 s.', value: '30', unit: 's', changed: false },
-    { id: 'lim-run', label: 'Whole run', note: 'From start to end while the agent is present. Default 30 min.', value: '30', unit: 'min', changed: false },
+    { id: 'lim-run', label: 'Whole run', note: 'From start to end, not counting time waiting for you. Default 30 min.', value: '30', unit: 'min', changed: false },
     { id: 'lim-mem', label: 'Memory', note: 'A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB.', value: '96', unit: 'MB', changed: true },
     { id: 'lim-steps', label: 'Steps', note: 'Calls to Jnana in one run. Over it, the agent is told to split the work. Default 200.', value: '200', unit: 'steps', changed: false }
   ].map((l, i) => ({ ...l, style: row + (i ? sep : ''), input: input(l.changed), reset: reset(l.changed) }));
