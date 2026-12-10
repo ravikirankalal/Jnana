@@ -980,7 +980,10 @@ impl Explorer {
                     ),
             )
             .child(
+                // Wraps in the narrow sidebar rather than clip the last
+                // button (QA D7, phase 15).
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
                     .child(
                         Button::new("explorer-retry-connect")
