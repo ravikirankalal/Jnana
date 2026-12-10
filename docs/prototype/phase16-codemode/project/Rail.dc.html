@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The step rail with code runs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 40px; display: flex; flex-direction: column; gap: 20px; overflow: hidden; background: #17191E; color: #E4E2DC; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <div>
+    <h1 style="margin: 0; font-size: 20px; line-height: 28px; font-weight: 600">The step rail: a code run is one band</h1>
+    <div style="color: #9AA0AB">The last 5 minutes in 30 slots of 10 s, newest on the right, as in 14r. A code run adds a band under its slots, from its start to now. Drawn here at 2.5x; actual size at the right.</div>
+  </div>
+  <div style="flex: 1; min-height: 0; display: flex; gap: 48px">
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+        <div style="display: flex; gap: 20px; align-items: flex-end">
+          <div style="flex: none; width: 170px; padding-bottom: 2px">
+            <div style="display: flex; align-items: center; gap: 8px; font-weight: 500"><span style="{{r.mark}}"></span>{{r.name}}</div>
+            <div style="font-size: 12px; color: #9AA0AB">{{r.label}}</div>
+          </div>
+          <div style="flex: none; display: flex; flex-direction: column; gap: 6px">
+            <div role="img" aria-label="{{r.aria}}" style="display: flex; align-items: flex-end; height: 44px">
+              <sc-for list="{{r.slots}}" as="k" hint-placeholder-count="30"><span style="{{k.slot}}"><span style="{{k.tick}}"></span></span></sc-for>
+            </div>
+            <div style="width: 560px; font-size: 12px; line-height: 17px; color: #9AA0AB">{{r.caption}}</div>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+    <div style="flex: none; width: 380px; display: flex; flex-direction: column; gap: 16px">
+      <section aria-label="Anatomy" style="display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid #2C3039; border-radius: 8px; background: #1B1E24">
+        <div style="font-weight: 600">How to read it</div>
+        <sc-for list="{{legend}}" as="g" hint-placeholder-count="6">
+          <div style="display: flex; gap: 12px; align-items: flex-start">
+            <span style="flex: none; width: 34px; height: 20px; display: flex; align-items: flex-end; justify-content: center"><span style="{{g.swatch}}"><span style="{{g.inner}}"></span></span></span>
+            <div style="flex: 1; min-width: 0"><span style="font-weight: 500">{{g.name}}</span><span style="color: #9AA0AB"> {{g.text}}</span></div>
+          </div>
+        </sc-for>
+      </section>
+      <section aria-label="Actual size" style="display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid #2C3039; border-radius: 8px; background: #1B1E24">
+        <div style="font-weight: 600">Actual size, Agent page header</div>
+        <div style="display: flex; align-items: flex-start; gap: 10px">
+          <span style="flex: none; width: 12px; height: 6px; margin-top: 7px; border-radius: 3px; background: #7D9BF0"></span>
+          <div style="flex: 1; min-width: 0"><div style="font-weight: 500">Claude Code is running code</div><div style="font-size: 12.5px; color: #9AA0AB">Find tables over a million rows and their largest indexes · step 7 · 1 min 52 s</div></div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px">
+          <div role="img" aria-label="Code run c3 from 1 min 52 s ago until now" style="flex: 1; display: flex; align-items: flex-end; height: 18px; padding-left: 22px">
+            <sc-for list="{{small}}" as="k" hint-placeholder-count="30"><span style="{{k.slot}}"><span style="{{k.tick}}"></span></span></sc-for>
+          </div>
+          <span style="font-size: 12px; color: #9AA0AB; white-space: nowrap">Running code 1 min 52 s</span>
+        </div>
+        <div style="font-size: 12px; line-height: 17px; color: #9AA0AB">The same band, small, is the Running code mark: in this header, the strip chip and the status bar pill.</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px">
+          <span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: rgba(125,155,240,0.16); font-size: 12px"><span style="width: 12px; height: 6px; border-radius: 3px; background: #7D9BF0"></span>7 steps · 1 min 52 s</span>
+          <span style="display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: rgba(224,174,92,0.20); font-size: 12px"><span style="width: 12px; height: 6px; border-radius: 3px; background: #E0AE5C"></span>8 steps · 2 min 40 s</span>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const t = { primary: '#7D9BF0', band: 'rgba(125,155,240,0.16)', ochre: '#E0AE5C', warnBand: 'rgba(224,174,92,0.20)', warnTint: 'rgba(224,174,92,0.10)', muted: '#9AA0AB', endBand: 'rgba(154,160,171,0.16)', faint: '#3A3F4A' };
+  // spec: ticks[30]; runs: [{from, to, waits, live, ended}]
+  const make = (ticks, runs, k) => ticks.map((n, i) => {
+    const run = runs.find((r) => i >= r.from && i <= r.to);
+    const wait = run && (run.waits || []).indexOf(i) >= 0;
+    const end = run && run.ended;
+    const line = end ? t.muted : wait ? t.ochre : t.primary;
+    const tint = end ? (wait ? t.warnTint : t.endBand) : wait ? t.warnBand : t.band;
+    let slot = 'flex: none; box-sizing: border-box; width: ' + 6 * k + 'px; height: ' + 18 * k + 'px; display: flex; align-items: flex-end; justify-content: center;';
+    if (run) {
+      slot += ' background: ' + tint + '; border-bottom: ' + Math.round(2 * k) + 'px solid ' + line + ';';
+      if (i === run.from) slot += ' border-radius: ' + Math.round(3 * k) + 'px 0 0 0;';
+      if (i === run.to) slot += run.live ? ' border-right: ' + Math.round(2 * k) + 'px solid ' + line + ';' : ' border-radius: 0 ' + Math.round(3 * k) + 'px 0 0; border-right: 1px solid ' + line + ';';
+    }
+    const c = run ? (end ? t.muted : t.primary) : (i === 29 && n ? t.primary : t.muted);
+    const tick = n ? 'width: ' + 4 * k + 'px; border-radius: 1px; height: ' + (2 + n * 4) * k + 'px; background: ' + c + ';' + (run && !end ? '' : (i === 29 ? '' : ' opacity: 0.7;'))
+      : run ? 'width: 0; height: 0;' : 'width: ' + 4 * k + 'px; height: ' + 2 * k + 'px; background: ' + t.faint + ';';
+    return { slot, tick };
+  });
+  const K = 2.5;
+  const bandMark = (c, ring) => 'flex: none; width: 12px; height: 6px; box-sizing: border-box; border-radius: 3px; ' + (ring ? 'border: 1.5px solid ' + c + ';' : 'background: ' + c + ';');
+  const dotMark = (c) => 'flex: none; width: 8px; height: 8px; border-radius: 50%; background: ' + c + ';';
+  const rows = [
+    { name: 'Direct calls', label: 'Active · 20 steps in 5 min', mark: dotMark('#6CC3A9'), aria: 'Direct steps only',
+      slots: make([0, 0, 1, 0, 2, 1, 0, 0, 3, 1, 0, 0, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 3, 1, 0, 1, 2], [], K),
+      caption: 'Unchanged from 14r: a tick per 10 s with steps, height is how many, the newest in the accent.' },
+    { name: 'Running code', label: 'Code run c3 · 7 steps', mark: bandMark(t.primary), aria: 'Direct steps, then code run c3 running',
+      slots: make([0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1], [{ from: 19, to: 29, live: true }], K),
+      caption: 'The direct calls before it stay grey ticks. The run is one band from its start to now; its 7 steps are ticks on it; the bright right edge is now.' },
+    { name: 'Running code, quiet', label: 'A 40 s statement', mark: bandMark(t.primary), aria: 'Code run with a long quiet stretch',
+      slots: make([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], [{ from: 15, to: 29, live: true }], K),
+      caption: 'No step for 70 s: a long statement, or the agent’s call returned paused. No ticks, but the band still grows, so a live run never reads as idle.' },
+    { name: 'Waiting for you', label: 'code run · 1 min 30 s', mark: bandMark(t.ochre), aria: 'Code run c4 waiting for you',
+      slots: make([0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], [{ from: 13, to: 29, live: true, waits: [21, 22, 23, 24, 25, 26, 27, 28, 29] }], K),
+      caption: 'Step 8 is behind the Allow card. The slots it waits take the waiting colour, and the band keeps growing in ochre until you answer or stop it.' },
+    { name: 'Stopped by you', label: '15:14 · 7 done', mark: dotMark('#6CC3A9'), aria: 'Code run c4 stopped by you',
+      slots: make([1, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [{ from: 12, to: 28, ended: true, waits: [20, 21, 22, 23, 24, 25, 26, 27, 28] }], K),
+      caption: 'The band ends where the run ended and goes muted, with its wait still marked. The status falls back to Active for 60 s, as after any step.' },
+    { name: 'Completed', label: 'Then a direct call', mark: dotMark('#6CC3A9'), aria: 'Code run c3 completed, then direct steps',
+      slots: make([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1], [{ from: 9, to: 21, ended: true }], K),
+      caption: 'A completed run ends the same way. Steps after it are direct calls again: grey ticks, the newest in the accent.' }
+  ];
+  const sw = (bg, line, inner) => ({ swatch: 'display: flex; align-items: flex-end; justify-content: center; box-sizing: border-box; width: 34px; height: 20px; background: ' + bg + '; border-bottom: 2px solid ' + line + ';', inner });
+  const legend = [
+    { name: 'Tick', text: 'one 10 s slot with steps; height is how many.', swatch: 'width: 6px; height: 14px; border-radius: 1px; background: #9AA0AB;', inner: '' },
+    { ...sw(t.band, t.primary, 'width: 6px; height: 10px; background: ' + t.primary + ';'), name: 'Band', text: 'a code run, from its start to now. Ticks on it are its steps.' },
+    { ...sw(t.band, t.primary, ''), name: 'Bare band', text: 'the run is alive with no step in that slot.' },
+    { ...sw(t.warnBand, t.ochre, ''), name: 'Ochre', text: 'a card or question of the run waits for you.' },
+    { swatch: 'box-sizing: border-box; width: 34px; height: 20px; background: ' + t.band + '; border-bottom: 2px solid ' + t.primary + '; border-right: 3px solid ' + t.primary + ';', inner: '', name: 'Bright edge', text: 'now: the run is still alive.' },
+    { ...sw(t.endBand, t.muted, ''), name: 'Muted, capped', text: 'the run ended: completed, stopped or at a limit.' }
+  ];
+  const small = make([0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1], [{ from: 19, to: 29, live: true }], 1);
+  return { rows, legend, small };
+}
+}
+</script>
+</body>
+</html>

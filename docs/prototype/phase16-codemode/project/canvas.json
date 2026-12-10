@@ -1,0 +1,31 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-10T20:00:00Z" },
+  "title": "Jnana phase 16: code mode",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1280, "h": 800, "title": "Running code: the agent's terminal, strip, Agent page and status bar mid-run (dark)" },
+    "Rail.dc.html": { "x": 1360, "y": 0, "w": 1280, "h": 800, "title": "The step rail: a code run is one band, steps are ticks on it, waits in ochre (dark)" },
+    "Waiting.dc.html": { "x": 0, "y": 1120, "w": 1280, "h": 800, "title": "Waiting for you · code run: a write inside the run behind the Allow card (dark)" },
+    "Stopped.dc.html": { "x": 1360, "y": 1120, "w": 1280, "h": 800, "title": "Stopped by you: the card cancelled, 7 done, the rest not run (dark)" },
+    "AgentPage.dc.html": { "x": 0, "y": 2240, "w": 1280, "h": 800, "title": "Agent page: the run's steps grouped under its reason, Stop code run on the group (light)" },
+    "Activity.dc.html": { "x": 1360, "y": 2240, "w": 1280, "h": 800, "title": "Activity: rows of a run grouped, with count and outcome; what the agent was told (dark)" },
+    "Prefs.dc.html": { "x": 0, "y": 3360, "w": 1280, "h": 800, "title": "Preferences › Agents: Code runs limits and the saved-code line with its Clear confirmation (dark)" },
+    "States.dc.html": { "x": 1360, "y": 3360, "w": 1280, "h": 800, "title": "States: the 14r vocabulary with Running code and Waiting for you · code run (dark)" },
+    "EntryPoints.dc.html": { "x": 0, "y": 4480, "w": 1280, "h": 800, "title": "Every place a code run shows or is controlled (light)" },
+    "Scene.dc.html": { "x": 1360, "y": 4480, "w": 1280, "h": 800, "title": "Component: Agent page with the agent's terminal (scene and theme props)" }
+  },
+  "order": ["Main.dc.html", "Rail.dc.html", "Waiting.dc.html", "Stopped.dc.html", "AgentPage.dc.html", "Activity.dc.html", "Prefs.dc.html", "States.dc.html", "EntryPoints.dc.html", "Scene.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "t4", "t5", "plan", "open"],
+  "notes": {
+    "t1": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "A code run is a state, not code" },
+    "t2": { "kind": "title1", "x": 0, "y": 820, "w": 240, "maxW": 2640, "text": "Waiting for you, and Stop" },
+    "t3": { "kind": "title1", "x": 0, "y": 1940, "w": 240, "maxW": 2640, "text": "Where the run is told" },
+    "t4": { "kind": "title1", "x": 0, "y": 3060, "w": 240, "maxW": 2640, "text": "Limits and the state vocabulary" },
+    "t5": { "kind": "title1", "x": 0, "y": 4180, "w": 240, "maxW": 2640, "text": "Entry points and the component" },
+    "plan": { "x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Phase 16, code mode — not yet approved (10 Dec 2026).\n\nDecisions as drawn (PHASE16.md): the agent's JavaScript is never shown, and saved code is never listed; a code run is shown as a state. Every statement the code sends is an ordinary agent block with its SQL and reason, on the strip, the Agent page and Activity, through the same gates (Allow, Run it, the typed name, Commit). Running code holds for the whole run, between steps and while the agent itself is not calling (its call returned paused). Waiting for you still wins while a card of the run is open, and reads “Waiting for you · code run”. Stop code run is one click, as Stop is today: the running statement is cancelled, a waiting card closes (“Cancelled: the agent's code run ended”), and the group says “Stopped by you · 7 done, the rest not run”. The only new settings are in Preferences › Agents: the four Code runs limits and the saved-code line with Clear.\n\nDesign plan.\nColour: Jnana's tokens only. Running code takes the primary blue (as Working does), waiting takes ochre, ended runs fall back to muted. No new colour.\nType: Inter 13/20 body, 12 secondary; JetBrains Mono only for SQL and what the agent was told.\nLayout: the 14r Agent page beside the agent's terminal, unchanged in structure; the run adds one group on the page and one band on the rail.\nThe bold idea: a run is a span, so it is drawn as one. On the step rail a code run is a continuous band from its start to now; its steps are ticks on it, slots it waited for you are ochre, and while it lives the band keeps growing at the right edge even with no ticks, so a quiet run never reads as idle. The same band, small, is the Running code mark in the header, strip chip and status bar pill.\nRestraint: no code icon, no code view, no new shortcut or menu; the group box is the only new container." },
+    "open": { "x": 2720, "y": 1120, "w": 560, "fill": "green", "text": "Still open (gaps found while drawing; drawn one way, not decided)\n\n1. Step numbers. A run's steps are drawn with the run's own number only (“code run c3, step 6”); the terminal block drops its session Step tag and the Agent page rows read “6 ·”. Should run steps also take the session's step number?\n2. Whole run and waiting. Is time spent waiting for the user counted in the 30 min Whole run limit? Drawn: elapsed is wall time (“2 min 40 s”), so yes.\n3. After Stop, the header shows Active (“Last step 12 s ago · You stopped code run c4”) for the usual 60 s. Confirm Stop counts as the last step.\n4. Stop while a statement is running: the block is drawn “Cancelled · code run stopped by you”, the same words as a cancelled direct run plus the reason. Confirm the wording.\n5. A changed limit: Preferences shows “Applies to the next run” only while a run is alive. Drawn that way; PHASE16 says a run keeps the values it started with but not what the page says.\n6. Activity rows carry the debug reference unseen; the export carries it. Drawn: no visible trace, as decided.\n7. The Activity panel lists statements sent to a server. Drawn: the run's UPDATE that never ran is still a row in its group (“Not run · its card was cancelled”), and the group counts statements (“7 statements”) while the Agent page counts steps (“8 steps”). Confirm both.\n8. Not drawn: a run ended by Release or by the agent leaving (Stopped, with the same not-run wording), and the Error and Stopped at a limit groups opened up." }
+  },
+  "designSystems": []
+}

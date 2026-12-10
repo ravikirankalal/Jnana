@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points, code runs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where a code run shows, and where it is stopped</h1>
+  <div style="color: #5B616C; margin-top: 4px; line-height: 19px">Code mode has no entry point of its own: no shortcut, no ⌘K command, no menu item, no sidebar or Scripts entry, no code view. The agent starts a run; you see it where agent work already shows. Checked against crates/ui/src/actions.rs and the palette commands: nothing is added, so nothing clashes. ⌘J still opens Activity; Esc still cancels a statement you run.</div>
+  <table style="margin-top: 14px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 290px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it shows, or what it opens</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="14"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'New state' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Status bar pill', '“Claude Code · Running code · 7 steps”, or “… waiting for your OK on shop-dev · code run”, with the band mark. Disconnect beside it is unchanged and ends the agent’s MCP connection, which stops its run', 'New state'),
+    row('Agent strip (terminal, query tab)', '“Running code: <reason>”, a chip with steps and time, and Stop code run (one click, no confirmation, as Stop is today). ⋯ keeps Show on the Agent page and Release connection…', 'New state'),
+    row('Agent page header (rail’s Agent icon)', 'Running code with the run’s reason, step and time; Waiting for you · code run with Show it, which goes to the waiting card', 'New state'),
+    row('Agent page › step rail', 'The run as one band from start to now, steps as ticks, waits in ochre; it keeps growing while the run lives', 'New'),
+    row('Agent page › Activity, the run’s group', 'Steps grouped under the reason, in order; each row opens its block in the terminal, as a step row does today. Stop code run on the group while it lives; its outcome after', 'New'),
+    row('Terminal › agent block line', 'Ends “· code run c3, step 6”. The block itself, its SQL, reason, cards and answers, is the ordinary agent block', 'Changes'),
+    row('Terminal › Allow / Run it card inside a run', 'Unchanged card; its subtitle names the code run. On Stop it closes: “Cancelled: the agent’s code run ended”', 'Changes'),
+    row('Activity panel (⌘J)', 'A run’s statements grouped under its reason with a count and the outcome: Completed, Stopped by you, Stopped at a limit, Error. Details show what the agent was told. No code, no hash', 'Changes'),
+    row('Preferences › Agents › Code runs', 'Code time, Whole run, Memory, Steps: number fields with units and Reset to default', 'New'),
+    row('Preferences › Agents › saved code line', '“Agents saved 4 pieces of code for reuse · Clear”, only when there is any; Clear asks once', 'New'),
+    row('Agent page › hold line, Release', 'Unchanged; releasing ends a live run (stopped), and its waiting card closes', 'Unchanged'),
+    row('Esc in the terminal', 'Unchanged: Don’t run on a card. It does not stop the run; the code gets the decline and goes on or ends', 'Unchanged'),
+    row('Keyboard, ⌘K palette, menus, sidebar, Scripts', 'Nothing added. Saved code is never listed anywhere but the one Preferences line', 'Unchanged'),
+    row('The agent (MCP)', 'Offered codemode, list_connections, describe, wait, stop, resume. Told stopped / paused / error with what did not run, never completed', 'Changes')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

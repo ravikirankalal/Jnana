@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Activity with code runs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; flex-direction: column; overflow: hidden; background: #17191E; color: #E4E2DC; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <div style="flex: none; height: 36px; display: flex; align-items: stretch; background: #1B1E24; border-bottom: 1px solid #2C3039; font-size: 12.5px">
+    <span style="display: flex; align-items: center; padding: 0 14px; background: #17191E; border-right: 1px solid #2C3039; font-weight: 500">shop-dev scratch</span>
+    <span style="display: flex; align-items: center; padding: 0 14px; color: #9AA0AB; border-right: 1px solid #2C3039">Claude Code, Terminal 1</span>
+  </div>
+  <div style="flex: none; height: 92px; padding: 10px 16px; box-sizing: border-box; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 22px; color: #9AA0AB">
+    <div><span style="color: #8EA8F5">select</span> <span style="color: #E4E2DC">*</span> <span style="color: #8EA8F5">from</span> <span style="color: #E4E2DC">orders</span> <span style="color: #8EA8F5">where</span> <span style="color: #E4E2DC">id =</span> <span style="color: #E0AE5C">10233</span><span style="color: #E4E2DC">;</span></div>
+  </div>
+  <section aria-label="Activity" style="flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid #2C3039; background: #1B1E24">
+    <div style="flex: none; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 14px; border-bottom: 1px solid #2C3039">
+      <span style="font-weight: 600">Activity</span>
+      <span style="display: flex; align-items: center; width: 280px; height: 26px; padding: 0 8px; box-sizing: border-box; border: 1px solid #2C3039; border-radius: 6px; background: #17191E; color: #9AA0AB; font-size: 12.5px">Filter by name, table or SQL</span>
+      <span style="flex: 1"></span>
+      <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: #9AA0AB"><span style="display: inline-flex; width: 28px; height: 16px; padding: 2px; box-sizing: border-box; border-radius: 8px; background: #2C3039"><span style="width: 12px; height: 12px; border-radius: 50%; background: #9AA0AB"></span></span>Show Jnana’s reads</span>
+    </div>
+    <div style="flex: 1; min-height: 0; display: flex">
+      <div role="table" aria-label="Statements" style="flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px">
+        <div role="row" style="flex: none; display: flex; align-items: center; height: 28px; padding: 0 12px; color: #9AA0AB; font-size: 12px; border-bottom: 1px solid #2C3039">
+          <span style="width: 22px"></span><span style="width: 72px">Time</span><span style="width: 100px">Who</span><span style="flex: 1">Statement</span><span style="width: 230px">Outcome</span>
+        </div>
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="14">
+          <div role="row" style="{{r.style}}">
+            <span style="width: 22px; display: flex; align-items: center; color: #9AA0AB"><sc-if value="{{r.caret}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{r.caret}}"></path></svg></sc-if></span>
+            <span style="{{r.timeStyle}}">{{r.time}}</span>
+            <span style="{{r.whoStyle}}">{{r.who}}</span>
+            <span style="{{r.mainStyle}}"><sc-if value="{{r.mark}}" hint-placeholder-val="{{ false }}"><span style="{{r.mark}}"></span></sc-if><span style="{{r.textStyle}}">{{r.text}}</span><span style="{{r.countStyle}}">{{r.count}}</span></span>
+            <span style="{{r.outStyle}}">{{r.out}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <aside aria-label="Code run c4" style="flex: none; width: 380px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 1px solid #2C3039; background: #17191E; overflow: hidden">
+        <div style="display: flex; align-items: flex-start; gap: 10px"><span style="flex: none; width: 12px; height: 6px; margin-top: 7px; box-sizing: border-box; border-radius: 3px; border: 1.5px solid #9AA0AB"></span><div><div style="font-weight: 600">Expire pending orders older than 90 days that were never paid</div><div style="font-size: 12px; color: #9AA0AB">Claude Code · code run c4 on shop-dev</div></div></div>
+        <div style="display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 2px 10px; font-size: 12.5px">
+          <span style="color: #9AA0AB">Outcome</span><span>Stopped by you at 15:14:05</span>
+          <span style="color: #9AA0AB">Ran</span><span>15:11:25 to 15:14:05 · 2 min 40 s</span>
+          <span style="color: #9AA0AB">Steps</span><span>7 done · 0 refused · 0 declined · 0 failed</span>
+          <span style="color: #9AA0AB">Not run</span><span>Step 8, the UPDATE behind Allow: its card was cancelled, nothing ran. The code after it didn’t run.</span>
+          <span style="color: #9AA0AB">Changed</span><span>Nothing. All 6 statements that ran were reads.</span>
+        </div>
+        <div style="font-size: 12px; color: #9AA0AB; padding-top: 2px">What Claude Code is told on its next call</div>
+        <div style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3039; background: #1B1E24; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 17px; white-space: pre-wrap">{"status":"stopped","run":"c4","by":"user",
+ "steps":{"done":7,"refused":0,"declined":0,"failed":0},
+ "not_run":["Allow card for UPDATE orders (step 8) was cancelled, nothing ran",
+  "The code after step 8 did not run"]}</div>
+      </aside>
+    </div>
+  </section>
+  <div style="flex: none; display: flex; align-items: center; gap: 16px; height: 30px; padding: 0 12px; border-top: 1px solid #2C3039; background: #1B1E24; font-size: 12px; color: #9AA0AB">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex: 1"></span>
+    <span style="display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: rgba(125,155,240,0.16); color: #E4E2DC"><span style="width: 6px; height: 6px; border-radius: 50%; background: #6CC3A9"></span>Claude Code · active on shop-dev</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const fg = '#E4E2DC', mu = '#9AA0AB', pr = '#7D9BF0', red = '#F07C72', ochre = '#E0AE5C';
+  const mono = "'JetBrains Mono', monospace";
+  const base = 'flex: none; display: flex; align-items: center; min-height: 30px; padding: 0 12px; border-bottom: 1px solid #22262D;';
+  const down = 'm6 9 6 6 6-6', right = 'm9 18 6-6-6-6';
+  const band = (c, ring) => 'flex: none; width: 12px; height: 6px; box-sizing: border-box; border-radius: 3px; margin-right: 8px; ' + (ring ? 'border: 1.5px solid ' + c + ';' : 'background: ' + c + ';');
+  const stmt = (time, who, sql, out, o) => ({ caret: '', mark: '', count: '', time, who, text: sql, out, style: base, timeStyle: 'width: 72px; color: ' + mu + '; font-variant-numeric: tabular-nums;', whoStyle: 'width: 100px; color: ' + (who === 'You' ? fg : pr) + ';', mainStyle: 'flex: 1; min-width: 0; display: flex; align-items: center;', textStyle: 'min-width: 0; font-family: ' + mono + '; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;', countStyle: '', outStyle: 'width: 230px; color: ' + mu + ';', ...(o || {}) });
+  const child = (time, sql, out, o) => stmt(time, '', sql, out, { mainStyle: 'flex: 1; min-width: 0; display: flex; align-items: center; padding-left: 20px;', ...(o || {}) });
+  const group = (open, time, reason, count, out, outColor, ring) => ({ caret: open ? down : right, mark: band(ring ? mu : pr, ring), time, who: 'Claude Code', text: reason, count, out,
+    style: base + ' min-height: 34px; background: ' + (open ? 'rgba(125,155,240,0.07)' : 'transparent') + ';',
+    timeStyle: 'width: 72px; color: ' + mu + '; font-variant-numeric: tabular-nums;', whoStyle: 'width: 100px; color: ' + pr + ';',
+    mainStyle: 'flex: 1; min-width: 0; display: flex; align-items: center;', textStyle: 'min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+    countStyle: 'flex: none; margin-left: 10px; font-size: 12px; color: ' + mu + ';', outStyle: 'width: 230px; font-weight: 500; color: ' + outColor + ';' });
+  const rows = [
+    stmt('15:15:20', 'You', 'select * from orders where id = 10233;', '1 row'),
+    group(true, '15:11:25', 'Expire pending orders older than 90 days that were never paid', '7 statements · code run c4', 'Stopped by you · 7 done, the rest not run', fg, true),
+    child('15:11:31', "select count(*) from orders where status = 'pending' and placed_at < now() - interval '90 days';", '1 row · 38 ms'),
+    child('15:11:33', "select min(placed_at), max(placed_at) from orders where status = 'pending' and placed_at < …", '1 row · 41 ms'),
+    child('15:11:36', 'select count(distinct customer_id) from orders where status = …', '1 row · 40 ms'),
+    child('15:11:40', 'select count(*) from order_items oi join orders o on o.id = oi.order_id where …', '1 row · 112 ms'),
+    child('15:11:58', "select count(*) from orders where id = any($1) and status <> 'pending';", '1 row · 3.1 ms'),
+    child('15:12:04', "select id, customer_id, total, placed_at from orders where status = 'pending' … limit 3;", '3 rows · 4.4 ms'),
+    child('15:12:05', "update orders set status = 'expired' where status = 'pending' and placed_at < now() - …", 'Not run · its card was cancelled', { outStyle: 'width: 230px; color: ' + ochre + ';', style: base + ' background: rgba(224,174,92,0.07);' }),
+    group(false, '15:06:02', 'Find tables over a million rows and their largest indexes', '9 statements · code run c3', 'Completed', mu, true),
+    stmt('15:05:40', 'Claude Code', "select count(*) from orders where status = 'pending';", '1 row'),
+    group(false, '14:52:10', 'Weekly revenue by country for the last 8 weeks', '200 statements · code run c2', 'Stopped at a limit · Steps, 200', ochre, true),
+    group(false, '14:40:31', 'Check every order total against its items', '41 statements · code run c1', 'Error · Memory, 64 MB', red, true),
+    stmt('14:38:12', 'You', 'select * from customers where email like \'%@example.com\' limit 50;', '50 rows')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ Today an agent works Jnana through 39 MCP tools, one round trip each, and every 
 
 The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
 
-Status: **design** (10 Dec 2026). The decisions below are the project owner's. The canvas comes next; nothing is built yet.
+Status: **design** (10 Dec 2026). The decisions below are the project owner's. Canvas "Jnana phase 16: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase16-codemode/project/`), not yet approved; nothing is built yet.
 
 ## The rule this phase must keep
 
