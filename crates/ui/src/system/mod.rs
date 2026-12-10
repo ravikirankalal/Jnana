@@ -15,23 +15,35 @@
 //! Text is drawn with the kit's `Label`, so every word is in the
 //! accessibility tree (and in UI tests' queries).
 
+mod agent_mark;
+mod allow_chip;
+mod confirm_popover;
 mod disclosure;
 mod divider;
 mod empty_state;
 mod fact_list;
+mod hold_line;
 mod icon_button;
+mod legend;
 mod link_button;
 mod pointer_row;
 mod section_header;
 mod stamp;
 mod status_dot;
+mod step_rail;
 mod tone;
 
 use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
+pub use agent_mark::AgentMark;
+pub use allow_chip::AllowChip;
+pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
+pub use hold_line::HoldLine;
+pub use legend::Legend;
+pub use step_rail::{RAIL_SLOTS, SLOT_SECS, StepRail};
 pub use divider::divider;
 pub use empty_state::EmptyState;
 pub use fact_list::FactList;

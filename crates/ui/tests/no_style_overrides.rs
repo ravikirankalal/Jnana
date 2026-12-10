@@ -16,12 +16,19 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("StatusDot::new", &["ring"]),
     ("SectionHeader::new", &["meta"]),
     ("LinkButton::new", &["detail", "on_click"]),
-    ("IconButton::new", &["outline", "ghost", "tone", "xsmall", "pressed", "expanded", "on_click"]),
+    ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
+    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
     ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle"]),
     ("EmptyState::new", &["description", "action", "inline"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
+    ("AgentMark::new", &[]),
+    ("StepRail::new", &["label", "hot", "picked", "on_pick"]),
+    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
+    ("HoldLine::new", &["release"]),
+    ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
+    ("Legend::new", &[]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];
@@ -160,7 +167,7 @@ fn no_call_site_restyles_a_design_system_component() {
     for file in &files {
         // This file's own samples are strings, not call sites; the
         // components' own files read their internals in their tests.
-        if file.ends_with("tests/no_style_overrides.rs") || file.components().any(|c| c.as_os_str() == "system") && file.to_string_lossy().contains("crates/ui/src/system") {
+        if file.ends_with("tests/no_style_overrides.rs") || file.to_string_lossy().contains("crates/ui/src/system/") {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(file) else { continue };

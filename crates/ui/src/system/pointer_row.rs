@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _};
+use gpui_kit::{App, ClickEvent, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, prelude::FluentBuilder as _};
 
 use super::{OnClick, Tone, words};
 use crate::AppIcon;
@@ -49,6 +49,8 @@ impl PointerRow {
 impl RenderOnce for PointerRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let fg = self.tone.fg(cx);
+        // The kit's own hover, as lists and rows hover.
+        let hover = cx.theme().list_hover;
         Button::new(self.id)
             .accessibility_label(self.text.clone())
             .w_full()
@@ -59,6 +61,7 @@ impl RenderOnce for PointerRow {
             .rounded(cx.theme().radius)
             .bg(self.tone.tint(cx))
             .cursor_pointer()
+            .hover(move |s| s.bg(hover))
             .child(Icon::new(self.icon).xsmall().text_color(fg))
             .child(words(self.text).flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg))
             .child(words("›").text_xs().text_color(fg))

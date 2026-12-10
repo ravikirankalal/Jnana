@@ -36,7 +36,10 @@ pub use icons::{AppIcon, engine_color, engine_icon, engine_mark, engine_mark_lab
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
-pub use system::{Disclosure, EmptyState, FactList, IconButton, LinkButton, PointerRow, SectionHeader, Stamp, StatusDot, Tone, divider};
+pub use system::{
+    AgentMark, AllowChip, ConfirmPopover, Disclosure, EmptyState, FactList, HoldLine, IconButton, Legend, LinkButton, PointerRow, SectionHeader, Stamp,
+    StatusDot, StepRail, Tone, divider,
+};
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;
 pub use suggest::{

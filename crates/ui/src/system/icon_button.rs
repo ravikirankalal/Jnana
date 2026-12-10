@@ -1,7 +1,11 @@
 //! IconButton: an icon-only command whose label is required (its tooltip
 //! and accessible name), canvas component IconButton. Wraps the kit's
-//! Button (ghost by default, or outline; small, or xsmall to fit a 20 px
-//! text line).
+//! Button. Where it sits decides its look, here and nowhere else:
+//!
+//! | Role | Where | Look |
+//! | --- | --- | --- |
+//! | [`IconButton::new`] | inside an entry or a line of text (the answer `{ }`) | ghost, xsmall (20 px) |
+//! | [`IconButton::in_header`] | a page or header command on its own (Release) | outline, small (26 px) |
 
 use std::rc::Rc;
 
@@ -12,47 +16,41 @@ use gpui_kit::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Styled as
 use super::{OnClick, Tone};
 use crate::AppIcon;
 
+/// Where the button sits; each fixes its variant and size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Inline,
+    Header,
+}
+
 #[derive(IntoElement)]
 pub struct IconButton {
     id: SharedString,
     icon: AppIcon,
     label: SharedString,
-    outline: bool,
+    role: Role,
     tone: Tone,
-    xsmall: bool,
     pressed: bool,
     expanded: Option<bool>,
     on_click: Option<OnClick>,
 }
 
 impl IconButton {
-    /// `label` names what it does ("Release Shop from Claude Code"): the
-    /// tooltip and what a screen reader says.
+    /// A command inside an entry or a line of text. `label` names what it
+    /// does ("Exact answer"): the tooltip and what a screen reader says.
     pub fn new(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, label: label.into(), outline: false, tone: Tone::Normal, xsmall: false, pressed: false, expanded: None, on_click: None }
+        Self { id: id.into(), icon, label: label.into(), role: Role::Inline, tone: Tone::Normal, pressed: false, expanded: None, on_click: None }
     }
 
-    /// Bordered: a command that stands on its own (Release).
-    pub fn outline(mut self) -> Self {
-        self.outline = true;
-        self
-    }
-
-    /// Borderless (the default): a command inside a row.
-    pub fn ghost(mut self) -> Self {
-        self.outline = false;
-        self
+    /// A page or header command that stands on its own ("Release Shop from
+    /// Claude Code").
+    pub fn in_header(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
+        Self { role: Role::Header, ..Self::new(id, icon, label) }
     }
 
     /// What the icon means (Danger for Release).
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
-        self
-    }
-
-    /// Fits a line of text (20 px), for a button inside an entry.
-    pub fn xsmall(mut self) -> Self {
-        self.xsmall = true;
         self
     }
 
@@ -74,6 +72,17 @@ impl IconButton {
     }
 }
 
+/// A popover's trigger (ConfirmPopover): open shows it pressed.
+impl gpui_kit::component::Selectable for IconButton {
+    fn selected(self, selected: bool) -> Self {
+        self.pressed(selected)
+    }
+
+    fn is_selected(&self) -> bool {
+        self.pressed
+    }
+}
+
 impl RenderOnce for IconButton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let button = Button::new(self.id)
@@ -81,8 +90,10 @@ impl RenderOnce for IconButton {
             .tooltip(self.label.clone())
             .accessibility_label(self.label)
             .selected(self.pressed);
-        let button = if self.outline { button.outline() } else { button.ghost() };
-        let button = if self.xsmall { button.xsmall() } else { button.small() };
+        let button = match self.role {
+            Role::Inline => button.ghost().xsmall(),
+            Role::Header => button.outline().small(),
+        };
         button.when_some(self.expanded, |b, open| b.aria_expanded(open)).when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
     }
 }
@@ -103,8 +114,7 @@ mod tests {
         let seen = clicks.clone();
         let window = harness::mount(cx, move |_, _| {
             let seen = seen.clone();
-            IconButton::new("release", AppIcon::Release, "Release Shop from Claude Code")
-                .outline()
+            IconButton::in_header("release", AppIcon::Release, "Release Shop from Claude Code")
                 .tone(Tone::Danger)
                 .on_click(move |_, _, _| seen.set(seen.get() + 1))
                 .into_any_element()
@@ -122,8 +132,8 @@ mod tests {
     fn a_toggle_says_whether_it_is_open(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
             gpui_kit::div()
-                .child(IconButton::new("answer-open", AppIcon::Answer, "Exact answer").xsmall().pressed(true).expanded(true))
-                .child(IconButton::new("answer-shut", AppIcon::Answer, "Exact answer").xsmall().expanded(false))
+                .child(IconButton::new("answer-open", AppIcon::Answer, "Exact answer").pressed(true).expanded(true))
+                .child(IconButton::new("answer-shut", AppIcon::Answer, "Exact answer").expanded(false))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
@@ -131,6 +141,24 @@ mod tests {
             // Pressed is the look of an open toggle; assistive technology
             // hears it as expanded (the kit's selected style isn't announced).
             assert_eq!((open.expanded(), shut.expanded()), (Some(true), Some(false)));
+        });
+    }
+
+    /// The role decides the size: inline fits a 20 px line, a header
+    /// command is the 26 px control.
+    #[gpui_kit::test]
+    fn where_it_sits_decides_its_size(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            gpui_kit::div()
+                .child(IconButton::new("inline", AppIcon::Answer, "Exact answer"))
+                .child(IconButton::in_header("header", AppIcon::Release, "Release"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (inline, header) = (window.find("inline").bounds().size, window.find("header").bounds().size);
+            assert!(inline.height < header.height, "inline {inline:?} is smaller than header {header:?}");
+            assert_eq!(inline.width, inline.height, "square");
+            assert_eq!(header.width, header.height, "square");
         });
     }
 }
