@@ -17,7 +17,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+use jnana_db::UserSession;
 
 use gpui_kit::{App, AsyncApp, Entity, EntityId, Global};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
@@ -174,7 +177,7 @@ pub fn answer(outcome: &Outcome, name: &str) -> Res {
             "connection": name,
             "pid": pid_json(pid),
             "attempts": 0,
-            "note": format!("{name} was already connected; nothing was tried."),
+            "note": format!("{name} is connected: it answered just now. Nothing was tried."),
         })),
         Outcome::Connected { pid, attempts } => Ok(json!({
             "status": "connected",
@@ -292,9 +295,14 @@ async fn reconnect(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
 /// another failure the run reports itself). `Some(Ok)`: the connected
 /// answer, for the run's `reconnected`; `Some(Err)`: what the run answers.
 pub(super) async fn before_run(client: ClientId, tab: &Entity<TerminalTab>, reason: &str, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    // QA N1: a session found lost (a failed read, the keep-alive) is not
+    // connected either.
     let not_answering = cx.update(|cx| {
         let t = tab.read(cx);
-        t.session().is_none() && !t.is_opening() && matches!(t.offline(cx), Some(jnana_terminal::Offline::NotAnswering))
+        match t.session() {
+            Some(s) => s.snapshot().link == jnana_db::Link::Lost,
+            None => !t.is_opening() && matches!(t.offline(cx), Some(jnana_terminal::Offline::NotAnswering)),
+        }
     });
     if !not_answering {
         return None;
@@ -324,13 +332,21 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
     let name = cx.update(|cx| name_of(connection, cx));
     let what = format!("{name}’s terminal");
     let now = SystemTime::now();
-    // Connected already: nothing to do.
-    if let Some(pid) = cx.update(|cx| {
-        let t = tab.read(cx);
-        t.session().is_some().then(|| t.pid(cx).unwrap_or_default())
-    }) {
-        return Outcome::Connected { pid, attempts: 0 };
+    // Connected already, and it answers now (QA N1: never "connected" on a
+    // session that went away): nothing to do, said in Activity (QA N2).
+    // A session that doesn't answer is reconnected in place.
+    let session = cx.update(|cx| tab.read(cx).session().cloned());
+    let alive = match &session {
+        Some(s) => answers(s, cx).await,
+        None => false,
+    };
+    if let Some(s) = session.as_ref().filter(|_| alive) {
+        let outcome = Outcome::Connected { pid: s.server_info().session_id, attempts: 0 };
+        let (title, sub) = activity_words(agent, &what, why, &outcome);
+        record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, false, cx);
+        return outcome;
     }
+    let lost = session;
     cx.update(|cx| tab.update(cx, |t, cx| t.set_strip_note(None, cx)));
     let early = cx.update(|cx| {
         let t = tab.read(cx);
@@ -395,10 +411,22 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             tab.update(cx, |t, cx| {
                 t.set_agent_reconnect(Some(AgentReconnect { agent: agent.to_string().into(), attempt: n, of: ATTEMPTS, why: why.to_string().into() }), cx);
                 let line = t.push_status_line(pending, StatusTone::Normal, cx);
-                (line, t.reconnect_attempt(cx))
+                // A lost session is reconnected in place; reconnect_attempt
+                // would take the session for connected.
+                (line, lost.is_none().then(|| t.reconnect_attempt(cx)))
             })
         });
-        let result = race_stop(task, &stop, cx).await;
+        let result = match (task, &lost) {
+            (Some(task), _) => race_stop(task, &stop, cx).await,
+            // A session's reconnect can't be called back half way: Stop
+            // takes effect once it ends, and a session that came back is
+            // said as connected (it is).
+            (None, Some(s)) => {
+                let r = session_attempt(s.clone(), cx).await;
+                if stop.get() && r.is_err() { None } else { Some(r) }
+            }
+            (None, None) => unreachable!("an attempt either way"),
+        };
         match result {
             None => {
                 cx.update(|cx| {
@@ -461,13 +489,33 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
     let key = Key::Connection(id);
     let name = cx.update(|cx| name_of(id, cx));
     let now = SystemTime::now();
+    // Connected, and it answers now (QA N1): nothing to do, said in
+    // Activity (QA N2). Found lost, or no answer to a ping: reconnected.
+    let live = cx.update(|cx| {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        (registry.status(id) == ConnStatus::Connected).then(|| (registry.is_lost(id), registry.connection(id)))
+    });
+    let mut lost = false;
+    if let Some((is_lost, conn)) = live {
+        let session = conn.as_ref().and_then(|c| c.any_session());
+        let alive = !is_lost
+            && match &session {
+                Some(s) => answers(s, cx).await,
+                // No session to ask (being replaced): as the registry has it.
+                None => true,
+            };
+        if alive {
+            let pid = session.map(|s| s.server_info().session_id).or_else(|| conn.map(|c| c.info.session_id.clone())).unwrap_or_default();
+            let outcome = Outcome::Connected { pid, attempts: 0 };
+            let (title, sub) = activity_words(agent, &name, why, &outcome);
+            record(agent, id, None, &title, why, sub, &outcome, &name, false, cx);
+            return outcome;
+        }
+        lost = true;
+    }
     let early = cx.update(|cx| {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let status = registry.status(id);
-        if status == ConnStatus::Connected {
-            let pid = registry.connection(id).map(|c| c.info.session_id.clone()).unwrap_or_default();
-            return Some(Outcome::Connected { pid, attempts: 0 });
-        }
         let production = registry.profile(id).is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
         if production && status == ConnStatus::Idle {
             return Some(Outcome::WaitsForConnect);
@@ -503,8 +551,17 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         attempts += 1;
         let n = attempts;
         cx.update(|cx| set_attempt(key, n, cx));
-        let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
-        match race_stop(task, &stop, cx).await {
+        let result = if lost {
+            // Its lost sessions reconnected in place (as the status bar's
+            // Reconnect); that can't be called back half way, so Stop
+            // takes effect once it ends.
+            let r = lost_attempt(id, cx).await;
+            if stop.get() && r.is_err() { None } else { Some(r) }
+        } else {
+            let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
+            race_stop(task, &stop, cx).await
+        };
+        match result {
             None => {
                 cx.update(|cx| cancel_connection_open(id, cx));
                 break Outcome::Stopped { attempts: n };
@@ -550,6 +607,40 @@ async fn connection_attempt(id: Uuid, cx: &mut AsyncApp) -> Result<String, Strin
     Err("No answer: timed out".into())
 }
 
+/// Whether `session` answers now: not found lost, and a ping came back
+/// (QA N1: a session whose server went away is not connected).
+async fn answers(session: &Arc<UserSession>, cx: &AsyncApp) -> bool {
+    if session.snapshot().link != jnana_db::Link::Connected {
+        return false;
+    }
+    let s = session.clone();
+    jnana_ui::on_tokio(cx, async move { s.ping().await.is_some() }).await
+}
+
+/// One reconnect of a terminal's lost session, in place: its new pid, or
+/// the error.
+async fn session_attempt(session: Arc<UserSession>, cx: &AsyncApp) -> Result<String, String> {
+    jnana_ui::on_tokio(cx, async move {
+        session.reconnect_staged(|_, _| {}).await.map_err(|e| format!("{e:#}"))?;
+        Ok(session.server_info().session_id)
+    })
+    .await
+}
+
+/// One reconnect of a connection's lost sessions, in place: the pid, or
+/// the error. A connection without a server (headless tests) doesn't
+/// answer.
+async fn lost_attempt(id: Uuid, cx: &AsyncApp) -> Result<String, String> {
+    let Some(conn) = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).connection(id)) else {
+        return Err("No answer: the session was lost".into());
+    };
+    jnana_ui::on_tokio(cx, async move {
+        conn.reconnect_lost().await.map_err(|e| format!("{e:#}"))?;
+        Ok(conn.any_session().map(|s| s.server_info().session_id).unwrap_or_default())
+    })
+    .await
+}
+
 /// Called again before its `retry_after`: not tried.
 fn waiting(key: Key, cx: &App) -> Option<Outcome> {
     let until = *cx.try_global::<Reconnects>()?.retry_after.get(&key)?;
@@ -582,12 +673,14 @@ fn finish(key: Key, outcome: &Outcome, cx: &mut App) {
 
 /// Waits `d` unless Stop comes first: whether it waited it out.
 async fn wait_unless_stopped(d: Duration, stop: &Rc<Cell<bool>>, cx: &mut AsyncApp) -> bool {
-    let begun = std::time::Instant::now();
-    while begun.elapsed() < d {
+    // The executor's clock (headless tests advance it).
+    let clock = cx.background_executor().clone();
+    let begun = clock.now();
+    while clock.now().saturating_duration_since(begun) < d {
         if stop.get() {
             return false;
         }
-        sleep(cx, STOP_POLL.min(d.saturating_sub(begun.elapsed()))).await;
+        sleep(cx, STOP_POLL.min(d.saturating_sub(clock.now().saturating_duration_since(begun)))).await;
     }
     !stop.get()
 }
@@ -623,6 +716,9 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
 pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> (String, String) {
     let why = format!("Why: “{}”", why.trim());
     match outcome {
+        Outcome::Connected { attempts: 0, .. } => {
+            (format!("{agent}’s reconnect: already connected"), format!("{what} answered just now · nothing was tried · {why}"))
+        }
         Outcome::Connected { attempts, .. } => (
             format!("{agent} reconnected {what}"),
             format!("Attempt {attempts} of {ATTEMPTS} · the server wasn’t answering · {why}"),

@@ -66,24 +66,27 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
         assert!(!w.find_all(("import-tick", 2usize)).iter().any(pressed), "ledger-dev, with the same key, is not");
     });
     assert_eq!(label(&ui, cx, "import-go"), "Import 3 connections");
+    // QA N3: the saved count follows the ticks; passwords are counted as
+    // passwords, for the new ones only.
+    assert_eq!(label(&ui, cx, "import-counts"), "3 selected · 2 already saved, 1 add their scripts · 2 passwords not saved · 0 need you");
     ui.click(cx, ("import-tick", 1usize));
     settle(&ui, cx);
     assert_eq!(label(&ui, cx, "import-go"), "Import 2 connections", "unticked again, alone");
+    assert_eq!(label(&ui, cx, "import-counts"), "2 selected · 2 already saved, nothing added to them · 2 passwords not saved · 0 need you");
     ui.click(cx, ("import-tick", 1usize));
     settle(&ui, cx);
 
-    // D1: step 3 lists Ledger and ledger-dev under the same saved id; each
-    // row and Open has an id of its own (a repeat panicked the window).
+    // D1 and QA N3: step 3 lists what came in: the two new ones, and
+    // Ledger as scripts added to the saved one; unticked ledger-dev isn't
+    // listed. Each row and Open has an id of its own.
     cx.update(|cx| jnana::import_dbeaver::show_done_for_test(&view, cx));
     settle(&ui, cx);
     ui.look(cx, |w, _| {
-        for ix in 0..4usize {
+        for ix in 0..3usize {
             assert_eq!(w.find_all(("import-done-row", ix)).len(), 1, "row {ix}");
             assert_eq!(w.find_all(("import-open", ix)).len(), 1, "Open {ix}");
         }
-        assert!(w.find_all(("import-open", 4usize)).is_empty());
+        assert!(w.find_all(("import-open", 3usize)).is_empty(), "nothing unticked is listed");
     });
-    // The heading says what Import said, then the saved one that only got
-    // its scripts.
-    assert_eq!(label(&ui, cx, "import-done-heading"), "Imported 3 connections · scripts added to 1 already saved");
+    assert_eq!(label(&ui, cx, "import-done-heading"), "Imported 2 connections · scripts added to 1 already saved");
 }

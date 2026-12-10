@@ -131,5 +131,45 @@ fn a_connected_connection_answers_connected_without_trying(cx: &mut TestAppConte
     let v = json_of(&answer);
     assert_eq!((v["status"].as_str(), v["attempts"].as_u64()), (Some("connected"), Some(0)), "{v}");
     assert_eq!(v["connection"], "Shop Up");
+    // QA N2: even a reconnect that had nothing to do is in Activity, as a
+    // step, with the exact answer.
+    let (head, told) = last_told(cx, id);
+    assert_eq!(head, "Claude Code’s reconnect: already connected");
+    assert!(told.contains("\"connected\""), "{told}");
+    let step = cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).last().and_then(|e| e.step));
+    assert!(step.is_some(), "it counts as a step");
+    forget(cx, id);
+}
+
+/// QA N1: a connection whose session went away (found lost) is not
+/// "already connected": the reconnect makes its attempts and says how
+/// they ended.
+#[gpui_kit::test]
+fn a_connection_whose_session_dropped_is_reconnected_not_called_connected(cx: &mut TestAppContext) {
+    use jnana_db::{Link, SessionEvent, SessionSnapshot};
+    let _ui = boot(cx);
+    let id = own(cx, "Shop Dropped", |_| {});
+    cx.update(|cx| {
+        ConnectionRegistry::global(cx).update(cx, |r, cx| {
+            r.simulate_session(id, cx);
+            let lost = SessionSnapshot { rev: 1, link: Link::Lost, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] };
+            r.push_session_events(id, vec![SessionEvent::State(lost)], cx);
+        })
+    });
+    assert!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).is_lost(id)), "the session was found lost");
+
+    let answer = start(cx, id, "the orders query failed");
+    assert!(answer.borrow().is_none(), "it tries instead of answering connected");
+    assert_eq!(cx.update(|cx| status_line(cx)).as_deref(), Some("Claude Code is reconnecting Shop Dropped · attempt 1 of 3"));
+    for gap in [2, 5] {
+        cx.executor().advance_clock(Duration::from_secs(gap));
+        cx.run_until_parked();
+    }
+    let v = json_of(&answer);
+    assert_eq!((v["status"].as_str(), v["attempts"].as_u64()), (Some("not_connected"), Some(3)), "{v}");
+    assert_ne!(v["status"], "connected");
+    let (head, told) = last_told(cx, id);
+    assert_eq!(head, "Claude Code’s reconnect: still not answering");
+    assert!(told.contains("not_connected"), "{told}");
     forget(cx, id);
 }
