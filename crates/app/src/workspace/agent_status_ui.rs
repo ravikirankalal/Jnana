@@ -1,21 +1,16 @@
 //! Agent status and Release on the Agent page (Phase 14, canvas
 //! agent-status, approved 9 Dec 2026): the status row that follows the
-//! session (`crate::agent_status`), the 5-minute step rail, the hold line
+//! session (`crate::agent_status`), the 10-minute step rail, the hold line
 //! with its Release icon button and confirmation, the strips' state chips
 //! (pushed every second while they change), and Release itself.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, Window};
 use jnana_connections::ConnectionRegistry;
-use jnana_ui::agent_status::{RELEASE_ICON, agent_dot, release_tooltip};
-use jnana_ui::{AgentTone, AppPrefs};
+use jnana_ui::agent_status::{RELEASE_ICON, release_tooltip};
+use jnana_ui::{AgentTone, AllowChip, AppIcon, AppPrefs, ConfirmPopover, HoldLine, IconButton, LinkButton, StatusHeader, StepRail, Tone};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -221,10 +216,10 @@ impl Workspace {
         self.open_release_confirm(connection, window, cx);
     }
 
-    fn open_release_confirm(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    /// Cancel takes the focus as it opens (ConfirmPopover): Return never
+    /// releases by itself.
+    fn open_release_confirm(&mut self, connection: Uuid, _: &mut Window, cx: &mut Context<Self>) {
         self.release_confirm = Some(connection);
-        // Cancel keeps the focus (canvas): Return never releases by itself.
-        self.release_cancel_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -325,96 +320,82 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The header's status row, step rail and hold line (canvas Page).
-    pub(super) fn render_agent_status(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
+    /// The Agent page's header (canvas Header, built from the design
+    /// system's StatusHeader): the status, Stop while it works, the step
+    /// rail, the hold line with Release and its confirmation, the Always
+    /// allowed chip, and the finished terminals' line.
+    pub(super) fn render_agent_header(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> AnyElement {
         let view = self.agent_view(connection, cx);
-        let st = &view.status;
-        let mark: AnyElement = match st.tone {
-            Some(AgentTone::Working) => Spinner::new().xsmall().color(theme.primary).into_any_element(),
-            Some(tone) => agent_dot(tone, 0.5, cx),
-            None => agent_dot(AgentTone::Idle, 0.5, cx),
-        };
-        let busy = st.tone == Some(AgentTone::Working);
-        let stop = busy.then(|| {
-            Button::new("agent-stop-all").outline().small().label("Stop").on_click(cx.listener(move |this, _, _, cx| {
-                for tab in this.terminals_of(connection) {
-                    tab.update(cx, |t, cx| t.cancel(cx));
-                }
-            }))
-        });
-        let last_step = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).last_step.map(|(n, _, _)| n));
-        let show_it = (st.show_it && last_step.is_some()).then(|| {
-            Button::new("agent-show-it").primary().small().label("Show it").on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(step) = last_step {
-                    this.show_agent_step(connection, step, window, cx);
-                }
-            }))
-        });
-        let row = h_flex()
-            .gap_2()
-            .items_start()
-            .child(div().flex_none().w(rems(0.75)).pt(rems(0.3125)).flex().justify_center().child(mark))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    // Both wrap in their column at any panel width (live
-                    // retest 4: the detail was cut at ~400 px).
-                    .child(div().w_full().text_sm().font_weight(FontWeight::MEDIUM).child(st.title.clone()))
-                    .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(st.detail.clone())),
-            )
-            .children(show_it)
-            .children(stop)
-            .into_any_element();
-        let mut out = vec![row];
-        // The step rail: a tick per 10 s slot, height = steps, newest right.
-        let hot = matches!(st.tone, Some(AgentTone::Working | AgentTone::Active));
-        let ticks = view.rail.iter().enumerate().map(|(i, n)| {
-            let n = (*n).min(3);
-            let color = if n == 0 {
-                theme.border
-            } else if hot && i >= RAIL_SLOTS - 2 {
-                theme.primary
-            } else {
-                theme.muted_foreground.opacity(0.7)
-            };
-            div().flex_none().w(rems(0.25)).h(if n == 0 { rems(0.125) } else { rems(0.25 * (1.0 + n as f32)) }).rounded_sm().bg(color)
-        });
-        out.push(
-            h_flex()
-                .gap_2()
-                .items_end()
-                .child(h_flex().flex_none().h(rems(1.0)).items_end().gap(rems(0.125)).children(ticks))
-                // Its own column, wrapping when the panel is narrow (never cut).
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(st.rail_label.clone()))
-                .into_any_element(),
-        );
-        if let Some(hold) = view.hold {
-            out.push(self.render_hold_line(connection, hold, cx));
+        let st = view.status;
+        let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+        let (tone, ring) = status_tone(st.tone);
+        let mut header = StatusHeader::new("Agent", name.clone()).status(tone, st.title.clone());
+        if ring {
+            header = header.ring();
         }
-        out
+        if st.tone == Some(AgentTone::Working) {
+            // Stop cancels the running statement in every terminal here
+            // (the strip's Stop statement cancels one).
+            header = header.working().action(
+                "agent-stop-all",
+                "Stop",
+                cx.listener(move |this, _, _, cx| {
+                    for tab in this.terminals_of(connection) {
+                        tab.update(cx, |t, cx| t.cancel(cx));
+                    }
+                }),
+            );
+        }
+        // Waiting: the line is a link doing what Show it did (the step
+        // selected, its terminal forward with its prompt).
+        let last_step = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).last_step.map(|(n, _, _)| n));
+        header = match last_step.filter(|_| st.show_it) {
+            Some(step) => header.sub_link(LinkButton::new("agent-waits-in", AppIcon::Terminal, st.detail.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                this.show_agent_step(connection, step, window, cx);
+            }))),
+            None => header.sub(st.detail.clone()),
+        };
+        let picked = self.agent_rail_pick.filter(|(c, _)| *c == connection).map(|(_, slot)| slot);
+        let hot = matches!(st.tone, Some(AgentTone::Working | AgentTone::Active));
+        let me = cx.entity().downgrade();
+        header = header.rail(StepRail::new("agent-rail", &view.rail, chrono::Local::now()).label(st.rail_label.clone()).hot(hot).picked(picked).on_pick(move |slot, _, cx| {
+            _ = me.update(cx, |this, cx| {
+                this.agent_rail_pick = Some((connection, slot));
+                cx.notify();
+            });
+        }));
+        if let Some(hold) = view.hold {
+            header = header.hold(self.hold_line(connection, &name, hold, cx));
+        }
+        if st.tone.is_some()
+            && let Some(chip) = self.allow_chip(connection, agent, cx)
+        {
+            header = header.allow(chip);
+        }
+        let finished = self.finished_agent_terminals(connection, cx).len();
+        if finished > 0 {
+            let text = if finished == 1 { "1 agent terminal is finished".to_string() } else { format!("{finished} agent terminals are finished") };
+            header = header.finished(
+                text,
+                "agent-close-finished",
+                "Close finished agent terminals",
+                cx.listener(move |this, _, window, cx| this.close_finished_agent_terminals(connection, window, cx)),
+            );
+        }
+        header.into_any_element()
     }
 
-    /// "Holds Local Postgres since 14:31 · …" with the Release icon button
-    /// in a fixed column at its right, and its confirmation.
-    fn render_hold_line(&self, connection: Uuid, hold: HoldView, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+    /// "Holds Shop since 16:40", what it covers, and Release with its
+    /// confirmation (Cancel keeps the focus: Return never releases).
+    fn hold_line(&self, connection: Uuid, name: &str, hold: HoldView, cx: &mut Context<Self>) -> HoldLine {
         let agent = crate::agents::hold_of(connection, cx).map(|h| h.agent).unwrap_or_else(|| "the agent".into());
-        let tip: SharedString = release_tooltip(&name, &agent).into();
-        let open = self.release_confirm == Some(connection);
+        let tip = release_tooltip(name, &agent);
         let me = cx.entity().downgrade();
-        let (me_open, me_cancel, me_release) = (me.clone(), me.clone(), me);
-        let title: SharedString = format!("{}?", release_tooltip(&name, &agent)).into();
-        let lines = hold.confirm.clone();
-        let cancel_focus = self.release_cancel_focus.clone();
-        let button = Button::new("agent-release").icon(Icon::new(RELEASE_ICON)).danger().outline().small().tooltip(tip);
-        let popover = Popover::new("agent-release-confirm")
-            .anchor(gpui_kit::Anchor::TopRight)
-            .open(open)
+        let (me_open, me_release) = (me.clone(), me);
+        let mut confirm = ConfirmPopover::new("agent-release", format!("{tip}?"), IconButton::in_header("agent-release-button", RELEASE_ICON, tip).tone(Tone::Danger))
+            .confirm("Release connection", RELEASE_ICON)
+            .open(self.release_confirm == Some(connection))
             .on_open_change(move |open, window, cx| {
-                let open = *open;
                 _ = me_open.update(cx, |this, cx| {
                     if open {
                         this.open_release_confirm(connection, window, cx);
@@ -424,57 +405,56 @@ impl Workspace {
                     }
                 });
             })
-            .trigger(button)
-            .content(move |_, _, cx| {
-                let theme = cx.theme().clone();
-                let (cancel, release) = (me_cancel.clone(), me_release.clone());
-                v_flex()
-                    .w(rems(18.))
-                    .gap_2()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title.clone()))
-                    .child(v_flex().gap_1().children(lines.iter().map(|(text, strong)| {
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(div().flex_none().mt(rems(0.4375)).size(rems(0.25)).rounded_full().bg(theme.muted_foreground))
-                            .child(div().flex_1().min_w_0().text_xs().text_color(if *strong { theme.foreground } else { theme.muted_foreground }).child(text.clone()))
-                    })))
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(Button::new("agent-release-cancel").outline().small().label("Cancel").track_focus(&cancel_focus).on_click(move |_, _, cx| {
-                                _ = cancel.update(cx, |this, cx| {
-                                    this.release_confirm = None;
-                                    cx.notify();
-                                });
-                            }))
-                            .child(Button::new("agent-release-confirm").danger().small().icon(Icon::new(RELEASE_ICON)).label("Release connection").on_click(move |_, _, cx| {
-                                _ = release.update(cx, |this, cx| this.confirm_release(connection, cx));
-                            })),
-                    )
+            .on_confirm(move |_, _, cx| {
+                _ = me_release.update(cx, |this, cx| this.confirm_release(connection, cx));
             });
-        // Canvas ReleaseButton: three columns (link glyph, the description
-        // wrapping in its own column, a fixed 26 px button column). The line
-        // is the status row's size (13 px), the sub 12 px, each filling the
-        // column so they break at its edge, not at an odd content width.
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(div().flex_none().w(rems(0.75)).flex().justify_center().child(Icon::new(IconName::Link).xsmall().text_color(theme.muted_foreground)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().w_full().text_sm().child(hold.line))
-                    .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(hold.sub)),
-            )
-            .child(div().flex_none().w(rems(1.625)).flex().justify_center().child(popover))
-            .into_any_element()
+        for (text, strong) in hold.confirm {
+            confirm = if strong { confirm.strong_line(text) } else { confirm.line(text) };
+        }
+        HoldLine::new(hold.line, hold.sub).release(confirm)
+    }
+
+    /// What the agent may run here without asking (canvas AllowChip): one
+    /// item per kind, checked when allowed (with since when), else "asks
+    /// each time"; Preferences › Agents…; Revoke takes back every Always
+    /// allow of this agent here. None when nothing is allowed (never on
+    /// Production: the stored check says no there).
+    fn allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AllowChip> {
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
+        let prefs = AppPrefs::global(cx).prefs().agents.clone();
+        let since: Vec<(jnana_db::AllowKind, Option<String>)> =
+            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
+        let on: Vec<&str> = since.iter().filter(|(_, at)| at.is_some()).map(|(k, _)| k.word()).collect();
+        if on.is_empty() {
+            return None;
+        }
+        let mut chip = AllowChip::new("agent-allow", on.join(", "));
+        for (kind, at) in since {
+            let detail = match &at {
+                Some(at) => format!("{} · since {at}", kind.verbs()),
+                None => "asks each time".to_string(),
+            };
+            let (who, was) = (agent.to_string(), at.is_some());
+            chip = chip.item(format!("{} without asking", capital(kind.word())), detail, was, move |_, cx| {
+                crate::agents::allow::set_agent_kind(&who, connection, kind, !was, cx);
+            });
+        }
+        let who = agent.to_string();
+        Some(chip.on_preferences(|window, cx| crate::preferences::open_agent_preferences(window, cx)).on_revoke(move |_, _, cx| {
+            crate::agents::allow::take_back_agent(&who, connection, cx);
+        }))
+    }
+}
+
+/// The status's tone in the design system's terms, and whether its dot is
+/// a ring (present, not active): canvas Header.
+fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
+    match tone {
+        Some(AgentTone::Working) => (Tone::Agent, false),
+        Some(AgentTone::Active) => (Tone::Success, false),
+        Some(AgentTone::Waiting) => (Tone::Warning, false),
+        Some(AgentTone::Left) => (Tone::Warning, true),
+        Some(AgentTone::Idle) | None => (Tone::Muted, true),
     }
 }
 
@@ -513,5 +493,15 @@ mod tests {
         assert_eq!(yours_words(&["Terminal 1".into()], &[]), "Terminal 1");
         assert_eq!(yours_words(&[], &["a.sql".into(), "b.sql".into()]), "a.sql and b.sql");
         assert_eq!(capital("its question"), "Its question");
+    }
+
+    #[test]
+    fn each_status_has_the_canvas_tone_and_dot() {
+        assert_eq!(status_tone(Some(AgentTone::Working)), (Tone::Agent, false));
+        assert_eq!(status_tone(Some(AgentTone::Active)), (Tone::Success, false));
+        assert_eq!(status_tone(Some(AgentTone::Waiting)), (Tone::Warning, false));
+        assert_eq!(status_tone(Some(AgentTone::Idle)), (Tone::Muted, true));
+        assert_eq!(status_tone(Some(AgentTone::Left)), (Tone::Warning, true));
+        assert_eq!(status_tone(None), (Tone::Muted, true), "released");
     }
 }

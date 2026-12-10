@@ -231,10 +231,11 @@ pub struct Workspace {
     agent_activity_scroll: gpui_kit::ScrollHandle,
     agent_activity_seen: std::cell::Cell<Option<(Uuid, usize)>>,
     /// Canvas agent-status: the connection whose Release confirmation is
-    /// open, its Cancel (which keeps the focus), the 1 s status tick and
-    /// what it last drew.
+    /// open, the 1 s status tick and what it last drew.
     release_confirm: Option<Uuid>,
-    release_cancel_focus: FocusHandle,
+    /// The step rail's picked slot (canvas Header: a click or ← → picks
+    /// one; the log selects its steps).
+    agent_rail_pick: Option<(Uuid, usize)>,
     agent_ticker: Option<gpui_kit::Task<()>>,
     agent_tick: agent_status_ui::StatusTick,
     /// Details of one table or view, at the window's right edge.
@@ -567,7 +568,7 @@ impl Workspace {
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
-            release_cancel_focus: cx.focus_handle(),
+            agent_rail_pick: None,
             agent_ticker: None,
             agent_tick: Default::default(),
             inspector,

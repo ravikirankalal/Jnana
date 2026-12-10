@@ -160,7 +160,7 @@ impl AgentSteps {
         // connection it works on again is no longer "released".
         if entry.step.is_some() {
             let now = Local::now();
-            c.step_times.retain(|t| now.signed_duration_since(*t) <= chrono::Duration::minutes(5));
+            c.step_times.retain(|t| now.signed_duration_since(*t) <= chrono::Duration::minutes(crate::agent_status::RAIL_MINUTES));
             c.step_times.push(now);
             c.released = None;
         }

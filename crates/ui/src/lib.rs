@@ -38,7 +38,7 @@ pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
 pub use system::{
     AgentMark, AllowChip, ConfirmPopover, Disclosure, EmptyState, EventRow, FactList, HoldLine, IconButton, Legend, LinkButton, PointerRow, RailHead,
-    SectionHeader, Stamp, StatusDot, StatusHeader, StepRail, Tone, divider,
+    RAIL_SLOTS, SLOT_SECS, SectionHeader, Stamp, StatusDot, StatusHeader, StepRail, Tone, divider,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;

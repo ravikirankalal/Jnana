@@ -11,7 +11,6 @@ use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::ConnectionRegistry;
 use jnana_terminal::{RunBy, TerminalTab};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
@@ -170,46 +169,12 @@ impl Workspace {
                 record.entries(connection).to_vec(),
             )
         };
-        let name: SharedString = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default().into();
         let agent = agent_name.unwrap_or_else(|| "Agent".to_string());
-        // Canvas agent-status: the status follows the session (Working at
-        // least 1 s, Active 60 s after a step, Waiting, Idle, Left), with
-        // the step rail and the hold line (Release, confirmed).
-        let status_rows = self.render_agent_status(connection, cx);
-        // 14k (canvas decision 5): under the status, only when there are some.
-        let finished = self.finished_agent_terminals(connection, cx).len();
-        let finished_row = (finished > 0).then(|| {
-            let text = if finished == 1 { "1 agent terminal is finished".to_string() } else { format!("{finished} agent terminals are finished") };
-            v_flex()
-                .items_start()
-                .gap_1p5()
-                .pt_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
-                .child(Button::new("agent-close-finished").outline().small().label("Close finished agent terminals").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.close_finished_agent_terminals(connection, window, cx);
-                    },
-                )))
-        });
-        let header = v_flex()
-            .flex_none()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap(rems(0.375))
-                    .items_baseline()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agent"))
-                    .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(name)),
-            )
-            .children(status_rows)
-            .children(self.render_allow_chip(connection, &agent, cx))
-            .children(finished_row);
+        // Canvas Header: the status follows the session (Working at least
+        // 1 s, Active 60 s after a step, Waiting, Idle, Left), with the step
+        // rail, the hold line (Release, confirmed), the Always allowed chip
+        // and the finished terminals.
+        let header = div().flex_none().child(self.render_agent_header(connection, &agent, cx));
         let empty = entries.is_empty();
         // What the list holds, to know it grew: a file run adds its
         // statements (queries) and outcome to its one entry, so counting
@@ -266,61 +231,6 @@ impl Workspace {
             )
             .child(legend)
             .into_any_element()
-    }
-
-    /// Canvas agent-allow (Scene): what the agent may run without asking
-    /// here, as the agent's blue chip ("Always allowed: edits, commits")
-    /// with Revoke. The chip opens the same switches as the strip's,
-    /// and Preferences › Agents. None when nothing is allowed (and never
-    /// on Production: the stored check says no there).
-    fn render_allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-        let theme = cx.theme().clone();
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
-        let prefs = jnana_ui::AppPrefs::global(cx).prefs().agents.clone();
-        let on: Vec<jnana_db::AllowKind> = jnana_db::AllowKind::ALL.into_iter().filter(|k| prefs.allowed(agent, &profile, *k).is_some()).collect();
-        if on.is_empty() {
-            return None;
-        }
-        let words = on.iter().map(|k| k.word()).collect::<Vec<_>>().join(", ");
-        let (menu_agent, back_agent) = (agent.to_string(), agent.to_string());
-        let since: Vec<(jnana_db::AllowKind, Option<String>)> =
-            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
-        let chip = Button::new("agent-allow-chip")
-            .ghost()
-            .xsmall()
-            .label(format!("Always allowed: {words}"))
-            .text_color(theme.primary)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (kind, at) in since.clone() {
-                    let label = match &at {
-                        Some(at) => format!("{} without asking · {} · since {at}", capitalized(kind.word()), kind.verbs()),
-                        None => format!("{} without asking · {} · asks each time", capitalized(kind.word()), kind.verbs()),
-                    };
-                    let agent = menu_agent.clone();
-                    let was = at.is_some();
-                    menu = menu.item(PopupMenuItem::new(label).checked(was).on_click(move |_, _, cx| {
-                        crate::agents::allow::set_agent_kind(&agent, connection, kind, !was, cx);
-                    }));
-                }
-                menu.separator().item(PopupMenuItem::new("Preferences › Agents…").on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx)))
-            });
-        Some(
-            h_flex()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(jnana_ui::tokens::agent_line(cx))
-                .bg(jnana_ui::tokens::agent_tint(cx))
-                .child(chip)
-                .child(div().flex_1())
-                .child(Button::new("agent-allow-take-back").outline().xsmall().label("Revoke").on_click(move |_, _, cx| {
-                    crate::agents::allow::take_back_agent(&back_agent, connection, cx);
-                }))
-                .into_any_element(),
-        )
     }
 
     /// The waiting write's Activity line: the step, "Wants to update",
@@ -645,12 +555,6 @@ const AT_BOTTOM_SLACK: f32 = 48.;
 
 /// How much the Activity list holds: an entry, and each line it grows by
 /// in place (a file run's statements, its outcome, its SQL).
-/// "edits" → "Edits".
-fn capitalized(word: &str) -> String {
-    let mut c = word.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
 fn activity_size(entries: &[Entry]) -> usize {
     entries.iter().map(|e| 1 + e.queries.len() + usize::from(e.outcome.is_some()) + usize::from(e.sql.is_some())).sum()
 }
