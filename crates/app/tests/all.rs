@@ -12,6 +12,7 @@ mod common;
 
 mod batch_c;
 mod clear_history;
+mod cli;
 mod connections;
 mod grid;
 mod history_tab;

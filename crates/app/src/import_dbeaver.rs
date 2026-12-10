@@ -1081,13 +1081,15 @@ impl ImportDialog {
                     .id("import-counts")
                     .test_support()
                     .aria_label(SharedString::from(counts_words(selected, saved, adding, not_saved, need)))
-                    .gap_1()
+                    .flex_wrap()
+                    .gap_x_1()
                     .child(format!("{selected} selected ·"))
                     .when(saved > 0, |n| n.child(format!("{} ·", saved_words(saved, adding))))
                     .child(div().text_color(theme.success).child(format!("{ok} signs in")))
                     .child("·")
                     .child(div().text_color(theme.danger).child(format!("{refused} refused")))
-                    .child(format!("· {} · {need} need you", passwords_words(not_saved)))
+                    .child(format!("· {}", passwords_words(not_saved)))
+                    .child(format!("· {need} need you"))
                     .into_any_element();
                 buttons.push(
                     Button::new("import-back")
@@ -1146,7 +1148,8 @@ impl ImportDialog {
             .w_full()
             .gap_2()
             .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(note))
-            .children(buttons)
+            // QA recheck 3: the counts wrap; they never run under Back.
+            .child(h_flex().flex_none().gap_2().children(buttons))
             .into_any_element()
     }
 }

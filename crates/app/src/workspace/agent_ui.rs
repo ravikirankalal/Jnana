@@ -511,7 +511,13 @@ impl Workspace {
                         .id(("agent-entry-told", ix))
                         .test_support()
                         .aria_label(SharedString::from(told.answer.clone()))
-                        .ml(indent)
+                        // QA recheck 3: the panel's full width (no indent),
+                        // and a field never breaks: lines end at a comma.
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_1()
                         .px_2()
                         .py_1p5()
                         .rounded(theme.radius)
@@ -521,7 +527,7 @@ impl Workspace {
                         .font_family(mono.clone())
                         .text_xs()
                         .text_color(theme.foreground)
-                        .child(readable_answer(&told.answer)),
+                        .children(answer_fields(&told.answer).into_iter().map(|f| div().max_w_full().child(f))),
                 )
                 .into_any_element();
         }
@@ -584,10 +590,29 @@ impl Workspace {
 /// The answer an agent got, as Activity shows it: the same JSON with a
 /// space after each `,` and `:` between fields, so it wraps between them
 /// (board f4). Not JSON: as it is.
+#[cfg(test)]
 fn readable_answer(answer: &str) -> String {
     let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(answer) else { return answer.to_string() };
     let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{}: {v}", serde_json::Value::from(k.as_str()))).collect();
     format!("{{{}}}", parts.join(", "))
+}
+
+/// [`readable_answer`] in pieces that are never broken: one per field,
+/// each but the last ending with its comma, so a line ends only at a
+/// comma (QA recheck 3). A field longer than the line (a long note) wraps
+/// within itself.
+fn answer_fields(answer: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(answer) else { return vec![answer.to_string()] };
+    let n = fields.len();
+    fields
+        .iter()
+        .enumerate()
+        .map(|(i, (k, v))| {
+            let open = if i == 0 { "{" } else { "" };
+            let end = if i + 1 == n { "}" } else { "," };
+            format!("{open}{}: {v}{end}", serde_json::Value::from(k.as_str()))
+        })
+        .collect()
 }
 
 /// The icons of a kind of run: person, bot, both, or the app's mark.
@@ -641,6 +666,13 @@ mod tests {
         let sent = r#"{"attempts":2,"by":"agent","connection":"Shop Bad","pid":41822,"status":"connected"}"#;
         assert_eq!(readable_answer(sent), r#"{"attempts": 2, "by": "agent", "connection": "Shop Bad", "pid": 41822, "status": "connected"}"#);
         assert_eq!(readable_answer("not json"), "not json");
+        // QA recheck 3: shown as unbreakable fields, each line ending at a
+        // comma; together they read as the line above.
+        let fields = answer_fields(sent);
+        assert_eq!(fields.first().map(String::as_str), Some(r#"{"attempts": 2,"#));
+        assert_eq!(fields.last().map(String::as_str), Some(r#""status": "connected"}"#));
+        assert_eq!(fields.join(" "), readable_answer(sent));
+        assert_eq!(answer_fields("not json"), ["not json"]);
     }
 
     #[test]

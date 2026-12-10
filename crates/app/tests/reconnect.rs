@@ -6,8 +6,11 @@
 //! shared with tests running meanwhile).
 
 use std::cell::RefCell;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::common::*;
 use gpui_kit::TestAppContext;
@@ -138,6 +141,113 @@ fn a_connected_connection_answers_connected_without_trying(cx: &mut TestAppConte
     assert!(told.contains("\"connected\""), "{told}");
     let step = cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).read(cx).entries(id).last().and_then(|e| e.step));
     assert!(step.is_some(), "it counts as a step");
+    forget(cx, id);
+}
+
+/// A TCP proxy on a local port to `to`, as QA's 5499→5432; `kill` stops
+/// it: the port refuses and every open socket is shut (the sessions
+/// through it are dead, though nothing told them).
+struct Proxy {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Proxy {
+    fn start(to: &'static str) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let port = listener.local_addr().expect("its address").port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let open: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+        let (s, o) = (stop.clone(), open.clone());
+        std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((client, _)) => {
+                        let Ok(server) = TcpStream::connect(to) else { continue };
+                        _ = client.set_nonblocking(false);
+                        for (mut from, mut into) in [(client.try_clone().expect("clone"), server.try_clone().expect("clone")), (server.try_clone().expect("clone"), client.try_clone().expect("clone"))] {
+                            std::thread::spawn(move || {
+                                _ = std::io::copy(&mut from, &mut into);
+                                _ = into.shutdown(Shutdown::Both);
+                            });
+                        }
+                        o.lock().expect("lock").extend([client, server]);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+            // The listener closes here: the port refuses.
+        });
+        Proxy { port, stop, open }
+    }
+
+    fn kill(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for s in self.open.lock().expect("lock").drain(..) {
+            _ = s.shutdown(Shutdown::Both);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Runs the app and the real sockets until `done`, advancing the app's
+/// clock as it goes; whether `done` came within `secs`.
+fn pump_until(cx: &mut TestAppContext, secs: u64, mut done: impl FnMut(&mut TestAppContext) -> bool) -> bool {
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_secs(secs) {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if done(cx) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// QA N1, recheck 3: the local Postgres through a proxy, connected; the
+/// proxy dies (the app's sockets are dead, nothing has noticed yet). The
+/// agent's reconnect must not say connected (it did: the pid saved at
+/// connect, and an attempt that closed the lost session counted as
+/// connected with no pid). It makes its attempts against the refused
+/// port and says not connected. Needs the local test Postgres
+/// (postgres/jnana@localhost:5432/shop); skipped without it.
+#[gpui_kit::test]
+fn a_dropped_connection_through_a_dead_proxy_is_not_called_connected(cx: &mut TestAppContext) {
+    const SERVER: &str = "127.0.0.1:5432";
+    if TcpStream::connect_timeout(&SERVER.parse().expect("an address"), Duration::from_millis(300)).is_err() {
+        eprintln!("skipped: no local Postgres at {SERVER}");
+        return;
+    }
+    let _ui = boot(cx);
+    let proxy = Proxy::start(SERVER);
+    let port = proxy.port;
+    let id = own(cx, "Shop Proxy", |p| {
+        p.engine = jnana_db::Engine::Postgres;
+        p.host = "127.0.0.1".into();
+        p.port = port;
+        p.database = "shop".into();
+        p.user = "postgres".into();
+        p.password = "jnana".into();
+        p.environment = None;
+    });
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+    let connected = pump_until(cx, 30, |cx| cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)) == ConnStatus::Connected);
+    assert!(connected, "connects through the proxy: {:?}", cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id)));
+
+    proxy.kill();
+    let answer = start(cx, id, "the orders query failed");
+    assert!(pump_until(cx, 90, |_| answer.borrow().is_some()), "answers");
+    let v = json_of(&answer);
+    assert_ne!(v["status"], "connected", "the server is gone: {v}");
+    assert_eq!((v["status"].as_str(), v["attempts"].as_u64()), (Some("not_connected"), Some(3)), "{v}");
+    let (head, _) = last_told(cx, id);
+    assert_ne!(head, "Claude Code’s reconnect: already connected");
+
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.disconnect(id, cx)));
+    pump_until(cx, 2, |_| false);
     forget(cx, id);
 }
 
