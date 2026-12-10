@@ -25,7 +25,7 @@ pub mod automation;
 mod conn_tabs;
 pub mod dbeaver;
 pub mod dialogs;
-mod import_dbeaver;
+pub mod import_dbeaver;
 pub mod merge;
 mod nav;
 mod palette;

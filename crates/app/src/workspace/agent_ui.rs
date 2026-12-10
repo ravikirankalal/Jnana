@@ -480,42 +480,49 @@ impl Workspace {
         // and the exact answer the agent got, at its time.
         let told = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).told(connection, ix).cloned());
         if let Some(told) = told {
+            // Board f4: the header row (who, what, when) across the panel,
+            // the line under it, then the answer in a block the panel's
+            // width, wrapping between its fields (last QA D5: it was a
+            // narrow column wrapping every few characters).
             let time = told.at.format("%H:%M:%S").to_string();
-            return h_flex()
+            let indent = rems(2.25);
+            return v_flex()
                 .id(("agent-entry", ix))
-                .items_start()
-                .gap_2()
+                .w_full()
+                .gap_1()
                 .px_2()
                 .py_1p5()
                 .rounded(theme.radius)
                 .when(selected, |d| d.bg(theme.list_active))
                 .hover(|d| d.bg(theme.list_hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx)))
-                .child(h_flex().flex_none().w(rems(1.75)).h(rems(1.125)).items_center().gap_px().children(kind_icons(e.by, cx)))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().w_full().text_sm().font_weight(FontWeight::MEDIUM).child(one_line(&e.title)))
-                        .child(div().w_full().text_xs().text_color(muted).child(told.sub.clone()))
-                        .child(
-                            div()
-                                .id(("agent-entry-told", ix))
-                                .test_support()
-                                .aria_label(SharedString::from(told.answer.clone()))
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .rounded(theme.radius)
-                                .bg(theme.muted)
-                                .font_family(mono.clone())
-                                .text_xs()
-                                .text_color(muted)
-                                .child(told.answer.clone()),
-                        ),
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap_2()
+                        .child(h_flex().flex_none().w(rems(1.75)).h(rems(1.125)).items_center().gap_px().children(kind_icons(e.by, cx)))
+                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).child(one_line(&e.title)))
+                        .child(div().flex_none().text_xs().text_color(if told.failed { theme.danger } else { muted }).child(time)),
                 )
-                .child(div().flex_none().text_xs().text_color(if told.failed { theme.danger } else { muted }).child(time))
+                .child(div().pl(indent).text_xs().text_color(muted).child(told.sub.clone()))
+                .child(
+                    div()
+                        .id(("agent-entry-told", ix))
+                        .test_support()
+                        .aria_label(SharedString::from(told.answer.clone()))
+                        .ml(indent)
+                        .px_2()
+                        .py_1p5()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(readable_answer(&told.answer)),
+                )
                 .into_any_element();
         }
         let sub = match (e.step, reason) {
@@ -574,6 +581,15 @@ impl Workspace {
     }
 }
 
+/// The answer an agent got, as Activity shows it: the same JSON with a
+/// space after each `,` and `:` between fields, so it wraps between them
+/// (board f4). Not JSON: as it is.
+fn readable_answer(answer: &str) -> String {
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(answer) else { return answer.to_string() };
+    let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{}: {v}", serde_json::Value::from(k.as_str()))).collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
 /// The icons of a kind of run: person, bot, both, or the app's mark.
 fn kind_icons(by: RunBy, cx: &Context<Workspace>) -> Vec<AnyElement> {
     let theme = cx.theme();
@@ -618,6 +634,14 @@ fn activity_size(entries: &[Entry]) -> usize {
 mod tests {
     use super::*;
     use gpui_kit::px;
+
+    /// Last QA D5: the answer wraps between its fields, unchanged otherwise.
+    #[test]
+    fn an_answer_reads_with_spaces_between_its_fields() {
+        let sent = r#"{"attempts":2,"by":"agent","connection":"Shop Bad","pid":41822,"status":"connected"}"#;
+        assert_eq!(readable_answer(sent), r#"{"attempts": 2, "by": "agent", "connection": "Shop Bad", "pid": 41822, "status": "connected"}"#);
+        assert_eq!(readable_answer("not json"), "not json");
+    }
 
     #[test]
     fn new_activity_follows_only_from_the_bottom() {

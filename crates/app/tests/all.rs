@@ -15,6 +15,7 @@ mod clear_history;
 mod connections;
 mod grid;
 mod history_tab;
+mod import;
 mod layout_memory;
 mod merge;
 mod palette;
