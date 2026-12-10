@@ -26,7 +26,9 @@ CLAUDE.md's transparent agency. The JavaScript is the agent's own working and st
 | 5 | Preferences › Agents gets one quiet line to remove what agents saved: "Agents saved 4 pieces of code for reuse · Clear". |
 | 6 | The JavaScript is never shown to the user. A code run is shown as a state: the agent's status, the strip, the Agent page and the step rail show it clearly while it lives. |
 | 7 | Code mode is on whenever agents are on. No separate switch. |
-| 8 | Code mode only: the agent is offered `codemode` and a few direct tools, not all 39 (see Tools offered). |
+| 8 | Code mode only: the agent is offered `codemode` and a few direct tools, not all 39 (see Tools offered). No way back to all the tools. |
+| 9 | Every Activity row a code run made keeps a reference to the code that ran it, for debugging. It is not shown to the user (see Debug reference). |
+| 10 | The limits are settings, in Preferences › Agents. |
 
 ## What the agent sees
 
@@ -43,7 +45,7 @@ CLAUDE.md's transparent agency. The JavaScript is the agent's own working and st
 | `stop` | Ends a code run, or what the terminal runs |
 | `resume` | Takes an earlier agent session back after a restart |
 
-Every other tool is a function of `jnana` inside code. Open question O1: whether Preferences keeps a way back to all tools for clients that write code badly.
+Every other tool is a function of `jnana` inside code. There is no way back to the full list (decision 8).
 
 ### `codemode`
 
@@ -104,13 +106,15 @@ console.log(...)                                   // comes back as logs
 
 ### Limits
 
-| Limit | Value | When reached |
+The first four are settings in Preferences › Agents › Code runs (decision 10); the values are the defaults. A run takes the values in force when it starts. The limit hit is named in the answer's `message` with its value.
+
+| Limit | Default | When reached |
 |---|---|---|
 | Code time | 30 s of JavaScript running, not counting waits for the database or the user | `stopped`, `by: "limit"` |
 | Whole run | 30 min while the agent is present | `stopped`, `by: "limit"` |
 | Memory | 64 MB | `error` |
 | Steps | 200 calls of `jnana.*` | `stopped`, `by: "limit"`; the hint suggests splitting the work |
-| Network, files, processes, timers | none: QuickJS has no such API and Jnana adds none | — |
+| Network, files, processes, timers | none, not a setting: QuickJS has no such API and Jnana adds none | — |
 
 ## What the user sees (decision 6)
 
@@ -123,9 +127,23 @@ A code run is never shown as code. It is shown as what it is to the user: the ag
 - **Terminal.** Steps are ordinary agent blocks. Each one's agent line ends "· code run c3, step 4".
 - **Activity.** Rows of one run are grouped under the reason, with a count and the outcome (Completed, Stopped by you, Stopped at a limit, Error).
 - **Stop.** One confirmation-free click, as today. The statement that is running is cancelled, a waiting card closes, and the group says "Stopped by you · 7 done, the rest not run".
-- **Preferences › Agents.** "Agents saved 4 pieces of code for reuse · Clear" (decision 5). Shown only when there is any. Clear asks once, then deletes all of it.
+- **Preferences › Agents.**
+  - "Agents saved 4 pieces of code for reuse · Clear" (decision 5). Shown only when there is any. Clear asks once, then deletes all of it.
+  - **Code runs**: the four limits (decision 10), each a number field with its unit and a Reset to default.
 
 Nothing else is added: no code view, no Scripts entry, no ⌘K command, no shortcut.
+
+## Debug reference (decision 9)
+
+Every Activity row (and the history row behind it) that a code run made carries, unseen:
+
+- `code_run`: the run's id, unique across sessions (`c3` in answers is the short form);
+- `code_step`: the step's number in the run;
+- `code_sha`: the SHA-256 of the code that made the call. For a call made inside saved code run by `codemode.run`, the saved code's own hash, plus `code_saved` with its name.
+
+The code itself is kept by hash in `<config dir>/agent-code/runs/<sha>.js`, with a small index of runs (`runs.jsonl`: run id, session, client, reason, start, end, outcome, sha). It is pruned with Activity's own retention, never sooner than the rows that point to it. Clear in Preferences removes saved code only, never these run records, so old Activity rows keep resolving.
+
+None of it is shown in the app. It is in the Activity export, in the agent's answers (`run`), and in the files above, for whoever debugs.
 
 ## Saved code (decision 4)
 
@@ -155,22 +173,23 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 | 16c | shell-owner | Running code status, strip, Agent page group, Stop code run, Preferences line |
 | 16d | terminal-owner | The step's agent line "· code run c3, step 4"; Stop on a run cancels the running statement and closes the waiting card |
 | 16e | query-owner | Activity grouping by run, and the step rail's run band |
-| 16f | db-owner | Activity log fields `code_run` and `step` (schema bump) |
+| 16f | db-owner | Activity and history fields `code_run`, `code_step`, `code_sha`, `code_saved` (schema bump); the run records and their pruning with Activity's retention; the limits in the agent prefs |
 
 Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` features, pinned.
 
 ## Entry points
 
-Code mode has no entry point of its own for the user. The canvas board lists where its state shows: the status bar pill, the strip, the Agent page, the step rail, the terminal's agent lines, Activity, and Preferences › Agents. Every one of them exists today; only the Preferences line is new.
+Code mode has no entry point of its own for the user. The canvas board lists where its state shows: the status bar pill, the strip, the Agent page, the step rail, the terminal's agent lines, Activity, and Preferences › Agents. Every one of them exists today; only the Preferences lines (saved code, Code runs limits) are new.
 
 ## Tests
 
 - Sandbox: no network, files or timers; memory and code-time limits; the interrupt stops a busy loop.
 - Every `jnana.*` call makes the same block, gate and Activity row as the direct tool (one test per gate).
 - Answers: a refused step, a declined card, a stop while waiting, a run that leaves a transaction open, `paused` then `wait`, a run ended by Release.
+- Every row a code run made resolves through `code_sha` to the code that ran it, including inside saved code, and after Clear.
+- A changed limit applies to the next run, not to one that is running.
 - The live suite runs one code run per engine with a write behind Run it.
 
 ## Open questions
 
-- O1: Keep a way back to all 39 tools in Preferences, for clients that write code badly?
-- O2: The 30 s of code time and the 200 steps: right, or should they be settings?
+None. O1 (a way back to all the tools) was answered no, and O2 (limits) as settings (decisions 8 and 10).
