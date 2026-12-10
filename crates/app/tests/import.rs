@@ -56,22 +56,23 @@ fn two_rows_for_one_saved_connection_keep_their_own_ticks_and_ids(cx: &mut TestA
     let plan = vec![row("Shop", "shop", None), row("ledger-dev", "ledger", Some(saved)), row("Ledger", "ledger", Some(saved)), row("Billing", "billing", None)];
     let view = ui.look(cx, |window, cx| jnana::import_dbeaver::open_plan_for_test(plan, window, cx));
     settle(&ui, cx);
-    assert_eq!(label(&ui, cx, "import-go"), "Import 2 connections", "the new ones are ticked");
+    // The user's rule: every row ticked at first, the saved ones too.
+    assert_eq!(label(&ui, cx, "import-go"), "Import 4 connections", "every row is ticked");
+    assert_eq!(label(&ui, cx, "import-counts"), "4 selected · 2 already saved, their scripts come along · 2 passwords not saved · 0 need you");
 
-    // D2: ticking Ledger ticks Ledger only, and the count follows.
-    ui.click(cx, ("import-tick", 1usize));
+    // D2: unticking ledger-dev unticks it only, and the counts follow
+    // (QA N3); passwords are counted for the new ones only.
+    ui.click(cx, ("import-tick", 2usize));
     settle(&ui, cx);
     ui.look(cx, |w, _| {
-        assert!(w.find_all(("import-tick", 1usize)).iter().any(pressed), "Ledger is ticked");
-        assert!(!w.find_all(("import-tick", 2usize)).iter().any(pressed), "ledger-dev, with the same key, is not");
+        assert!(!w.find_all(("import-tick", 2usize)).iter().any(pressed), "ledger-dev is unticked");
+        assert!(w.find_all(("import-tick", 1usize)).iter().any(pressed), "Ledger, with the same key, stays ticked");
     });
     assert_eq!(label(&ui, cx, "import-go"), "Import 3 connections");
-    // QA N3: the saved count follows the ticks; passwords are counted as
-    // passwords, for the new ones only.
     assert_eq!(label(&ui, cx, "import-counts"), "3 selected · 2 already saved, 1 add their scripts · 2 passwords not saved · 0 need you");
     ui.click(cx, ("import-tick", 1usize));
     settle(&ui, cx);
-    assert_eq!(label(&ui, cx, "import-go"), "Import 2 connections", "unticked again, alone");
+    assert_eq!(label(&ui, cx, "import-go"), "Import 2 connections", "Ledger unticked too");
     assert_eq!(label(&ui, cx, "import-counts"), "2 selected · 2 already saved, nothing added to them · 2 passwords not saved · 0 need you");
     ui.click(cx, ("import-tick", 1usize));
     settle(&ui, cx);

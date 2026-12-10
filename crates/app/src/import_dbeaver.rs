@@ -1249,10 +1249,10 @@ fn show(view: Entity<ImportDialog>, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// The first ticks, one rule (QA N3, as the canvas): new rows ticked,
-/// rows already saved unticked.
+/// The first ticks, one rule (the user, after QA N3): every row ticked,
+/// new and saved; a saved one brings its scripts only while ticked.
 fn first_ticks(plan: &[PlanRow]) -> HashSet<usize> {
-    plan.iter().enumerate().filter(|(_, r)| r.existing.is_none()).map(|(ix, _)| ix).collect()
+    (0..plan.len()).collect()
 }
 
 /// Step 2's words for the saved rows: how many, and how many add their
@@ -1449,7 +1449,7 @@ mod twin_tests {
             r
         };
         let plan = [plan_row(None), plan_row(Some(Uuid::new_v4())), plan_row(None)];
-        assert_eq!(first_ticks(&plan), HashSet::from([0, 2]));
+        assert_eq!(first_ticks(&plan), HashSet::from([0, 1, 2]), "every row, the saved one too");
     }
 
     fn rows_plan_row() -> PlanRow {
