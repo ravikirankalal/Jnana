@@ -1038,6 +1038,8 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
                 last_used: p.last_used.and_then(unix),
                 earlier: !is_open && discovery.is_some_and(|d| !d.tried_this_run(id)),
                 not_answering: !is_open && discovery.is_some_and(|d| d.reach(id).is_not_answering()),
+                // As the Connections page names it (phase 15f).
+                twin: jnana_explorer::twins::twins_of(id, cx).menu_twin().map(|t| (t.id, t.name.clone())),
             }),
             target: Target::Connection(id),
             ..base(Kind::Conn, key, p.display_name())

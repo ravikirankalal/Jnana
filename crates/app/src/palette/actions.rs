@@ -42,6 +42,9 @@ pub enum RowAction {
     TryAgain,
     /// Move to group…: the group list, or a new name (phase 11f).
     MoveToGroup,
+    /// "Merge with {other}…": the merge sheet for a connection saved twice
+    /// (phase 15f), kept-both pairs included.
+    MergeWith,
 }
 
 /// One entry of a row's actions panel.
@@ -69,20 +72,25 @@ fn connection_actions(item: &Item) -> Vec<ActionEntry> {
     use RowAction as A;
     let Some(info) = item.conn.as_ref() else { return Vec::new() };
     let edit = ActionEntry { short: Some("Edit"), ..entry(A::Secondary, "Edit connection…", AppIcon::Settings, Some("secondary-enter")) };
+    // Phase 15f: a connection saved twice offers the merge sheet, after Edit.
+    let merge = info.twin.as_ref().map(|(_, name)| entry(A::MergeWith, jnana_explorer::twins::merge_label(name), AppIcon::Copy, None));
     if info.group == ConnGroup::Open {
-        return vec![
+        let mut out = vec![
             entry(A::Primary, "Switch to", AppIcon::Database, Some("enter")),
             entry(A::NewTerminal, "New terminal", AppIcon::Terminal, None),
             edit,
-            entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None),
-            entry(A::Disconnect, "Disconnect", AppIcon::Power, None),
         ];
+        out.extend(merge);
+        out.push(entry(A::MoveToGroup, "Move to group…", AppIcon::Schema, None));
+        out.push(entry(A::Disconnect, "Disconnect", AppIcon::Power, None));
+        return out;
     }
     let mut out = if info.needs_password() {
         vec![entry(A::EnterPassword, "Enter password…", AppIcon::Lock, Some("enter")), edit]
     } else {
         vec![entry(A::Primary, "Connect", AppIcon::Database, Some("enter")), edit]
     };
+    out.extend(merge);
     if matches!(info.sign(), Some(Sign::Refused { .. } | Sign::Unreachable { .. })) {
         out.push(entry(A::TryAgain, "Try again", AppIcon::Refresh, None));
     }
@@ -243,6 +251,13 @@ pub fn perform(
     if item.kind == Kind::Conn
         && let Target::Connection(id) = item.target
     {
+        // The merge sheet decides which copy is kept.
+        if action == RowAction::MergeWith {
+            if let Some((other, _)) = item.conn.as_ref().and_then(|c| c.twin.clone()) {
+                crate::merge::open_sheet(id, other, window, cx);
+            }
+            return;
+        }
         perform_on_connection(action, id, ws, window, cx);
         return;
     }
@@ -607,8 +622,30 @@ mod tests {
             last_used: None,
             earlier: false,
             not_answering: false,
+            twin: None,
         });
         c
+    }
+
+    #[test]
+    fn a_connection_saved_twice_offers_merge_with_after_edit() {
+        let ok = Sign::Ok { user: "u".into(), server: String::new() };
+        let twin = |group| {
+            let mut c = connection(group, ok.clone());
+            c.conn.as_mut().unwrap().twin = Some((Uuid::nil(), "Ledger dev".into()));
+            c
+        };
+        assert_eq!(
+            labels(&twin(ConnGroup::Saved)),
+            vec!["Connect", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Duplicate…", "Copy connection string"]
+        );
+        assert_eq!(
+            labels(&twin(ConnGroup::Open)),
+            vec!["Switch to", "New terminal", "Edit connection…", "Merge with Ledger dev…", "Move to group…", "Disconnect"]
+        );
+        assert_eq!(default_action(&twin(ConnGroup::Saved)), RowAction::Primary, "↵ still connects");
+        // No twin: no other palette change.
+        assert!(!actions_for(&connection(ConnGroup::Saved, ok)).iter().any(|e| e.action == RowAction::MergeWith));
     }
 
     #[test]

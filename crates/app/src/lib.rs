@@ -26,6 +26,7 @@ mod conn_tabs;
 pub mod dbeaver;
 pub mod dialogs;
 mod import_dbeaver;
+pub mod merge;
 mod nav;
 mod palette;
 mod preferences;
@@ -57,6 +58,7 @@ pub fn init(cx: &mut App) {
     // History tabs (phase 7): their key bindings.
     jnana_history::init(cx);
     palette::init(cx);
+    merge::bind_keys(cx);
     // Phase 11d: DBeaver's scripts and statements come with its connections.
     dbeaver::init(cx);
     scripts::init(cx);

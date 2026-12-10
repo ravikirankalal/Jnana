@@ -16,6 +16,7 @@ mod connections;
 mod grid;
 mod history_tab;
 mod layout_memory;
+mod merge;
 mod palette;
 mod palette_focus;
 mod reopen_tabs;

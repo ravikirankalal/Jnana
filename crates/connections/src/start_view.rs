@@ -75,9 +75,25 @@ struct Row {
     this_run: bool,
     /// Whether its server answered the launch's knock (phase 11f).
     reach: Reach,
+    /// Phase 15e: the user's own connection, found again by this scan
+    /// ("Already saved · also in SQL Developer").
+    saved_again: bool,
 }
 
 impl Row {
+    /// "Already saved · also in SQL Developer": where the scan found it.
+    fn saved_again_note(&self) -> Option<String> {
+        if !self.saved_again {
+            return None;
+        }
+        let places: Vec<String> = self.profile.also_in.iter().flat_map(|a| a.sources.iter().map(|s| s.label.clone())).collect();
+        Some(match places.as_slice() {
+            [] => "Already saved".into(),
+            [one] => format!("Already saved · also in {one}"),
+            [one, rest @ ..] => format!("Already saved · also in {one} and {} more", rest.len()),
+        })
+    }
+
     fn fix(&self) -> Fix {
         if self.reach.is_not_answering() {
             return Fix::Wait;
@@ -126,6 +142,8 @@ pub struct StartView {
     paste: Entity<InputState>,
     paste_error: Option<String>,
     selected: Option<Uuid>,
+    /// Phase 15e: × on the twin notice, until the next launch.
+    notice_hidden: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,7 +164,7 @@ impl StartView {
         if let Some(discovery) = Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
         }
-        Self { find, paste, paste_error: None, selected: None, _subscriptions: subscriptions }
+        Self { find, paste, paste_error: None, selected: None, notice_hidden: false, _subscriptions: subscriptions }
     }
 
     /// A readable connection string typed or pasted into either field
@@ -203,6 +221,7 @@ impl StartView {
             sign_in: discovery.map(|d| d.sign_in(p.id)).unwrap_or(SignIn::Untried),
             this_run: discovery.is_some_and(|d| d.tried_this_run(p.id)),
             reach: discovery.map(|d| d.reach(p.id)).unwrap_or(Reach::Answering),
+            saved_again: discovery.is_some_and(|d| d.is_saved_again(p.id)),
         };
         let mut groups: Vec<Option<String>> = store.groups().into_iter().map(|(g, _)| Some(g)).collect();
         groups.push(None);
@@ -288,6 +307,16 @@ fn server_text(row: &Row) -> String {
         Some(server) => server.to_string(),
         None => format!("{}:{}", row.profile.host, row.profile.port),
     }
+}
+
+/// The notice's words after "Same database saved twice:".
+fn twin_notice_text(a: &ConnectionProfile, b: &ConnectionProfile, more: usize) -> String {
+    let mut text = format!("{} and {} sign in to {} as {}.", a.display_name(), b.display_name(), a.database, a.user);
+    if more > 0 {
+        text.pop();
+        text.push_str(&format!(", and {more} more."));
+    }
+    text
 }
 
 /// `host:port/db`, the port left out when it is the engine's own.
@@ -471,8 +500,20 @@ impl StartView {
             )
     }
 
-    fn render_counts(&self, rows: &[&Row], progress: &Progress, theme: &Theme) -> impl IntoElement + use<> {
+    fn render_counts(&self, rows: &[&Row], progress: &Progress, theme: &Theme) -> AnyElement {
         let n = rows.len();
+        // Phase 15e: after a scan, "3 found · 1 already saved".
+        if !progress.running && progress.finished_at.is_some() && progress.already_saved > 0 {
+            return h_flex()
+                .id("start-counts")
+                .flex_none()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} found ·", progress.found))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(format!("{} already saved", progress.already_saved)))
+                .into_any_element();
+        }
         let text = if progress.running {
             format!("{} found so far", progress.found)
         } else if n == 1 {
@@ -480,7 +521,60 @@ impl StartView {
         } else {
             format!("{n} connections")
         };
-        div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
+        div().id("start-counts").flex_none().text_xs().text_color(theme.muted_foreground).child(text).into_any_element()
+    }
+
+    /// Phase 15e: "⧉ Same database saved twice: {A} and {B} sign in to {db}
+    /// as {user}." for a pair whose safety differs and isn't kept both, with
+    /// Compare… (the sheet) and × (hidden until the next launch). One line:
+    /// with several pairs, the first, then "and N more".
+    fn render_twin_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.notice_hidden {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let store = ProfileStore::global(cx);
+        let store = store.read(cx);
+        let pairs = store.asking_pairs();
+        let (a, b) = *pairs.first()?;
+        let (pa, pb) = (store.profile(a)?, store.profile(b)?);
+        let text = twin_notice_text(pa, pb, pairs.len() - 1);
+        Some(
+            h_flex()
+                .id("start-twin-notice")
+                .test_support()
+                .gap_2p5()
+                .text_sm()
+                .child(div().flex_none().text_color(theme.primary).child("⧉"))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .text_color(theme.muted_foreground)
+                        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child("Same database saved twice:"))
+                        .child(div().truncate().child(text)),
+                )
+                .child(
+                    Button::new("start-twin-compare")
+                        .outline()
+                        .xsmall()
+                        .label("Compare…")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(Intent::CompareConnections { a, b }))),
+                )
+                .child(
+                    Button::new("start-twin-dismiss")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .accessibility_label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice_hidden = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The summary of servers that don't answer, with Check again.
@@ -575,7 +669,17 @@ impl StartView {
                                         .text_color(theme.info)
                                         .child("just found"),
                                 )
-                            }),
+                            })
+                            .children(row.saved_again_note().map(|note| {
+                                div()
+                                    .id(row_id("start-saved-again", id))
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(note)
+                            })),
                     )
                     .child(
                         div()
@@ -1054,6 +1158,7 @@ impl Render for StartView {
                         )
                         .child(self.render_counts(&all, &progress, &theme)),
                 )
+                .children(self.render_twin_notice(cx))
                 .child(self.render_list(&sections, &progress, cx))
                 .children(self.render_dbeaver_card(cx))
                 .into_any_element()
@@ -1096,11 +1201,38 @@ mod tests {
         let mut profile = ConnectionProfile::new(engine);
         profile.host = "localhost".into();
         profile.port = port;
-        Row { profile, fresh: false, sign_in: SignIn::Untried, this_run: false, reach }
+        Row { profile, fresh: false, sign_in: SignIn::Untried, this_run: false, reach, saved_again: false }
     }
 
     fn down() -> Reach {
         Reach::NotAnswering { at: SystemTime::now(), detail: "Connection refused".into() }
+    }
+
+    /// Phase 15e: the notice's line, with "and N more" for more pairs.
+    #[test]
+    fn the_twin_notice_names_the_first_pair() {
+        let mut a = ConnectionProfile::new(Engine::Postgres);
+        a.name = "Ledger".into();
+        a.database = "ledger".into();
+        a.user = "app_ledger".into();
+        let mut b = a.clone();
+        b.name = "Ledger dev".into();
+        assert_eq!(twin_notice_text(&a, &b, 0), "Ledger and Ledger dev sign in to ledger as app_ledger.");
+        assert_eq!(twin_notice_text(&a, &b, 2), "Ledger and Ledger dev sign in to ledger as app_ledger, and 2 more.");
+    }
+
+    /// Phase 15e: a saved row the scan found again names the place.
+    #[test]
+    fn a_saved_row_found_again_says_where() {
+        let mut r = row(1521, Engine::Oracle, Reach::Answering);
+        assert!(r.saved_again_note().is_none());
+        r.saved_again = true;
+        r.profile.also_in = Some(jnana_db::found::AlsoIn {
+            sources: vec![jnana_db::found::SourceRef { place: "sqldeveloper", label: "SQL Developer".into(), detail: None, has_password: false }],
+            scripts: 0,
+            history: 0,
+        });
+        assert_eq!(r.saved_again_note().as_deref(), Some("Already saved · also in SQL Developer"));
     }
 
     #[test]

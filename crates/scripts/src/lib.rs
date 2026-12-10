@@ -183,6 +183,33 @@ impl Scripts {
         }
     }
 
+    /// Phase 15c: the folders listed for a merged-away connection `from` are
+    /// added to `to`'s (those it doesn't list already). `from` keeps its
+    /// list so an Undo finds it; returns the folders added to `to`, for
+    /// [`Self::unmerge_folders`].
+    pub fn merge_folders(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> Vec<PathBuf> {
+        let jnana = self.jnana_folder_of(to);
+        let added: Vec<PathBuf> =
+            self.settings.folders(from).to_vec().into_iter().filter(|p| self.settings.add_folder(to, p.clone(), &jnana)).collect();
+        if !added.is_empty() {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(to)));
+        }
+        added
+    }
+
+    /// Undo of [`Self::merge_folders`]: `added` is unlisted for `to` again.
+    pub fn unmerge_folders(&mut self, to: Uuid, added: &[PathBuf], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for p in added {
+            changed |= self.settings.remove_folder(to, p);
+        }
+        if changed {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(to)));
+        }
+    }
+
     /// Asks every Scripts view showing the connection to read its folders
     /// from disk again.
     pub fn refresh(&mut self, conn: Uuid, cx: &mut Context<Self>) {

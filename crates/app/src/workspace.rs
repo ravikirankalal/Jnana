@@ -11,6 +11,7 @@ mod agent_ui;
 mod connection;
 mod files;
 mod history_ui;
+mod merge_ui;
 mod pool_ui;
 mod restore_ui;
 mod scratch_ui;
@@ -315,6 +316,9 @@ pub struct Workspace {
     /// opened; each connection's strip shows its own after its terminals.
     histories: Vec<(Uuid, Entity<jnana_history::HistoryTab>)>,
     history_subscriptions: HashMap<EntityId, Subscription>,
+    /// Phase 15c: what each merge moved, by the merged-away id, so Undo
+    /// moves it back.
+    merged_open: HashMap<Uuid, merge_ui::MovedOpen>,
 }
 
 impl Workspace {
@@ -352,6 +356,7 @@ impl Workspace {
                 }
             }
             Intent::ShowHistory { connection, key, sql } => self.show_history(*connection, *key, sql.clone(), window, cx),
+            Intent::CompareConnections { a, b } => crate::merge::open_sheet(*a, *b, window, cx),
         }
     }
 
@@ -451,6 +456,23 @@ impl Workspace {
                     this.persist_session(cx);
                     return;
                 }
+                // Phase 15c: a merge moves what the merged-away copy had
+                // open before Changed (emitted after it) would close it.
+                match *event {
+                    ProfileEvent::Merged { kept, dropped } => {
+                        this.on_merged(kept, dropped, window, cx);
+                        return;
+                    }
+                    ProfileEvent::MergeUndone { kept, dropped } => {
+                        this.on_merge_undone(kept, dropped, window, cx);
+                        return;
+                    }
+                    ProfileEvent::PassDone => {
+                        crate::merge::toast_pass(window, cx);
+                        return;
+                    }
+                    _ => {}
+                }
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 let removed = this.conns.retain(|id| known.contains(&id));
@@ -507,6 +529,11 @@ impl Workspace {
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
                 E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+                // Phase 15: Merge with {other}… and Undo merge on the row menu.
+                E::MergeWith { id, other } => crate::merge::open_sheet(*id, *other, window, cx),
+                E::UndoMerge { kept } => {
+                    ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(*kept, cx));
+                }
             }
         }));
         // The scan's progress in the status bar and the dot on +.
@@ -567,9 +594,13 @@ impl Workspace {
             terminal_subscriptions: HashMap::new(),
             histories: Vec::new(),
             history_subscriptions: HashMap::new(),
+            merged_open: HashMap::new(),
         };
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        // Phase 15c: a pass at launch that ran before this window listened
+        // still gets its one toast.
+        cx.defer_in(window, |_, window, cx| crate::merge::toast_pass(window, cx));
         // Agent status follows the session's time (canvas agent-status).
         this.start_agent_ticker(window, cx);
         this.restoring = false;

@@ -133,8 +133,10 @@ impl ProfileStore {
         self.persist(cx);
         let undo = MergeUndo { kept_before, kept_after, dropped, dropped_index, was_kept_both, history, agents, automatic };
         self.undos.push(undo.clone());
-        cx.emit(ProfileEvent::Changed);
+        // Merged first: the app moves the dropped id's tabs before Changed
+        // would close them as a deleted connection's.
         cx.emit(ProfileEvent::Merged { kept: keep, dropped: drop });
+        cx.emit(ProfileEvent::Changed);
         cx.notify();
         Some(undo)
     }

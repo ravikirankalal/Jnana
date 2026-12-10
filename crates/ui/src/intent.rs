@@ -32,6 +32,9 @@ pub enum Intent {
     /// Open (or bring forward) the history tab of query `key` on
     /// `connection` (phase 7); `sql` is shown while History has no run of it.
     ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: Option<String> },
+    /// Phase 15: open the "Same database saved twice" sheet for two saved
+    /// copies of one connection (the Start view notice's Compare…).
+    CompareConnections { a: Uuid, b: Uuid },
 }
 
 /// Which tab [`Intent::GoToTab`] brings forward.

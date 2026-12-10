@@ -266,6 +266,40 @@ impl SessionFile {
         file
     }
 
+    /// Phase 15c: records saved before a merge find the kept connection.
+    /// `resolve` maps a merged-away id to the one it was merged into (and
+    /// any other id to itself); two records that land on one id become one,
+    /// the first's tabs then the second's.
+    pub fn resolve_aliases(&mut self, resolve: impl Fn(Uuid) -> Uuid) {
+        let mut connections: Vec<SavedConnection> = Vec::new();
+        for mut c in std::mem::take(&mut self.session.connections) {
+            c.id = resolve(c.id);
+            match connections.iter_mut().find(|o| o.id == c.id) {
+                Some(o) => o.tabs.extend(c.tabs),
+                None => connections.push(c),
+            }
+        }
+        self.session.connections = connections;
+        self.session.front = self.session.front.map(&resolve);
+        let mut fronts: Vec<(Uuid, usize)> = Vec::new();
+        for (id, ix) in std::mem::take(&mut self.fronts) {
+            let id = resolve(id);
+            if !fronts.iter().any(|(o, _)| *o == id) {
+                fronts.push((id, ix));
+            }
+        }
+        self.fronts = fronts;
+        let mut remembered: Vec<Remembered> = Vec::new();
+        for mut r in std::mem::take(&mut self.remembered) {
+            r.saved.id = resolve(r.saved.id);
+            match remembered.iter_mut().find(|o| o.saved.id == r.saved.id) {
+                Some(o) => o.saved.tabs.extend(r.saved.tabs),
+                None => remembered.push(r),
+            }
+        }
+        self.remembered = remembered;
+    }
+
     /// What is remembered once Jnana starts again: the connections it
     /// remembered, and the ones open when it quit (14l; relaunch opens no
     /// connection by itself, phase 11f).
@@ -332,7 +366,13 @@ pub fn load(cx: &App) -> Option<SavedSession> {
 /// Everything the window last saved, remembered connections included.
 pub fn load_file(cx: &App) -> Option<SessionFile> {
     let text = std::fs::read_to_string(path(cx)?).ok()?;
-    Some(SessionFile::parse(&text))
+    let mut file = SessionFile::parse(&text);
+    // Phase 15c: a record saved before a merge finds the kept connection.
+    if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
+        let profiles = profiles.read(cx);
+        file.resolve_aliases(|id| profiles.resolve(id));
+    }
+    Some(file)
 }
 
 /// Saves `session`; written through a temporary file so a crash never
@@ -435,6 +475,23 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 15c: a session saved before a merge finds the kept connection;
+    /// two records on one id become one.
+    #[test]
+    fn records_saved_before_a_merge_find_the_kept_connection() {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut file = SessionFile::default();
+        file.session.connections.push(SavedConnection { id: kept, tabs: vec![SavedTab::Draft(PathBuf::from("a.sql"))] });
+        file.session.connections.push(SavedConnection { id: dropped, tabs: vec![SavedTab::Draft(PathBuf::from("b.sql"))] });
+        file.session.front = Some(dropped);
+        file.fronts = vec![(dropped, 1)];
+        file.resolve_aliases(|id| if id == dropped { kept } else { id });
+        assert_eq!(file.session.connections.len(), 1);
+        assert_eq!(file.session.connections[0].tabs.len(), 2);
+        assert_eq!(file.session.front, Some(kept));
+        assert_eq!(file.fronts, vec![(kept, 1)]);
+    }
 
     #[test]
     fn the_session_reads_back_as_written() {

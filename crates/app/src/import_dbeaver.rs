@@ -257,7 +257,9 @@ impl ImportDialog {
         } else {
             Vec::new()
         };
-        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key)) {
+        // Phase 15e: a connection already saved is unticked, and its
+        // scripts still come (to the saved one).
+        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key) || (r.existing.is_some() && (bring.scripts || bring.statements))) {
             let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
             let id = match row.existing {
                 Some(id) => id,
@@ -351,6 +353,16 @@ impl ImportDialog {
                     d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
+                // Phase 15e: the import ends with the automatic merge pass,
+                // once its scripts and statements are in (two copies of one
+                // database become one, with Undo in the toast). The done
+                // page then names the connections that remain.
+                let store = ProfileStore::global(cx);
+                store.update(cx, |s, cx| s.run_pass(cx));
+                let mut imported = imported;
+                for row in &mut imported {
+                    row.id = store.read(cx).resolve(row.id);
+                }
                 this.imported = imported;
                 this.page = Page::Done;
                 cx.notify();
@@ -669,7 +681,19 @@ impl ImportDialog {
             if comes.is_empty() {
                 comes.push("Connection only: no scripts linked to it".into());
             }
-            let comes = if existing {
+            // Phase 15e: a saved one names its twin; one whose safety
+            // differs says so in ochre (the scripts still go to it).
+            let saved = row.existing.and_then(|id| ProfileStore::global(cx).read(cx).profile(id).cloned());
+            let warn = saved.as_ref().is_some_and(|s| saved_safety_differs(s, row));
+            let comes = if let Some(s) = &saved {
+                let name = s.display_name();
+                if warn {
+                    let env = s.environment.map(|e| format!(", which is {}", e.label())).unwrap_or_default();
+                    format!("Same database and user as {name}{env}. Its script goes to {name}; compare the two after import.")
+                } else {
+                    format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))
+                }
+            } else if existing {
                 format!("Already in Jnana: adds {}", plural(row.scripts, "script"))
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
                 "You’ll set a password".into()
@@ -730,7 +754,16 @@ impl ImportDialog {
                             .child(mark)
                             .child(div().truncate().child(words)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(comes))
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("import-comes-{}", row.key).into()))
+                            .flex_1()
+                            .min_w_0()
+                            .when(!warn, |d| d.truncate())
+                            .text_xs()
+                            .text_color(if warn { theme.warning } else { theme.muted_foreground })
+                            .child(comes),
+                    )
                     .into_any_element(),
             );
         }
@@ -763,12 +796,14 @@ impl ImportDialog {
             );
         }
         let n = self.plan.len() + found.unsupported.len();
+        let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
+        let heading = if saved > 0 { format!("{n} connections · {saved} already saved") } else { format!("{n} connections") };
         v_flex()
             .gap_3()
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{n} connections")))
+                    .child(div().id("import-heading").font_weight(FontWeight::SEMIBOLD).child(heading))
                     .child(
                         div()
                             .text_sm()
@@ -941,9 +976,12 @@ impl ImportDialog {
                     .filter(|r| self.ticked.contains(&r.key) && (r.imported.profile.password.is_empty() || !self.bring.passwords))
                     .count();
                 let need = self.plan.iter().filter(|r| self.ticked.contains(&r.key) && !r.imported.needs_you.is_empty()).count();
+                // Phase 15e: saved ones are unticked; their scripts still come.
+                let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
                 note = h_flex()
                     .gap_1()
                     .child(format!("{selected} selected ·"))
+                    .when(saved > 0, |n| n.child(format!("{saved} already saved, their scripts come along ·")))
                     .child(div().text_color(theme.success).child(format!("{ok} signs in")))
                     .child("·")
                     .child(div().text_color(theme.danger).child(format!("{refused} refused")))
@@ -1048,4 +1086,39 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// "1 script", "3 scripts".
 fn plural(n: usize, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
+}
+
+/// Phase 15e: whether the DBeaver copy `row` differs in safety from the
+/// saved connection it matches (the ochre line): Production on one side,
+/// read only, Confirm commits, TLS (decision 2's list; agent access is
+/// Jnana's own, so the DBeaver copy has none to differ in).
+fn saved_safety_differs(saved: &jnana_db::ConnectionProfile, row: &PlanRow) -> bool {
+    copy_differs(saved, &row.imported.profile, row.environment)
+}
+
+/// `copy` landing in `environment` differs in safety from `saved`.
+fn copy_differs(saved: &jnana_db::ConnectionProfile, copy: &jnana_db::ConnectionProfile, environment: Environment) -> bool {
+    let mut copy = copy.clone();
+    copy.environment = Some(environment);
+    let open = jnana_connections::merge::OpenState::default();
+    !jnana_connections::merge::differences(saved, &copy, &open).is_empty()
+}
+
+#[cfg(test)]
+mod twin_tests {
+    use super::*;
+
+    #[test]
+    fn a_production_twin_differs_and_a_plain_one_doesnt() {
+        let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        saved.host = "db.example.internal".into();
+        saved.database = "ledger".into();
+        saved.user = "app_ledger".into();
+        saved.environment = Some(Environment::Development);
+        let copy = saved.clone();
+        assert!(!copy_differs(&saved, &copy, Environment::Development));
+        saved.environment = Some(Environment::Production);
+        assert!(copy_differs(&saved, &copy, Environment::Development));
+        assert!(!copy_differs(&saved, &copy, Environment::Production));
+    }
 }

@@ -137,6 +137,16 @@ impl Hub {
         cx.try_global::<GlobalHub>().map(|g| g.0.clone())
     }
 
+    /// Phase 15c: the sessions' holds through the merged-into map.
+    fn follow_merges(&mut self, cx: &mut Context<Self>) {
+        let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) else { return };
+        let links = profiles.read(cx).links().clone();
+        if self.sessions.resolve_connections(|id| links.resolve(id)) {
+            sessions::save(&self.sessions);
+            cx.notify();
+        }
+    }
+
     pub fn client_name(&self, id: ClientId) -> Option<String> {
         self.clients.iter().find(|c| c.id == id).map(|c| c.name.clone())
     }
@@ -794,6 +804,30 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     // 14j: the sessions kept across a restart, waiting for their agents.
     let hub = cx.new(|_| Hub { sessions: sessions::load(), ..Hub::default() });
     cx.set_global(GlobalHub(hub.clone()));
+    // Phase 15c (decision 10): holds kept on a merged-away connection move to
+    // the kept one, at launch and after each merge.
+    // The merge planner asks who holds what (decision 2: two agents holding
+    // the two copies wait). Read from the hub, never the profile store,
+    // which is mid-update when it asks.
+    cx.set_global(jnana_connections::OpenStateHook(std::rc::Rc::new(|cx: &App, open: &mut jnana_connections::merge::OpenState| {
+        let Some(hub) = Hub::try_global(cx) else { return };
+        for s in hub.read(cx).sessions.all() {
+            for (connection, _) in &s.holds {
+                open.held_by.insert(*connection, s.name.clone());
+            }
+        }
+    })));
+    if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
+        hub.update(cx, |h, cx| h.follow_merges(cx));
+        cx.subscribe(&profiles, |_, event: &jnana_connections::ProfileEvent, cx| {
+            if matches!(event, jnana_connections::ProfileEvent::Merged { .. } | jnana_connections::ProfileEvent::PassDone)
+                && let Some(hub) = Hub::try_global(cx)
+            {
+                hub.update(cx, |h, cx| h.follow_merges(cx));
+            }
+        })
+        .detach();
+    }
     started_at();
     // An access change (connection dialog, Preferences) is told to the
     // agents working there.

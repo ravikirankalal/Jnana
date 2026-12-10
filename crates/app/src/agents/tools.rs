@@ -45,7 +45,47 @@ const MAX_LINES: usize = 200;
 /// A tool's answer, or its refusal in the one shape (phase 14d).
 pub(super) type Res = Result<Value, AgentError>;
 
+/// Every tool call. Phase 15c (decision 10): a connection id that was
+/// merged away is read as the connection it was merged into, and the
+/// answer says so in `connection_merged`. It isn't an error and carries no
+/// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let Some((was, now, name)) = cx.update(|cx| merged_connection_arg(args, cx)) else {
+        return run_tool(client, tool, args, t, cx).await;
+    };
+    let mut args = args.clone();
+    args["connection"] = json!(now.to_string());
+    let mut out = run_tool(client, tool, &args, t, cx).await?;
+    if let Some(o) = out.as_object_mut() {
+        o.insert("connection_merged".into(), connection_merged_json(was, now, &name));
+    }
+    Ok(out)
+}
+
+/// `args.connection` when it is the id of a connection merged into another:
+/// (the old id, the kept id, the kept connection's name).
+fn merged_connection_arg(args: &Value, cx: &App) -> Option<(Uuid, Uuid, String)> {
+    let was = Uuid::parse_str(str_arg(args, "connection")?.trim()).ok()?;
+    let store = jnana_connections::ProfileStore::try_global(cx)?;
+    let store = store.read(cx);
+    if store.profile(was).is_some() {
+        return None;
+    }
+    let now = store.resolve(was);
+    let kept = store.profile(now)?;
+    (now != was).then(|| (was, now, agent_name(kept)))
+}
+
+/// The note on an answer given for a merged-away id.
+pub(super) fn connection_merged_json(was: Uuid, now: Uuid, name: &str) -> Value {
+    json!({
+        "was": was.to_string(),
+        "now": now.to_string(),
+        "note": format!("The user's two saved copies of this connection were merged into {name}; this ran on {name} ({now}). Use that id from now on."),
+    })
+}
+
+async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // The user's rule: a confirmation (Run anyway, Run it, a typed name)
     // blocks the window; nothing acts there behind it.
     if super::prompts::guarded(tool, args)
@@ -2410,6 +2450,18 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 15c: the note an answer for a merged-away id carries; no error
+    /// shape, no hint to retry.
+    #[test]
+    fn a_merged_away_id_is_told_where_it_went() {
+        let (was, now) = (Uuid::new_v4(), Uuid::new_v4());
+        let v = connection_merged_json(was, now, "Ledger");
+        assert_eq!(v["was"], json!(was.to_string()));
+        assert_eq!(v["now"], json!(now.to_string()));
+        assert!(v["note"].as_str().is_some_and(|n| n.contains("merged into Ledger")));
+        assert!(v.get("hint").is_none() && v.get("error").is_none());
+    }
 
     /// Live bug: an agent's `UPDATE …; COMMIT;` committed with Confirm
     /// commits on. The COMMIT at the end is held (not run, waits for the

@@ -104,6 +104,11 @@ pub enum ConnectionsPageEvent {
     NewTerminal(Uuid),
     /// Disconnect it (the shell asks about open transactions).
     Disconnect(Uuid),
+    /// "Merge with {other}…" (phase 15f): the merge sheet for `id` and its
+    /// twin `other`; the sheet decides which copy is kept.
+    MergeWith { id: Uuid, other: Uuid },
+    /// "Undo merge" on the kept connection, after the toast is gone.
+    UndoMerge { kept: Uuid },
 }
 
 // ---------------------------------------------------------------------------
@@ -956,6 +961,24 @@ impl ConnectionsPage {
                 .children(env.map(|e| div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())))
                 .into_any_element(),
         };
+        // ⧉ at the row's right end when the same database and user is
+        // saved twice with different safety (phase 15f, board 2a); its
+        // words in the hover, in the accent colour.
+        let twins = crate::twins::twins_of(id, cx);
+        let twin_marker = twins.marker().map(|twin| {
+            let tip = crate::twins::same_as(&twin.name);
+            let marker_id = match place {
+                Place::Open { .. } => format!("connections-page-open-twin-{id}"),
+                Place::List { .. } => format!("connections-page-twin-{id}"),
+            };
+            div()
+                .id(ElementId::Name(marker_id.into()))
+                .flex_none()
+                .text_sm()
+                .text_color(theme.primary)
+                .child(crate::twins::TWIN_GLYPH)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        });
         let dragged = Dragged { id, name: name.clone(), mark };
         let sel_click = sel.clone();
         let sel_right = sel.clone();
@@ -1006,7 +1029,8 @@ impl ConnectionsPage {
             .child(jnana_ui::engine_icon(mark, cx).small())
             .child(label)
             .children(right)
-            .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &focus, menu, window, cx))
+            .children(twin_marker)
+            .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &twins, &focus, menu, window, cx))
             .into_any_element()
     }
 }
@@ -1086,11 +1110,13 @@ fn conn_menu(
     id: Uuid,
     open: bool,
     needs_password: bool,
+    twins: &crate::twins::Twins,
     focus: &FocusHandle,
     menu: PopupMenu,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let menu = twin_items(page, id, twins, menu.action_context(focus.clone()));
     let item = |label: &'static str, f: fn(&mut ConnectionsPage, Uuid, &mut Window, &mut Context<ConnectionsPage>)| {
         let page = page.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -1176,6 +1202,59 @@ fn conn_menu(
     )
 }
 
+/// The row menu's first lines for a connection saved twice (phase 15f,
+/// board 2a): "⧉ Same as {other}: same database and user", "Merge with
+/// {other}…" (kept-both pairs too: how the user changes their mind), then
+/// "Undo merge" on the kept connection while the store still holds that
+/// Undo; a separator before the usual items. Nothing for other rows.
+fn twin_items(page: &gpui_kit::WeakEntity<ConnectionsPage>, id: Uuid, twins: &crate::twins::Twins, menu: PopupMenu) -> PopupMenu {
+    let entries = twin_entries(twins);
+    if entries.is_empty() {
+        return menu;
+    }
+    let mut menu = menu;
+    for entry in entries {
+        menu = match entry {
+            TwinEntry::Note(text) => menu.item(PopupMenuItem::label(text)),
+            TwinEntry::Merge { other, label } => {
+                let page = page.clone();
+                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    _ = page.update(cx, |_, cx| cx.emit(ConnectionsPageEvent::MergeWith { id, other }));
+                }))
+            }
+            TwinEntry::Undo => {
+                let page = page.clone();
+                menu.item(PopupMenuItem::new(crate::twins::UNDO_MERGE).on_click(move |_, _, cx| {
+                    _ = page.update(cx, |_, cx| cx.emit(ConnectionsPageEvent::UndoMerge { kept: id }));
+                }))
+            }
+        };
+    }
+    menu.separator()
+}
+
+/// One of the twin lines at the top of a row menu, as data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TwinEntry {
+    Note(String),
+    Merge { other: Uuid, label: String },
+    Undo,
+}
+
+/// The twin lines a row menu starts with, in the canvas order: the note,
+/// Merge with…, Undo merge.
+fn twin_entries(twins: &crate::twins::Twins) -> Vec<TwinEntry> {
+    let mut out = Vec::new();
+    if let Some(twin) = twins.menu_twin() {
+        out.push(TwinEntry::Note(format!("{} {}", crate::twins::TWIN_GLYPH, crate::twins::same_as(&twin.name))));
+        out.push(TwinEntry::Merge { other: twin.id, label: crate::twins::merge_label(&twin.name) });
+    }
+    if twins.can_undo {
+        out.push(TwinEntry::Undo);
+    }
+    out
+}
+
 /// A group's menu (board `ConnPageManage`, right).
 fn group_menu(
     page: &gpui_kit::WeakEntity<ConnectionsPage>,
@@ -1253,6 +1332,39 @@ fn address(p: &ConnectionProfile) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn twin(name: &str, kept_both: bool, safety_differs: bool) -> crate::twins::Twin {
+        crate::twins::Twin { id: Uuid::new_v4(), name: name.to_string().into(), kept_both, safety_differs }
+    }
+
+    #[test]
+    fn a_twins_menu_starts_with_the_note_and_merge_as_drawn() {
+        let ledger = twin("Ledger", false, true);
+        let twins = crate::twins::Twins { twins: vec![ledger.clone()], can_undo: false };
+        assert_eq!(
+            twin_entries(&twins),
+            vec![
+                TwinEntry::Note("⧉ Same as Ledger: same database and user".into()),
+                TwinEntry::Merge { other: ledger.id, label: "Merge with Ledger…".into() },
+            ],
+            "board 2a: note, Merge with…, then the separator and Connect…"
+        );
+    }
+
+    #[test]
+    fn a_kept_both_pair_keeps_merge_with_in_its_menu() {
+        let admin = twin("Ledger admin", true, true);
+        let twins = crate::twins::Twins { twins: vec![admin.clone()], can_undo: false };
+        assert!(twins.marker().is_none());
+        assert!(twin_entries(&twins).contains(&TwinEntry::Merge { other: admin.id, label: "Merge with Ledger admin…".into() }));
+    }
+
+    #[test]
+    fn undo_merge_only_while_the_store_holds_the_undo() {
+        let merged = crate::twins::Twins { twins: Vec::new(), can_undo: true };
+        assert_eq!(twin_entries(&merged), vec![TwinEntry::Undo], "the kept connection, toast gone");
+        assert!(twin_entries(&crate::twins::Twins::default()).is_empty(), "no twin, no undo: the usual menu");
+    }
 
     fn conn(name: &str, group: Option<&str>) -> Facts {
         Facts {

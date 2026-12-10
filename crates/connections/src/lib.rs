@@ -36,7 +36,7 @@ pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
 pub use jnana_db::LogPage;
 pub use log::{LogEvent, StatementLog};
 pub use model::{ConnStatus, ConnectionRegistry, KEYCHAIN_WAIT, MetaSource, RegistryEvent, SessionView, borrower};
-pub use profiles::{ProfileEvent, ProfileStore, group_label, normalize_group};
+pub use profiles::{OpenStateHook, PassOutcome, ProfileEvent, ProfileStore, group_label, normalize_group};
 pub use schema_menu::SchemaMenu;
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
 pub use sessions::session_id_label;

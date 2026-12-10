@@ -211,6 +211,11 @@ impl ProfileStore {
         cx.global::<GlobalProfilesRef>().0.clone()
     }
 
+    /// The store, when it is installed (some headless tests don't).
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalProfilesRef>().map(|g| g.0.clone())
+    }
+
     pub fn profiles(&self) -> &[ConnectionProfile] {
         &self.profiles
     }
