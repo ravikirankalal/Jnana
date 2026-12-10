@@ -129,6 +129,8 @@ impl ProfileStore {
             *slot = kept_after.clone();
         }
         self.profiles.retain(|p| p.id != drop);
+        // Its secrets go with it; Undo saves them again from `dropped`.
+        self.forget_secrets.push(drop);
         self.sync_groups();
         self.persist(cx);
         let undo = MergeUndo { kept_before, kept_after, dropped, dropped_index, was_kept_both, history, agents, automatic };

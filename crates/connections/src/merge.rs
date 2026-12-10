@@ -251,6 +251,13 @@ pub fn password_pick(kept: &ConnectionProfile, dropped: &ConnectionProfile) -> P
     if kept.password == dropped.password {
         return PasswordPick::Kept;
     }
+    // An empty password never wins over a saved one.
+    if kept.password.is_empty() {
+        return PasswordPick::Dropped;
+    }
+    if dropped.password.is_empty() {
+        return PasswordPick::Kept;
+    }
     let sign_in = |p: &ConnectionProfile| p.origin.as_ref().and_then(|o| o.last_sign_in);
     match (sign_in(kept), sign_in(dropped)) {
         (Some((SignInKind::Ok, _)), Some((SignInKind::Ok, _))) => PasswordPick::Ask,
@@ -535,6 +542,27 @@ mod tests {
         assert_eq!(password_pick(&found(SignInKind::Refused, "a"), &found(SignInKind::Ok, "b")), PasswordPick::Dropped);
         assert_eq!(password_pick(&found(SignInKind::Ok, "a"), &found(SignInKind::Unreachable, "b")), PasswordPick::Kept);
         assert_eq!(password_pick(&found(SignInKind::Untried, "a"), &found(SignInKind::Untried, "b")), PasswordPick::Kept);
+    }
+
+    /// The saved password survives a merge: an empty one never wins, the
+    /// kept copy's or the dropped one's, whatever the sign-ins said.
+    #[test]
+    fn an_empty_password_never_wins_a_merge() {
+        use jnana_db::found::SignInKind;
+        let found = |kind: SignInKind, pw: &str| {
+            let mut p = profile("APP@localhost", "localhost");
+            p.password = pw.into();
+            p.origin = Some(origin(Some(kind)));
+            p
+        };
+        for (k, d) in [(SignInKind::Untried, SignInKind::Untried), (SignInKind::Ok, SignInKind::NoPassword), (SignInKind::Refused, SignInKind::Untried)] {
+            assert_eq!(password_pick(&found(k, ""), &found(d, "secret")), PasswordPick::Dropped, "{k:?}/{d:?}");
+            assert_eq!(password_pick(&found(d, "secret"), &found(k, "")), PasswordPick::Kept, "{d:?}/{k:?}");
+        }
+        let (kept, dropped) = (found(SignInKind::Untried, ""), found(SignInKind::Untried, "secret"));
+        let safety = stricter(&kept, &dropped, &OpenState::default());
+        let merged = merged_profile(&kept, &dropped, &safety, password_pick(&kept, &dropped));
+        assert_eq!((merged.id, merged.password.as_str()), (kept.id, "secret"));
     }
 
     #[test]

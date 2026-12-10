@@ -681,6 +681,15 @@ impl ConnectionRegistry {
                 }
             };
             _ = this.update(cx, |this, cx| {
+                // Signed in: a found profile no longer says "Needs a password".
+                if let Ok(conn) = &opened {
+                    let server = conn.info.version.clone();
+                    cx.defer(move |cx| {
+                        if let Some(d) = crate::Discovery::try_global(cx) {
+                            d.update(cx, |d, cx| d.note_connected(id, server, cx));
+                        }
+                    });
+                }
                 let status = match opened {
                     Ok(conn) => {
                         this.bridge(id, &conn, cx);

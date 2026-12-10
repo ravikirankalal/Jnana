@@ -752,7 +752,23 @@ impl Discovery {
             {
                 self.sign_ins.insert(p.id, kind.to_sign_in(p));
             }
+            // A password is there now (typed in the prompt or Edit, or loaded
+            // from the keychain): "Needs a password" no longer holds, and
+            // the rows offer Connect. The next sign-in says how it went.
+            if !p.password.is_empty() && matches!(self.sign_ins.get(&p.id), Some(SignIn::NoPassword)) {
+                self.sign_ins.insert(p.id, SignIn::Untried);
+            }
         }
+    }
+
+    /// A connect signed in to `id` (the user opened it): a found profile's
+    /// sign-in state, and the kept `last_sign_in`, say so.
+    pub fn note_connected(&mut self, id: Uuid, server: String, cx: &mut Context<Self>) {
+        let Some(user) = ProfileStore::global(cx).read(cx).profile(id).filter(|p| p.origin.is_some()).map(|p| p.user.clone()) else { return };
+        if matches!(self.sign_ins.get(&id), Some(SignIn::Ok { .. })) && self.this_run.contains(&id) {
+            return;
+        }
+        self.signed_in(id, SignIn::Ok { user, server }, cx);
     }
 
     fn place_mut(&mut self, id: &str) -> Option<&mut PlaceStatus> {
@@ -1064,6 +1080,45 @@ mod tests {
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
                 assert!(!d.dbeaver_unread());
             })
+        });
+    }
+
+    /// The user's report (10 Dec, POD2_ORACLE1): a found connection whose
+    /// last sign-in said "no password" kept saying "Needs a password"
+    /// after the user typed one (prompt or Edit), and after it connected.
+    /// A password there now offers Connect; a connect that signed in is
+    /// kept as signed in.
+    #[gpui_kit::test]
+    fn a_saved_password_clears_needs_a_password_and_a_connect_says_signed_in(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let mut p = candidate("10.0.0.9").profile;
+        p.origin = Some(found::Origin {
+            key: found::key(&p),
+            sources: Vec::new(),
+            imported_at: SystemTime::now(),
+            last_sign_in: Some((found::SignInKind::NoPassword, SystemTime::now())),
+            scripts: 0,
+            history: 0,
+        });
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        let discovery = cx.update(|cx| install(cx, None));
+        cx.update(|cx| assert_eq!(discovery.read(cx).sign_in(id), SignIn::NoPassword, "as it was kept"));
+
+        // The prompt (or Edit) saves a password.
+        let mut typed = p.clone();
+        typed.password = "pw".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(typed, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(discovery.read(cx).sign_in(id), SignIn::Untried, "a password is there: Connect, not Enter password"));
+
+        // A connect signs in: kept as signed in, on the profile too.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.note_connected(id, "Oracle 19c".into(), cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(matches!(discovery.read(cx).sign_in(id), SignIn::Ok { .. }));
+            let kept = store.read(cx).profile(id).and_then(|p| p.origin.as_ref()).and_then(|o| o.last_sign_in).map(|(k, _)| k);
+            assert_eq!(kept, Some(found::SignInKind::Ok));
         });
     }
 }
