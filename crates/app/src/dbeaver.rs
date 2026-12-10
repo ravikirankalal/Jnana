@@ -146,6 +146,9 @@ fn unmerge_imported(store: &gpui_kit::Entity<ProfileStore>, ids: &[Uuid], cx: &m
 
 /// DBeaver's usual data folders on this computer.
 pub fn usual_places() -> Vec<dbeaver::Place> {
+    if let Some(fixture) = fixture_place() {
+        return vec![fixture];
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(target_os = "macos") {
@@ -157,6 +160,18 @@ pub fn usual_places() -> Vec<dbeaver::Place> {
         }
     });
     dbeaver::locate::places(&home, Some(&data))
+}
+
+/// QA hook (debug builds driven by automation only): with
+/// `JNANA_AUTOMATION=1`, `JNANA_DBEAVER_DATA` names a `DBeaverData` folder
+/// (a test fixture) that the import reads instead of the usual places, so
+/// QA needs no native folder picker. Release builds never read it.
+fn fixture_place() -> Option<dbeaver::Place> {
+    if !cfg!(debug_assertions) || std::env::var_os("JNANA_AUTOMATION").is_none_or(|v| v != "1") {
+        return None;
+    }
+    let path = std::env::var_os("JNANA_DBEAVER_DATA").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())?;
+    Some(dbeaver::Place { path, label: "Test fixture (JNANA_DBEAVER_DATA)" })
 }
 
 /// The scripts of DBeaver connection `dbeaver_id`.

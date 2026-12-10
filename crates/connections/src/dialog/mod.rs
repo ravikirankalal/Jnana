@@ -645,7 +645,8 @@ impl ConnectionDialog {
     fn duplicate_of(&mut self, source: ConnectionProfile, from_edit: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let mut copy = source.clone();
         copy.id = Uuid::new_v4();
-        copy.name = format!("{} copy", source.display_name());
+        let taken: Vec<String> = ProfileStore::try_global(cx).map(|s| s.read(cx).profiles().iter().map(|p| p.display_name()).collect()).unwrap_or_default();
+        copy.name = twin::copy_name(&source.display_name(), &taken);
         copy.password.clear();
         if let Some(ssh) = &mut copy.ssh {
             ssh.secret.clear();

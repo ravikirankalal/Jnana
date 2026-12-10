@@ -55,16 +55,41 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     };
     let mut args = args.clone();
     args["connection"] = json!(now.to_string());
-    let mut out = run_tool(client, tool, &args, t, cx).await?;
-    if let Some(o) = out.as_object_mut() {
-        o.insert("connection_merged".into(), connection_merged_json(was, now, &name));
+    let result = run_tool(client, tool, &args, t, cx).await;
+    mark_merged(result, was, now, &name)
+}
+
+/// QA D-A: every answer for a merged-away id says so, a refusal too.
+pub(super) fn mark_merged(result: Res, was: Uuid, now: Uuid, name: &str) -> Res {
+    match result {
+        Ok(mut out) => {
+            if let Some(o) = out.as_object_mut() {
+                o.insert("connection_merged".into(), connection_merged_json(was, now, name));
+            }
+            Ok(out)
+        }
+        Err(e) => Err(merged_refusal(e, was, now, name)),
     }
-    Ok(out)
+}
+
+/// A refusal for a call on a merged-away id: it carries
+/// `connection_merged` and names the kept connection it was tried on.
+pub(super) fn merged_refusal(mut e: AgentError, was: Uuid, now: Uuid, name: &str) -> AgentError {
+    let mut extra = match e.extra.take() {
+        Some(Value::Object(o)) => o,
+        _ => serde_json::Map::new(),
+    };
+    extra.insert("connection_merged".into(), connection_merged_json(was, now, name));
+    e.extra = Some(Value::Object(extra));
+    if !e.message.contains(name) {
+        e.message = format!("{} (on {name}: the connection id {was} was merged into it, id {now})", e.message.trim_end_matches('.'));
+    }
+    e
 }
 
 /// `args.connection` when it is the id of a connection merged into another:
 /// (the old id, the kept id, the kept connection's name).
-fn merged_connection_arg(args: &Value, cx: &App) -> Option<(Uuid, Uuid, String)> {
+pub(super) fn merged_connection_arg(args: &Value, cx: &App) -> Option<(Uuid, Uuid, String)> {
     let was = Uuid::parse_str(str_arg(args, "connection")?.trim()).ok()?;
     let store = jnana_connections::ProfileStore::try_global(cx)?;
     let store = store.read(cx);
@@ -538,7 +563,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
-            out["reused"] = json!(true);
+            mark_taken(&mut out, true, false);
             said_wait(&mut out, waited, &tab, cx);
             out
         }));
@@ -567,7 +592,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
-            out["adopted"] = json!(true);
+            mark_taken(&mut out, false, true);
             said_wait(&mut out, waited, &tab, cx);
             let blocks = tab.read(cx).blocks();
             out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
@@ -722,7 +747,8 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connected": t.session().is_some(),
         "connection_status": connection_status(t.connection(), cx),
         "error": t.open_error(),
-        "prompt": t.native_prompt(cx),
+        // QA D-I: no "shop=>" while not connected.
+        "prompt": prompt_shown(t.session().is_some(), t.native_prompt(cx)),
         // Set to true by the reuse and adopt paths; false on a fresh open.
         "reused": false,
         "adopted": false,
@@ -733,12 +759,42 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         // Opened for another agent session or access (a terminal taken
         // over or kept from before): it reopens for you on your first run.
         answer["reopens_on_first_run"] = json!(true);
-        answer["message"] = json!("This terminal's session is open but was opened for an earlier agent session or another access; it reopens for you when you first run something. Nothing to wait for: call run.");
+        answer["message"] = json!(reopens_message(false, false));
     } else if t.is_held() && t.session().is_none() {
         answer["waiting_for"] = json!("user");
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
     }
     with_open_wait(answer)
+}
+
+/// The terminal's prompt for an answer: the engine client's while its
+/// session is open, "(not connected)" otherwise (QA D-I).
+fn prompt_shown(connected: bool, native: String) -> String {
+    if connected { native } else { "(not connected)".into() }
+}
+
+/// QA D-E: why a terminal's open session reopens on the first run, by how
+/// the terminal came to the agent: a reused or adopted one was opened for
+/// an earlier session; a new one opened before its access was set.
+fn reopens_message(reused: bool, adopted: bool) -> &'static str {
+    match (reused, adopted) {
+        (false, false) => {
+            "This new terminal's session opened before your access was set on it; it reopens with your access when you first run something. Nothing to wait for: call run."
+        }
+        _ => {
+            "This terminal's session is open but was opened for an earlier agent session or another access; it reopens for you when you first run something. Nothing to wait for: call run."
+        }
+    }
+}
+
+/// Marks `out` as a reused or adopted terminal's answer, with the matching
+/// reopen line.
+fn mark_taken(out: &mut Value, reused: bool, adopted: bool) {
+    out["reused"] = json!(reused);
+    out["adopted"] = json!(adopted);
+    if out.get("reopens_on_first_run") == Some(&json!(true)) {
+        out["message"] = json!(reopens_message(reused, adopted));
+    }
 }
 
 /// `answer` not connected yet, not failed and not waiting on the keychain:
@@ -2338,7 +2394,7 @@ pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> V
         "id": tab.entity_id().as_u64(),
         "connected": t.session().is_some(),
         "running": t.is_running(),
-        "prompt": t.native_prompt(cx),
+        "prompt": prompt_shown(t.session().is_some(), t.native_prompt(cx)),
         "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
 }
@@ -2461,6 +2517,40 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA D-A: a refusal for a merged-away id carries the note too, keeps
+    /// its own extra fields, and names the kept connection.
+    #[test]
+    fn a_refusal_for_a_merged_away_id_says_where_it_went() {
+        let (was, now) = (Uuid::new_v4(), Uuid::new_v4());
+        let busy = err(Code::ConnectionBusy, "Codex is working there.").with(json!({ "next": "wait" }));
+        let e = mark_merged(Err(busy), was, now, "Ledger").expect_err("still a refusal");
+        let v = e.to_json();
+        assert_eq!(v["connection_merged"]["now"], json!(now.to_string()), "{v}");
+        assert_eq!(v["next"], json!("wait"), "its own fields stay");
+        assert!(e.message.contains("Ledger"), "{}", e.message);
+        let ok = mark_merged(Ok(json!({ "rows": 1 })), was, now, "Ledger").expect("an answer");
+        assert_eq!(ok["connection_merged"]["was"], json!(was.to_string()));
+    }
+
+    /// QA D-I: a terminal that isn't connected shows no connected prompt.
+    #[test]
+    fn a_failed_terminal_answers_with_the_not_connected_prompt() {
+        assert_eq!(prompt_shown(false, "shop=>".into()), "(not connected)");
+        assert_eq!(prompt_shown(true, "shop=>".into()), "shop=>");
+    }
+
+    /// QA D-E: a new terminal's reopen line doesn't speak of an earlier
+    /// session; a reused or adopted one's does.
+    #[test]
+    fn the_reopen_line_follows_how_the_terminal_came() {
+        assert!(!reopens_message(false, false).contains("earlier"));
+        assert!(reopens_message(true, false).contains("earlier agent session"));
+        let mut out = json!({ "reopens_on_first_run": true, "message": reopens_message(false, false) });
+        mark_taken(&mut out, false, true);
+        assert_eq!(out["adopted"], json!(true));
+        assert_eq!(out["message"], json!(reopens_message(false, true)));
+    }
 
     /// Phase 15c: the note an answer for a merged-away id carries; no error
     /// shape, no hint to retry.

@@ -544,7 +544,13 @@ impl MergeSheet {
                 .when(on, |c| c.bg(theme.primary.opacity(0.12)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.set(|m| m.environment = env, cx)))
-                .child(Radio::new(("merge-env-radio", ix)).checked(on).accessibility_label(env_word(env)))
+                // QA D-D: the radio itself takes a press too.
+                .child(
+                    Radio::new(("merge-env-radio", ix))
+                        .checked(on)
+                        .accessibility_label(env_word(env))
+                        .on_change(cx.listener(move |this, _: &bool, _, cx| this.set(|m| m.environment = env, cx))),
+                )
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(word_color).child(env_word(env)))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("as {} says", p.display_name())))
         };
@@ -632,17 +638,33 @@ impl MergeSheet {
                         cx,
                     )
                 }))
-                .child(Radio::new(("merge-safety-radio", ix)).checked(on).accessibility_label(lead.clone()))
+                .items_start()
+                // QA D-D: the radio itself takes a press too.
+                .child(Radio::new(("merge-safety-radio", ix)).checked(on).accessibility_label(lead.clone()).on_change(cx.listener(
+                    move |this, _: &bool, _, cx| {
+                        this.set(
+                            |m| {
+                                m.safety = pick;
+                                m.each = None;
+                            },
+                            cx,
+                        )
+                    },
+                )))
+                // QA D-C: a long summary wraps instead of running past the
+                // sheet's edge.
                 .child(
                     h_flex()
                         .flex_1()
-                        .gap_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_x_1()
                         .text_sm()
                         .text_color(if on { theme.foreground } else { theme.muted_foreground })
-                        .child(div().font_weight(FontWeight::MEDIUM).child(lead))
-                        .child(text),
+                        .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(lead))
+                        .child(div().min_w_0().child(text)),
                 )
-                .when(tagged, |c| c.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child("Stricter")))
+                .when(tagged, |c| c.child(div().flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child("Stricter")))
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         if strict.is_none() {
@@ -805,6 +827,7 @@ pub fn toast_pass(window: &mut Window, cx: &mut App) {
     let Some(text) = toast_text(&names) else { return };
     let kept: Vec<Uuid> = names.iter().map(|(k, _, _)| *k).collect();
     let note = Notification::new()
+        .id::<MergeToast>()
         .title(SharedString::from(text.0))
         .message(SharedString::from(text.1))
         .with_type(NotificationType::Success)
@@ -816,6 +839,11 @@ pub fn toast_pass(window: &mut Window, cx: &mut App) {
                 let store = ProfileStore::global(cx);
                 let mut not_undone = Vec::new();
                 for k in &kept {
+                    // QA D-B: one undone since (the row menu) is done, not
+                    // "edited".
+                    if store.read(cx).undo_for(*k).is_none() {
+                        continue;
+                    }
                     if !store.update(cx, |s, cx| s.undo_merge_of(*k, cx)) {
                         not_undone.extend(store.read(cx).profile(*k).map(|p| p.display_name()));
                     }
@@ -825,6 +853,15 @@ pub fn toast_pass(window: &mut Window, cx: &mut App) {
             }))
         });
     window.push_notification(note, cx);
+}
+
+/// The "Merged…" toast's id: a merge undone elsewhere (the row menu)
+/// takes the toast away with it (QA D-B).
+pub struct MergeToast;
+
+/// Takes the "Merged…" toast away, if it is up.
+pub fn dismiss_toast(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<MergeToast>(cx);
 }
 
 /// QA D1: an Undo that can't run says so, never nothing: the connection

@@ -71,6 +71,16 @@ pub(crate) fn twin_line(kind: TwinKind, form: &ConnectionProfile, saved: &[Conne
     Some(TwinLine { other: other.id, name, lead, detail })
 }
 
+/// Duplicate…'s proposed name (QA D-F): "Ledger copy", or "Ledger copy 2",
+/// "Ledger copy 3"… when that is taken.
+pub(crate) fn copy_name(source: &str, taken: &[String]) -> String {
+    let first = format!("{source} copy");
+    if !taken.iter().any(|t| *t == first) {
+        return first;
+    }
+    (2..).map(|n| format!("{source} copy {n}")).find(|name| !taken.contains(name)).unwrap_or(first)
+}
+
 /// Every saved connection the form matches by `same_target` (QA D4: Save
 /// anyway keeps it apart from each of them), oldest first.
 pub(crate) fn all_twins(kind: TwinKind, form: &ConnectionProfile, saved: &[ConnectionProfile]) -> Vec<Uuid> {
@@ -85,6 +95,14 @@ pub(crate) fn all_twins(kind: TwinKind, form: &ConnectionProfile, saved: &[Conne
 mod tests {
     use super::*;
     use jnana_db::Engine;
+
+    /// QA D-F: Duplicate… numbers the copy when "X copy" exists.
+    #[test]
+    fn a_duplicate_takes_the_next_free_copy_name() {
+        assert_eq!(copy_name("Ledger", &[]), "Ledger copy");
+        let taken = vec!["Ledger".to_string(), "Ledger copy".to_string(), "Ledger copy 2".to_string()];
+        assert_eq!(copy_name("Ledger", &taken), "Ledger copy 3");
+    }
 
     /// QA D4: a form matching two saved copies names the oldest and keeps
     /// apart from both.

@@ -136,6 +136,103 @@ fn the_sheet_closes_on_esc_with_nothing_changed_and_merges_on_enter(cx: &mut Tes
     clean_up(cx, twin);
 }
 
+/// Tabs to `id` (at most 60 presses) and presses Space there.
+fn press_with_keyboard(ui: &Ui, cx: &mut TestAppContext, id: (&'static str, usize)) {
+    let focused = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find_all(id).iter().any(|e| e.focused() == Some(true)));
+    for _ in 0..60 {
+        if focused(ui, cx) {
+            break;
+        }
+        ui.press(cx, "tab");
+    }
+    let drawn = ui.look(cx, |w, _| format!("{:?}", w.find_all(id)));
+    assert!(focused(ui, cx), "Tab reaches {id:?}: {drawn}");
+    ui.press(cx, "space");
+    settle(ui, cx);
+}
+
+/// QA D-D: the environment and safety radios take a press of their own.
+#[gpui_kit::test]
+fn the_environment_and_safety_radios_take_a_keyboard_press(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let kept = profile().id;
+    let twin = save_twin(cx, "Shop staging", |p| {
+        p.read_only = !profile().read_only;
+        p.environment = Some(jnana_db::Environment::Staging);
+    });
+    ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
+    settle(&ui, cx);
+    for id in [("merge-env-radio", 1usize), ("merge-env-radio", 0), ("merge-safety-radio", 1), ("merge-safety-radio", 0)] {
+        let shown_now = ui.look(cx, |w, _| shown(w, id));
+        if !shown_now {
+            continue;
+        }
+        let was = ui.look(cx, |w, _| w.find_all(id).iter().any(pressed));
+        if was {
+            continue;
+        }
+        press_with_keyboard(&ui, cx, id);
+        ui.look(cx, |w, _| assert!(w.find_all(id).iter().any(pressed), "Space picks {id:?}"));
+    }
+    ui.look(cx, |w, _| assert!(shown(w, ("merge-env-radio", 0usize)) && shown(w, ("merge-safety-radio", 0usize)), "both questions were asked"));
+    ui.press(cx, "escape");
+    settle(&ui, cx);
+    clean_up(cx, twin);
+}
+
+/// QA D-B: a merge undone elsewhere (the row menu) takes its toast away,
+/// so the toast's Undo can't claim the connection was edited.
+#[gpui_kit::test]
+fn the_toast_goes_when_its_merge_is_undone_from_the_row_menu(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let kept = profile().id;
+    let twin = save_twin(cx, "Shop menu", |_| {});
+    ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
+    settle(&ui, cx);
+    ui.look(cx, |w, _| assert!(shown(w, "merge-undo"), "the toast offers Undo"));
+    // QA D-H: the toast sits above the status bar.
+    cx.update(|cx| {
+        use gpui_kit::component::ActiveTheme as _;
+        assert_eq!(cx.theme().notification.margins.bottom, jnana_ui::NOTIFICATION_BOTTOM);
+    });
+    ui.act(cx, move |_, cx| assert!(ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx))));
+    settle(&ui, cx);
+    ui.look(cx, |w, _| assert!(!shown(w, "merge-undo"), "the toast went with its merge"));
+    clean_up(cx, twin);
+}
+
+/// QA D-A: an agent holding the merged-away copy keeps its hold, now on
+/// the kept connection, and every answer for the old id (success or
+/// refusal) carries `connection_merged`; a refusal names the kept one.
+#[gpui_kit::test]
+fn an_agent_holding_the_dropped_copy_follows_the_merge(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let kept = profile().id;
+    let twin = save_twin(cx, "Shop held", |_| {});
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", twin, cx));
+    assert!(cx.update(|cx| jnana::agents::holder(twin, cx)).is_some());
+
+    ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
+    settle(&ui, cx);
+    ui.press(cx, "enter");
+    settle(&ui, cx);
+    assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).resolve(twin)), kept, "merged");
+    assert_eq!(cx.update(|cx| jnana::agents::holder(kept, cx)).map(|(n, _)| n).as_deref(), Some("Claude Code"), "the hold moved");
+
+    let args = serde_json::json!({ "connection": twin.to_string() });
+    let ok = cx.update(|cx| jnana::agents::answer_for_test(&args, Ok(serde_json::json!({ "ok": true })), cx)).expect("an answer");
+    assert_eq!(ok["connection_merged"]["now"], serde_json::json!(kept.to_string()));
+    let busy = jnana::agents::errors::err(jnana::agents::errors::Code::ConnectionBusy, "Codex is working there.");
+    let refused = cx.update(|cx| jnana::agents::answer_for_test(&args, Err(busy), cx)).expect_err("a refusal");
+    let json = refused.to_json();
+    assert_eq!(json["connection_merged"]["now"], serde_json::json!(kept.to_string()), "{json}");
+    let kept_name = saved(cx, kept).expect("kept").name;
+    assert!(refused.message.contains(&kept_name), "names the kept connection: {}", refused.message);
+
+    cx.update(|cx| assert!(ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx))));
+    clean_up(cx, twin);
+}
+
 /// QA D8: a path radio takes a press of its own (Tab to it, Space), as an
 /// accessibility press does, not only a click on its card's row.
 #[gpui_kit::test]

@@ -824,17 +824,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
             }
         }
     })));
-    if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
-        hub.update(cx, |h, cx| h.follow_merges(cx));
-        cx.subscribe(&profiles, |_, event: &jnana_connections::ProfileEvent, cx| {
-            if matches!(event, jnana_connections::ProfileEvent::Merged { .. } | jnana_connections::ProfileEvent::PassDone)
-                && let Some(hub) = Hub::try_global(cx)
-            {
-                hub.update(cx, |h, cx| h.follow_merges(cx));
-            }
-        })
-        .detach();
-    }
+    follow_profile_merges(&hub, cx);
     started_at();
     // An access change (connection dialog, Preferences) is told to the
     // agents working there.
@@ -1024,6 +1014,53 @@ pub(crate) fn hold_of(connection: uuid::Uuid, cx: &App) -> Option<release::Hold>
 pub(crate) fn release_files_of(token: &str, connection: uuid::Uuid, cx: &mut App) -> Vec<Entity<jnana_query::QueryTab>> {
     let Some(hub) = Hub::try_global(cx) else { return Vec::new() };
     hub.update(cx, |h, cx| h.release_files_of(token, connection, cx))
+}
+
+/// Phase 15c (decision 10): holds kept on a merged-away connection move to
+/// the kept one, now and after each merge.
+fn follow_profile_merges(hub: &Entity<Hub>, cx: &mut App) {
+    let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) else { return };
+    hub.update(cx, |h, cx| h.follow_merges(cx));
+    cx.subscribe(&profiles, |_, event: &jnana_connections::ProfileEvent, cx| {
+        if matches!(event, jnana_connections::ProfileEvent::Merged { .. } | jnana_connections::ProfileEvent::PassDone)
+            && let Some(hub) = Hub::try_global(cx)
+        {
+            hub.update(cx, |h, cx| h.follow_merges(cx));
+        }
+    })
+    .detach();
+}
+
+/// For the headless tests (QA D-A): an agent session `name` holding
+/// `connection`, with the hub (made as `start` makes it, without the
+/// socket) following merges.
+#[doc(hidden)]
+pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
+    let hub = match Hub::try_global(cx) {
+        Some(hub) => hub,
+        None => {
+            let hub = cx.new(|_| Hub::default());
+            cx.set_global(GlobalHub(hub.clone()));
+            follow_profile_merges(&hub, cx);
+            hub
+        }
+    };
+    hub.update(cx, |h, _| {
+        let now = chrono::Utc::now();
+        let token = h.sessions.issue(name, "/test", 9_000, now);
+        h.sessions.hold(&token, connection, now);
+    });
+}
+
+/// For the headless tests (QA D-A): the answer a tool call with `args`
+/// gives when it ran to `result`, as [`tools::run`] marks it for a
+/// merged-away connection id.
+#[doc(hidden)]
+pub fn answer_for_test(args: &Value, result: Result<Value, AgentError>, cx: &App) -> Result<Value, AgentError> {
+    match tools::merged_connection_arg(args, cx) {
+        Some((was, now, name)) => tools::mark_merged(result, was, now, &name),
+        None => result,
+    }
 }
 
 /// Who holds `connection` now (the Agent page): the agent and since when.

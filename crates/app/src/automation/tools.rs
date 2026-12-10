@@ -288,6 +288,9 @@ fn app_state(t: &Target, cx: &mut AsyncApp) -> Res {
                 json!({
                     "id": p.id.to_string(),
                     "name": p.name,
+                    // QA D-H: what the UI shows (an unnamed one, as a merge's
+                    // Undo restores it, is "postgres@localhost").
+                    "display_name": p.display_name(),
                     "engine": engine_word(p.engine),
                     "environment": p.environment.map(|e| e.label()),
                     "status": status,

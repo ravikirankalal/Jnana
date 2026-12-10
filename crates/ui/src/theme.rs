@@ -6,6 +6,10 @@ use crate::AppPrefs;
 
 const THEMES: &str = include_str!("themes/jnana.json");
 
+/// Bottom toasts' gap from the window's edge: the kit's 16px plus the
+/// status bar's 32px (QA D-H).
+pub const NOTIFICATION_BOTTOM: gpui_kit::Pixels = gpui_kit::px(48.);
+
 /// The approved type: Inter for the interface, JetBrains Mono for SQL, data,
 /// identifiers and timings. Embedded so every platform draws the same letters
 /// (both under the SIL Open Font License; texts beside the files).
@@ -99,6 +103,10 @@ pub(crate) fn init(cx: &mut App) {
         if let Some(dark) = dark {
             theme.dark_theme = dark;
         }
+        // QA D-H: toasts at the bottom sit above the status bar (one line,
+        // about 2rem), not over its right-hand items. The kit's margins are
+        // pixels; this is its 16px gap plus the bar.
+        theme.notification.margins.bottom = NOTIFICATION_BOTTOM;
     }
     let mode = AppPrefs::global(cx).prefs().theme;
     apply_theme_mode(mode, None, cx);

@@ -113,6 +113,9 @@ impl Workspace {
 
     /// Undo: what moved goes back to `dropped`, in its own connection tab.
     pub(super) fn on_merge_undone(&mut self, kept: Uuid, dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // QA D-B: the "Merged…" toast goes with its merge (deferred: its own
+        // Undo may be what is running now).
+        window.defer(cx, |window, cx| crate::merge::dismiss_toast(window, cx));
         let Some(moved) = self.merged_open.remove(&dropped) else {
             cx.notify();
             return;
