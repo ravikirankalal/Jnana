@@ -296,6 +296,9 @@ pub struct TerminalTab {
     selected: Option<usize>,
     recall: Recall,
     editor: Entity<EditorState>,
+    /// The prompt's placeholder says Not connected (Phase 15 QA): kept in
+    /// step with [`Self::not_connected`] when the tab draws.
+    offline_placeholder: bool,
     focus: FocusHandle,
     scroll: ScrollHandle,
     link: Link,
@@ -452,6 +455,7 @@ impl TerminalTab {
             selected: None,
             recall: saved.recall,
             editor,
+            offline_placeholder: false,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             link: Link::Closed,
@@ -597,6 +601,33 @@ impl TerminalTab {
             self.link = Link::Closed;
         }
         self.ensure_open(cx);
+    }
+
+    /// Whether the prompt shows Not connected (Phase 15 QA): the terminal's
+    /// own connection couldn't open, or its connection failed to connect.
+    /// Until a session opens the prompt never looks live.
+    pub fn not_connected(&self, cx: &App) -> bool {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return false;
+        }
+        match &self.link {
+            Link::Failed(_) => true,
+            Link::Waiting | Link::Closed => !self.held && matches!(ConnectionRegistry::global(cx).read(cx).status(self.connection), ConnStatus::Failed(_)),
+            Link::Opening(_) | Link::Open { .. } => false,
+        }
+    }
+
+    /// Keeps the prompt's placeholder with [`Self::not_connected`]:
+    /// "Not connected · Reconnect to run SQL", or the engine's usual one.
+    pub(crate) fn sync_offline_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let offline = self.not_connected(cx);
+        if offline == self.offline_placeholder {
+            return;
+        }
+        self.offline_placeholder = offline;
+        let text = if offline { OFFLINE_PLACEHOLDER } else { placeholder(self.engine) };
+        self.editor.update(cx, |e, cx| e.set_placeholder(text, window, cx));
     }
 
     /// Its connection was connected elsewhere (the Restore card, the
@@ -2206,6 +2237,9 @@ fn block_name(queued: &VecDeque<Queued>) -> Option<BlockName> {
 fn colour_default(engine: Engine, cx: &App) -> bool {
     jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine).colour_results
 }
+
+/// The prompt's placeholder while [`TerminalTab::not_connected`].
+const OFFLINE_PLACEHOLDER: &str = "Not connected · Reconnect to run SQL";
 
 fn placeholder(engine: Engine) -> &'static str {
     match engine {

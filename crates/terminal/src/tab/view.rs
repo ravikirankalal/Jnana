@@ -73,6 +73,37 @@ fn pill_icon(kind: PillKind) -> Option<IconName> {
 
 /// The live prompt's pills: joined, each tinted in its tone, rounded only
 /// at the ends.
+/// The opening lines' failure: "Couldn't open its connection: …", then the
+/// server's own lines (FATAL 28P01 …), each on a line of its own.
+fn open_error_lines(e: &str) -> Vec<String> {
+    let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    std::iter::once(format!("Couldn't open its connection: {first}")).chain(lines.map(str::to_string)).collect()
+}
+
+/// The prompt's pill while the terminal has no session: "Not connected",
+/// muted, and Reconnect (focusing the prompt tries again, as a run does).
+fn offline_pill(cx: &Context<TerminalTab>) -> gpui_kit::Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .h(rems(1.125))
+        .gap(rems(0.3125))
+        .pl(rems(0.375))
+        .rounded(theme.radius)
+        .bg(theme.muted)
+        .text_color(theme.muted_foreground)
+        .text_size(rems(0.75))
+        .child("Not connected ·")
+        .child(
+            Button::new("terminal-reconnect")
+                .ghost()
+                .xsmall()
+                .label("Reconnect")
+                .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx))),
+        )
+}
+
 fn live_pills(pills: &[Pill], cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     let last = pills.len().saturating_sub(1);
@@ -789,12 +820,14 @@ impl TerminalTab {
             Some(p) => format!("{version} on {}:{} · database {} as {}", p.host, p.port, p.database, p.user),
             None => version,
         };
-        let pid = match (self.pid(cx), self.held, self.open_error()) {
-            (Some(p), _, _) => format!("Own connection, {} {p}. ", pid_word(self.engine)),
-            (None, true, _) => "Its own connection opens when you choose Connect. ".to_string(),
-            (None, _, Some(e)) => format!("Couldn't open its connection: {e} "),
-            (None, _, None) if self.is_opening() => "Opening its own connection… ".to_string(),
-            (None, _, None) => "Its own connection opens when the prompt has focus. ".to_string(),
+        // A failed open: the server's message on lines of its own (it may
+        // hold several, "…\nFATAL 28P01: …"), never run into the notice.
+        let (pid, failed) = match (self.pid(cx), self.held, self.open_error()) {
+            (Some(p), _, _) => (format!("Own connection, {} {p}. ", pid_word(self.engine)), None),
+            (None, true, _) => ("Its own connection opens when you choose Connect. ".to_string(), None),
+            (None, _, Some(e)) => (String::new(), Some(open_error_lines(&e))),
+            (None, _, None) if self.is_opening() => ("Opening its own connection… ".to_string(), None),
+            (None, _, None) => ("Its own connection opens when the prompt has focus. ".to_string(), None),
         };
         let help = match self.engine {
             Engine::Postgres => "Type \\? for commands, \\h for SQL help, \\q to close this tab.",
@@ -824,6 +857,7 @@ impl TerminalTab {
                     .min_w_0()
                     .text_color(theme.muted_foreground)
                     .child(div().whitespace_nowrap().text_color(theme.foreground).child(first))
+                    .children(failed.into_iter().flatten().map(|l| div().whitespace_nowrap().child(l)))
                     .child(div().whitespace_nowrap().child(format!("{pid}SQL only: it never starts programs.")))
                     .when_some(self.keychain_wait(cx), |d, wait| d.child(div().whitespace_nowrap().child(wait)))
                     .child(div().whitespace_nowrap().child(help))
@@ -972,7 +1006,14 @@ impl TerminalTab {
         let right: Option<AnyElement> = waiting.or_else(|| {
             self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme))
         });
-        let first = h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true));
+        // Phase 15 QA: no session (its open failed, or the connection
+        // couldn't connect): a muted Not connected pill with Reconnect, never
+        // the live prompt.
+        let first = if self.not_connected(cx) {
+            h_flex().child(offline_pill(cx).mr(rems(0.5))).child(cursor_mark(theme.muted_foreground, false))
+        } else {
+            h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true))
+        };
         h_flex()
             .id("terminal-prompt-line")
             .relative()
@@ -1666,6 +1707,7 @@ impl Render for TerminalTab {
         let rem = window.rem_size();
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
+        self.sync_offline_placeholder(window, cx);
         // The settings sheet first: it syncs its fields with the console.
         let sheet = self.render_settings_sheet(window, cx);
         // One transcript, as in a terminal: the client's opening lines, the
@@ -1774,8 +1816,20 @@ pub(super) const FIRST_BLOCK_ITEM: usize = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::{pid_word, rows_word, short_version_line};
+    use super::{open_error_lines, pid_word, rows_word, short_version_line};
     use jnana_db::Engine;
+
+    /// Phase 15 QA: the server's message never runs into the notice after
+    /// it; each of its lines stands alone.
+    #[test]
+    fn a_failed_open_keeps_the_server_s_lines_apart() {
+        let e = "Rejected for user postgres. Check the password.\nFATAL 28P01: password authentication failed for user \"postgres\"";
+        assert_eq!(
+            open_error_lines(e),
+            vec!["Couldn't open its connection: Rejected for user postgres. Check the password.".to_string(), "FATAL 28P01: password authentication failed for user \"postgres\"".to_string()]
+        );
+        assert_eq!(open_error_lines("timed out"), vec!["Couldn't open its connection: timed out".to_string()]);
+    }
 
     #[test]
     fn one_row_is_singular() {
