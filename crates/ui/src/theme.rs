@@ -61,6 +61,11 @@ fn sql_highlights(query: &str) -> String {
     let to = format!("@{SQL_TYPE_CAPTURE}");
     let query = SQL_TYPE_CAPTURES.iter().fold(query.to_string(), |q, from| q.replace(from, &to));
     let query = SQL_KEYWORD_CAPTURES.iter().fold(query, |q, from| q.replace(from, "@keyword"));
+    // Each theme init registers again from the registered query: the
+    // patterns go first once, so it doesn't grow every time.
+    if query.starts_with(SQL_FIRST_PATTERNS) {
+        return query;
+    }
     format!("{SQL_FIRST_PATTERNS}\n{query}")
 }
 
@@ -201,6 +206,22 @@ mod tests {
         assert_ne!(color_of("count"), Some(plum), "a function isn't a table");
         assert_ne!(color_of("o.id"), Some(plum), "an alias qualifier isn't a table");
         assert_ne!(color_of("public"), Some(plum), "nor is the schema");
+    }
+
+    /// Two theme inits leave the same registered query (the first patterns
+    /// were prepended on every init, so it grew each time).
+    #[test]
+    fn registering_twice_leaves_the_same_sql_query() {
+        let query = "[(keyword_int)] @type.builtin\n(order_by (direction) @attribute)\n(object_reference name: (identifier) @type)";
+        let once = sql_highlights(query);
+        assert_eq!(sql_highlights(&once), once);
+        register_sql_highlights();
+        let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+        let first = registry.language("sql").expect("sql").highlights.to_string();
+        register_sql_highlights();
+        let second = registry.language("sql").expect("sql").highlights.to_string();
+        assert_eq!(first, second);
+        assert_eq!(second.matches(SQL_FIRST_PATTERNS).count(), 1, "the patterns are there once");
     }
 
     #[test]
