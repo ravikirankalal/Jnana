@@ -627,6 +627,11 @@ pub struct QueryTab {
     /// A merge of duplicate connections (from, to) waiting for this tab's
     /// run to end (phase 15g).
     moving_to: Option<(Uuid, Uuid)>,
+    /// "Now on Ledger, which is read only: the two saved copies were
+    /// merged." above the editor until dismissed (phase 15c).
+    merge_note: Option<SharedString>,
+    /// The merge note was shown once already.
+    merge_note_told: bool,
     /// After a release: "Claude Code released this file at 15:20. Its
     /// edits stay; undo them with ⌘Z." in place of the agent's strip.
     released: Option<String>,
@@ -827,6 +832,8 @@ impl QueryTab {
             agent_chip: None,
             agent_holds: false,
             moving_to: None,
+            merge_note: None,
+            merge_note_told: false,
             released: None,
             lost_in_flight: None,
             lost_writes: None,
@@ -1063,6 +1070,28 @@ impl QueryTab {
     pub fn keep_as_merged_scratch(&mut self, dropped_name: &str, cx: &mut Context<Self>) {
         self.scratch = false;
         self.set_custom_title(Some(SharedString::from(merged_scratch_title(dropped_name))), cx);
+    }
+
+    /// Phase 15c: the tab moved to a stricter (read only) copy in a merge.
+    /// Its banner says so once ("Now on Ledger, which is read only: the
+    /// two saved copies were merged."), until dismissed; later calls do
+    /// nothing.
+    pub fn note_read_only_after_merge(&mut self, cx: &mut Context<Self>) {
+        if self.merge_note_told {
+            return;
+        }
+        let name = self
+            .connection(cx)
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
+            .unwrap_or_else(|| "the kept connection".to_string());
+        self.merge_note_told = true;
+        self.merge_note = Some(SharedString::from(merge_read_only_text(&name)));
+        cx.notify();
+    }
+
+    /// The merge note, while it shows ([`Self::note_read_only_after_merge`]).
+    pub fn merge_note(&self) -> Option<&SharedString> {
+        self.merge_note.as_ref()
     }
 
     /// Whether a merge waits for this tab's run to end ([`Self::move_connection`]).
@@ -3780,6 +3809,12 @@ impl QueryTab {
     }
 }
 
+/// The banner of a tab that a merge made read only (phase 15c), in the
+/// terminal's words ("Now on {kept}: the two saved copies were merged.").
+fn merge_read_only_text(kept: &str) -> String {
+    format!("Now on {kept}, which is read only: the two saved copies were merged.")
+}
+
 /// The title of a merged-away connection's scratch tab (phase 15c/15g).
 fn merged_scratch_title(dropped_name: &str) -> String {
     format!("Scratch (from {dropped_name})")
@@ -4043,6 +4078,7 @@ impl Render for QueryTab {
         let suggestion_list = self.render_suggestion_list(window, cx);
         let editor = v_flex()
             .size_full()
+            .children(self.render_merge_note(cx))
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
             .children(self.render_agent_strip(cx))

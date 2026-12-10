@@ -1147,6 +1147,45 @@ impl QueryTab {
         )
     }
 
+    /// "Now on Ledger, which is read only: the two saved copies were
+    /// merged." above the editor, with Dismiss (phase 15c), in the session
+    /// notice's style.
+    pub(super) fn render_merge_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.merge_note.clone()?;
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .id("merge-notice")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(text.clone())
+                .flex_none()
+                .justify_between()
+                .gap_2()
+                .h(rems(2.2667))
+                .pl_3()
+                .pr_1p5()
+                .text_xs()
+                .text_color(theme.foreground)
+                .bg(jnana_ui::tokens::primary_tint(cx))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().min_w_0().truncate().child(text))
+                .child(
+                    Button::new("merge-notice-dismiss")
+                        .ghost()
+                        .xsmall()
+                        .icon(AppIcon::Close)
+                        .accessibility_label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.merge_note = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// "Reconnected to nfs-prod. Your last statement did not run; run it
     /// again." above the editor, with Run again and Dismiss.
     pub(super) fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

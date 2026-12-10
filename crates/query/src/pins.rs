@@ -31,36 +31,90 @@ pub(crate) fn moved_key(key: &str, from: Uuid, to: Uuid) -> Option<String> {
     Some(format!("table:{to}:{rest}"))
 }
 
+/// What [`move_connection`] did, for [`undo_move`]: only these keys go
+/// back, so the kept connection's own pins stay with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PinsMove {
+    /// Keys renamed (the dropped connection's key, the kept one's).
+    renamed: Vec<(String, String)>,
+    /// The dropped connection's pins on a table the kept one had pinned
+    /// too: dropped by the move, put back by the undo.
+    dropped: Vec<(String, Vec<String>)>,
+}
+
+impl PinsMove {
+    /// How many of the dropped connection's keys the move touched.
+    pub fn len(&self) -> usize {
+        self.renamed.len() + self.dropped.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Phase 15g: the pins remembered on connection `from` (merged into `to`)
 /// are remembered on `to`. A table pinned on both keeps `to`'s pins; the
 /// others keep their place; pins of other connections and column-set pins
-/// are untouched. Saved at once. Returns how many keys moved.
-pub fn move_connection(from: Uuid, to: Uuid, cx: &mut App) -> usize {
+/// are untouched. Saved at once. Returns what moved, for [`undo_move`].
+pub fn move_connection(from: Uuid, to: Uuid, cx: &mut App) -> PinsMove {
     if from == to {
-        return 0;
+        return PinsMove::default();
     }
     let this = remembered_pins(cx);
     let moved = move_keys(&mut this.pins, from, to);
-    if moved > 0
-        && let Some(store) = &this.store
-    {
-        let _ = store.save_column_pins(&this.pins);
+    if !moved.is_empty() {
+        save(this);
     }
     moved
 }
 
+/// Undo of [`move_connection`]: the keys it moved are the dropped
+/// connection's again (with the pins they have now), and pins it dropped
+/// come back. The kept connection's own pins stay. Saved at once.
+pub fn undo_move(moved: &PinsMove, cx: &mut App) {
+    if moved.is_empty() {
+        return;
+    }
+    let this = remembered_pins(cx);
+    undo_keys(&mut this.pins, moved);
+    save(this);
+}
+
+fn save(this: &RememberedPins) {
+    if let Some(store) = &this.store {
+        // Best effort, as for [`remember`].
+        let _ = store.save_column_pins(&this.pins);
+    }
+}
+
 /// [`move_connection`] on the remembered pins themselves.
-fn move_keys(pins: &mut ColumnPins, from: Uuid, to: Uuid) -> usize {
+fn move_keys(pins: &mut ColumnPins, from: Uuid, to: Uuid) -> PinsMove {
     let keys: Vec<String> = pins.keys().map(str::to_string).collect();
-    let mut moved = 0;
+    let mut moved = PinsMove::default();
     for key in keys {
-        if let Some(new) = moved_key(&key, from, to) {
+        let Some(new) = moved_key(&key, from, to) else { continue };
+        if pins.get(&new).is_empty() {
+            moved.renamed.push((key.clone(), new.clone()));
+        } else {
             // The kept connection's own pins win; the dropped copy's go.
-            pins.rename(&key, &new);
-            moved += 1;
+            moved.dropped.push((key.clone(), pins.get(&key).to_vec()));
         }
+        pins.rename(&key, &new);
     }
     moved
+}
+
+/// [`undo_move`] on the remembered pins themselves.
+fn undo_keys(pins: &mut ColumnPins, moved: &PinsMove) {
+    for (old, new) in &moved.renamed {
+        pins.rename(new, old);
+    }
+    for (old, columns) in &moved.dropped {
+        if pins.get(old).is_empty() {
+            pins.set(old, columns.clone());
+        }
+    }
 }
 
 /// FNV-1a over the sorted, de-duplicated column names: stable across runs
@@ -213,7 +267,9 @@ mod tests {
         pins.set(&format!("table:{to}:users"), names(&["id"]));
         pins.set(&format!("table:{other}:orders"), names(&["total"]));
         pins.set("columns:00000000000000ff", names(&["a"]));
-        assert_eq!(move_keys(&mut pins, from, to), 2);
+        let before = pins.clone();
+        let moved = move_keys(&mut pins, from, to);
+        assert_eq!(moved.len(), 2);
         // Rewritten under the kept id.
         assert_eq!(pins.get(&format!("table:{to}:orders")), ["status"]);
         assert!(pins.get(&format!("table:{from}:orders")).is_empty());
@@ -228,6 +284,13 @@ mod tests {
         assert_eq!(pin_key(Some(to), "select * from orders", Engine::Postgres, ["status"]), format!("table:{to}:orders"));
         assert_eq!(moved_key("columns:00000000000000ff", from, to), None);
         assert_eq!(moved_key(&format!("table:{other}:orders"), from, to), None);
+        // Undo: only what moved goes back; the kept connection's own pins
+        // (users) stay with it.
+        undo_keys(&mut pins, &moved);
+        for key in [format!("table:{from}:orders"), format!("table:{from}:users"), format!("table:{to}:users"), format!("table:{other}:orders")] {
+            assert_eq!(pins.get(&key), before.get(&key), "{key}");
+        }
+        assert!(pins.get(&format!("table:{to}:orders")).is_empty());
     }
 
     /// What a result pinned on the dropped connection is pinned on the kept
@@ -238,11 +301,15 @@ mod tests {
         cx.update(|cx| {
             let old = pin_key(Some(from), "SELECT * FROM orders", Engine::Postgres, ["id", "status"]);
             remember(&old, &["id", "status"], names(&["status"]), cx);
-            assert_eq!(move_connection(from, to, cx), 1);
+            let moved = move_connection(from, to, cx);
+            assert_eq!(moved.len(), 1);
             let new = pin_key(Some(to), "SELECT * FROM orders", Engine::Postgres, ["id", "status"]);
             assert_eq!(remembered(&new, cx), ["status"]);
             assert!(remembered(&old, cx).is_empty());
             assert_eq!(resolve(&remembered(&new, cx), &["id", "status"]), [1]);
+            undo_move(&moved, cx);
+            assert_eq!(remembered(&old, cx), ["status"]);
+            assert!(remembered(&new, cx).is_empty());
         });
     }
 
