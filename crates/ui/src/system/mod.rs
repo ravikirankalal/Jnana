@@ -11,7 +11,114 @@
 //! - it has a headless test.
 //!
 //! Change a component here and every screen that uses it changes with it.
+//!
+//! Text is drawn with the kit's `Label`, so every word is in the
+//! accessibility tree (and in UI tests' queries).
 
+mod disclosure;
+mod divider;
+mod empty_state;
+mod fact_list;
+mod icon_button;
+mod link_button;
+mod pointer_row;
+mod section_header;
+mod stamp;
+mod status_dot;
 mod tone;
 
+use std::rc::Rc;
+
+use gpui_kit::{App, ClickEvent, SharedString, Window};
+
+pub use disclosure::Disclosure;
+pub use divider::divider;
+pub use empty_state::EmptyState;
+pub use fact_list::FactList;
+pub use icon_button::IconButton;
+pub use link_button::LinkButton;
+pub use pointer_row::PointerRow;
+pub use section_header::SectionHeader;
+pub use stamp::Stamp;
+pub use status_dot::StatusDot;
 pub use tone::Tone;
+
+/// A click handler as the components keep it.
+pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Words, as every component draws them: the kit's Label (accessible,
+/// and queryable in tests). Its id is the caller's line, so labels built
+/// in a loop need `.id(..)` of their own.
+#[track_caller]
+pub(crate) fn words(text: impl Into<SharedString>) -> gpui_kit::component::label::Label {
+    gpui_kit::component::label::Label::new(text)
+}
+
+/// A headless window to mount components in, for their tests.
+#[cfg(test)]
+pub(crate) mod harness {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+        WindowBounds, WindowOptions, div, px, size,
+    };
+
+    struct Host(Box<dyn Fn(&mut Window, &mut App) -> AnyElement>);
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child((self.0)(window, cx))
+        }
+    }
+
+    struct Ready;
+    impl gpui_kit::Global for Ready {}
+
+    /// Initialises the kit and Jnana once per test app.
+    pub(crate) fn setup(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            if cx.has_global::<Ready>() {
+                return;
+            }
+            cx.set_global(Ready);
+            gpui_kit::init(cx);
+            crate::init(cx);
+            cx.set_reduce_motion(true);
+        });
+    }
+
+    /// Opens a window drawing `content` every frame.
+    pub(crate) fn mount(cx: &mut TestAppContext, content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> AnyWindowHandle {
+        setup(cx);
+        let (handle, _) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(370.), px(600.))))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Host(Box::new(content)))).expect("open the test window")
+        });
+        cx.run_until_parked();
+        handle.into()
+    }
+
+    /// Draws a frame, then looks.
+    pub(crate) fn look<R>(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .expect("the test window is open")
+    }
+
+    /// Acts in the window, then lets everything settle.
+    pub(crate) fn act(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(window, |_, window, cx| f(window, cx)).expect("the test window is open");
+        cx.run_until_parked();
+    }
+
+    /// Every Label's words drawn in the window's last frame, in order.
+    pub(crate) fn labels(window: &Window) -> Vec<String> {
+        use gpui_kit::test::TestQueryExt as _;
+        window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
+    }
+}
