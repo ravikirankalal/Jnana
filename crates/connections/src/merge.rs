@@ -169,10 +169,11 @@ impl MergeUndo {
     }
 }
 
-/// Whether the user named `p` (a profile they made), as against one a
-/// scan or an import brought with its generated name.
+/// Whether the user named `p` (a profile they made, with a name), as
+/// against one a scan or an import brought with its generated name, or
+/// one saved without a name (it shows as its target).
 pub fn named(p: &ConnectionProfile) -> bool {
-    p.origin.is_none()
+    p.origin.is_none() && !p.name.trim().is_empty()
 }
 
 /// Strictness of an agent's access: lower is stricter.
@@ -314,8 +315,19 @@ fn named_first<'a>(kept: &'a ConnectionProfile, dropped: &'a ConnectionProfile) 
 /// picks (Ask falls back to the kept one's), and both copies' places.
 pub fn merged_profile(kept: &ConnectionProfile, dropped: &ConnectionProfile, safety: &Safety, password: PasswordPick) -> ConnectionProfile {
     let base = named_first(kept, dropped);
+    let other = if std::ptr::eq(base, kept) { dropped } else { kept };
     let mut out = base.clone();
     out.id = kept.id;
+    // An empty name, group or colour never wins over the other copy's.
+    if out.name.trim().is_empty() {
+        out.name = other.name.clone();
+    }
+    if out.group.is_none() {
+        out.group = other.group.clone();
+    }
+    if out.color.is_none() {
+        out.color = other.color.clone();
+    }
     // The target stays the kept one's (they are the same target).
     out.host = kept.host.clone();
     out.port = kept.port;
@@ -350,7 +362,7 @@ pub fn merged_profile(kept: &ConnectionProfile, dropped: &ConnectionProfile, saf
         (Some(o), None) | (None, Some(o)) => {
             // A user's own profile keeps no origin: the found copy's places
             // go to `also_in` (15a); a found one keeps its own.
-            if named(base) {
+            if base.origin.is_none() {
                 let mut also = out.also_in.clone().unwrap_or_default();
                 for s in &o.sources {
                     if !also.sources.contains(s) {
@@ -538,6 +550,39 @@ mod tests {
         let safety = stricter(&found, &typed, &OpenState::default());
         let merged = merged_profile(&found, &typed, &safety, PasswordPick::Kept);
         assert_eq!((merged.id, merged.name.as_str(), merged.environment), (found.id, "Local Oracle", Some(Environment::Local)));
+    }
+
+    /// The user's store, 10 Dec: an older copy saved without a name (it
+    /// shows as its target) and a newer "Local Oracle" the user named. The
+    /// older id stays; the name is the one the user typed, never "".
+    #[test]
+    fn an_unnamed_older_copy_keeps_its_id_and_takes_the_typed_name() {
+        for older_found in [false, true] {
+            let mut older = profile("", "localhost");
+            if older_found {
+                older.origin = Some(origin(None));
+            }
+            let mut typed = profile("Local Oracle", "localhost");
+            typed.group = Some("local".into());
+            assert!(!named(&older), "an empty name isn't a name (found: {older_found})");
+            let open = OpenState::default();
+            let MergePlan::Auto { keep, drop, .. } = plan(&older, &typed, &order(&[&older, &typed]), &open) else { panic!("auto") };
+            assert_eq!((keep, drop), (older.id, typed.id), "the older id stays");
+            let merged = merged_profile(&older, &typed, &stricter(&older, &typed, &open), PasswordPick::Kept);
+            assert_eq!((merged.id, merged.name.as_str(), merged.group.as_deref()), (older.id, "Local Oracle", Some("local")));
+            // A user's own copy stays theirs: no origin from a found one.
+            assert!(merged.origin.is_none(), "found: {older_found}");
+        }
+    }
+
+    #[test]
+    fn an_empty_name_never_wins_even_when_neither_is_named() {
+        let mut a = profile("", "localhost");
+        a.origin = Some(origin(None));
+        let mut b = profile("APP@localhost/FREEPDB1", "localhost");
+        b.origin = Some(origin(None));
+        let merged = merged_profile(&a, &b, &stricter(&a, &b, &OpenState::default()), PasswordPick::Kept);
+        assert_eq!((merged.id, merged.name.as_str()), (a.id, "APP@localhost/FREEPDB1"));
     }
 
     #[test]
