@@ -1615,23 +1615,29 @@ mod confirmation_stop {
         };
         let before = shown(&tab, &mut vcx);
         assert_eq!(before.2, 2, "two results");
-        // Statement 3 asks: the merge waits.
+        // Idle: it moves at once and keeps what it shows.
+        assert!(tab.update(&mut vcx, |t, cx| t.move_connection(from, to, cx)));
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_moving()));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(to));
+        assert_eq!(shown(&tab, &mut vcx), before, "text, cursor and results kept");
+        // Statement 3 asks (a new run: it starts its own output): a merge
+        // now waits for the answer.
         tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
         vcx.run_until_parked();
         assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()));
-        assert!(tab.update(&mut vcx, |t, cx| t.move_connection(from, to, cx)));
+        let asking = shown(&tab, &mut vcx);
+        assert!(tab.update(&mut vcx, |t, cx| t.move_connection(to, from, cx)));
         vcx.run_until_parked();
         assert!(tab.read_with(&vcx, |t, _| t.is_moving()));
-        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(from), "stays while it asks");
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(to), "stays while it asks");
         click(&mut vcx, "cancel");
         vcx.run_until_parked();
         assert!(!tab.read_with(&vcx, |t, _| t.is_moving()));
-        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(to), "moved once it ended");
-        let after = shown(&tab, &mut vcx);
-        assert_eq!((after.0, after.1), (before.0, before.1), "text and cursor kept");
-        assert_eq!(after.2, 2, "results kept");
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(from), "moved once it was answered");
+        assert_eq!(shown(&tab, &mut vcx), asking, "text, cursor and results kept");
         // A tab on another connection isn't moved.
-        assert!(!tab.update(&mut vcx, |t, cx| t.move_connection(from, Uuid::from_u128(0x16), cx)));
+        assert!(!tab.update(&mut vcx, |t, cx| t.move_connection(to, Uuid::from_u128(0x16), cx)));
     }
 
     /// Phase 15c/15g: the dropped connection's scratch tab is kept as a
