@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points, Allow and Always allow</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where Allow and Always allow appear, and where they’re revoked</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. Esc stays Don’t run on the card and Cancel on Jnana’s questions; Always allow is click only, never a key. ⌘↵ and ⌘⇧↵ keep running statements and scripts.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 330px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it shows or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="20"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Terminal approval card (off Production)', 'Don’t run · Always allow Claude Code’s edits / deletes / schema changes (named by the statement’s kind) · Allow. Allow replaces Run it. Esc is Don’t run', 'Changes'),
+    row('Terminal approval card, Production', 'Dry run, then Run it with the name typed, as today. Always allow shown disabled: “Production asks every time.”', 'Changes'),
+    row('Agent page › Activity, waiting write', 'The same three buttons as the card. On Production: Don’t run · Type its name in the terminal, and one line saying why there’s no Always allow', 'Changes'),
+    row('Terminal Commit bar, agent’s transaction', 'Roll back · Always allow Claude Code’s commits · Commit, with Confirm commits on, off Production', 'Changes'),
+    row('Terminal Commit bar and query tab strip, your transaction', 'Roll back · Always allow my commits · Commit. Yours, separate from any agent’s', 'New'),
+    row('Agent page › Activity, waiting commit', 'A waiting line for the agent’s Commit, with the same three buttons as the bar', 'New'),
+    row('Query tab commit strip, agent’s transaction', '“Not committed yet …” with Roll back · Always allow Claude Code’s commits · Commit', 'Changes'),
+    row('Commit bar or strip, your writes and the agent’s together', 'Roll back · Commit only; it waits for you whatever is always allowed', 'Unchanged'),
+    row('Close or reconnect with a transaction open (guard)', 'Cancel · Roll back · Commit; names the agent’s writes. Never covered: you started this question', 'Changes'),
+    row('Jnana’s questions: no WHERE, DROP, commits by itself', 'The card or dialog asks with Run anyway unless the kind’s switch in Preferences covers it (off by default). Yours: your own switches there', 'Changes'),
+    row('PL/SQL, DO blocks, procedure calls', 'Don’t run · Allow; can’t be dry-run, so no Always allow', 'Changes'),
+    row('Agent strip (terminal and query tab) › allowance chip', '“Always allowed: edits, commits” when any is on. Opens switches per kind: edits, deletes, schema changes, commits; off revokes it at once', 'New'),
+    row('Agent page header › allowance chip and Revoke', 'The same chip and the same switches', 'New'),
+    row('Preferences › Agents › Always allow', 'Yours (per connection) and Agents (per agent and connection, a switch per kind, Revoke); an agent row opens which of Jnana’s questions each kind covers. Replaces “Set on their own”. Opens from ⌘, ⌘; and the chip', 'New'),
+    row('Preferences › Agents › Allowed clients', 'The client switch is renamed Agent mode without asking, so it isn’t mistaken for these', 'Changes'),
+    row('Each run under Always allow', 'Terminal block tagged Always allowed; a line in Messages or the terminal: “Committed automatically · Always allow for Claude Code · 17:06”; Activity says the same', 'New'),
+    row('Activity, your choice', '“You chose Always allow Claude Code’s edits on Staging Postgres · 16:58”, and a line when you revoke one', 'New'),
+    row('Your strip and Messages under your own Always allow', 'A neutral chip “Your commits: always allowed” next to the agent’s blue one; “Committed automatically · your Always allow · time”', 'New'),
+    row('The agent (MCP answers)', 'Told which kinds are now allowed, and when one is revoked; never told a waiting write ran', 'Changes'),
+    row('Access by environment, Production', 'Never always-allowed, for writes or commits', 'Unchanged')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

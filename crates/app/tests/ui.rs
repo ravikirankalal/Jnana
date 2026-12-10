@@ -1341,3 +1341,147 @@ fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestApp
     ui.press(cx, "secondary-;");
     ui.look(cx, |w, _| assert!(shown(w, "pref-done"), "⌘; opens it too"));
 }
+
+/// The Agent page's Activity list follows new entries like a log while the
+/// user is at the bottom; scrolled up to read, their place is kept.
+#[gpui_kit::test]
+fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let push = |cx: &mut TestAppContext, n: usize, from: usize| {
+        cx.update(|cx| {
+            let steps = AgentSteps::global(cx);
+            steps.update(cx, |s, cx| {
+                for i in from..from + n {
+                    let entry = Entry {
+                        step: Some(i as u32 + 1),
+                        by: jnana_terminal::RunBy::Agent,
+                        title: format!("select {i}"),
+                        reason: format!("Step {i}"),
+                        tab: None,
+                        block: None,
+                        file: None,
+                        outcome: Some("done".into()),
+                        name: None,
+                        sql: None,
+                        tag: None,
+                        queries: Vec::new(),
+                    };
+                    s.push(id, entry, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+    };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    cx.run_until_parked();
+    let scroll = ui.workspace.read_with(cx, |ws, _| ws.agent_activity_scroll());
+    let at_bottom = |scroll: &gpui_kit::ScrollHandle| (-scroll.offset().y - scroll.max_offset().y).abs() < gpui_kit::px(1.);
+
+    push(cx, 60, 0);
+    let view = ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "agent mode shows the Agent page (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
+    ui.look(cx, |_, _| ());
+    assert!(scroll.max_offset().y > gpui_kit::px(0.), "60 entries overflow the list");
+    assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
+
+    // New entries while at the bottom come into view.
+    let before = scroll.max_offset().y;
+    push(cx, 5, 60);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert!(scroll.max_offset().y > before, "the list grew");
+    assert!(at_bottom(&scroll), "at the bottom: follows");
+
+    // Scrolled up to read: the place is kept.
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-40.)));
+    push(cx, 5, 65);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
+}
+
+/// With a query tab in front, a file run grows its one Activity entry in
+/// place (its statements, then its outcome): the list still follows while
+/// the user is at the bottom, and keeps their place when scrolled up.
+#[gpui_kit::test]
+fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    assert!(tab.read_with(cx, |t, _| !t.is_table_tab()), "a query tab is in front");
+    let entry = |i: usize, file: Option<gpui_kit::WeakEntity<jnana_query::QueryTab>>| Entry {
+        step: Some(i as u32 + 1),
+        by: jnana_terminal::RunBy::Agent,
+        title: format!("Ran file {i}"),
+        reason: format!("Step {i}"),
+        tab: None,
+        block: None,
+        file,
+        outcome: None,
+        name: None,
+        sql: None,
+        tag: None,
+        queries: Vec::new(),
+    };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    let weak = tab.downgrade();
+    let last = cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            let mut ix = 0;
+            for i in 0..40 {
+                ix = s.push(id, entry(i, Some(weak.clone())), cx);
+            }
+            ix
+        })
+    });
+    cx.run_until_parked();
+    let scroll = ui.workspace.read_with(cx, |ws, _| ws.agent_activity_scroll());
+    let at_bottom = |scroll: &gpui_kit::ScrollHandle| (-scroll.offset().y - scroll.max_offset().y).abs() < gpui_kit::px(1.);
+    let view = ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "the Agent page shows beside the query tab (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
+    ui.look(cx, |_, _| ());
+    assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
+
+    // The file run lists its statements and ends on its one entry.
+    let before = scroll.max_offset().y;
+    let grow = |cx: &mut TestAppContext, from: usize| {
+        cx.update(|cx| {
+            AgentSteps::global(cx).update(cx, |s, cx| {
+                s.update(
+                    id,
+                    last,
+                    |e| {
+                        for q in from..from + 6 {
+                            e.queries.push((format!("q{q}"), format!("SELECT {q}")));
+                        }
+                        e.outcome = Some("done".into());
+                    },
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+    };
+    grow(cx, 0);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert!(scroll.max_offset().y > before, "the entry grew");
+    assert!(at_bottom(&scroll), "at the bottom: follows the file run");
+
+    // Scrolled up to read: the place is kept.
+    scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-40.)));
+    grow(cx, 6);
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |_, _| ());
+    assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
+}

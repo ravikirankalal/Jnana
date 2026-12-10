@@ -36,7 +36,7 @@ fn section(title: &'static str, cx: &App) -> impl IntoElement {
     div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title)
 }
 
-pub fn render(cx: &App) -> AnyElement {
+pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::InputState>, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
     let prefs = AppPrefs::global(cx).prefs().agents.clone();
     let muted = theme.muted_foreground;
@@ -106,37 +106,8 @@ pub fn render(cx: &App) -> AnyElement {
         },
     ));
 
-    // Connections set on their own (the approval card's Always allow).
-    let own: Vec<(uuid::Uuid, String, AgentAccess)> = {
-        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        prefs
-            .per_connection
-            .iter()
-            .filter_map(|(id, a)| registry.profile(*id).map(|p| (*id, p.display_name(), *a)))
-            .collect()
-    };
-    let own = (!own.is_empty()).then(|| {
-        v_flex()
-            .gap_1()
-            .child(note("Set on their own, with Always allow when an agent asked to write:"))
-            .child(v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(own.into_iter().enumerate().map(
-                |(i, (id, name, access))| {
-                    h_flex()
-                        .gap_3()
-                        .pl_3p5()
-                        .pr_2()
-                        .py_1p5()
-                        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
-                        .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(access.label()))
-                        .child(Button::new(SharedString::from(format!("agents-own-reset-{i}"))).outline().small().label("Reset").on_click(move |_, _, cx| {
-                            AppPrefs::update(cx, move |p| {
-                                p.agents.per_connection.remove(&id);
-                            });
-                        }))
-                },
-            )))
-    });
+    // Canvas agent-allow (Prefs): Always allow replaces "Set on their own".
+    let always_allow = super::always_allow::render(cx);
 
     // Phase 9 decision 9: when Jnana comes to the front for an agent.
     let front_now = prefs.bring_to_front;
@@ -165,6 +136,55 @@ pub fn render(cx: &App) -> AnyElement {
                     menu
                 }),
         );
+
+    // 14i (canvas EntryPoints): while one agent works on a connection,
+    // others are refused.
+    let one_switch = h_flex()
+        .items_start()
+        .gap_2p5()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("One agent per connection"))
+                .child(note("While one agent works on a connection, others are refused.")),
+        )
+        .child(
+            div().flex_none().pt_0p5().child(
+                Switch::new("agents-one-per-connection")
+                    .checked(prefs.one_per_connection)
+                    .accessibility_label("One agent per connection")
+                    .on_change(|on: &bool, _, cx| {
+                        let on = *on;
+                        AppPrefs::update(cx, move |p| p.agents.one_per_connection = on);
+                    }),
+            ),
+        );
+    // 14k: the most terminals one agent opens on one connection (1 to 5).
+    let terminals_row = h_flex()
+        .items_center()
+        .gap_2p5()
+        .pt_2p5()
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().flex_1().min_w_0().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Terminals per agent per connection"))
+        .child(
+            div().flex_none().w(rems(6.)).child(
+                gpui_kit::component::input::NumberInput::new(agent_terminals)
+                    .small()
+                    .accessibility_label("Terminals per agent per connection"),
+            ),
+        );
+    let one_per_connection = v_flex()
+        .gap_2p5()
+        .px_3()
+        .py_2p5()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .child(one_switch)
+        .child(terminals_row);
 
     let can_do = v_flex()
         .gap_1p5()
@@ -220,6 +240,7 @@ pub fn render(cx: &App) -> AnyElement {
     v_flex()
         .gap_5()
         .child(header)
+        .child(always_allow)
         .child(
             h_flex()
                 .items_start()
@@ -234,10 +255,10 @@ pub fn render(cx: &App) -> AnyElement {
                                 .gap_2()
                                 .child(section("Access by environment", cx))
                                 .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
-                                .child(access)
-                                .children(own),
+                                .child(access),
                         )
                         .child(front)
+                        .child(one_per_connection)
                         .child(can_do),
                 )
                 .child(v_flex().flex_1().min_w_0().gap_5().child(connect).child(allowed)),
@@ -257,12 +278,11 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
         }
     };
     let (name, path) = (c.name.clone(), c.path.clone());
-    h_flex()
+    let top = h_flex()
         .gap_3()
         .pl_3p5()
         .pr_2()
         .py_2()
-        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
         .child(
             v_flex()
                 .flex_1()
@@ -292,8 +312,69 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
             let (n, p) = (name.clone(), path.clone());
             crate::agents::disconnect(&n, cx);
             AppPrefs::update(cx, move |prefs| prefs.agents.clients.retain(|c| !(c.name == n && c.path == p)));
-        }))
+        }));
+    v_flex()
+        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
+        .child(top)
+        .child(always_row(i, &c, cx))
         .into_any_element()
+}
+
+/// Phase 14: the client's Always allow switch (canvas PrefsAgents):
+/// "Agent mode without asking", tinted when on. Turning it off leaves agent mode on
+/// where it is on; removing the client ends it too.
+fn always_row(i: usize, c: &AllowedClient, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let on = c.always_allow;
+    let (name, path) = (c.name.clone(), c.path.clone());
+    h_flex()
+        .items_start()
+        .gap_3()
+        .ml_3p5()
+        .mr_2()
+        .mb_2()
+        .px_2p5()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .map(|d| if on { d.border_color(jnana_ui::tokens::agent_line(cx)).bg(jnana_ui::tokens::agent_tint(cx)) } else { d.border_color(theme.border) })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(if on { theme.primary } else { theme.foreground })
+                        .child(always_label(on)),
+                )
+                .child(div().text_xs().text_color(theme.muted_foreground).child(ALWAYS_NOTE)),
+        )
+        .child(
+            div().flex_none().pt_0p5().child(
+                Switch::new(SharedString::from(format!("agents-always-{i}")))
+                    .checked(on)
+                    .accessibility_label(format!("{}: agent mode without asking", c.name))
+                    .on_change(move |on: &bool, _, cx| {
+                        let (on, n, p) = (*on, name.clone(), path.clone());
+                        AppPrefs::update(cx, move |prefs| {
+                            crate::agents::turn_on::set_always_allow(&mut prefs.agents, &n, &p, on);
+                        });
+                    }),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Canvas agent-allow (Prefs): renamed so it isn't mistaken for Always allow
+/// of writes and commits, which is set per connection above.
+const ALWAYS_NOTE: &str = "Turns agent mode on for it on every connection except Production, after restarts too. What it may run without asking is set in Always allow.";
+
+/// The switch's label, on or off.
+fn always_label(on: bool) -> &'static str {
+    let _ = on;
+    "Agent mode without asking"
 }
 
 #[cfg(test)]
@@ -305,5 +386,24 @@ mod tests {
         let c = connect_command();
         assert!(c.starts_with("claude mcp add jnana -- ") && c.ends_with(" --mcp"), "{c}");
         assert_eq!(when("not a time"), "");
+    }
+
+    /// Phase 14: the switch sets Always allow for that client only, and
+    /// reads "Agent mode without asking".
+    #[test]
+    fn the_always_allow_switch_is_per_client() {
+        let client = |name: &str, path: &str| AllowedClient { name: name.into(), path: path.into(), allowed_at: String::new(), last_seen: None, always_allow: false };
+        let mut prefs = jnana_db::AgentPrefs::default();
+        prefs.clients = vec![client("Claude Code", "/usr/local/bin/claude"), client("Claude Code", "/opt/claude")];
+        assert!(crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", true));
+        assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        assert!(!prefs.always_allows("Claude Code", "/opt/claude"), "same name, other program");
+        assert!(!crate::agents::turn_on::set_always_allow(&mut prefs, "Cursor", "/x", true), "not an allowed client");
+        assert_eq!((always_label(true), always_label(false)), ("Agent mode without asking", "Agent mode without asking"));
+        crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", false);
+        assert!(!prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
+        // Remove ends it: the entry is gone.
+        prefs.clients.retain(|c| c.path != "/opt/claude");
+        assert!(!prefs.always_allows("Claude Code", "/opt/claude"));
     }
 }

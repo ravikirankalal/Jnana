@@ -6,6 +6,7 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod agent_status_ui;
 mod agent_ui;
 mod connection;
 mod files;
@@ -27,6 +28,7 @@ use gpui_kit::component::{
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, Search},
+    kbd::Kbd,
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
@@ -169,6 +171,8 @@ impl SaveStatus {
 
 /// Connection tabs never get wider than this (room for a name, its role and
 /// the Uncommitted pill); a short name keeps its own width.
+/// The tab bar's terminal button and the empty state's: its name and tooltip.
+pub(crate) const NEW_TERMINAL: &str = "New terminal";
 const CONN_TAB_MAX_REMS: f32 = 20.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
@@ -220,6 +224,18 @@ pub struct Workspace {
     /// Scrolls the query-tab strip so the tab in front is never hidden
     /// under the toolbar when tabs overflow.
     query_tabs_scroll: gpui_kit::ScrollHandle,
+    /// The Agent page's Activity list, and what it last showed (its
+    /// connection and row count): new rows scroll into view while the
+    /// user is at the bottom; scrolled up, their place is kept.
+    agent_activity_scroll: gpui_kit::ScrollHandle,
+    agent_activity_seen: std::cell::Cell<Option<(Uuid, usize)>>,
+    /// Canvas agent-status: the connection whose Release confirmation is
+    /// open, its Cancel (which keeps the focus), the 1 s status tick and
+    /// what it last drew.
+    release_confirm: Option<Uuid>,
+    release_cancel_focus: FocusHandle,
+    agent_ticker: Option<gpui_kit::Task<()>>,
+    agent_tick: agent_status_ui::StatusTick,
     /// Details of one table or view, at the window's right edge.
     inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
@@ -262,6 +278,20 @@ pub struct Workspace {
     restored: Vec<Uuid>,
     /// While restoring, nothing is written back.
     restoring: bool,
+    /// Jnana is quitting: the session was written for the next launch, and
+    /// what the teardown does after (sessions closing, transactions rolled
+    /// back) must not overwrite it.
+    leaving: bool,
+    /// Closed connections and the tabs they had (14l): opening one again
+    /// brings them back. Kept in session.txt.
+    remembered: Vec<crate::restore::Remembered>,
+    /// Untitled tabs' drafts written when Jnana last began to quit (14l).
+    leave_drafts: HashMap<EntityId, std::path::PathBuf>,
+    /// Terminals whose transaction Close connection's question rolled
+    /// back, with its writes (14l).
+    rolled_back_on_close: HashMap<Uuid, usize>,
+    /// Watches that question's answers while it is asked.
+    close_watch: Option<Subscription>,
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
@@ -332,6 +362,16 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx);
         let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
         let subscriptions = vec![
+            // Any quit (the menu, ⌘Q, or the system asking, e.g. AppleScript's
+            // quit, which skips the Quit action): write the session while its
+            // transactions are still open, so the next launch says what the
+            // quit rolled back (14j), then write nothing more.
+            cx.on_app_quit(|this, cx| {
+                this.keep_drafts_for_leaving(cx);
+                this.persist_session(cx);
+                this.leaving = true;
+                async {}
+            }),
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             // Phase 12: a query renamed elsewhere (the editor, ⌘K, History):
@@ -384,6 +424,13 @@ impl Workspace {
                         this.check_applied(cx);
                     }
                     RegistryEvent::SessionNotice(key, notice) => this.route_session_notice(*key, notice, cx),
+                    // A terminal's transaction opened, grew or ended: the next
+                    // launch must know what a quit (or a crash) rolls back.
+                    RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => {
+                        if this.conns.tabs().iter().any(|c| this.terminals_of(c.id).iter().any(|t| t.read(cx).session_key() == Some(*key))) {
+                            this.persist_session(cx);
+                        }
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -399,6 +446,9 @@ impl Workspace {
                     if let Err(e) = crate::scratch::on_delete(id, &name, what, cx) {
                         log::warn!("couldn’t {} the scratch file of {name}: {e}", if keep_scratch { "keep" } else { "remove" });
                     }
+                    // 14l: a deleted connection's remembered tabs go too.
+                    this.forget_remembered(id, cx);
+                    this.persist_session(cx);
                     return;
                 }
                 this.check_applied(cx);
@@ -411,7 +461,8 @@ impl Workspace {
                 if !removed.is_empty() {
                     for tab in removed {
                         this.drop_queries(&tab.strip(), cx);
-                        this.drop_terminals(tab.id, cx);
+                        this.drop_terminals(tab.id, false, cx);
+                        this.recheck_holds(tab.id, cx);
                         this.drop_histories(tab.id);
                     }
                     this.sync_active(window, cx);
@@ -474,6 +525,12 @@ impl Workspace {
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
+            agent_activity_scroll: gpui_kit::ScrollHandle::new(),
+            agent_activity_seen: std::cell::Cell::new(None),
+            release_confirm: None,
+            release_cancel_focus: cx.focus_handle(),
+            agent_ticker: None,
+            agent_tick: Default::default(),
             inspector,
             conns: ConnTabs::default(),
             show_sidebar,
@@ -493,6 +550,11 @@ impl Workspace {
             held: HashSet::new(),
             restored: Vec::new(),
             restoring: true,
+            leaving: false,
+            remembered: Vec::new(),
+            leave_drafts: HashMap::new(),
+            rolled_back_on_close: HashMap::new(),
+            close_watch: None,
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view,
@@ -508,6 +570,8 @@ impl Workspace {
         };
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        // Agent status follows the session's time (canvas agent-status).
+        this.start_agent_ticker(window, cx);
         this.restoring = false;
         this
     }
@@ -614,6 +678,12 @@ impl Workspace {
 
     /// The view the sidebar shows now: on a connection in agent mode the
     /// Agent page, unless the user chose another view there.
+    /// The Agent page's Activity scroll (UI tests).
+    #[doc(hidden)]
+    pub fn agent_activity_scroll(&self) -> gpui_kit::ScrollHandle {
+        self.agent_activity_scroll.clone()
+    }
+
     pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
         let agent_on = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx));
         match agent_on {
@@ -655,7 +725,7 @@ impl Workspace {
         // Opened by the user: saved connections list last used first (not
         // the registry's own first connect at launch, which is dropped).
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
-        if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
+        if self.open_conn_tab(id, window, cx) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
             // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);
         }
@@ -680,23 +750,36 @@ impl Workspace {
     /// Closes a connection tab, first asking when one of its query tabs is
     /// running or its session has a transaction open.
     pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(id, false, window, cx);
+    }
+
+    /// The connection tab menu's "Close and forget tabs" (14l): closes as
+    /// Close connection does, and its tabs don't come back next time.
+    pub fn request_close_and_forget(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_close(id, true, window, cx);
+    }
+
+    fn request_close(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.get(id) else { return };
         let running: Vec<SharedString> =
             tab.all().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
         // A transaction open: Commit, Roll back or Cancel first.
         if connection::has_open_transaction(id, cx) {
+            // Each terminal's writes before the question: a Roll back here
+            // is said when the terminal comes back (14l).
+            self.watch_close_rollbacks(id, cx);
             let this = cx.entity().downgrade();
             // Once per session with a transaction, in id order.
             let keys = connection::sessions_with_transaction(id, cx);
             jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
-                _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+                _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
             });
             return;
         }
         let connections = ConnectionRegistry::global(cx).read(cx);
         let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
         let Some(description) = txn::closing_question(&running, false) else {
-            self.close_connection(id, window, cx);
+            self.close_connection(id, forget, window, cx);
             return;
         };
         let this = cx.entity().downgrade();
@@ -712,17 +795,24 @@ impl Workspace {
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .on_ok(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+                    _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
                     true
                 })
         });
     }
 
-    /// Closes the connection's tab and query tabs and ends its session.
-    fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes the connection's tab and query tabs and ends its session. Its
+    /// tabs are remembered for the next time it opens (14l), unless
+    /// `forget` or Preferences › General › Reopen a connection's tabs is off.
+    fn close_connection(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Before anything closes: the terminals' open transactions count.
+        let remember = !forget && restore_ui::reopens_tabs(cx);
+        self.remember_tabs(id, remember, cx);
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_queries(&tab.strip(), cx);
-        self.drop_terminals(id, cx);
+        // A remembered terminal keeps its saved blocks.
+        self.drop_terminals(id, remember, cx);
+        self.recheck_holds(id, cx);
         self.drop_histories(id);
         self.held.remove(&id);
         self.applied.remove(&id);
@@ -787,7 +877,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
         let tab = cx.new(|cx| QueryTab::new_table(connection, target, window, cx));
         self.add_tab(connection, tab, window, cx);
@@ -973,10 +1063,24 @@ impl Workspace {
                         this.show_agent_step(connection, *step, window, cx);
                     }
                 }
+                // Canvas agent-status: the strip's ⋯ menu.
+                QueryTabEvent::ShowOnAgentPage => {
+                    if let Some(connection) = tab.read(cx).connection(cx) {
+                        this.show_agent_page(connection, cx);
+                    }
+                }
+                QueryTabEvent::RequestRelease { connection } => this.request_release(*connection, window, cx),
                 // ⌘Y, the editor menu, the receipt's History button.
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)
                 }
+                // Canvas agent-allow: the commit strip's Always allow (the
+                // tab committed already) and the chip's Preferences link.
+                QueryTabEvent::AlwaysAllowCommits { connection, agent } => match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, *connection, jnana_db::AllowKind::Commits, true, cx),
+                    None => crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx),
+                },
+                QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
                 _ => {}
             }
             // A run that finished out of sight marks its tab until it is seen.
@@ -1029,8 +1133,12 @@ impl Workspace {
     }
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = tab.read(cx).connection(cx);
         if let Some(removed) = self.conns.remove_query(tab) {
             self.drop_queries(&[removed], cx);
+            if let Some(connection) = connection {
+                self.recheck_holds(connection, cx);
+            }
             self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
@@ -1097,6 +1205,11 @@ impl Workspace {
                 }
             }
             ShellCommand::NewTab => self.new_tab(window, cx),
+            // No connection open: pick one in ⌘K first (terminal discovery, A).
+            ShellCommand::NewTerminal if self.conns.active_id().is_none() => {
+                let open = self.palette_tabs();
+                crate::palette::open_palette_for_terminal(cx.entity().downgrade(), open, window, cx);
+            }
             ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
             ShellCommand::CloseTab => {
                 if let Some(terminal) = self.front_terminal() {
@@ -1277,6 +1390,30 @@ impl Workspace {
                 return;
             }
         }
+    }
+
+    /// The status bar's "Transaction open": brings forward the query tab
+    /// whose writes `key`'s transaction holds (else the front query tab)
+    /// and opens its Commit bar. A terminal's own Commit bar is always in
+    /// view at its prompt, so a terminal in front needs nothing.
+    fn open_commit_bar(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = connection::uncommitted_tab(key, cx)
+            .or_else(|| jnana_query::txn::pending_tab(key, cx).flatten())
+            .and_then(|id| self.find_query(id));
+        if owner.is_none() && self.front_terminal().is_some() {
+            return;
+        }
+        let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
+        if self.conns.show_query(&tab) {
+            if let Some(id) = self.conns.active_id() {
+                self.point_at(id, cx);
+            }
+            self.focus_front(window, cx);
+        }
+        tab.update(cx, |tab, cx| {
+            tab.show_commit_bar(cx);
+        });
+        cx.notify();
     }
 
     fn find_query(&self, id: EntityId) -> Option<Entity<QueryTab>> {
@@ -1491,7 +1628,7 @@ impl Workspace {
         } else {
             return;
         };
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
         self.add_query_tab(connection, sql, run, window, cx);
     }
@@ -1653,12 +1790,16 @@ impl Workspace {
                 let production = profile.environment == Some(jnana_db::Environment::Production);
                 let words = if production && state == ConnState::Idle {
                     "Production. Not connected; click to connect".to_string()
+                } else if connections.waits_for_keychain(t.id) {
+                    jnana_connections::KEYCHAIN_WAIT.to_string()
                 } else {
                     state.tooltip(crate::session::latency_of(connections, t.id))
                 };
                 tip.push_str(&format!("\n{words}"));
-                // Any session of the connection with a pending commit.
-                let uncommitted = !txn::pending_sessions(t.id, cx).is_empty();
+                // Any session of the connection with a pending commit, or
+                // an open transaction holding writes with Confirm commits
+                // off (Oracle saves those on a clean disconnect).
+                let uncommitted = !txn::pending_sessions(t.id, cx).is_empty() || !connection::uncommitted_sessions(t.id, cx).is_empty();
                 Some(TabInfo {
                     id: t.id,
                     name: profile.display_name().into(),
@@ -1757,9 +1898,8 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .child(
-                                jnana_ui::engine_mark(info.mark)
-                                    .size(rems(0.875))
-                                    .text_color(if active_ix == ix { theme.foreground } else { theme.muted_foreground }),
+                                // In its brand colour, in every state.
+                                jnana_ui::engine_mark(info.mark).size(rems(0.875)).text_color(jnana_ui::engine_color(info.mark, theme.is_dark())),
                             ),
                     )
                     .suffix(jnana_ui::tab_suffix(
@@ -2194,10 +2334,26 @@ impl Workspace {
                         .accessibility_label("New query tab")
                         .tooltip_with_action("New query tab", &NewTab, None)
                         .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                ),
+                )
+                // Terminal discovery, A: a terminal is a tab too. Its icon is the
+                // terminal tab's, and it stays beside + after the last tab.
+                .child(self.new_terminal_button(cx)),
             )
             .suffix(commands)
             .into_any_element()
+    }
+
+    /// The tab bar's New terminal button, beside + (terminal discovery,
+    /// option A): the terminal tab's icon, ghost and extra small like +, with
+    /// its key in the tooltip. It opens a terminal on the front connection.
+    fn new_terminal_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("new-terminal")
+            .ghost()
+            .xsmall()
+            .icon(AppIcon::Terminal)
+            .accessibility_label(NEW_TERMINAL)
+            .tooltip_with_action(NEW_TERMINAL, &jnana_terminal::OpenTerminal, None)
+            .on_click(self.listener_for(ShellCommand::NewTerminal, cx))
     }
 
     /// Each query tab's label: whole titles while they fit the row; else the
@@ -2432,9 +2588,22 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child("No open query tabs.")
                 .child(
-                    Button::new("empty-new-tab")
-                        .label("New query tab")
-                        .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-new-tab")
+                                .small()
+                                .label("New query tab")
+                                .children(Kbd::binding_for_action(&NewTab, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                        )
+                        .child(
+                            Button::new("empty-new-terminal")
+                                .small()
+                                .label("New terminal")
+                                .children(Kbd::binding_for_action(&jnana_terminal::OpenTerminal, None, window).map(Kbd::outline))
+                                .on_click(self.listener_for(ShellCommand::NewTerminal, cx)),
+                        ),
                 )
                 .into_any_element(),
         };
@@ -2629,7 +2798,7 @@ impl Workspace {
                                         .items_center()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none())
+                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none().text_color(jnana_ui::engine_color(mark, theme.is_dark())))
                                         .child(div().min_w_0().truncate().child(n))
                                 }))
                     // The session's state in words, as on the tab and in the status bar.
@@ -2772,6 +2941,7 @@ impl Workspace {
         let foreground = cx.theme().foreground;
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
+        let dark = cx.theme().is_dark();
         let mut bar = StatusBar::new();
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
@@ -2779,8 +2949,11 @@ impl Workspace {
         // The state's mark and words lead the bar, as on the tab and in the sidebar.
         let state_segment = |id: Uuid, state: ConnState, text: Option<String>, cx: &App| {
             let color = state.text_color(cx);
-            let tip: SharedString =
-                state.tooltip(crate::session::latency_of(connections, id)).into();
+            let tip: SharedString = if connections.waits_for_keychain(id) {
+                jnana_connections::KEYCHAIN_WAIT.into()
+            } else {
+                state.tooltip(crate::session::latency_of(connections, id)).into()
+            };
             h_flex()
                 .id("status-connection-state")
                 .test_support()
@@ -2820,7 +2993,11 @@ impl Workspace {
                 let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
-                let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
+                let words = if connections.waits_for_keychain(id) {
+                    Some(jnana_connections::KEYCHAIN_WAIT.to_string())
+                } else {
+                    (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)))
+                };
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
                 // A detail not known yet (server info still loading) takes no
@@ -2837,7 +3014,7 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(foreground)
                                 // The database's mark before its version (phase 11f).
-                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(muted))
+                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(jnana_ui::engine_color(mark, dark)))
                                 .child(short_version(&info.version))
                                 .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                         )
@@ -2867,22 +3044,62 @@ impl Workspace {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
                     bar.left(status_reconnect(id))
-                } else if connections.txn(key).is_some() {
+                } else if let Some(txn) = connections.txn(key) {
+                    // Writes the server holds but Jnana couldn't count say
+                    // so (phase 14n), never "0 writes".
+                    let text: SharedString = txn_status_text(txn.uncounted()).into();
+                    let fg = cx.theme().foreground;
+                    let me = me.clone();
                     bar.left(
                         h_flex()
+                            .id("status-transaction")
+                            .test_support()
+                            .aria_label(text.clone())
+                            // A click brings its tab forward with the Commit
+                            // bar in view (query-owner's show_commit_bar).
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(fg))
+                            .on_click(move |_, window, cx| {
+                                _ = me.update(cx, |this, cx| this.open_commit_bar(key, window, cx));
+                            })
                             .px_2()
                             .gap_1()
                             .text_xs()
                             .text_color(cx.theme().warning)
                             .child(Icon::new(AppIcon::Warning).xsmall())
-                            .child("Transaction open"),
+                            .child(text),
                     )
                 } else {
                     // The connection's commit mode, as in the mockups (Production
                     // always confirms).
                     let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
-                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
-                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted))
+                    // The coordinator's decision (Always allow): in a plain
+                    // terminal or query tab (no agent's), "your commits
+                    // always allowed" beside Confirm commits; a click opens
+                    // Preferences › Agents › Always allow. Never on
+                    // Production (the stored check says no there).
+                    let agents_tab = match self.front_terminal() {
+                        Some(t) => t.read(cx).agent().is_some(),
+                        None => crate::agents::hold_of(id, cx).is_some_and(|h| self.active_tab().is_some_and(|a| h.files.iter().any(|f| f == a))),
+                    };
+                    let yours = confirm && !agents_tab && agent_status_ui::your_commits_allowed(id, cx);
+                    let mode: SharedString = match (confirm, yours) {
+                        (true, true) => "Confirm commits · your commits always allowed",
+                        (true, false) => "Confirm commits",
+                        _ => "Auto-commit",
+                    }
+                    .into();
+                    let segment = segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted);
+                    let fg = cx.theme().foreground;
+                    bar.left(if yours {
+                        segment
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(fg))
+                            .on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx))
+                            .into_any_element()
+                    } else {
+                        segment.into_any_element()
+                    })
                 };
                 // The connection's query connections, which open the popover.
                 if let Some(pool) = self.render_pool_segment(id, me.clone(), cx) {
@@ -2898,7 +3115,12 @@ impl Workspace {
             Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
-                let text = state.status_text(&name, self.sessions.since(id, now));
+                let text = if connections.waits_for_keychain(id) {
+                    // Why it doesn't connect: macOS's keychain prompt waits.
+                    jnana_connections::KEYCHAIN_WAIT.to_string()
+                } else {
+                    state.status_text(&name, self.sessions.since(id, now))
+                };
                 let lost = state == ConnState::Lost;
                 bar = bar.left(state_segment(id, state, Some(text), cx)).when(lost, |bar| bar.left(status_reconnect(id)));
             }
@@ -2907,7 +3129,7 @@ impl Workspace {
         let limit = AppPrefs::global(cx).row_limit();
         // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
         #[cfg(unix)]
-        if let Some(pill) = crate::agents::status_pill(cx) {
+        if let Some(pill) = crate::agents::status_pill(agent_status_ui::pill_words(self, cx), cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).
@@ -2954,6 +3176,17 @@ impl Workspace {
 /// the strip scrolls instead.
 fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
     if share < min { (min, true) } else { (share.min(max), false) }
+}
+
+/// The status bar's open-transaction words: "Transaction open", or
+/// "Transaction open · writes not counted" when the server holds writes
+/// Jnana couldn't count (phase 14n).
+fn txn_status_text(uncounted: bool) -> String {
+    if uncounted {
+        format!("Transaction open · {}", jnana_terminal::prompt::writes_text(0, true))
+    } else {
+        "Transaction open".into()
+    }
 }
 
 /// `name` cut to at most `max` characters in the middle ("nfs_acq…pute_txn"),
@@ -3019,6 +3252,12 @@ fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity
     .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
         _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
     }))
+    .item({
+        let ws = workspace.clone();
+        PopupMenuItem::new("Close and forget tabs").on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx));
+        })
+    })
 }
 
 /// The small dot on a tab whose run finished while you were elsewhere.
@@ -3344,6 +3583,18 @@ fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoEl
 mod tests {
     use super::*;
     use gpui_kit::px;
+
+    #[test]
+    fn uncounted_writes_say_so_in_the_status_bar_and_pool() {
+        assert_eq!(txn_status_text(false), "Transaction open");
+        assert_eq!(txn_status_text(true), "Transaction open · writes not counted");
+        // The pool's copy can't use the terminal's words; they must match.
+        assert_eq!(jnana_connections::pool_ui::NOT_COUNTED, jnana_terminal::prompt::NOT_COUNTED);
+        assert_eq!(
+            jnana_connections::pool_ui::ConnState::InTransaction(None).text(),
+            format!("In transaction, {}", jnana_terminal::prompt::writes_text(0, true))
+        );
+    }
 
     #[test]
     fn tabs_share_the_bar_between_their_limits() {

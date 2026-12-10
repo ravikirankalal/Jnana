@@ -55,11 +55,11 @@ pub(super) fn key_text(key: &str) -> String {
 }
 
 /// The engine glyph's box (20px, as drawn).
-/// The database's mark (phase 11f "Database marks"): muted; `strong` (an
-/// open or selected row, the details' header) in the text colour.
-fn mark_el(mark: jnana_db::EngineMark, strong: bool, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    jnana_ui::engine_mark(mark).small().text_color(if strong { theme.foreground } else { theme.muted_foreground })
+/// The database's mark in its brand colour, the same in every state
+/// (engine-icons canvas A); `strong` (an open or selected row, the details'
+/// header) no longer changes it.
+fn mark_el(mark: jnana_db::EngineMark, _strong: bool, cx: &App) -> impl IntoElement + use<> {
+    jnana_ui::engine_icon(mark, cx).small()
 }
 
 /// "✓ Signs in", in its tone.
@@ -493,6 +493,7 @@ impl PaletteView {
                 running: sessions.iter().filter(|s| s.state.as_ref().is_some_and(|st| st.running.is_some())).count(),
                 transactions: txns.len(),
                 changes: txns.iter().map(|t| t.writes.len() as u64).sum(),
+                uncounted: txns.iter().any(|t| t.uncounted()),
                 tabs,
                 database: if first.current_database.is_empty() { p.database.clone() } else { first.current_database.clone() },
                 schema: first.current_schema.clone(),

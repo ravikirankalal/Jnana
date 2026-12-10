@@ -49,6 +49,19 @@ use crate::statement::{BindParam, ColumnInfo, Statement, StatementType};
 use crate::types::{LobData, LobLocator, LobValue};
 use crate::statement_cache::StatementCache;
 
+/// jnana patch: refuses a statement with a bind `params` gives no value
+/// for, before anything is sent: the server would wait for the value and
+/// the call would never end (a typed `:name` in SQL that binds nothing).
+fn unbound_check(statement: &Statement, params: &[Value]) -> Result<()> {
+    match statement.first_unbound(params.len()) {
+        Some(name) => Err(Error::OracleError {
+            code: 1008,
+            message: format!("ORA-01008: not all variables bound: :{name} has no value"),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Connection state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -2792,6 +2805,7 @@ impl Connection {
 
     /// Internal: Execute a query statement with optional bind parameters
     async fn execute_query_with_params(&self, statement: &Statement, params: &[Value]) -> Result<QueryResult> {
+        unbound_check(statement, params)?;
         let prefetch_rows = 100; // Default prefetch
 
         // For first execution, check if we might have LOBs (no prefetch for safety)
@@ -2918,6 +2932,7 @@ impl Connection {
 
     /// Internal: Execute a DML statement with optional bind parameters
     async fn execute_dml_with_params(&self, statement: &Statement, params: &[Value]) -> Result<QueryResult> {
+        unbound_check(statement, params)?;
         let options = ExecuteOptions::for_dml(false); // Don't auto-commit
         let mut execute_msg = ExecuteMessage::new(statement, options);
 

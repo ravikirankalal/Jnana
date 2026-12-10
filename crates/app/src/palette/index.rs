@@ -241,7 +241,7 @@ impl QueryInfo {
 pub struct QueryFile {
     pub path: PathBuf,
     /// Still there when the palette opened; a moved or deleted file sends
-    /// the query to a new tab instead.
+    /// the query to its connection's scratch instead.
     pub exists: bool,
 }
 

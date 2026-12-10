@@ -203,6 +203,18 @@ fn the_first_edit_creates_query_n_and_autosave_follows(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1; SELECT 2;");
+    // An edit taken out again (the Oracle retest's typo): the text is what
+    // the file holds, so no dot, even before the pending save lands.
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "back to the saved text");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1; SELECT 2;");
 }
 
 #[gpui_kit::test]
@@ -867,5 +879,736 @@ mod suggestions {
         cx.run_until_parked();
         let after = text(&tab, cx);
         assert_ne!(after, WHERE, "the row was inserted");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #111: the Commit bar under an agent's strip
+// ---------------------------------------------------------------------------
+
+/// A connection that confirms commits, simulated, with its first session
+/// holding transaction 1: one counted UPDATE, or (14n) writes the server
+/// holds that the parser could not count.
+fn confirming_connection_with_txn(cx: &mut TestAppContext, uncounted: bool) -> Uuid {
+    connection_with_txn(cx, uncounted, true)
+}
+
+/// [`confirming_connection_with_txn`] on a connection that confirms
+/// commits or not.
+fn connection_with_txn(cx: &mut TestAppContext, uncounted: bool, confirm_commits: bool) -> Uuid {
+    use jnana_db::Writes;
+    let writes = if uncounted { Writes::for_test(Vec::new()).with_uncounted() } else { Writes::for_test(vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()]) };
+    connection_with_writes(cx, writes, if uncounted { 0 } else { 1 }, uncounted, confirm_commits)
+}
+
+/// A connection whose session holds transaction 1 with `writes` (Jnana's
+/// BEGIN opened it, or a statement by itself when `implicit`).
+fn connection_with_writes(cx: &mut TestAppContext, writes: jnana_db::Writes, rows_changed: u64, implicit: bool, confirm_commits: bool) -> Uuid {
+    use jnana_db::{ConnectionProfile, Epoch, Link, SessionEvent, SessionSnapshot, TxnId, TxnInfo, TxnOrigin};
+    let uncounted = implicit;
+    setup(cx);
+    let mut profile = ConnectionProfile::new(Engine::Postgres);
+    profile.name = "shop".into();
+    profile.confirm_commits = confirm_commits;
+    let id = profile.id;
+    cx.update(|cx| {
+        crate::txn::Transactions::ensure(cx);
+        // In memory only: every test of this process shares the config
+        // folder, and `jnana_connections::init` connects the first saved
+        // profile, which would put another test's connection work on the
+        // jnana-db thread (non-deterministic).
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+    });
+    cx.run_until_parked();
+    let now = std::time::Instant::now();
+    let info = TxnInfo {
+        id: TxnId::for_test(1),
+        epoch: Epoch::FIRST,
+        opened_by: if uncounted { TxnOrigin::Implicit } else { TxnOrigin::Confirming },
+        opened_at: now,
+        last_activity: now,
+        deadline: Some(now + Duration::from_secs(300)),
+        writes,
+        rows_changed,
+    };
+    let state = SessionSnapshot { rev: 1, link: Link::Connected, txn: Some(info), running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] };
+    cx.update(|cx| {
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.push_session_events(id, vec![SessionEvent::TxnOpened(TxnId::for_test(1)), SessionEvent::State(state)], cx);
+        })
+    });
+    cx.run_until_parked();
+    id
+}
+
+/// A query tab with an agent's strip above its editor still shows the
+/// Commit bar after a write, counted or not.
+fn commit_bar_shows_with_an_agent_strip(cx: &mut TestAppContext, uncounted: bool) {
+    let id = confirming_connection_with_txn(cx, uncounted);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "UPDATE orders SET status = 'paid' WHERE id = 7;".into(), false, window, cx));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("Claude", Some(3), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("query-agent-strip").is_some(), "the agent's strip shows");
+        let strip = window.try_find("commit-strip").expect("the Commit bar shows under the agent's strip");
+        let label = strip.label().unwrap_or_default().to_string();
+        let expected = if uncounted { "writes not counted" } else { "UPDATE changed 1 row" };
+        assert!(label.starts_with("Not committed yet.") && label.contains(expected), "{label}");
+        assert!(window.try_find("commit-strip-commit").is_some() && window.try_find("commit-strip-rollback").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn the_commit_bar_shows_under_an_agent_strip_after_a_counted_write(cx: &mut TestAppContext) {
+    commit_bar_shows_with_an_agent_strip(cx, false);
+}
+
+#[gpui_kit::test]
+fn the_commit_bar_shows_under_an_agent_strip_after_an_uncounted_write(cx: &mut TestAppContext) {
+    commit_bar_shows_with_an_agent_strip(cx, true);
+}
+
+/// Always allow (phase 14, canvas QueryCommit): the strip offers it for a
+/// transaction that is one writer's, named for that writer, and never
+/// when the user's and an agent's writes are both in it.
+#[gpui_kit::test]
+fn the_commit_strip_offers_always_allow_for_one_writer_only(cx: &mut TestAppContext) {
+    let id = confirming_connection_with_txn(cx, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "UPDATE orders SET status = 'paid' WHERE id = 7;".into(), false, window, cx));
+    let key = jnana_connections::SessionKey::new(id, jnana_db::SessionId::FIRST);
+    let me = tab.entity_id();
+    let record = |cx: &mut VisualTestContext, by: Option<&str>| {
+        let run = crate::txn::RunWrites {
+            statements: vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()],
+            tab: Some(me),
+            by: by.map(str::to_string),
+            ..Default::default()
+        };
+        cx.update(|_, cx| crate::txn::Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx)));
+        cx.run_until_parked();
+    };
+    let always = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("commit-strip-commit").is_some(), "the strip shows");
+            window.try_find("commit-strip-always").map(|b| b.label().unwrap_or_default().to_string())
+        })
+    };
+    assert_eq!(always(cx), None, "no run tied to it yet: no Always allow");
+    record(cx, Some("Claude"));
+    assert_eq!(always(cx).as_deref(), Some("Always allow Claude’s commits"));
+    record(cx, None);
+    assert_eq!(always(cx), None, "the user's write too: Commit only");
+}
+
+/// P0 (Oracle retest): with Confirm commits off, an open transaction with
+/// writes (an agent's DELETE, say) still shows the Commit bar, so the user
+/// can end what the agent waits on; no Always allow there (nothing waits
+/// for Commit by rule). Collapsed, the bar stays under the output bar, and
+/// the status bar's "Transaction open" opens the panel.
+#[gpui_kit::test]
+fn an_open_transaction_shows_the_commit_bar_without_confirm_commits(cx: &mut TestAppContext) {
+    let id = connection_with_txn(cx, false, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "DELETE FROM jnana_q;".into(), false, window, cx));
+    let key = jnana_connections::SessionKey::new(id, jnana_db::SessionId::FIRST);
+    let me = tab.entity_id();
+    let run = crate::txn::RunWrites {
+        statements: vec!["UPDATE orders SET status = 'paid' WHERE id = 7".into()],
+        tab: Some(me),
+        by: Some("Claude Code".into()),
+        ..Default::default()
+    };
+    cx.update(|_, cx| crate::txn::Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx)));
+    cx.run_until_parked();
+    let found = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    assert!(found(cx, "commit-strip-commit") && found(cx, "commit-strip-rollback"), "Commit and Roll back show");
+    assert!(!found(cx, "commit-strip-always"), "no Always allow where commits don't wait");
+    tab.update(cx, |t, cx| t.set_panel(super::PanelSize::Collapsed, cx));
+    assert!(found(cx, "commit-strip-commit"), "still there with the output collapsed");
+    assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));
+    assert_eq!(tab.read_with(cx, |t, _| t.panel), super::PanelSize::Normal);
+}
+
+/// P0 (Postgres retest): a transaction with no writes, here aborted by a
+/// failed statement after Jnana's BEGIN, still shows the bar: Roll back
+/// (primary) and no Commit; one only begun shows Commit and Roll back.
+#[gpui_kit::test]
+fn an_empty_or_aborted_transaction_shows_the_bar(cx: &mut TestAppContext) {
+    let writes = jnana_db::Writes::for_test(Vec::new()).with_aborted();
+    let id = connection_with_writes(cx, writes, 0, false, true);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "SELEC 1;".into(), false, window, cx));
+    let found = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    assert!(found(cx, "commit-strip-rollback"), "Roll back shows");
+    assert!(!found(cx, "commit-strip-commit"), "no Commit for an aborted transaction");
+    assert!(!found(cx, "commit-strip-always"));
+    assert!(tab.update(cx, |t, cx| t.show_commit_bar(cx)));
+}
+
+/// Agent status (canvas, approved 9 Dec): the strip carries the app's
+/// state chip and ⋯; after a release the strip says the file is the
+/// user's again, until an agent works here again.
+#[gpui_kit::test]
+fn the_agent_strip_gives_way_to_the_released_line(cx: &mut TestAppContext) {
+    let id = confirming_connection_with_txn(cx, false);
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::new(Some(id), "SELECT 1;".into(), false, window, cx));
+    let shown = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    };
+    tab.update(cx, |t, cx| {
+        t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+        t.set_agent_chip(Some(jnana_ui::AgentChip { tone: jnana_ui::AgentTone::Active, text: "Active · 4 s ago".into() }), true, cx);
+    });
+    assert!(shown(cx, "query-agent-strip") && shown(cx, "query-agent-more"));
+    tab.update(cx, |t, cx| t.set_released(Some(("Claude Code", "15:20")), cx));
+    assert!(!shown(cx, "query-agent-strip"), "the agent's strip is gone");
+    assert!(shown(cx, "query-agent-released"));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx));
+    assert!(shown(cx, "query-agent-strip") && !shown(cx, "query-agent-released"));
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14 QA: unsaved grid edits survive a re-query; the agent's view of them
+// ---------------------------------------------------------------------------
+
+mod pending_edits {
+    use super::*;
+    use crate::{PendingKind, ReviewResult};
+    use crate::table_query::ResultsControls;
+    use gpui_kit::AppContext as _;
+
+    const SQL: &str = "SELECT * FROM public.users LIMIT 100;";
+
+    /// A table tab on public.users in a real gpui-kit window (dialogs need
+    /// its window layers), showing two rows, in edit mode with `id` as the
+    /// key and `email` NOT NULL.
+    fn editing(cx: &mut TestAppContext) -> (Entity<QueryTab>, Entity<ResultsControls>, VisualTestContext) {
+        setup(cx);
+        let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        let id = profile.id;
+        cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, move |window, cx| cx.new(|cx| QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        let events = rows(0, SQL, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
+        controls.update_in(&mut vcx, |c, window, cx| {
+            c.edit_for_test(vec!["id".into()], window, cx);
+            c.set_not_null_for_test(vec!["email".into()]);
+        });
+        vcx.run_until_parked();
+        (tab, controls, vcx)
+    }
+
+    fn click(vcx: &mut VisualTestContext, id: &'static str) {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    fn shown(vcx: &mut VisualTestContext, id: &'static str) -> bool {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+    }
+
+    fn pending(controls: &Entity<ResultsControls>, vcx: &mut VisualTestContext) -> usize {
+        controls.read_with(vcx, |c, cx| c.agent_pending(cx))
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_edit_shows_in_rows_and_pending_changes_and_null_is_refused_for_not_null(cx: &mut TestAppContext) {
+        let (_tab, controls, mut vcx) = editing(cx);
+        let refused = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(vec![(0, "email".into(), None)], window, cx));
+        assert_eq!(refused, Err("email is NOT NULL".to_string()));
+        assert_eq!(pending(&controls, &mut vcx), 0, "nothing was set");
+        let n = controls.update_in(&mut vcx, |c, window, cx| c.agent_edit(vec![(0, "EMAIL".into(), Some("new@x.org".into()))], window, cx));
+        assert_eq!(n, Ok(1));
+        let rows = controls.read_with(&vcx, |c, cx| c.agent_rows(10, cx)).expect("rows");
+        assert_eq!(rows.columns, ["id", "email"]);
+        assert_eq!(rows.types, ["int4", "text"]);
+        assert_eq!(rows.keys, ["id"]);
+        assert_eq!(rows.not_null, [false, true]);
+        assert_eq!(rows.rows[0][1].as_deref(), Some("new@x.org"), "the new value");
+        assert_eq!(rows.pending, [true, false]);
+        let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!((change.kind, change.row, change.column.as_deref()), (PendingKind::Update, Some(0), Some("email")));
+        assert_eq!((change.old.as_deref(), change.new.as_deref()), (Some("a@x.org"), Some("new@x.org")));
+    }
+
+    #[gpui_kit::test]
+    fn set_to_null_leaves_a_not_null_column_of_a_fetched_row(cx: &mut TestAppContext) {
+        let (_tab, controls, mut vcx) = editing(cx);
+        assert!(controls.read_with(&vcx, |c, _| c.is_not_null("EMAIL") && !c.is_not_null("id")));
+        // Every table column of row 0, whatever the row-number column is.
+        controls.update(&mut vcx, |c, cx| (0..4).for_each(|col| c.set_null(0, col, cx)));
+        let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
+        assert!(changes.iter().all(|c| c.column.as_deref() != Some("email")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.column.as_deref() == Some("id") && c.new.is_none()), "a nullable column still takes NULL: {changes:?}");
+    }
+
+    #[gpui_kit::test]
+    fn agent_query_refuses_while_edits_are_unsaved(cx: &mut TestAppContext) {
+        let (_tab, controls, mut vcx) = editing(cx);
+        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
+        let answer = controls.update_in(&mut vcx, |c, window, cx| c.agent_query(Some((Vec::new(), false)), None, None, window, cx));
+        assert!(answer.as_ref().is_err_and(|e| e.contains("1 unsaved change")), "{answer:?}");
+        assert_eq!(pending(&controls, &mut vcx), 1, "the edit is kept");
+        let changes = controls.read_with(&vcx, |c, cx| c.agent_pending_changes(cx));
+        assert_eq!(changes.first().map(|c| (c.kind, c.row)), Some((PendingKind::Delete, Some(0))));
+    }
+
+    #[gpui_kit::test]
+    fn rerunning_the_table_query_asks_before_dropping_edits(cx: &mut TestAppContext) {
+        let (tab, controls, mut vcx) = editing(cx);
+        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
+        let runs = |vcx: &mut VisualTestContext| tab.read_with(vcx, |t, _| t.run_requests().len());
+        let before = runs(&mut vcx);
+        // ⌘0: asks; Keep editing keeps everything.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        vcx.run_until_parked();
+        assert!(shown(&mut vcx, "requery-keep"), "Discard 1 unsaved change? Discard / Keep editing");
+        click(&mut vcx, "requery-keep");
+        assert_eq!(pending(&controls, &mut vcx), 1);
+        assert_eq!(runs(&mut vcx), before, "nothing ran");
+        // ⌘0 again: Discard drops the edits, then the query runs.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_table_query(window, cx));
+        vcx.run_until_parked();
+        click(&mut vcx, "requery-discard");
+        assert_eq!(pending(&controls, &mut vcx), 0);
+        assert_eq!(runs(&mut vcx), before + 1, "the table query ran once");
+        let review = controls.read_with(&vcx, |c, _| c.agent_last_review()).expect("an outcome");
+        assert_eq!(review.outcome, ReviewResult::Discarded);
+    }
+
+    #[gpui_kit::test]
+    fn a_filter_over_unsaved_edits_waits_and_the_bar_keeps_the_query_on_show(cx: &mut TestAppContext) {
+        let (tab, controls, mut vcx) = editing(cx);
+        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
+        let before = tab.read_with(&vcx, |t, _| t.run_requests().len());
+        let email = jnana_db::Column::new("email", "text");
+        controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
+        vcx.run_until_parked();
+        assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()), "the bar shows the query the grid holds");
+        click(&mut vcx, "requery-keep");
+        assert_eq!(pending(&controls, &mut vcx), 1);
+        assert!(controls.read_with(&vcx, |c, _| c.query().filters.is_empty()));
+        // Again, and Discard: the filter applies and the query runs.
+        controls.update_in(&mut vcx, |c, window, cx| c.filter_by_value(&email, Some("b@x.org".into()), false, window, cx));
+        vcx.run_until_parked();
+        click(&mut vcx, "requery-discard");
+        assert_eq!(controls.read_with(&vcx, |c, _| c.query().filters.len()), 1);
+        assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), before + 1);
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_review_is_the_last_review_outcome(cx: &mut TestAppContext) {
+        let (_tab, controls, mut vcx) = editing(cx);
+        controls.update(&mut vcx, |c, cx| c.delete_first_row_for_test(cx));
+        controls.update_in(&mut vcx, |c, window, cx| c.agent_review(window, cx)).expect("review opens");
+        vcx.run_until_parked();
+        click(&mut vcx, "review-cancel");
+        let review = controls.read_with(&vcx, |c, _| c.agent_last_review()).expect("an outcome");
+        assert_eq!((review.outcome, review.rows_written), (ReviewResult::Cancelled, 0));
+        assert_eq!(pending(&controls, &mut vcx), 1, "the changes stay pending");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14 QA: run_file receipts carry each statement's error and grid
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn receipts_carry_the_error_and_the_grid(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT 1;\nSELEC 2;\n".into(), false, window, cx));
+    let mut events = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+    events.extend(failed(1, "SELEC 2", "ERROR 42601: syntax error at or near \"SELEC\"\nPOSITION: 1"));
+    tab.update_in(cx, |t, window, cx| t.replay_file_run(Engine::Postgres, events, window, cx));
+    let (receipts, _) = tab.read_with(cx, |t, cx| t.output_receipts(cx));
+    assert_eq!(receipts.len(), 2);
+    assert!(receipts[0].grid.is_some() && receipts[0].error.is_none());
+    assert!(receipts[1].grid.is_none());
+    let error = receipts[1].error.as_ref().expect("the parsed error");
+    assert_eq!(error.sqlstate.as_deref(), Some("42601"));
+    assert_eq!(error.position, Some(0));
+    assert!(receipts[1].error_text.as_deref().is_some_and(|t| !t.contains("POSITION")), "{:?}", receipts[1].error_text);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14: a confirmation stops a file run there; agents see it open
+// ---------------------------------------------------------------------------
+
+mod confirmation_stop {
+    use super::*;
+    use crate::{ConfirmAnswer, QueryTabEvent};
+    use gpui_kit::AppContext as _;
+    use jnana_db::{Confirmation, Gated, Reason};
+
+    const FILE: &str = "SELECT 1;\nSELECT 2;\nUPDATE orders SET status = 'x';\nSELECT 4;\nSELECT 5;\n";
+
+    fn unbounded() -> Reason {
+        Reason::UnboundedWrite { verb: "UPDATE".into(), table: Some("orders".into()) }
+    }
+
+    fn confirmation(reasons: Vec<Reason>) -> Confirmation {
+        match Gated::<()>::confirm_for_test(reasons, 7) {
+            Gated::NeedsConfirmation(c) => c,
+            _ => unreachable!(),
+        }
+    }
+
+    /// A file tab in a real gpui-kit window (the dialogs need its layers).
+    fn file_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext) {
+        setup(cx);
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(None, FILE.into(), false, window, cx))))
+            .expect("open the test window");
+        let vcx = VisualTestContext::from_window(handle, cx);
+        vcx.run_until_parked();
+        (tab, vcx)
+    }
+
+    fn click(vcx: &mut VisualTestContext, id: &'static str) {
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    fn titles(tab: &Entity<QueryTab>, vcx: &VisualTestContext) -> Vec<String> {
+        tab.read_with(vcx, |t, _| t.messages().iter().map(|m| m.title.clone()).collect())
+    }
+
+    fn update_events() -> Vec<jnana_db::StreamEvent> {
+        affected(0, "UPDATE orders SET status = 'x'", 9)
+    }
+
+    #[gpui_kit::test]
+    fn a_file_run_stops_at_the_question_and_runs_it_alone_on_yes(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let mut before = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+        before.extend(rows(1, "SELECT 2", &[("?column?", "int4")], &[&[Some("2")]], false));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = opened.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&tab, move |_, e: &QueryTabEvent, _| {
+                if matches!(e, QueryTabEvent::ConfirmOpened) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach()
+        });
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.replay_file_stopped(Engine::Postgres, 2, 2, before, confirmation(vec![unbounded()]), update_events(), window, cx)
+        });
+        vcx.run_until_parked();
+        // Statements 1 and 2 ran; statement 3 asks, alone.
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!(info.statement, Some(2));
+        assert_eq!(info.reasons, vec![unbounded()]);
+        assert_eq!(opened.get(), 1);
+        assert!(tab.read_with(&vcx, |t, _| t.is_running() || t.confirming().is_some()));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0.len()), 2, "the first two results are kept");
+        click(&mut vcx, "ok");
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::RunAnyway));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "its result follows theirs");
+        assert_eq!(receipts[2].affected, Some(9));
+        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
+        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Stopped after statement 3").and_then(|m| m.body.clone()));
+        assert_eq!(body.as_deref(), Some("Statement 3 needed a confirmation, so the run stopped there: the 2 statements after it weren’t run."));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_the_question_says_it_and_the_rest_were_not_run(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let before = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+        tab.update_in(&mut vcx, |t, window, cx| {
+            t.replay_file_stopped(Engine::Postgres, 1, 3, before, confirmation(vec![unbounded()]), update_events(), window, cx)
+        });
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()));
+        click(&mut vcx, "cancel");
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::Cancelled));
+        assert!(!tab.read_with(&vcx, |t, _| t.run_requests().iter().any(|r| r == "Confirmed")), "nothing was sent");
+        let body = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "Statement 2 wasn’t run").and_then(|m| m.body.clone()));
+        assert_eq!(body.as_deref(), Some("Its confirmation was cancelled, so the run stopped there: it and the 3 statements after it weren’t run."));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0.len()), 1, "statement 1's result stays");
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_given_before_sends_it_without_asking_again(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        // The approval card's yes, for statement 3's unbounded UPDATE.
+        tab.update(&mut vcx, |t, _| t.set_preconfirmed_for_test(2, vec![unbounded()]));
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, confirmation(vec![unbounded()]), Some(2), update_events(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
+        assert!(tab.read_with(&vcx, |t, _| t.run_requests().iter().any(|r| r == "Confirmed")), "sent with the token");
+        assert!(vcx.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("ok").is_none()
+        }));
+        // Another statement, or a reason it didn't cover, still asks.
+        tab.update(&mut vcx, |t, _| t.set_preconfirmed_for_test(2, vec![unbounded()]));
+        let ddl = Reason::ImplicitCommit { verb: "CREATE TABLE".into(), engine: Engine::MySql };
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_confirmation(Engine::Postgres, confirmation(vec![unbounded(), ddl]), Some(2), update_events(), window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "asked as usual");
+    }
+
+    #[gpui_kit::test]
+    fn dbms_output_lands_in_messages_and_the_receipt(cx: &mut TestAppContext) {
+        let (tab, mut vcx) = file_tab(cx);
+        let sql = "BEGIN DBMS_OUTPUT.PUT_LINE('hello'); END;";
+        let mut events = affected(0, sql, 0);
+        if let Some(jnana_db::StreamEvent::Done { summary, .. }) = events.last_mut() {
+            summary.notices = ["hello", "world"]
+                .iter()
+                .map(|m| jnana_db::Notice { severity: crate::messages::OUTPUT_SEVERITY, message: (*m).into(), detail: None, hint: None })
+                .collect();
+        }
+        tab.update_in(&mut vcx, |t, window, cx| t.replay_run(Engine::Oracle, 1, events, window, cx));
+        let output = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title == "DBMS_OUTPUT").and_then(|m| m.body.clone()));
+        assert_eq!(output.as_deref(), Some("hello\nworld"));
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts[0].output, ["hello", "world"]);
+        assert_eq!(receipts[0].notices.len(), 2);
+    }
+
+    /// A file tab on a simulated session (no server) whose runs `simulate`
+    /// answers: an UPDATE without WHERE asks until sent with the yes; every
+    /// other script runs, one result per statement. Returns what each run
+    /// sent: (script, statement, confirmed).
+    #[allow(clippy::type_complexity)]
+    fn simulated_tab(cx: &mut TestAppContext) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>, bool)>>>) {
+        simulated_tab_with(cx, FILE, false)
+    }
+
+    /// [`simulated_tab`] with its own file text, on a connection that
+    /// confirms commits or not.
+    #[allow(clippy::type_complexity)]
+    fn simulated_tab_with(
+        cx: &mut TestAppContext,
+        text: &str,
+        confirm_commits: bool,
+    ) -> (Entity<QueryTab>, VisualTestContext, std::rc::Rc<std::cell::RefCell<Vec<(String, Option<usize>, bool)>>>) {
+        setup(cx);
+        let mut profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
+        profile.confirm_commits = confirm_commits;
+        let id = profile.id;
+        let text = text.to_string();
+        cx.update(|cx| {
+            crate::txn::Transactions::ensure(cx);
+            jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+        cx.run_until_parked();
+        let (handle, tab) = cx
+            .update(|cx| gpui_kit::open_window(Default::default(), cx, |window, cx| cx.new(|cx| QueryTab::new(Some(id), text.clone(), false, window, cx))))
+            .expect("open the test window");
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(move |script: &str, statement: Option<usize>, confirmed: bool| {
+                log.borrow_mut().push((script.to_string(), statement, confirmed));
+                if script.contains("UPDATE") && !confirmed {
+                    return Some(Gated::confirm_for_test(vec![unbounded()], 9));
+                }
+                let mut events = Vec::new();
+                for (i, s) in jnana_db::sql::split_statements(script, Engine::Postgres).iter().enumerate() {
+                    let sql = s.trim().trim_end_matches(';').trim();
+                    if sql.starts_with("UPDATE") {
+                        events.extend(affected(i, sql, 9));
+                    } else {
+                        events.extend(rows(i, sql, &[("?column?", "int4")], &[&[Some("1")]], false));
+                    }
+                }
+                Some(Gated::Ran(events))
+            }))
+        });
+        vcx.run_until_parked();
+        (tab, vcx, sent)
+    }
+
+    #[gpui_kit::test]
+    fn a_simulated_range_stops_at_the_question_and_sends_it_alone(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statements(1..=5, window, cx));
+        vcx.run_until_parked();
+        // Statements 1-2 ran as one run; statement 3 was sent alone and asks.
+        {
+            let sent = sent.borrow();
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent[0].0.contains("SELECT 2") && !sent[0].0.contains("UPDATE"), "{sent:?}");
+            assert_eq!(sent[0].1, Some(0));
+            assert_eq!((sent[1].1, sent[1].2), (Some(2), false));
+            assert!(sent[1].0.contains("UPDATE") && !sent[1].0.contains("SELECT"), "{sent:?}");
+        }
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!(info.statement, Some(2));
+        click(&mut vcx, "ok");
+        let sent = sent.borrow().clone();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!((sent[2].1, sent[2].2), (Some(2), true), "sent again with the yes");
+        assert!(!sent.iter().any(|s| s.0.contains("SELECT 4")), "nothing after it runs");
+        let (receipts, _) = tab.read_with(&vcx, |t, cx| t.output_receipts(cx));
+        assert_eq!(receipts.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
+        assert!(titles(&tab, &vcx).contains(&"Stopped after statement 3".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+    }
+
+    /// Postgres retest P0: run alone (⌘2, the gutter, run_file's statement),
+    /// an UPDATE without WHERE asks the tab's own question, as the
+    /// terminal does; nothing goes with the yes until it is answered.
+    #[gpui_kit::test]
+    fn a_simulated_statement_alone_asks_before_it_is_sent(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        let info = tab.read_with(&vcx, |t, _| t.confirming().cloned()).expect("the question is open");
+        assert_eq!((info.statement, info.reasons.clone()), (Some(2), vec![unbounded()]));
+        assert_eq!(sent.borrow().iter().map(|s| s.2).collect::<Vec<_>>(), [false], "not sent with a yes");
+        // The words an approval card must use to count as this answer.
+        let (title, description, ok) = crate::confirmation_question(&info.reasons).expect("a question");
+        assert_eq!(title, "Run UPDATE on every row of orders?");
+        assert_eq!(description, "The statement has no WHERE clause, so it changes the whole table.");
+        assert_eq!(ok, "Run anyway");
+        click(&mut vcx, "cancel");
+        assert_eq!(sent.borrow().len(), 1, "cancelled: nothing more was sent");
+    }
+
+    /// Always allow (phase 14): a question the writer's Always allow covers
+    /// runs without the dialog, says so in Messages, and the answer is
+    /// AlwaysAllowed. The user's own (Yours) and an agent's are separate.
+    #[gpui_kit::test]
+    fn a_covered_question_runs_without_asking_and_says_so(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        let id = tab.read_with(&vcx, |t, cx| t.connection(cx)).expect("its connection");
+        // The agent's Always allow doesn't cover the user's own run.
+        vcx.update(|_, cx| {
+            jnana_ui::AppPrefs::update(cx, |p| {
+                p.agents.set_allowed("Claude Code", id, jnana_db::AllowKind::Edits, true, "2026-12-09T15:00:00+05:30");
+                assert!(p.agents.set_question("Claude Code", id, jnana_db::CoveredQuestion::EveryRowEdit, true, "2026-12-09T15:00:00+05:30"));
+            })
+        });
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "the user's own run still asks");
+        click(&mut vcx, "cancel");
+        // The agent's run, under its strip, is covered.
+        tab.update(&mut vcx, |t, cx| {
+            t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+            t.set_next_run_reason(Some("Mark every order".into()));
+        });
+        sent.borrow_mut().clear();
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AlwaysAllowed));
+        assert_eq!(sent.borrow().iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(2), false), (Some(2), true)]);
+        let line = tab.read_with(&vcx, |t, _| t.messages().iter().find(|m| m.title.starts_with("Ran without asking")).map(|m| (m.title.clone(), m.body.clone())));
+        let (title, body) = line.expect("Messages says it wasn't asked");
+        assert!(title.starts_with("Ran without asking · Always allow for Claude Code · "), "{title}");
+        assert_eq!(body.as_deref(), Some("Not asked: Run UPDATE on every row of orders?"));
+        // Yours covers the user's own.
+        vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_you_allowed(id, jnana_db::YourAllow::EveryRowWrites, true, "2026-12-09T15:00:00+05:30")));
+        tab.update(&mut vcx, |t, cx| t.set_agent_strip(None, cx));
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AlwaysAllowed));
+        assert!(titles(&tab, &vcx).iter().any(|t| t.starts_with("Ran without asking · your Always allow · ")), "{:?}", titles(&tab, &vcx));
+    }
+
+    /// Confirm commits holds an agent's own COMMIT in a file run: what comes
+    /// before it runs, it and what follows aren't sent, and Messages says
+    /// so. The user's own COMMIT runs; the agent's runs under its Always
+    /// allow for commits.
+    #[gpui_kit::test]
+    fn confirm_commits_holds_an_agents_own_commit(cx: &mut TestAppContext) {
+        const TEXT: &str = "SELECT 1;\nINSERT INTO t VALUES (1);\nCOMMIT;\nSELECT 4;\n";
+        let (tab, mut vcx, sent) = simulated_tab_with(cx, TEXT, true);
+        let id = tab.read_with(&vcx, |t, cx| t.connection(cx)).expect("its connection");
+        let as_agent = |tab: &Entity<QueryTab>, vcx: &mut VisualTestContext| {
+            tab.update(vcx, |t, cx| {
+                t.set_agent_strip(Some(("Claude Code", None, "is working in this file with you.")), cx);
+                t.set_next_run_reason(Some("Add the order".into()));
+            })
+        };
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_script(window, cx));
+        vcx.run_until_parked();
+        {
+            let sent = sent.borrow();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].0.contains("INSERT") && !sent[0].0.contains("COMMIT") && !sent[0].0.contains("SELECT 4"), "{sent:?}");
+        }
+        let held = tab.read_with(&vcx, |t, _| t.held_commit().cloned()).expect("the COMMIT is held");
+        assert_eq!((held.statement, held.sql.trim_end_matches(';'), held.rest), (2, "COMMIT", 1));
+        assert!(titles(&tab, &vcx).contains(&"Not run: Claude Code’s COMMIT · waits for your Commit".to_string()), "{:?}", titles(&tab, &vcx));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_running()));
+        // The COMMIT alone: nothing is sent.
+        sent.borrow_mut().clear();
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        assert_eq!(tab.read_with(&vcx, |t, _| t.held_commit().map(|h| (h.statement, h.rest))), Some((2, 0)));
+        // The user's own COMMIT runs.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
+        // The agent's, under its Always allow for commits.
+        vcx.update(|_, cx| jnana_ui::AppPrefs::update(cx, |p| p.agents.set_allowed("Claude Code", id, jnana_db::AllowKind::Commits, true, "2026-12-09T15:00:00+05:30")));
+        sent.borrow_mut().clear();
+        as_agent(&tab, &mut vcx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(sent.borrow().len(), 1, "{:?}", sent.borrow());
+        assert!(sent.borrow()[0].0.contains("COMMIT"));
+        assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
+        let (tab, mut vcx, sent) = simulated_tab(cx);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_confirmed(3, vec![unbounded()], window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
+        assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(ConfirmAnswer::AnsweredBefore));
+        let sent = sent.borrow().clone();
+        assert_eq!(sent.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(2), false), (Some(2), true)]);
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.output_receipts(cx).0[0].affected), Some(9));
     }
 }

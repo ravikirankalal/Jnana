@@ -88,6 +88,33 @@ pub enum Source {
 pub struct GateState {
     pub epoch: Epoch,
     pub txn: Option<TxnId>,
+    /// The open transaction's writes: (statements counted, writes the
+    /// server holds that were not counted). `None` when none is open. A
+    /// statement that commits by itself asks first while one is open, as
+    /// it would commit them ([`implicit_commit_question`]).
+    pub open: Option<(usize, bool)>,
+}
+
+impl GateState {
+    /// No transaction open.
+    pub fn idle(epoch: Epoch) -> Self {
+        GateState { epoch, txn: None, open: None }
+    }
+}
+
+/// The question for [`Reason::ImplicitCommit`]: `verb` commits by itself;
+/// `open`: the open transaction's writes as [`GateState::open`] has them.
+/// "ALTER TABLE commits by itself: it would commit the open transaction (2
+/// writes) first." / "(writes not counted)". `None` with no transaction
+/// open (the client's own copy then: "commits at once on X").
+pub fn implicit_commit_question(verb: &str, open: Option<(usize, bool)>) -> Option<String> {
+    let (writes, uncounted) = open?;
+    let what = if uncounted {
+        "writes not counted".to_string()
+    } else {
+        format!("{writes} write{}", if writes == 1 { "" } else { "s" })
+    };
+    Some(format!("{verb} commits by itself: it would commit the open transaction ({what}) first."))
 }
 
 // ---------------------------------------------------------------------------
@@ -193,6 +220,25 @@ pub enum Verdict {
 /// `Clone` or `Copy`: it is consumed when presented, valid or not.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConfirmToken(pub(crate) u64);
+
+#[cfg(feature = "test-support")]
+impl ConfirmToken {
+    /// A token for tests (a simulated run's `Gated::NeedsConfirmation`).
+    /// It is not in any connection's book, so presenting it to a real
+    /// connection is refused like any unknown token.
+    pub fn for_test(n: u64) -> Self {
+        ConfirmToken(n)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<T> Gated<T> {
+    /// A simulated run that stops at Jnana's question: `reasons` with a
+    /// test token (for a terminal's `Simulated` answer).
+    pub fn confirm_for_test(reasons: Vec<Reason>, token: u64) -> Self {
+        Gated::NeedsConfirmation(Confirmation { reasons, token: ConfirmToken::for_test(token) })
+    }
+}
 
 /// What the UI asks about, and the token to resubmit with once every reason
 /// is answered.
@@ -384,6 +430,9 @@ pub fn evaluate(
             reasons.push(r);
         }
     };
+    // Whether a transaction is open before each statement (folded through
+    // the script, as for the refusals).
+    let mut open_before = state.txn.is_some();
     for stmt in statements {
         if source == Source::Typed
             && prefs.confirm_unbounded_writes
@@ -391,12 +440,16 @@ pub fn evaluate(
         {
             add(Reason::UnboundedWrite { verb, table });
         }
-        if mode.confirm_commits
+        // It commits by itself: asked on a confirm-commits connection, and
+        // on any connection while a transaction is open (it would commit
+        // that transaction's writes too).
+        if (mode.confirm_commits || open_before)
             && matches!(source, Source::Typed | Source::Generated)
             && safety::implicit_commit(stmt, engine)
         {
             add(Reason::ImplicitCommit { verb: implicit_commit_verb(stmt), engine });
         }
+        open_before = fold(open_before, stmt, engine);
         if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
             add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
         }
@@ -484,6 +537,49 @@ pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) ->
         // commit an empty transaction.
         StatementClass::Ddl if caps.transactional_ddl => Guard::Begin,
         StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
+    }
+}
+
+/// The class [`guard`] wraps `stmt` as: its own, except a statement whose
+/// first word is a misspelled verb (`SELEC`, `UPDTE`, `DELTE`) that no
+/// server knows, which is wrapped as a read: the server rejects it, and
+/// should it run after all, the read-only transaction stops any write.
+/// (Unknown statements otherwise count as writes.)
+pub fn guard_class(stmt: &str, class: StatementClass) -> StatementClass {
+    if class == StatementClass::Write && misspelled_verb(stmt) { StatementClass::Read } else { class }
+}
+
+/// Whether `stmt` starts with a plain word (not a keyword the lexer knows)
+/// one edit (a letter added, dropped, changed or two swapped) away from a
+/// statement verb.
+fn misspelled_verb(stmt: &str) -> bool {
+    const VERBS: [&str; 10] = ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "TRUNCATE", "VALUES", "EXPLAIN"];
+    let first = sql::lex(stmt, sql::LexRules::hint(stmt))
+        .into_iter()
+        .find(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment));
+    let Some(t) = first.filter(|t| t.kind == TokenKind::Ident) else { return false };
+    let word = stmt[t.start..t.end].to_ascii_uppercase();
+    word.len() >= 4 && VERBS.iter().any(|v| *v != word && one_edit(word.as_bytes(), v.as_bytes()))
+}
+
+/// Whether `a` and `b` are at most one insertion, deletion, substitution or
+/// adjacent transposition apart.
+fn one_edit(a: &[u8], b: &[u8]) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    match long.len() - short.len() {
+        0 => {
+            let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+            match diff.as_slice() {
+                [] | [_] => true,
+                [i, j] => *j == i + 1 && a[*i] == b[*j] && a[*j] == b[*i],
+                _ => false,
+            }
+        }
+        1 => {
+            let i = (0..short.len()).find(|&i| short[i] != long[i]).unwrap_or(short.len());
+            short[i..] == long[i + 1..]
+        }
+        _ => false,
     }
 }
 
@@ -575,7 +671,9 @@ fn verb_of(stmt: &str) -> String {
 
 /// `Some((verb, table))` for an UPDATE or DELETE with no WHERE at the top
 /// level (a WHERE inside a subquery or a CTE does not count). After a
-/// `WITH` clause, the outer statement's verb is the one checked.
+/// `WITH` clause, the outer statement's verb is the one checked. Also
+/// `("TRUNCATE", table)` for a TRUNCATE (it empties the table), on every
+/// engine.
 pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
     let tokens: Vec<_> = sql::lex(stmt, sql::LexRules::hint(stmt))
         .into_iter()
@@ -583,6 +681,15 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
         .collect();
     let text = |t: &sql::Token| &stmt[t.start..t.end];
     let first = tokens.first()?;
+    // TRUNCATE empties the whole table, as a DELETE with no WHERE would.
+    if text(first).eq_ignore_ascii_case("TRUNCATE") {
+        let rest = match tokens.get(1) {
+            Some(t) if text(t).eq_ignore_ascii_case("TABLE") => &stmt[t.end..],
+            Some(t) => &stmt[t.start..],
+            None => "",
+        };
+        return Some(("TRUNCATE".into(), first_table_name(&format!("TABLE {rest}"))));
+    }
     if first.kind != TokenKind::Keyword {
         return None;
     }
@@ -616,7 +723,90 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
             _ => {}
         }
     }
+    // A statement the server can't parse (`update t wher id = 1 set …`)
+    // never runs: no question, the server's syntax error says what's wrong.
+    if malformed_target(&tokens[outer..], stmt) {
+        return None;
+    }
     Some((verb, first_table_name(&stmt[tokens[outer].start..])))
+}
+
+/// Whether an UPDATE / DELETE (from its verb on) is certainly not valid
+/// SQL on any engine: after `UPDATE|DELETE [modifiers] [FROM] [ONLY] name
+/// [[AS] alias]` comes something no grammar allows there (another word, a
+/// literal, an operator), typically a misspelled WHERE taken as the alias.
+/// Anything it doesn't recognise as wrong (a parenthesised target, joins,
+/// lists, partitions, hints) counts as well formed, so the question stays.
+fn malformed_target(tokens: &[sql::Token], stmt: &str) -> bool {
+    let text = |t: &sql::Token| -> &str { &stmt[t.start..t.end] };
+    let up = |t: &sql::Token| text(t).to_ascii_uppercase();
+    let is_word = |t: &sql::Token| matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function | TokenKind::QuotedIdent);
+    let Some(verb) = tokens.first().map(up) else { return false };
+    let mut i = 1;
+    // Modifiers: MySQL LOW_PRIORITY / QUICK / IGNORE, then FROM and ONLY.
+    while tokens.get(i).is_some_and(|t| matches!(up(t).as_str(), "LOW_PRIORITY" | "QUICK" | "IGNORE")) {
+        i += 1;
+    }
+    if verb == "DELETE" && tokens.get(i).is_some_and(|t| up(t) == "FROM") {
+        i += 1;
+    }
+    if tokens.get(i).is_some_and(|t| up(t) == "ONLY") {
+        i += 1;
+    }
+    // The target name: a word, then `.word` / `.*` / `*` parts.
+    match tokens.get(i) {
+        Some(t) if is_word(t) => i += 1,
+        _ => return false,
+    }
+    // Also Oracle's `@dblink`.
+    while let Some(t) = tokens.get(i) {
+        match text(t) {
+            "." | "*" | "@" => i += 1,
+            w if w.starts_with('@') => i += 1,
+            _ if is_word(t) && tokens.get(i - 1).is_some_and(|p| matches!(text(p), "." | "@")) => i += 1,
+            _ => break,
+        }
+    }
+    // Words that may follow the target (or its alias).
+    let follows = |w: &str| {
+        matches!(
+            w,
+            "SET" | "," | "@" | "(" | ";" | "JOIN" | "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS" | "NATURAL" | "STRAIGHT_JOIN"
+                | "OUTER" | "PARTITION" | "SUBPARTITION" | "USE" | "FORCE" | "IGNORE" | "USING" | "RETURNING" | "RETURN"
+                | "ORDER" | "LIMIT" | "FROM" | "LOG" | "WHERE" | "AS" | "SAMPLE"
+        )
+    };
+    let next = match tokens.get(i) {
+        None => return false,
+        Some(t) if matches!(t.kind, TokenKind::Semicolon | TokenKind::SlashLine) => return false,
+        Some(t) => t,
+    };
+    if follows(&up(next)) {
+        if up(next) != "AS" {
+            return false;
+        }
+        // `AS alias`: the alias must be a word.
+        i += 1;
+        match tokens.get(i) {
+            Some(t) if is_word(t) => i += 1,
+            _ => return true,
+        }
+    } else if is_word(next) {
+        // The alias.
+        i += 1;
+    } else {
+        // A literal or an operator (not `=`-less punctuation) right after
+        // the target.
+        return matches!(next.kind, TokenKind::String | TokenKind::Number | TokenKind::Operator);
+    }
+    // After the alias: only what may follow a target. A literal, an operator
+    // or another word there is wrong.
+    match tokens.get(i) {
+        None => false,
+        Some(t) if matches!(t.kind, TokenKind::Semicolon | TokenKind::SlashLine) => false,
+        Some(t) if follows(&up(t)) => up(t) == "AS",
+        Some(t) => is_word(t) || matches!(t.kind, TokenKind::String | TokenKind::Number | TokenKind::Operator),
+    }
 }
 
 fn unquote(ident: &str) -> String {
@@ -683,11 +873,11 @@ mod tests {
     const QUIET: GatePrefs = GatePrefs { confirm_unbounded_writes: false };
 
     fn idle() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: None }
+        GateState::idle(Epoch::FIRST)
     }
 
     fn in_txn() -> GateState {
-        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)) }
+        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)), open: Some((2, false)) }
     }
 
     fn eval(mode: Mode, engine: Engine, source: Source, script: &str) -> Verdict {
@@ -845,6 +1035,64 @@ mod tests {
             Some(("UPDATE".into(), Some("shop.t".into())))
         );
         assert_eq!(unbounded_write("WITH old AS (SELECT id FROM t) DELETE FROM orders WHERE id IN (SELECT id FROM old)"), None);
+        // A statement no server parses is not asked about: the server's
+        // syntax error comes back instead (a misspelled WHERE).
+        for broken in [
+            "update jnana_b wher name='ravi' SET v = 1",
+            "UPDATE t whre id = 1",
+            "delete from orders wher id = 1",
+            "DELETE FROM orders 'x'",
+            "UPDATE t AS a b SET v = 1",
+        ] {
+            assert_eq!(unbounded_write(broken), None, "{broken}");
+        }
+        // Valid shapes keep the question.
+        for valid in [
+            "UPDATE t SET v = 1",
+            "update jnana_b b set v = 1",
+            "UPDATE t AS a SET v = 1",
+            "UPDATE ONLY t * SET v = 1",
+            "UPDATE LOW_PRIORITY IGNORE shop.t SET v = 1",
+            "UPDATE t1 a INNER JOIN t2 b ON a.id = b.id SET a.v = b.v",
+            "UPDATE t1, t2 SET t1.v = t2.v",
+            "UPDATE t PARTITION (p0) SET v = 1",
+            "UPDATE t@remote SET v = 1",
+            "UPDATE (SELECT * FROM t) SET v = 1",
+            "DELETE FROM orders o",
+            "DELETE FROM orders;",
+            "DELETE orders",
+            "DELETE FROM ONLY orders",
+            "DELETE FROM t USING u",
+            "DELETE FROM t RETURNING id",
+            "DELETE FROM t ORDER BY id LIMIT 10",
+            "DELETE t1 FROM t1 JOIN t2 ON t1.id = t2.id",
+            "DELETE t1.* FROM t1",
+            "DELETE FROM t x LOG ERRORS INTO err",
+            "DELETE FROM `Orders`",
+        ] {
+            assert!(unbounded_write(valid).is_some(), "{valid}");
+        }
+        // A misspelled verb is guarded as a read (the server rejects it; a
+        // read-only transaction would stop a write), not with a BEGIN.
+        for typo in ["SELEC 1", "selcet * from t", "UPDTE t SET v = 1", "DELTE FROM t", "INSRT INTO t VALUES (1)", "-- x\nSELECTT 1"] {
+            assert_eq!(guard_class(typo, StatementClass::Write), StatementClass::Read, "{typo}");
+        }
+        for not_typo in ["UPDATE t SET v = 1", "VACUUM t", "COPY t FROM STDIN", "REFRESH MATERIALIZED VIEW v", "FOO 1", "SET x = 1"] {
+            assert_eq!(guard_class(not_typo, StatementClass::Write), StatementClass::Write, "{not_typo}");
+        }
+        assert_eq!(guard_class("SELEC 1", StatementClass::Ddl), StatementClass::Ddl, "only unknown writes");
+        // TRUNCATE empties the table: asked like a DELETE with no WHERE.
+        assert_eq!(unbounded_write("TRUNCATE orders"), Some(("TRUNCATE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("truncate table shop.orders"), Some(("TRUNCATE".into(), Some("shop.orders".into()))));
+        assert_eq!(unbounded_write("TRUNCATE TABLE ONLY orders RESTART IDENTITY"), Some(("TRUNCATE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("-- clear\nTRUNCATE \"Orders\""), Some(("TRUNCATE".into(), Some("Orders".into()))));
+        for engine in [Postgres, MySql, Oracle] {
+            assert_eq!(
+                eval(PLAIN, engine, Source::Typed, "TRUNCATE TABLE orders"),
+                Verdict::Confirm(vec![Reason::UnboundedWrite { verb: "TRUNCATE".into(), table: Some("orders".into()) }]),
+                "{engine:?}"
+            );
+        }
     }
 
     #[test]
@@ -874,6 +1122,40 @@ mod tests {
         assert_eq!(eval(PLAIN, MySql, Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
         assert_eq!(eval(CC, MySql, Source::Setup, "ALTER TABLE t ADD c int"), Verdict::Allow);
         assert_eq!(reasons(eval(CC, MySql, Source::Generated, "ALTER TABLE t ADD c int")), ["implicit commit"]);
+    }
+
+    /// A statement that commits by itself asks while a transaction is
+    /// open, Confirm commits or not: it would commit those writes too.
+    #[test]
+    fn implicit_commits_ask_while_a_transaction_is_open() {
+        for engine in [MySql, Oracle] {
+            let ddl = "ALTER TABLE t ADD c int";
+            assert_eq!(eval_in(PLAIN, engine, idle(), Source::Typed, ddl), Verdict::Allow, "{engine:?}: nothing open");
+            assert_eq!(reasons(eval_in(PLAIN, engine, in_txn(), Source::Typed, ddl)), ["implicit commit"], "{engine:?}");
+            assert_eq!(reasons(eval_in(PLAIN, engine, in_txn(), Source::Generated, ddl)), ["implicit commit"], "{engine:?}");
+            assert_eq!(eval_in(PLAIN, engine, in_txn(), Source::Setup, ddl), Verdict::Allow, "{engine:?}: setup SQL");
+            // Opened earlier in the same script.
+            assert_eq!(reasons(eval_in(PLAIN, engine, idle(), Source::Typed, "INSERT INTO t VALUES (1); ALTER TABLE t ADD c int")).len(), usize::from(engine == Oracle));
+            // Closed earlier in the script: nothing open when it runs.
+            assert_eq!(eval_in(PLAIN, engine, in_txn(), Source::Typed, "COMMIT; ALTER TABLE t ADD c int"), Verdict::Allow, "{engine:?}");
+        }
+        assert_eq!(reasons(eval_in(PLAIN, MySql, idle(), Source::Typed, "BEGIN; ALTER TABLE t ADD c int")), ["implicit commit"]);
+        // PostgreSQL's DDL is transactional: nothing to ask.
+        assert_eq!(eval_in(PLAIN, Postgres, in_txn(), Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
+        // The question.
+        assert_eq!(
+            implicit_commit_question("ALTER TABLE", Some((2, false))).as_deref(),
+            Some("ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first.")
+        );
+        assert_eq!(
+            implicit_commit_question("CREATE TABLE", Some((1, false))).as_deref(),
+            Some("CREATE TABLE commits by itself: it would commit the open transaction (1 write) first.")
+        );
+        assert_eq!(
+            implicit_commit_question("DROP TABLE", Some((0, true))).as_deref(),
+            Some("DROP TABLE commits by itself: it would commit the open transaction (writes not counted) first.")
+        );
+        assert_eq!(implicit_commit_question("ALTER TABLE", None), None);
     }
 
     #[test]

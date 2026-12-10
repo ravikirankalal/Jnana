@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points, agent status and Release</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where the agent’s status shows, and where Release is</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. ⌘J still opens Activity; Esc still cancels a run. Release has no key: it hands terminals and a transaction over, so it is a deliberate click.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 320px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it shows or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="14"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Agent page header (rail’s Agent icon)', 'Five states: working, active (60 s after a step), waiting for you (Show it), idle (since a time), left but holding (frees at a time). Replaces “is idle / Waiting for its next step”', 'Changes'),
+    row('Agent page header › step rail', 'Ticks for each step in the last 5 minutes, newest right, and “20 steps in 5 min”', 'New'),
+    row('Agent page header › hold line', '“Holds Local Postgres since 14:31” and what it holds (terminals, files, an open transaction), with the Release icon button at its right', 'New'),
+    row('Release icon button (hold line)', 'Unplug icon, danger outline, 26 px square; tooltip “Release Local Postgres from Claude Code”. Opens a confirmation: what becomes yours, that an open transaction stays open, what the agent is told. Release connection (solid danger, Unplug) ends the hold. Replaces the outline Release beside the status', 'Changes'),
+    row('Agent strip ⋯ (terminal, query tab)', 'Show on the Agent page · Release connection… (Unplug icon, danger colour, after a separator; the same confirmation). Release leaves the strip itself', 'Changes'),
+    row('Agent strip › state chip', 'Working · step 21 / Active · 4 s ago / Waiting for you / Idle since 15:02 / Left · frees at 15:17', 'New'),
+    row('Status bar pill', '“Claude Code · active on Local Postgres” with Disconnect (ends the whole MCP connection, every connection it holds)', 'Changes'),
+    row('Status bar pill, waiting', '“Claude Code is waiting for your Commit on Local Postgres”', 'Unchanged'),
+    row('Activity, after Release', '“You released Local Postgres from Claude Code” with what became yours', 'New'),
+    row('A question waiting when you release', 'The confirmation says it is cancelled and the agent is told it didn’t run', 'New'),
+    row('The agent (MCP)', 'Its next call on the connection is told it no longer holds it, and why; it has to ask for the connection again', 'Changes'),
+    row('Connection tab › agent glyph', 'Goes when no agent holds the connection', 'Unchanged'),
+    row('Preferences › Agents › One agent per connection', 'Unchanged; Release is how you free a connection for another agent', 'Unchanged')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@
 //! searches History; the clients' file commands read and write files, and
 //! nothing ever starts a program (decisions 1–11, docs/PHASE6.md).
 
+pub mod agent_text;
 pub mod block;
 mod complete;
 pub mod files;
@@ -27,14 +28,15 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Affected, Block, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
+pub use block::{Affected, Block, RanAs, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
 /// Test support: what a chosen whole query shows at the prompt.
 #[cfg(any(test, feature = "test-support"))]
 pub use tab::ReplaceShown;
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};
-pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
+pub use agent_text::AgentOutput;
+pub use tab::{no_terminator_text, ConfirmAnswer, ConfirmBy,DRY_RUN_RUNNING, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,

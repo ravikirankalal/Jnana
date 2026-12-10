@@ -96,6 +96,9 @@ pub(crate) struct NextRun {
     pub names: Vec<String>,
     /// An ask's name, when the user runs what the agent put in the prompt.
     pub ask_name: Option<String>,
+    pub always_allowed: Option<String>,
+    pub sent_by: Option<String>,
+    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// What the agent's next run is, beyond its reason (issue #85).
@@ -109,6 +112,16 @@ pub struct RunMark {
     /// order: commands, BEGIN / COMMIT / ROLLBACK and the lines Jnana adds
     /// are skipped (phase 12d).
     pub names: Vec<String>,
+    /// It runs without asking, because the user always allows it: the
+    /// block head's Always allowed tag and its line ("Always allowed ·
+    /// Claude Code's edits since 16:58"). Never on a dry run.
+    pub always_allowed: Option<String>,
+    /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
+    pub sent_by: Option<String>,
+    /// The gate's reasons the user answered Run anyway to on the card
+    /// (`set_approval_question`): the run goes past exactly that
+    /// question; any other still stops it.
+    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -184,18 +197,35 @@ impl TerminalTab {
     /// The agent runs `text` in this terminal: its own, or (with `guest`,
     /// its name) one the user opened, where the caller has checked that the
     /// agent may write (the user's session carries no agent access).
+    /// Refused (`false`) while Jnana's question on an earlier block waits
+    /// for the user: the agent's run never clears it (see
+    /// [`Self::agent_run_blocked`] for why).
     pub fn run_as_agent(&mut self, text: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if text.trim().is_empty() || self.running.is_some() || self.held || (self.agent.is_none() && guest.is_none()) {
+        if text.trim().is_empty() || self.agent_run_blocked().is_some() || (self.agent.is_none() && guest.is_none()) {
             return false;
         }
         let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None });
-        self.confirm = None;
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed });
         self.launch(text.trim_end().to_string(), window, cx);
         true
+    }
+
+    /// Why an agent's run can't start now, if it can't: a statement runs,
+    /// the terminal waits for Connect, or Jnana's question ("Run anyway, or
+    /// Esc") waits for the user.
+    pub fn agent_run_blocked(&self) -> Option<&'static str> {
+        if self.running.is_some() {
+            Some("a statement is running in this terminal")
+        } else if self.held {
+            Some("the terminal waits for Connect")
+        } else if self.confirm.is_some() {
+            Some("Jnana's question on an earlier statement waits for the user (Run anyway, or Esc)")
+        } else {
+            None
+        }
     }
 
     /// The agent's export (phase 9b): runs `query` again and writes every
@@ -203,7 +233,7 @@ impl TerminalTab {
     /// any engine. The block shows the query under a line naming the file.
     #[allow(clippy::too_many_arguments)]
     pub fn export_for_agent(&mut self, query: &str, path: std::path::PathBuf, tsv: bool, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if query.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+        if query.trim().is_empty() || self.agent_run_blocked().is_some() || self.agent.is_none() {
             return false;
         }
         let mut format = if tsv { jnana_db::console::DataFormat::text() } else { jnana_db::console::DataFormat::csv() };
@@ -212,8 +242,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None });
-        self.confirm = None;
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -308,7 +337,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None });
         }
     }
 
@@ -332,6 +361,9 @@ impl TerminalTab {
                 dry_run: n.dry_run,
                 approved: n.approved.clone(),
                 added: n.added.clone(),
+                always_allowed: n.always_allowed.clone(),
+                sent_by: n.sent_by.clone(),
+                confirmed: n.confirmed.clone(),
             });
         }
         if let Some(session) = self.session() {

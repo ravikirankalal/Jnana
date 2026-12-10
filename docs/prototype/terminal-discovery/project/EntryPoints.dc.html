@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal entry points</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where a terminal opens, with the terminal beside +</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. ⌃` (Ctrl+` elsewhere) stays the one key; nothing else in Jnana binds it, and ⌘` is left to macOS.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 330px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it opens</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="13"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : s === 'To confirm' ? 'color: #B3362F; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Tab bar › the terminal button, right of +', 'A new terminal on the connection in front, after its last tab, in front. Tooltip “New terminal ⌃`”. Shown whenever a connection is open', 'New'),
+    row('Tab bar › +', 'A new query tab, as today (tooltip “New query tab ⌘T”)', 'Unchanged'),
+    row('No open query tabs (empty state)', 'Gains a second button, “New terminal ⌃`”, beside “New query tab ⌘T”', 'New'),
+    row('Preferences › Keyboard shortcuts', 'Gains the row “New terminal  ⌃`”. It is missing from the list today', 'Changes'),
+    row('⌃` (Ctrl+`)', 'A new terminal on the connection in front. With no connection open it does nothing today', 'Unchanged'),
+    row('⌃` with no connection open', 'Proposed: opens ⌘K on its connections, and the one you pick opens with a terminal', 'To confirm'),
+    row('⌘K › New terminal', 'On the connection in front; the row says “on Shop Postgres”', 'Unchanged'),
+    row('⌘K › a connection › New terminal', 'On that connection, opening and connecting it first if needed', 'Unchanged'),
+    row('Connection tab, right-click › New terminal', 'On that connection, with ⌃` shown in the menu', 'Unchanged'),
+    row('Connections page row menu › New terminal in it', 'On that connection', 'Unchanged'),
+    row('Opening a connection again', 'Brings back its terminals with its other tabs (phase 14)', 'Unchanged'),
+    row('An agent’s open_terminal', 'Its own terminal on the connection it names, in front', 'Unchanged')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>

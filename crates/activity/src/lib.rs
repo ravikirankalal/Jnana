@@ -482,8 +482,10 @@ fn row_text(e: &ActivityEntry) -> String {
         (pid, Some(tag), _) => format!("{pid} {tag}"),
         (pid, None, _) => pid,
     };
+    // An error without PostgreSQL's "POSITION: n" line (for locating only).
     let result = match &e.status {
-        Ok(s) | Err(s) => s.clone(),
+        Ok(s) => s.clone(),
+        Err(s) => jnana_db::error::without_position(s).into_owned(),
     };
     [
         e.at.format("%H:%M:%S%.3f").to_string(),
@@ -553,6 +555,14 @@ mod tests {
         assert_eq!(parts[4], "SELECT *\n  FROM orders", "the SQL as it was sent");
         assert!(text.ends_with(&error), "the whole error");
         assert_eq!(row_text(&entry(Origin::Internal, Ok("3 rows".into()))).split('\t').nth(1), Some("Jnana"));
+    }
+
+    /// PostgreSQL's "POSITION: n" line is for locating, not copied.
+    #[test]
+    fn copy_row_drops_the_position_line() {
+        let text = row_text(&entry(Origin::User, Err("relation \"ordres\" does not exist\nPOSITION: 15".into())));
+        assert!(text.ends_with("relation \"ordres\" does not exist"), "{text}");
+        assert!(!text.contains("POSITION"));
     }
 
     #[test]

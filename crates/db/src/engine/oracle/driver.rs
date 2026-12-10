@@ -80,6 +80,25 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     }
 }
 
+/// A TIMESTAMP value as `YYYY-MM-DD HH24:MI:SS[.F…][ ±TZH:TZM]`, with as
+/// many fractional digits as the column's precision (`scale`), as SQL*Plus
+/// shows them with `FF`, up to 6: the driver reads microseconds, and zeros
+/// past them would claim nanoseconds it never read (a TIMESTAMP(9) or a
+/// literal shows 6). Out of range: 6.
+pub(crate) fn timestamp_text(ts: &oracle_rs::types::OracleTimestamp, scale: i16) -> String {
+    let digits = if (0..=9).contains(&scale) { (scale as usize).min(6) } else { 6 };
+    let mut s = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second);
+    if digits > 0 {
+        s.push('.');
+        s.push_str(&format!("{:06}000", ts.microsecond)[..digits]);
+    }
+    if ts.has_timezone() {
+        let total = i32::from(ts.tz_hour_offset) * 60 + i32::from(ts.tz_minute_offset);
+        s.push_str(&format!(" {}{:02}:{:02}", if total < 0 { '-' } else { '+' }, total.abs() / 60, total.abs() % 60));
+    }
+    s
+}
+
 /// Server errors as Oracle prints them (`ORA-00942: table or view ... does not
 /// exist`), without the driver repeating the code.
 pub(crate) fn describe_error(e: &oracle_rs::Error) -> String {
@@ -355,7 +374,8 @@ FROM dual";
             .iter()
             .map(|c| Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale)))
             .collect();
-        let types: Vec<OracleType> = result.columns.iter().map(|c| c.oracle_type).collect();
+        // With the scale: a TIMESTAMP's fractional-second precision.
+        let types: Vec<(OracleType, i16)> = result.columns.iter().map(|c| (c.oracle_type, c.scale)).collect();
         // fetch_more does not echo the cursor id; keep the one from the execute.
         let cursor_id = result.cursor_id;
         sink.set_columns(columns).await;
@@ -364,8 +384,9 @@ FROM dual";
                 if !sink.accept() {
                     break 'fetch;
                 }
-                for (i, t) in types.iter().enumerate() {
+                for (i, (t, scale)) in types.iter().enumerate() {
                     let cell = match row.get(i) {
+                        Some(Value::Timestamp(ts)) => Some(timestamp_text(ts, *scale).into()),
                         Some(v) => self.render(v, *t).await,
                         None => None,
                     };
@@ -517,6 +538,23 @@ impl crate::engine::SessionDriver for OraSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live 9 Dec: SYSTIMESTAMP (precision 6) showed 3 digits. The text
+    /// carries the column's precision, as SQL*Plus's `FF` shows it.
+    #[test]
+    fn timestamps_carry_the_column_precision() {
+        use oracle_rs::types::OracleTimestamp;
+        let ts = OracleTimestamp::new(2026, 12, 9, 5, 57, 0, 502_318);
+        assert_eq!(timestamp_text(&ts, 6), "2026-12-09 05:57:00.502318");
+        assert_eq!(timestamp_text(&ts, 3), "2026-12-09 05:57:00.502");
+        assert_eq!(timestamp_text(&ts, 0), "2026-12-09 05:57:00");
+        assert_eq!(timestamp_text(&ts, 9), "2026-12-09 05:57:00.502318", "no nanoseconds were read");
+        assert_eq!(timestamp_text(&ts, -1), "2026-12-09 05:57:00.502318", "unknown: 6");
+        let tz = OracleTimestamp::with_timezone(2026, 12, 9, 5, 57, 0, 502_318, 5, 30);
+        assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.502318 +05:30");
+        let tz = OracleTimestamp::with_timezone(2026, 12, 9, 5, 57, 0, 1, -3, -30);
+        assert_eq!(timestamp_text(&tz, 6), "2026-12-09 05:57:00.000001 -03:30");
+    }
 
     /// QA D2: Oracle's fixed count of 1 for a PL/SQL call is not shown.
     #[test]

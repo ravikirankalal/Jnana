@@ -99,8 +99,9 @@ pub fn popover_count(pool: &PoolSnapshot) -> String {
 pub enum ConnState {
     /// Running for this long.
     Running(Duration),
-    /// Pinned by its open transaction, with its writes.
-    InTransaction(usize),
+    /// Pinned by its open transaction, with its writes; `None` when the
+    /// server holds writes Jnana couldn't count (phase 14n).
+    InTransaction(Option<usize>),
     /// Pinned by session state ("SET search_path").
     Pinned(String),
     /// Free for this long.
@@ -112,9 +113,10 @@ impl ConnState {
     pub fn text(&self) -> String {
         match self {
             ConnState::Running(d) => format!("Running {}", clock(*d)),
-            ConnState::InTransaction(0) => "In transaction".into(),
-            ConnState::InTransaction(1) => "In transaction, 1 write".into(),
-            ConnState::InTransaction(n) => format!("In transaction, {n} writes"),
+            ConnState::InTransaction(None) => format!("In transaction, {NOT_COUNTED}"),
+            ConnState::InTransaction(Some(0)) => "In transaction".into(),
+            ConnState::InTransaction(Some(1)) => "In transaction, 1 write".into(),
+            ConnState::InTransaction(Some(n)) => format!("In transaction, {n} writes"),
             ConnState::Pinned(why) => format!("Pinned: {why}"),
             ConnState::Idle(d) => format!("Idle {}", short_duration(*d)),
             ConnState::Lost => "Connection lost".into(),
@@ -137,6 +139,16 @@ impl ConnState {
     }
 }
 
+/// Wording for writes the server holds but Jnana couldn't count (phase
+/// 14n); the same words as `jnana_terminal::prompt::NOT_COUNTED`, which
+/// this crate can't depend on (the app's tests check they match).
+pub const NOT_COUNTED: &str = "writes not counted";
+
+/// A transaction's counted writes, or `None` when uncounted (phase 14n).
+fn txn_writes(txn: &jnana_db::TxnInfo) -> Option<usize> {
+    (!txn.uncounted()).then(|| txn.writes.len())
+}
+
 /// A query connection's state from the pool and its session (pure).
 pub fn conn_state(conn: &PooledConn, view: Option<&SessionView>, now: Instant) -> ConnState {
     if view.and_then(|v| v.state.as_ref()).is_some_and(|s| s.link == Link::Lost) {
@@ -147,7 +159,7 @@ pub fn conn_state(conn: &PooledConn, view: Option<&SessionView>, now: Instant) -
     }
     match &conn.pin {
         Some(Pin::Transaction) => {
-            let writes = view.and_then(|v| v.state.as_ref()).and_then(|s| s.txn.as_ref()).map_or(0, |t| t.writes.len());
+            let writes = view.and_then(|v| v.state.as_ref()).and_then(|s| s.txn.as_ref()).map_or(Some(0), txn_writes);
             ConnState::InTransaction(writes)
         }
         Some(Pin::State(why)) => ConnState::Pinned(why.clone()),
@@ -167,7 +179,7 @@ pub fn terminal_state(conn: &TerminalConn, view: Option<&SessionView>, now: Inst
         return ConnState::Running(conn.busy_since.map(|t| now.saturating_duration_since(t)).unwrap_or_default());
     }
     match state.and_then(|s| s.txn.as_ref()) {
-        Some(txn) => ConnState::InTransaction(txn.writes.len()),
+        Some(txn) => ConnState::InTransaction(txn_writes(txn)),
         None => ConnState::Idle(Duration::ZERO),
     }
 }
@@ -661,8 +673,9 @@ mod tests {
     #[test]
     fn state_copy() {
         assert_eq!(ConnState::Running(Duration::from_secs(4)).text(), "Running 0:04");
-        assert_eq!(ConnState::InTransaction(2).text(), "In transaction, 2 writes");
-        assert_eq!(ConnState::InTransaction(1).text(), "In transaction, 1 write");
+        assert_eq!(ConnState::InTransaction(Some(2)).text(), "In transaction, 2 writes");
+        assert_eq!(ConnState::InTransaction(Some(1)).text(), "In transaction, 1 write");
+        assert_eq!(ConnState::InTransaction(None).text(), "In transaction, writes not counted", "never \"0 writes\"");
         assert_eq!(ConnState::Pinned("SET search_path".into()).text(), "Pinned: SET search_path");
         assert_eq!(ConnState::Idle(Duration::from_secs(72)).text(), "Idle 1m 12s");
         assert_eq!(ConnState::Idle(Duration::from_secs(12)).text(), "Idle 12s");
@@ -678,7 +691,7 @@ mod tests {
         c.busy_since = Some(now - Duration::from_secs(4));
         assert_eq!(conn_state(&c, None, now), ConnState::Running(Duration::from_secs(4)), "running wins over its pin");
         c.busy = false;
-        assert_eq!(conn_state(&c, None, now), ConnState::InTransaction(0));
+        assert_eq!(conn_state(&c, None, now), ConnState::InTransaction(Some(0)));
         let idle = PooledConn { idle_since: Some(now - Duration::from_secs(72)), ..conn(2, None, false, None) };
         assert_eq!(conn_state(&idle, None, now), ConnState::Idle(Duration::from_secs(72)));
     }

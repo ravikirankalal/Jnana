@@ -45,6 +45,12 @@ impl TerminalTab {
                 *n = kept;
             }
         }
+        // A dry run's name serves the one real run after it: any agent run
+        // uses up the names kept so far (taken, or abandoned when its real
+        // run never came), and a dry run keeps its own for the next.
+        if by_agent {
+            self.collab.dry_named.clear();
+        }
         if dry_run {
             for (name, sql) in plan.names.iter().zip(&sql) {
                 if let (Some(n), Some(sql)) = (name, sql) {

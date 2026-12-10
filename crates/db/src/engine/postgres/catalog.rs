@@ -120,6 +120,18 @@ ORDER BY a.attnum"
             .collect())
     }
 
+    /// Every column of `schema`, or of every user schema, in one query.
+    pub(crate) async fn all_columns(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::CatalogColumn>> {
+        let rows = self.meta_query(&crate::catalog::pg_all_columns_sql(schema), tracer).await?;
+        Ok(rows.iter().map(crate::catalog::pg_column).collect())
+    }
+
+    /// Every foreign key of `schema`, or of every user schema, in one query.
+    pub(crate) async fn foreign_keys(&self, schema: Option<&str>, tracer: &Tracer) -> Result<Vec<crate::catalog::ForeignKey>> {
+        let rows = self.meta_query(&crate::catalog::pg_foreign_keys_sql(schema), tracer).await?;
+        Ok(crate::catalog::group_foreign_keys(&rows, crate::catalog::pg_rule))
+    }
+
     /// The bind type (last column of the column reads) is schema-qualified
     /// outside `pg_catalog`, so it names the same type whatever a user
     /// session's `search_path` is.

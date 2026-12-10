@@ -298,15 +298,33 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 
 ## Principles
 
-1. **One focal point per surface** — the editor while writing, the grid after
+1. **Transparent agency** (the core philosophy; judge every agent feature
+   and fix against it). Everything an agent does happens in plain sight and
+   is told truthfully, both ways:
+   - The user sees each agent action where it happens (its tab, terminal or
+     grid, its strip, Activity), with the SQL actually sent, who ran it and
+     why: agent-marked blocks, the approval card's dry run, `ran_as`.
+   - Nothing runs behind the user's back or behind an open prompt, and an
+     agent never applies what the user is asked to decide (Review, Run it,
+     Run anyway, a typed name): the approval cards, a run that stops at a
+     blocking confirmation, `user_prompt_open`.
+   - The agent is told exactly what happened: no silent or empty answer, no
+     "success" for something that failed, didn't run, or still waits for the
+     user; what didn't run is listed as `not_run`.
+   - The user can always see, stop or take back what an agent is doing: the
+     agent strip, Release, the Commit bar, the dry run rolled back first.
+
+   The mechanics are in HLD §2 and D16, D17, D21 and D23, and in
+   `docs/AGENTS.md`.
+2. **One focal point per surface** — the editor while writing, the grid after
    running. Chrome stays neutral.
-2. **Say what happened, exactly** — timings in ms, real counts, server
+3. **Say what happened, exactly** — timings in ms, real counts, server
    messages verbatim. No "Success!" toasts; the grid itself is the success.
-3. **Fast is a feature** — rows stream in, the UI thread never waits on the
+4. **Fast is a feature** — rows stream in, the UI thread never waits on the
    network, only visible rows render, a cut-off fetch tells the server to stop.
-4. **Keyboard first, pointer friendly** — every command is an Action with a
+5. **Keyboard first, pointer friendly** — every command is an Action with a
    binding, shown in menus/tooltips.
-5. **Native, not web** — default cursor on buttons, real menus, resizable
+6. **Native, not web** — default cursor on buttons, real menus, resizable
    panes, no hover-only actions.
 
 ## Review against generic defaults

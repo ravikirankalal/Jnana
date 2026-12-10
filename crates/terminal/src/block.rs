@@ -353,6 +353,26 @@ pub struct Block {
     /// and blocks saved before names. `read_terminal` returns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<BlockName>,
+    /// The database's error, parsed (SQLSTATE, code, DETAIL, HINT), when a
+    /// statement of the block failed: agents read the SQLSTATE the
+    /// psql-style lines leave out. Not saved (`DbError` has no Deserialize).
+    #[serde(skip)]
+    pub db_error: Option<jnana_db::DbError>,
+    /// The statements db rewrote before sending, with what it sent
+    /// (`statements` keeps them as typed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran_as: Vec<RanAs>,
+    /// Jnana's question this block ran past without asking, because the
+    /// user always allows it (the muted line it shows): "Run without
+    /// asking · DROP is always allowed for Claude Code's schema changes ·
+    /// since 17:20". The agent's answer says `by: "always_allow"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_past: Option<String>,
+    /// How the transaction this block ran in ended (every block from the
+    /// one that opened it to the one that ended it): its rail turns to
+    /// the outcome's tone, and a write block says it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub txn_end: Option<TxnEnd>,
 }
 
 /// A block's query name and who gave it.
@@ -393,6 +413,14 @@ impl NameBy {
             NameBy::Agent(name) => name,
         }
     }
+}
+
+/// A statement of a block that db rewrote before sending (Oracle's LIMIT as
+/// FETCH FIRST, a bind block): as typed, and as sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanAs {
+    pub statement: String,
+    pub sent: String,
 }
 
 /// One write statement of a block and the rows it changed.
@@ -542,6 +570,20 @@ pub struct BlockAgent {
     /// BEGIN, preview SELECT and ROLLBACK): drawn faint, "added by Jnana".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
+    /// A write that ran without asking because the user always allows it
+    /// ("Always allowed · Claude Code's edits since 16:58"): the head
+    /// draws the Always allowed tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_allowed: Option<String>,
+    /// Jnana sent it for the agent, not the agent itself: the automatic
+    /// COMMIT under its Always allow commits ("Jnana, under Always allow
+    /// commits for Claude Code").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<String>,
+    /// The gate's reasons the user already answered Run anyway to on the
+    /// agent's card: the run goes past exactly that question. Not saved.
+    #[serde(skip)]
+    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -554,6 +596,73 @@ pub struct BlockAt {
     pub schema: Option<String>,
     #[serde(default)]
     pub txn: TxnShown,
+}
+
+/// How a transaction ended, kept on its blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxnEnd {
+    pub committed: bool,
+    /// "17:43".
+    pub at: String,
+    /// Who ended it: "you", the agent's name, "Jnana", or `None` when it
+    /// was rolled back automatically (time out, lost session, the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl Block {
+    /// Who sent it when Jnana did for the agent ("Jnana, under Always
+    /// allow commits for Claude Code"): the automatic COMMIT.
+    pub fn sent_by(&self) -> Option<&str> {
+        self.agent.as_ref().and_then(|a| a.sent_by.as_deref())
+    }
+
+    /// The line under a write block saying how its transaction ended
+    /// ("Saved · committed 17:42 · by Jnana, under Always allow commits
+    /// for Claude Code"), once it ended.
+    pub fn txn_line(&self) -> Option<String> {
+        self.txn_end.as_ref().map(TxnEnd::line)
+    }
+
+    /// Whether one of the block's statements writes (`engine`'s rules).
+    pub fn writes(&self, engine: jnana_db::Engine) -> bool {
+        self.statements.iter().any(|s| jnana_db::safety::is_write(s, engine))
+    }
+}
+
+impl TxnEnd {
+    /// The line under a write block of that transaction: "Saved ·
+    /// committed 17:42 · by you", "Rolled back at 17:43 · by you · nothing
+    /// from it was saved", "Rolled back at 15:58 · automatically · …".
+    pub fn line(&self) -> String {
+        let by = match &self.by {
+            Some(b) => format!("by {b}"),
+            None => "automatically".to_string(),
+        };
+        if self.committed {
+            format!("Saved · committed {} · {by}", self.at)
+        } else {
+            format!("Rolled back at {} · {by} · nothing from it was saved", self.at)
+        }
+    }
+}
+
+/// The blocks of the transaction that just ended, by index: from the last
+/// block back to the one that opened it (the first whose prompt had no
+/// transaction), skipping none in between. Empty when the last block's
+/// prompt and every one before it show no transaction and it isn't one
+/// (nothing to mark).
+pub fn txn_span(blocks: &[Block]) -> std::ops::Range<usize> {
+    let open = |b: &Block| b.at.as_ref().is_some_and(|a| !a.txn.is_idle());
+    let Some(last) = blocks.len().checked_sub(1) else { return 0..0 };
+    let mut start = last;
+    while open(&blocks[start]) && start > 0 && blocks[start - 1].txn_end.is_none() {
+        start -= 1;
+        if !open(&blocks[start]) {
+            break;
+        }
+    }
+    start..blocks.len()
 }
 
 /// The gutter's transaction rail of each block: the transaction at its
@@ -644,6 +753,27 @@ impl Block {
             show_as: ShowAs::Table,
             affected: Vec::new(),
             name: None,
+            db_error: None,
+            ran_as: Vec::new(),
+            allowed_past: None,
+            txn_end: None,
+        }
+    }
+
+    /// Notes what db sent for statement `r` when it rewrote it.
+    pub fn record_sent(&mut self, r: &jnana_db::StatementResult) {
+        if let Some(sent) = r.sent.as_ref().filter(|s| s.trim() != r.sql.trim()) {
+            self.ran_as.push(RanAs { statement: r.sql.clone(), sent: sent.clone() });
+        }
+    }
+
+    /// Keeps the database's error when the statement failed. The block's
+    /// first failure stays: after it PostgreSQL fails every statement of
+    /// the aborted transaction with 25P02, which would hide the cause (a
+    /// dry run's duplicate key, 23505).
+    pub fn record_error(&mut self, r: &jnana_db::StatementResult, engine: jnana_db::Engine) {
+        if self.db_error.is_none() {
+            self.db_error = r.db_error(engine);
         }
     }
 
@@ -800,6 +930,89 @@ mod millis {
 mod tests {
     use super::*;
 
+    fn result(sql: &str, outcome: jnana_db::Outcome) -> jnana_db::StatementResult {
+        jnana_db::StatementResult {
+            sql: sql.into(),
+            outcome,
+            elapsed: Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: jnana_db::StatementKind::Read,
+            warnings: 0,
+            sent: None,
+        }
+    }
+
+    #[test]
+    fn a_rewritten_statement_keeps_what_was_sent_for_the_agent() {
+        let mut b = Block::new(1, "SQL>".into(), "SELECT id FROM jnana_o LIMIT 1;".into());
+        let typed = "SELECT id FROM jnana_o LIMIT 1";
+        let sent = "SELECT id FROM jnana_o FETCH FIRST 1 ROWS ONLY";
+        b.record_sent(&jnana_db::StatementResult { sent: Some(sent.into()), ..result(typed, jnana_db::Outcome::Affected(0)) });
+        // Sent as typed (or no rewrite): nothing to note.
+        b.record_sent(&result("SELECT 1 FROM dual", jnana_db::Outcome::Affected(0)));
+        b.record_sent(&jnana_db::StatementResult { sent: Some("SELECT 2 FROM dual".into()), ..result("SELECT 2 FROM dual", jnana_db::Outcome::Affected(0)) });
+        assert_eq!(b.ran_as, vec![RanAs { statement: typed.into(), sent: sent.into() }]);
+        assert_eq!(b.agent_output(200).ran_as, b.ran_as, "the agent's answer carries it");
+        // Saved and read back with the block.
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.ran_as, b.ran_as);
+    }
+
+    #[test]
+    fn a_dry_run_keeps_the_duplicate_key_not_the_aborted_transaction() {
+        let pg = jnana_db::Engine::Postgres;
+        let mut b = Block::new(1, "shop=#".into(), "dry run".into());
+        let ok = |sql: &str| result(sql, jnana_db::Outcome::Affected(1));
+        let aborted = "ERROR 25P02: current transaction is aborted, commands ignored until end of transaction block";
+        for r in [
+            ok("SAVEPOINT jnana_dry"),
+            ok("INSERT INTO t VALUES (1)"),
+            result(
+                "INSERT INTO t VALUES (1)",
+                jnana_db::Outcome::Error("ERROR 23505: duplicate key value violates unique constraint \"t_pkey\"\nDETAIL: Key (id)=(1) already exists.".into()),
+            ),
+            result("INSERT INTO t VALUES (2)", jnana_db::Outcome::Error(aborted.into())),
+            result("UPDATE t SET id = 3", jnana_db::Outcome::Error(aborted.into())),
+            ok("ROLLBACK TO SAVEPOINT jnana_dry"),
+        ] {
+            b.record_error(&r, pg);
+        }
+        let e = b.db_error.expect("the failure is kept");
+        assert_eq!(e.sqlstate.as_deref(), Some("23505"));
+        assert_eq!(e.detail.as_deref(), Some("Key (id)=(1) already exists."));
+    }
+
+    #[test]
+    fn a_failed_postgres_statement_keeps_its_sqlstate() {
+        let pg = jnana_db::Engine::Postgres;
+        let mut b = Block::new(1, "shop=>".into(), "SELECT * FROM nope;".into());
+        let failed = result(
+            "SELECT * FROM nope",
+            jnana_db::Outcome::Error("ERROR 42P01: relation \"nope\" does not exist\nHINT: Check the schema.".into()),
+        );
+        b.record_error(&failed, pg);
+        let e = b.db_error.as_ref().expect("the error is kept");
+        assert_eq!(e.sqlstate.as_deref(), Some("42P01"));
+        assert_eq!(e.hint.as_deref(), Some("Check the schema."));
+        // A later statement that ran keeps the error; nothing is saved.
+        b.record_error(&result("SELECT 1", jnana_db::Outcome::Affected(0)), pg);
+        assert_eq!(b.db_error.as_ref().and_then(|e| e.sqlstate.as_deref()), Some("42P01"));
+        // The driver's position line isn't part of what's kept as text.
+        let mut c = Block::new(2, "shop=>".into(), "SELECT nope;".into());
+        c.record_error(&result("SELECT nope", jnana_db::Outcome::Error("ERROR 42703: column \"nope\" does not exist\nPOSITION: 8".into())), pg);
+        let e = c.db_error.expect("kept");
+        assert_eq!(e.message, "column \"nope\" does not exist");
+        assert_eq!(e.position, Some(7));
+        // A later failure doesn't replace the first.
+        b.record_error(&result("SELECT 2", jnana_db::Outcome::Error("ERROR 22012: division by zero".into())), pg);
+        assert_eq!(b.db_error.as_ref().and_then(|e| e.sqlstate.as_deref()), Some("42P01"));
+        let saved = serde_json::to_string(&b).unwrap();
+        assert!(!saved.contains("42P01"));
+        let back: Block = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.db_error, None);
+    }
+
     #[test]
     fn a_write_s_returned_rows_are_the_rows_it_changed() {
         let pg = jnana_db::Engine::Postgres;
@@ -814,6 +1027,39 @@ mod tests {
         assert_eq!(rows_changed_by(&returned(), update, pg), Some(2));
         assert_eq!(rows_changed_by(&jnana_db::Outcome::Affected(3), "DELETE FROM t", pg), Some(3));
         assert_eq!(rows_changed_by(&returned(), "SELECT id FROM t", pg), None, "a read changes nothing");
+    }
+
+    #[test]
+    fn a_transaction_s_blocks_keep_how_it_ended() {
+        let at = |id: u64, open: bool| {
+            let mut b = Block::new(id, "shop=>".into(), String::new());
+            b.at = Some(BlockAt { txn: if open { TxnShown::Open { writes: 1, uncounted: false } } else { TxnShown::Idle }, ..Default::default() });
+            b
+        };
+        // SELECT, UPDATE (opens it), ROLLBACK (inside): the UPDATE and the
+        // ROLLBACK are its blocks.
+        let blocks = vec![at(1, false), at(2, false), at(3, true)];
+        assert_eq!(txn_span(&blocks), 1..3);
+        // Rolled back automatically right after the write: the write alone.
+        assert_eq!(txn_span(&blocks[..2]), 1..2);
+        // BEGIN, UPDATE, SELECT, COMMIT: back to the BEGIN.
+        let blocks = vec![at(1, false), at(2, true), at(3, true), at(4, true)];
+        assert_eq!(txn_span(&blocks), 0..4);
+        // Never back into a transaction that already ended.
+        let mut blocks = vec![at(1, true), at(2, true)];
+        blocks[0].txn_end = Some(TxnEnd { committed: true, at: "17:40".into(), by: None });
+        assert_eq!(txn_span(&blocks), 1..2);
+        assert_eq!(txn_span(&[]), 0..0);
+        let you = |committed| TxnEnd { committed, at: "17:43".into(), by: Some("you".into()) };
+        assert_eq!(you(false).line(), "Rolled back at 17:43 · by you · nothing from it was saved");
+        assert_eq!(you(true).line(), "Saved · committed 17:43 · by you");
+        assert_eq!(TxnEnd { committed: false, at: "15:58".into(), by: None }.line(), "Rolled back at 15:58 · automatically · nothing from it was saved");
+        // Jnana's automatic COMMIT under the agent's allowance credits Jnana.
+        let mut write = at(1, true);
+        write.txn_end = Some(TxnEnd { committed: true, at: "17:44".into(), by: Some("Jnana, under Always allow commits for Claude Code".into()) });
+        assert_eq!(write.txn_line().as_deref(), Some("Saved · committed 17:44 · by Jnana, under Always allow commits for Claude Code"));
+        assert_eq!(at(2, false).txn_line(), None);
+        assert_eq!(write.sent_by(), None);
     }
 
     #[test]
@@ -833,7 +1079,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new() });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);
@@ -903,7 +1149,7 @@ mod tests {
 
     #[test]
     fn the_rail_runs_from_the_opening_statement_to_the_end() {
-        let open = TxnShown::Open { writes: 1 };
+        let open = TxnShown::Open { writes: 1, uncounted: false };
         let mk = |id: u64, txn: TxnShown| {
             let mut b = Block::new(id, String::new(), String::new());
             b.at = Some(BlockAt { txn, ..Default::default() });

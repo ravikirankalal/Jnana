@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 mod agents;
+mod always_allow;
 mod history;
 mod names;
 mod suggestions;
@@ -17,11 +18,12 @@ use gpui_kit::component::{
     kbd::Kbd,
     list::ListItem,
     radio::{Radio, RadioGroup},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
@@ -58,6 +60,8 @@ struct PreferencesView {
     section: Section,
     row_limit: Entity<InputState>,
     font_size: Entity<InputState>,
+    /// Preferences › Agents › Terminals per agent per connection (14k).
+    agent_terminals: Entity<InputState>,
     /// Preferences › History (phase 7).
     history: Entity<history::HistoryPane>,
     /// Preferences › Terminal (phase 6, decision 14).
@@ -67,6 +71,12 @@ struct PreferencesView {
 
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
     open_at(Section::Shortcuts, window, cx);
+}
+
+/// Preferences opened at Agents (Always allow: the chips' "Preferences ›
+/// Agents…").
+pub fn open_agent_preferences(window: &mut Window, cx: &mut App) {
+    open_at(Section::Agents, window, cx);
 }
 
 /// Preferences opened at About (the title bar's mark opens it).
@@ -108,7 +118,23 @@ impl PreferencesView {
         let prefs = AppPrefs::global(cx).prefs().clone();
         let row_limit = cx.new(|cx| InputState::new(window, cx).default_value(prefs.row_limit.to_string()));
         let font_size = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", prefs.editor_font_size)));
+        let range = jnana_db::AgentPrefs::TERMINALS_PER_CONNECTION;
+        let agent_terminals = cx.new(|cx| {
+            InputState::new(window, cx)
+                .min(f64::from(*range.start()))
+                .max(f64::from(*range.end()))
+                .step(1.)
+                .default_value(prefs.agents.terminals_per_connection().to_string())
+        });
         let subscriptions = vec![
+            cx.subscribe(&agent_terminals, |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(n) = state.read(cx).value().trim().parse::<u8>()
+                    && jnana_db::AgentPrefs::TERMINALS_PER_CONNECTION.contains(&n)
+                {
+                    AppPrefs::update(cx, move |p| p.agents.max_terminals_per_connection = n);
+                }
+            }),
             cx.subscribe(&row_limit, |_, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Ok(n) = state.read(cx).value().replace([',', '_', ' '], "").parse::<usize>()
@@ -128,7 +154,7 @@ impl PreferencesView {
         ];
         let history = cx.new(|cx| history::HistoryPane::new(window, cx));
         let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
-        Self { section: Section::Shortcuts, row_limit, font_size, history, terminal, _subscriptions: subscriptions }
+        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,6 +243,21 @@ impl PreferencesView {
                                 .checked(confirm)
                                 .on_change(|v: &bool, _, cx| AppPrefs::update(cx, |p| p.confirm_unbounded_writes = *v)),
                         ),
+                    )
+                    // 14l: board EntryPoints, Preferences › General.
+                    .child(
+                        Field::new()
+                            .label("Reopen a connection\u{2019}s tabs")
+                            .description("Opening a connection brings back the tabs it had when it closed.")
+                            .child(
+                                Switch::new("reopen-tabs")
+                                    .checked(prefs.prefs().reopen_tabs)
+                                    .accessibility_label("Reopen a connection\u{2019}s tabs")
+                                    .on_change(|v: &bool, _, cx| {
+                                        let on = *v;
+                                        AppPrefs::update(cx, move |p| p.reopen_tabs = on)
+                                    }),
+                            ),
                     ),
             )
             .child(div().text_xs().text_color(muted).children(prefs.load_error().map(String::from)))
@@ -379,7 +420,7 @@ impl PreferencesView {
         v_flex()
             .gap_3()
             .child(Self::heading("Keyboard shortcuts"))
-            .child(v_flex().children(shortcut_reference().into_iter().map(|(label, action, context)| {
+            .child(v_flex().children(shortcuts().into_iter().map(|(label, action, context)| {
                 h_flex()
                     .py_1p5()
                     .border_b_1()
@@ -400,7 +441,12 @@ impl PreferencesView {
         } else {
             format!("Jnana {} ({commit})", env!("CARGO_PKG_VERSION"))
         };
-        let passwords = match jnana_connections::ProfileStore::global(cx).read(cx).password_storage() {
+        let profiles = jnana_connections::ProfileStore::global(cx).read(cx);
+        // The keychain refused: say why, and offer Try again (it asks again).
+        let keychain_failed = profiles.load_error().is_some() && profiles.password_storage() == Some(PasswordStorage::File);
+        let passwords = match profiles.password_storage() {
+            _ if profiles.is_loading() => "Loading from the keychain…".to_string(),
+            _ if keychain_failed => profiles.load_error().unwrap_or_default().to_string(),
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),
@@ -456,6 +502,20 @@ impl PreferencesView {
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
                     ))
                     .child(row("Passwords", passwords))
+                    .when(keychain_failed, |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("retry-keychain")
+                                    .small()
+                                    .label("Try again")
+                                    .on_click(|_, _, cx| {
+                                        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
+                                            s.retry_keychain(cx);
+                                        })
+                                    }),
+                            ),
+                        )
+                    })
                     .child(mono_row("History", history))
                     .children(dir.map(|dir| {
                         h_flex().child(
@@ -479,7 +539,7 @@ impl Render for PreferencesView {
             Section::History => self.history.clone().into_any_element(),
             Section::Terminal => self.terminal.clone().into_any_element(),
             #[cfg(unix)]
-            Section::Agents => agents::render(cx),
+            Section::Agents => agents::render(&self.agent_terminals, cx),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
@@ -510,6 +570,16 @@ impl Render for PreferencesView {
 ///
 /// Resolved against `context` alone, not the dialog's own focus path, so a
 /// binding scoped to a query tab still shows while Preferences has focus.
+/// Keyboard shortcuts as Preferences lists them: [`shortcut_reference`],
+/// with New terminal (⌃`) after New query tab. Its action lives in the
+/// terminal crate, which `jnana_ui` can't name (terminal discovery, A).
+fn shortcuts() -> Vec<(&'static str, Box<dyn gpui_kit::Action>, Option<&'static str>)> {
+    let mut all = shortcut_reference();
+    let at = all.iter().position(|(label, ..)| *label == "New query tab").map_or(all.len(), |i| i + 1);
+    all.insert(at, (crate::workspace::NEW_TERMINAL, Box::new(jnana_terminal::OpenTerminal), None));
+    all
+}
+
 fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Kbd> {
     let context = context.and_then(|c| gpui_kit::KeyContext::parse(c).ok()).unwrap_or_default();
     window
@@ -520,3 +590,19 @@ fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &W
         .collect()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Terminal discovery, A: Keyboard shortcuts lists New terminal (⌃`)
+    /// right after New query tab.
+    #[test]
+    fn shortcuts_list_new_terminal_after_new_query_tab() {
+        let all = shortcuts();
+        let at = all.iter().position(|(label, ..)| *label == "New query tab").expect("New query tab is listed");
+        assert_eq!(all[at + 1].0, "New terminal");
+        assert_eq!(all[at + 1].1.name(), gpui_kit::Action::name(&jnana_terminal::OpenTerminal));
+        assert_eq!(all.len(), shortcut_reference().len() + 1);
+    }
+}

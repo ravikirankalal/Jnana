@@ -2,6 +2,7 @@
 //! grid and the Messages list. The Activity output is the pane the shell
 //! registers (`jnana_ui::panes`).
 
+mod allow;
 mod complete;
 pub mod default_schema;
 pub mod naming;
@@ -23,6 +24,7 @@ pub mod suggest;
 mod suggest_eval;
 mod tab;
 mod table_query;
+mod table_state;
 pub mod txn;
 
 pub use export::ExportFormat;
@@ -33,9 +35,10 @@ pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Tone};
-pub use edit::{EditSession, ReviewEvent, ReviewPanel, ReviewView};
-pub use table_query::{AgentFilter, EditAvailability, TableRows, filter_op};
-pub use tab::{AgentNameOutcome, GutterBadge, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
+pub use edit::{EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult, ReviewView};
+pub use table_query::{AgentFilter, EditAvailability, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
+pub use table_state::TableState;
+pub use tab::{confirmation_question, AgentNameOutcome, ConfirmAnswer, ConfirmInfo, GutterBadge, HeldCommit, LineEdit, LostStrip, NotRestored, OutputKind, OutputReceipt, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

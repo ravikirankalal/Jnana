@@ -13,7 +13,8 @@ use jnana_terminal::{AskOutcome, QuestionAnswer, QuestionOption, RunBy, Terminal
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
-use super::tools::{Res, block_json, own_terminal, show_tab, sleep, str_arg};
+use super::errors::{AgentError, bad_args, tab_refusal, window_gone};
+use super::tools::{Res, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
@@ -23,7 +24,7 @@ const USER_WAIT_MS: u64 = 300_000;
 const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
-pub const TOOLS: [&str; 7] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front"];
+pub const TOOLS: [&str; 9] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front", "resume", "close_terminal"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -31,12 +32,14 @@ const MAX_BATCH: usize = 50;
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
         "batch" => batch(client, args, t, cx).await,
-        "list_tabs" => list_tabs(client, t, cx),
+        "list_tabs" => list_tabs(client, args, t, cx),
         "ask_to_run" => ask_to_run(client, args, t, cx).await,
         "annotate" => annotate(client, args, t, cx),
         "ask_user" => ask_user(client, args, t, cx).await,
         "history_search" => history_search(client, args, cx),
         "bring_to_front" => bring_to_front(args, t, cx),
+        "resume" => resume(client, args, t, cx),
+        "close_terminal" => close_terminal(client, args, t, cx),
         _ => return None,
     })
 }
@@ -45,39 +48,55 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 /// agent work to be as fast as possible): each step is `{tool, args}`, run
 /// in order exactly as if called alone, so the user sees every step as
 /// usual. Stops at the first error unless `stop_on_error` is false.
-async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let steps = args.get("steps").and_then(Value::as_array).ok_or("\"steps\" is required: a list of {tool, args}")?.clone();
+/// A batch's steps, checked before any runs: 1 to [`MAX_BATCH`]. Steps
+/// that leave names out get Jnana's (14c).
+fn batch_steps(args: &Value) -> Result<Vec<Value>, AgentError> {
+    let steps = args.get("steps").and_then(Value::as_array).ok_or_else(|| bad_args("steps", "\"steps\" is required: a list of {tool, args}"))?.clone();
     if steps.is_empty() || steps.len() > MAX_BATCH {
-        return Err(format!("\"steps\" holds 1 to {MAX_BATCH} steps"));
+        return Err(bad_args("steps", format!("\"steps\" holds 1 to {MAX_BATCH} steps")));
     }
-    // Phase 12: every step that takes SQL names its queries; refused before
-    // any step runs, so a batch never stops halfway for a missing name.
-    for (i, step) in steps.iter().enumerate() {
-        let tool = step.get("tool").and_then(Value::as_str).unwrap_or_default();
-        let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
-        if super::names::step_needs_name(tool, &step_args) && super::names::sent(&step_args).iter().all(|n| n.is_empty()) {
-            let inline = step_args.get("sql").or_else(|| step_args.get("text")).and_then(Value::as_str).is_some_and(|s| s.contains(jnana_db::names::PREFIX));
-            if !inline {
-                return Err(format!("step {i} ({tool}): {}", super::names::NAME_REQUIRED));
-            }
+    // 14c: a step without names gets Jnana's, so none is checked here.
+    Ok(steps)
+}
+
+async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let steps = batch_steps(args)?;
+    let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
+    // 14h: check the run steps first and refuse up front, instead of
+    // stopping partway.
+    if stop_on_error {
+        let refused = super::check_tools::refused_steps(client, &steps, t, cx);
+        if !refused.is_empty() {
+            return Err(super::check_tools::batch_refusal(&refused));
         }
     }
-    let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
     let mut results = Vec::with_capacity(steps.len());
     let mut failed = false;
+    // The step that stopped at the user's question, if one did.
+    let mut waits = None;
     for (i, step) in steps.iter().enumerate() {
-        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| format!("step {i}: \"tool\" is required"))?.to_string();
+        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| bad_args(&format!("steps[{i}].tool"), format!("step {i}: \"tool\" is required")))?.to_string();
         if tool == "batch" {
-            return Err(format!("step {i}: a batch can't hold a batch"));
+            return Err(bad_args(&format!("steps[{i}].tool"), format!("step {i}: a batch can't hold a batch")));
         }
         let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
         let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &step_args, t, cx));
         match call.await {
+            // The user's rule: a step that waits for the user (Run it, Run
+            // anyway), or that they declined, ends the batch there,
+            // whatever stop_on_error says; the steps after it never run.
+            Ok(v) if step_stops_batch(&v) => {
+                failed = true;
+                waits = Some(i);
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "waits_for_user": step_waits(&v), "result": v }));
+                break;
+            }
             // A statement that failed or was refused fails its step, so a
             // script doesn't go on from a wrong result.
-            Ok(v) if v["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| !b["error"].is_null())) => {
+            Ok(v) if step_failed(&v) => {
                 failed = true;
-                results.push(json!({ "step": i, "tool": tool, "ok": false, "result": v }));
+                let not_run = not_run(&v);
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "not_run": not_run, "result": v }));
                 if stop_on_error {
                     break;
                 }
@@ -85,7 +104,8 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
             Ok(v) => results.push(json!({ "step": i, "tool": tool, "ok": true, "result": v })),
             Err(e) => {
                 failed = true;
-                results.push(json!({ "step": i, "tool": tool, "ok": false, "error": e }));
+                // The step's refusal in the one shape (phase 14d).
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "error": e.to_json() }));
                 if stop_on_error {
                     break;
                 }
@@ -93,11 +113,42 @@ async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) ->
         }
     }
     let ran = results.len();
-    Ok(json!({ "results": results, "ran": ran, "of": steps.len(), "failed": failed }))
+    let mut out = json!({ "results": results, "ran": ran, "of": steps.len(), "failed": failed });
+    if let Some(at) = waits {
+        out["stopped_at_step"] = json!(at);
+        out["not_run_steps"] = json!((at + 1..steps.len()).collect::<Vec<_>>());
+        out["message"] = json!(format!(
+            "Step {at} stopped at a question for the user (or they declined it); the steps after it didn't run. Collect its request with wait if it has one, then call again for the rest."
+        ));
+    }
+    Ok(out)
+}
+
+/// list_tabs' `opened_by` for a file tab: `you` (yours), `jnana` (the
+/// scratch it opens by itself on connect), else `the user`.
+fn opened_by(yours: bool, scratch: bool) -> &'static str {
+    match (yours, scratch) {
+        (true, _) => "you",
+        (false, true) => "jnana",
+        (false, false) => "the user",
+    }
+}
+
+/// Whether a step's answer `v` waits for the user's answer (Run it, Run
+/// anyway): its request to collect.
+fn step_waits(v: &Value) -> bool {
+    matches!(v["status"].as_str(), Some("needs_user" | "no_answer")) || v["pending"] == json!(true)
+}
+
+/// Whether a batch ends at step answer `v`, whatever stop_on_error says:
+/// it waits for the user, the user declined it, or it stopped at a
+/// confirmation with statements left unrun.
+fn step_stops_batch(v: &Value) -> bool {
+    step_waits(v) || v["status"] == json!("declined") || v["not_run"].as_array().is_some_and(|n| !n.is_empty())
 }
 
 fn bring_to_front(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: the user sees why Jnana came to the front")?.to_string();
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: the user sees why Jnana came to the front"))?.to_string();
     let came = front(t, false, cx);
     let mut out = json!({ "in_front": came, "reason": reason });
     if !came {
@@ -117,8 +168,8 @@ fn not_in_front_reason(pref: jnana_db::BringToFront) -> &'static str {
     }
 }
 
-fn reason_arg(args: &Value) -> Result<String, String> {
-    Ok(str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads")?.chars().take(300).collect())
+fn reason_arg(args: &Value) -> Result<String, AgentError> {
+    Ok(str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads"))?.chars().take(300).collect())
 }
 
 /// Brings Jnana's window to the front when Preferences › Agents allows it
@@ -188,10 +239,64 @@ pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut A
     });
 }
 
+/// 14k: seconds since the terminal's last run ended (0 while one runs).
+/// `since`: when it went idle, in order of what is known: this run's last
+/// run, its blocks' last end (a reopened terminal), when Jnana first saw
+/// it (nothing ran yet). `null` only when none is known.
+fn idle_for(running: bool, since: Option<chrono::DateTime<chrono::Local>>, now: chrono::DateTime<chrono::Local>) -> Value {
+    if running {
+        return json!(0);
+    }
+    match since {
+        Some(at) => json!((now - at).num_seconds().max(0)),
+        None => Value::Null,
+    }
+}
+
+/// When Jnana first listed each terminal (`idle_for` of one nothing ran in).
+#[derive(Default)]
+struct FirstSeen(std::collections::HashMap<gpui_kit::EntityId, chrono::DateTime<chrono::Local>>);
+impl gpui_kit::Global for FirstSeen {}
+
+/// Terminal `id` opened now (open_terminal): its idle time counts from
+/// here until something runs (live Oracle retest: a terminal opened
+/// minutes before said idle_for 0 at its first listing).
+pub(super) fn note_opened_now(id: gpui_kit::EntityId, cx: &mut gpui_kit::App) {
+    cx.default_global::<FirstSeen>().0.entry(id).or_insert_with(chrono::Local::now);
+}
+
+/// When `tab` went idle (see [`idle_for`]).
+fn idle_since(tab: &Entity<TerminalTab>, cx: &mut gpui_kit::App) -> Option<chrono::DateTime<chrono::Local>> {
+    let seen = *cx.default_global::<FirstSeen>().0.entry(tab.entity_id()).or_insert_with(chrono::Local::now);
+    let t = tab.read(cx);
+    let ended = t.blocks().iter().rev().find_map(|b| b.finished);
+    t.last_run().map(|(_, _, at)| at).or(ended).or(Some(seen))
+}
+
 /// The agent's terminals, with their connection and state.
-fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
+fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp) -> Res {
+    let resumable = args.get("resumable").and_then(Value::as_bool) == Some(true);
     let ws = cx.update(|cx| target.startup.read(cx).workspace());
     Ok(cx.update(|cx| {
+        // When each went idle (it may note when Jnana first saw it).
+        let idle: std::collections::HashMap<gpui_kit::EntityId, Option<chrono::DateTime<chrono::Local>>> = {
+            let mut tabs = Hub::global(cx).read(cx).terminals(client);
+            tabs.extend(ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default());
+            tabs.iter().map(|t| (t.entity_id(), idle_since(t, cx))).collect()
+        };
+        // 14g: every tab listed gets its short handle (t1, f1…) first.
+        {
+            let terminals: Vec<u64> = Hub::global(cx).read(cx).terminals(client).iter().chain(ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default().iter()).map(|t| t.entity_id().as_u64()).collect();
+            let files: Vec<u64> = Hub::global(cx).read(cx).files(client).iter().chain(ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default().iter()).map(|f| f.entity_id().as_u64()).collect();
+            Hub::global(cx).update(cx, |h, _| {
+                for id in terminals {
+                    h.handle(client, super::handles::Kind::Terminal, id);
+                }
+                for id in files {
+                    h.handle(client, super::handles::Kind::File, id);
+                }
+            });
+        }
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         let mine = Hub::global(cx).read(cx).terminals(client);
         let users = ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
@@ -201,10 +306,33 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
             .chain(users.iter().map(|tab| (tab, false)))
             .map(|(tab, yours)| {
                 let t = tab.read(cx);
+                let me = Hub::global(cx).read(cx).client_name(client);
+                // Who opened it, truthfully, whoever holds it now (live
+                // retest 5: Release made the agent's own terminal read "the
+                // user").
+                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()) {
+                    Some(a) if Some(a) == me.as_deref() => "you".into(),
+                    Some(a) => a.to_string(),
+                    None if yours => "you".into(),
+                    None => "the user".into(),
+                };
+                let can_run = yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite);
+                // A transaction in a tab you can't run in is the user's:
+                // nothing to wait on or commit (live retest 5: it said
+                // next: wait_transaction after Release).
+                // {open: false} when none is open, as files say it (live
+                // MariaDB retest: terminals said null).
+                let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
+                    .map_or_else(|| json!({ "open": false }), |txn| if can_run { txn } else { users_transaction(txn) });
                 json!({
-                    "opened_by": if yours { "you" } else { "the user" },
+                    // 14k: what you have, before opening more; 14g: t1, t2…
+                    "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
+                    "kind": "terminal",
+                    "session": if yours { "yours" } else { "not yours" },
+                    "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
+                    "opened_by": opened_by,
                     // The user's terminals: with read and write access only.
-                    "can_run": yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite),
+                    "can_run": can_run,
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),
                     "connection": registry.profile(t.connection()).map(|p| p.display_name()),
@@ -212,6 +340,10 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                     "running": t.is_running(),
                     "user_typing": !t.input(cx).trim().is_empty(),
                     "blocks": t.blocks().len(),
+                    // Its open transaction, as run answers it (writes null
+                    // and uncounted true when the server's writes weren't
+                    // counted, phase 14n); null when none is open.
+                    "transaction": transaction,
                 })
             })
             .collect();
@@ -223,27 +355,242 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                 .chain(users.iter().filter(|f| !mine.contains(f)).map(|f| (f, false)))
                 .map(|(f, yours)| {
                     let q = f.read(cx);
+                    let kind = file_kind(q.is_scratch(), q.is_table_tab());
                     json!({
-                        "opened_by": if yours { "you" } else { "the user" },
+                        "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::File, f.entity_id().as_u64()),
+                        "kind": kind,
+                        // The scratch Jnana opens by itself on connect.
+                        // Who opened it, not who works in it now.
+                        "opened_by": opened_by(yours && !super::file_tools::opened_by_user(f.entity_id(), cx), kind == "scratch"),
                         "can_edit": yours,
                         "id": f.entity_id().as_u64(),
-                        "title": q.title().to_string(),
+                        // A scratch's tab shows its first query's name:
+                        // listed as the scratch it is.
+                        "title": if kind == "scratch" { "Scratch".to_string() } else { q.title().to_string() },
                         "path": q.file_path().map(|p| p.display().to_string()),
                         "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
-                        "unsaved": q.is_unsaved(cx),
+                        // A table tab's unsaved edits count as unsaved, as
+                        // table_read says them.
+                        "unsaved": q.is_unsaved(cx) || (kind == "table" && q.results_controls().read(cx).agent_pending(cx) > 0),
+                        // The file's write is pending (autosave): saved in a moment.
+                        "saving": super::file_tools::saving(q, cx),
+                        "unsaved_changes": (kind == "table").then(|| q.results_controls().read(cx).agent_pending(cx)),
                         "running": q.is_running(),
+                        // Its own session's open transaction, as run_file
+                        // answers it ({open: false} when none).
+                        "transaction": q
+                            .connection(cx)
+                            .and_then(|c| super::tools::transaction_of(q.session_key(cx), c, cx))
+                            .unwrap_or_else(|| json!({ "open": false })),
                     })
                 })
                 .collect()
         };
-        json!({ "terminals": tabs, "files": files })
+        let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
+        // The user's tabs on connections not in agent mode aren't listed:
+        // say how many and why (live Oracle retest: an empty list read as
+        // "the user has no tabs").
+        if let Some(ws) = &ws {
+            let off = |id: uuid::Uuid| !crate::agent_mode::AgentMode::is_on(id, cx);
+            let w = ws.read(cx);
+            let mut hidden: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+            let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+            // Only the user's: yours are listed above (live MariaDB retest:
+            // your resumed file counted as the user's).
+            let my_files = Hub::global(cx).read(cx).files(client);
+            let my_terminals = Hub::global(cx).read(cx).terminals(client);
+            for t in w.terminal_tabs() {
+                let id = t.read(cx).connection();
+                if off(id) && t.read(cx).agent().is_none() && !my_terminals.contains(&t) {
+                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().0 += 1;
+                }
+            }
+            for f in w.query_tabs() {
+                if let Some(id) = f.read(cx).connection(cx)
+                    && off(id)
+                    && !my_files.contains(&f)
+                    // The connection's scratch is Jnana's, not the user's.
+                    && !f.read(cx).is_scratch()
+                {
+                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().1 += 1;
+                }
+            }
+            if !hidden.is_empty() {
+                out["not_listed"] = json!({
+                    "connections": hidden.iter().map(|(name, (terminals, files))| json!({ "connection": name, "terminals": terminals, "files": files })).collect::<Vec<_>>(),
+                    "message": "The user has tabs open on these connections, but agent mode is off there, so they aren't listed (you can't see or use them). open_terminal on one of them asks the user to turn agent mode on; then list_tabs lists them.",
+                });
+            }
+        }
+        // 14j: sessions of yours that no socket holds, to resume.
+        if resumable {
+            out["resumable"] = super::resume::resumable(client, target, cx);
+            // Terminals of yours from sessions that ended: open_terminal
+            // takes them over, so they are said here too.
+            out["left_terminals"] = json!(super::tools::left_terminals(client, target, cx));
+        }
+        out
     }))
+}
+
+/// An open transaction in a tab the agent can't run in: the user's, with
+/// nothing for the agent to do (no `next`, no waits_for_user advice).
+fn users_transaction(txn: Value) -> Value {
+    if txn.get("open") != Some(&json!(true)) {
+        return txn;
+    }
+    json!({
+        "open": true,
+        "writes": txn.get("writes").cloned().unwrap_or(Value::Null),
+        "rows_changed": txn.get("rows_changed").cloned().unwrap_or(Value::Null),
+        "owner": "user",
+        "message": "The user's transaction, in a tab you can't run in: nothing for you to do. Don't wait on it, commit or roll it back.",
+    })
+}
+
+/// A query tab's kind in list_tabs: the connection's scratch, a table tab,
+/// or a query tab (a file or an untitled query).
+fn file_kind(scratch: bool, table: bool) -> &'static str {
+    if scratch {
+        "scratch"
+    } else if table {
+        "table"
+    } else {
+        "query"
+    }
+}
+
+/// `close_terminal { terminal, force? }` (14k): closes one of the agent's
+/// terminals. Refused with `transaction_open` while it runs a statement or
+/// has a transaction open, unless `force` (which stops the run and rolls
+/// the transaction back); `force` is never honoured on Production.
+fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    if args.get("terminal").is_none_or(Value::is_null) {
+        return Err(bad_args("terminal", "\"terminal\" is required: the id or title of one of your terminals (see list_tabs)"));
+    }
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+    let (title, running, writes, production) = cx.update(|cx| {
+        let tb = tab.read(cx);
+        let production = jnana_connections::ConnectionRegistry::global(cx)
+            .read(cx)
+            .profile(tb.connection())
+            .is_some_and(|p| p.environment == Some(jnana_db::Environment::Production));
+        // Writes the parser couldn't count are never "0 writes".
+        (tb.title().to_string(), tb.is_running(), tb.txn(cx).map(|x| if x.uncounted { x.writes.max(UNCOUNTED) } else { x.writes }), production)
+    });
+    close_refusal(&title, running, writes, force, production)?;
+    if running {
+        cx.update(|cx| tab.update(cx, |tb, cx| tb.cancel(cx)));
+    }
+    // SAFETY: a write waiting for the user's Run it never outlives its
+    // terminal; the answer says which requests went.
+    let cancelled = cx.update(|cx| super::approval::cancel_approvals(&tab, "its terminal was closed", cx));
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(super::errors::still_opening)?;
+    cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.close_terminal(&tab, window, cx))).map_err(window_gone)?;
+    Ok(close_answer(&title, writes.is_some(), cancelled))
+}
+
+/// `close_terminal`'s answer; `cancelled`: the approvals waiting there,
+/// now cancelled (their requests listed).
+fn close_answer(title: &str, rolled_back: bool, cancelled: Option<Vec<String>>) -> Value {
+    let mut out = json!({ "closed": title, "rolled_back": rolled_back });
+    if let Some(requests) = cancelled {
+        out["cancelled_approval"] = json!(true);
+        out["cancelled_requests"] = json!(requests);
+        out["message"] = json!("A write waiting for the user's Run it was cancelled with the terminal; it won't run.");
+    }
+    out
+}
+
+/// The answers of a step that never ran its statement: its dry run
+/// failed or is still running, the user declined or didn't answer, or its
+/// approval was cancelled (terminal closed, stop, agent mode off).
+const NOT_RUN: [&str; 5] = ["dry_run_failed", "running", "declined", "no_answer", "cancelled"];
+
+/// Whether a step's answer `v` never ran its statement.
+fn not_run(v: &Value) -> bool {
+    v["status"].as_str().is_some_and(|s| NOT_RUN.contains(&s))
+}
+
+/// Whether a batch step's answer `v` fails the batch: a statement failed
+/// or was refused, or the step never ran (a script doesn't go on from a
+/// wrong result, or from one that isn't there).
+fn step_failed(v: &Value) -> bool {
+    not_run(v) || v["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| !b["error"].is_null()))
+}
+
+/// Whether `close_terminal` may close a terminal now (14k).
+/// `close_refusal`'s write count for a transaction whose writes the parser
+/// couldn't count (phase 14n).
+const UNCOUNTED: usize = usize::MAX;
+
+pub(super) fn close_refusal(title: &str, running: bool, writes: Option<usize>, force: bool, production: bool) -> Result<(), AgentError> {
+    if !running && writes.is_none() {
+        return Ok(());
+    }
+    if force && !production {
+        return Ok(());
+    }
+    let what = match (running, writes) {
+        (true, _) => "a statement is still running there".to_string(),
+        (false, Some(0)) => "its transaction is open (0 writes: ROLLBACK or force-close loses nothing)".to_string(),
+        (false, Some(UNCOUNTED)) => "its transaction is open (writes not counted)".to_string(),
+        (false, Some(1)) => "its transaction is open (1 write)".to_string(),
+        (false, Some(n)) => format!("its transaction is open ({n} writes)"),
+        (false, None) => unreachable!("checked above"),
+    };
+    let hint = if production {
+        "on Production force isn't honoured: commit or roll back first (or stop the run), or ask the user"
+    } else {
+        "commit or roll back first (or stop the run), or pass force: true to roll back and close"
+    };
+    Err(super::errors::err(super::errors::Code::TransactionOpen, format!("{title} wasn't closed: {what}")).hint(hint))
+}
+
+/// `resume { session }` (14j): takes a session of the same client (name
+/// and program) back, within the grace, when no connected agent holds it.
+/// Its terminals come back as yours.
+fn resume(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let token = args
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad_args("session", "\"session\" is required: the token hello or open_terminal gave you"))?
+        .to_string();
+    cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, _| h.resume(client, &token))?;
+        always_allow_resumed(client, cx);
+        Ok(super::resume::answer(client, &token, t, cx))
+    })
+}
+
+/// Phase 14, Always allow after a restart: the connections of the
+/// terminals `resume` gave back come back in agent mode for an
+/// always-allowed client (never Production, nor where the user turned it
+/// off), as `open_terminal` would; `list_tabs` then says so.
+fn always_allow_resumed(client: ClientId, cx: &mut gpui_kit::App) {
+    let Some((name, program)) = Hub::global(cx).read(cx).client_of(client) else { return };
+    let always = AppPrefs::global(cx).prefs().agents.always_allows(&name, &program);
+    if !always {
+        return;
+    }
+    let mut connections: Vec<uuid::Uuid> = Hub::global(cx).read(cx).terminals(client).iter().map(|t| t.read(cx).connection()).collect();
+    connections.sort();
+    connections.dedup();
+    for id in connections {
+        let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned();
+        if let Some(profile) = profile {
+            super::turn_on::turn_on_if_always(always, &name, &profile, cx);
+        }
+    }
 }
 
 /// Puts a statement in the user's prompt with the agent's request; waits
 /// for Run or Don't run (decision 7).
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -267,7 +614,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
             cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), window, cx)))
-                .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+                .map_err(window_gone)?
+                .map_err(tab_refusal)?;
             (step, ix)
         }
     };
@@ -276,6 +624,18 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let outcome = loop {
         if let Some(o) = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome())) {
             break Some(o);
+        }
+        // The user released the connection: the statement left the prompt.
+        if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
+            end_step(connection, step, "cancelled: you released the connection", cx);
+            return Ok(json!({
+                "step": step,
+                "status": "cancelled",
+                "why": "released",
+                "message": "Your statement was taken out of the user's prompt by their release of the connection: it didn't run and won't.",
+                "not_run": [sql],
+                "released": [released],
+            }));
         }
         if started.elapsed() > wait {
             break None;
@@ -324,7 +684,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 sleep(cx, POLL).await;
             }
             set_state(&tab, AgentState::Idle, cx);
-            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(block_json));
+            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
             Ok(json!({ "step": step, "status": "ran", "sql": sql, "edited": edited, "block": out }))
         }
     }
@@ -337,28 +697,34 @@ fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Re
     show_tab(&tab, t, cx)?;
     let block = match args.get("block") {
         // "last": the terminal's latest block (a batch can't know its id ahead).
-        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or("the terminal has no blocks yet")?,
-        Some(v) => v.as_u64().ok_or("\"block\" is a block id, or \"last\"")?,
-        None => return Err("\"block\" is required: a block id from run or read_terminal, or \"last\"".into()),
+        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or_else(|| bad_args("block", "the terminal has no blocks yet"))?,
+        Some(v) => v.as_u64().ok_or_else(|| bad_args("block", "\"block\" is a block id, or \"last\""))?,
+        None => return Err(bad_args("block", "\"block\" is required: a block id from run or read_terminal, or \"last\"")),
     };
+    let (rows, note) = rows_and_note(args)?;
+    let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx))).map_err(tab_refusal)?;
+    Ok(json!({ "ok": true }))
+}
+
+/// `annotate`'s rows to highlight and note: one of them at least.
+fn rows_and_note(args: &Value) -> Result<(Option<Vec<usize>>, Option<String>), AgentError> {
     let rows = match args.get("rows") {
         None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or("\"rows\" holds 0-based row numbers")).collect::<Result<Vec<_>, _>>()?),
-        Some(_) => return Err("\"rows\" is a list of 0-based row numbers".into()),
+        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| bad_args("rows", "\"rows\" holds 0-based row numbers"))).collect::<Result<Vec<_>, _>>()?),
+        Some(_) => return Err(bad_args("rows", "\"rows\" is a list of 0-based row numbers")),
     };
     let note = str_arg(args, "note").map(str::to_string);
     if rows.is_none() && note.is_none() {
-        return Err("give \"rows\" to highlight, a \"note\", or both".into());
+        return Err(bad_args("rows", "give \"rows\" to highlight, a \"note\", or both"));
     }
-    let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
-    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx)))?;
-    Ok(json!({ "ok": true }))
+    Ok((rows, note))
 }
 
 /// Asks the user a question in the agent's terminal (board "Agent asks you
 /// a question"); waits for the answer.
 async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let text = str_arg(args, "question").ok_or("\"question\" is required")?.to_string();
+    let text = str_arg(args, "question").ok_or_else(|| bad_args("question", "\"question\" is required"))?.to_string();
     let options: Vec<QuestionOption> = args
         .get("options")
         .and_then(Value::as_array)
@@ -397,7 +763,8 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", waiting, cx);
             let replaced = cx
                 .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
-                .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+                .map_err(window_gone)?
+                .map_err(tab_refusal)?;
             if let Some(old) = replaced {
                 end_step(connection, old, "replaced by a new question", cx);
             }
@@ -420,11 +787,22 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             });
             return Ok(json!({ "step": step, "status": status, "answer": answer }));
         }
+        // The user released the connection: the question went with it.
+        if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
+            end_step(connection, step, "cancelled: you released the connection", cx);
+            return Ok(json!({
+                "step": step,
+                "status": "cancelled",
+                "why": "released",
+                "message": "Your question was cancelled by the user's release of the connection: it is no longer asked, and no answer will come.",
+                "released": [released],
+            }));
+        }
         if started.elapsed() > wait {
             return Ok(json!({
                 "step": step,
                 "status": "waiting",
-                "hint": "The question stays in your terminal. Call ask_user again with the same question to keep waiting (or get the answer if the user gave it meanwhile); a different question replaces it.",
+                "hint": "The question stays in your terminal. Call ask_user again with the same question to keep waiting (or get the answer if the user gave it meanwhile); a different question replaces it. async: true returns a request at once; collect it with wait.",
             }));
         }
         sleep(cx, POLL).await;
@@ -447,7 +825,8 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     let query = str_arg(args, "query").unwrap_or("").to_string();
     let by = match str_arg(args, "by") {
-        Some(w) => Some(RunBy::from_word(w).ok_or("\"by\" is one of you, agent, assisted, jnana")?),
+        // "user" is the user's (RunBy::You); "you" is still understood.
+        Some(w) => Some(RunBy::from_word(if w == "user" { "you" } else { w }).ok_or_else(|| bad_args("by", "\"by\" is one of user, agent, assisted, jnana"))?),
         None => None,
     };
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
@@ -456,7 +835,7 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         let rows: Vec<Value> = hits
             .into_iter()
             .enumerate()
-            .map(|(i, h)| json!({ "index": i, "by": h.by.word(), "name": h.name, "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
+            .map(|(i, h)| json!({ "index": i, "by": super::tools::run_by_word(h.by), "name": h.name, "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
             .collect();
         json!({ "history": rows, "hint": "To run one, pass its sql to run with from_history: its index; your line shows it was recalled." })
     }))
@@ -464,11 +843,11 @@ fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
 
 /// Schemas of the phase 9 tools.
 pub fn tool_list() -> Vec<Value> {
-    let terminal = json!({ "type": ["integer", "string"], "description": "One of your terminals (id or title). Default: the latest you opened." });
+    let terminal = json!({ "type": ["integer", "string"], "description": "One of your terminals (its handle like t1, id or title). Default: the latest you opened." });
     vec![
         json!({
             "name": "batch",
-            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Every step that takes SQL needs its name in its args, as when called alone; a step without one refuses the whole batch before anything runs. Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Stops at the first error unless stop_on_error is false. Tip: preview_ms 0 on run steps skips the input preview.",
+            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). A step that takes SQL takes its name in its args, as when called alone (optional: Jnana names what you leave out). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Its run steps are checked first (as check does): a statement outside your access refuses the whole batch before anything runs, with each step's reason. Stops at the first error unless stop_on_error is false (which also skips that look ahead). Tip: preview_ms 0 on run steps skips the input preview.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -488,12 +867,12 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
+            "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask.",
+            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask. async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -502,8 +881,9 @@ pub fn tool_list() -> Vec<Value> {
                     "reason": { "type": "string", "description": "What it does and why, in one or two sentences." },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "Default 300000." },
+                    "async": super::requests::async_schema(),
                 },
-                "required": ["sql", "name", "reason"],
+                "required": ["sql", "reason"],
             },
         }),
         json!({
@@ -531,18 +911,19 @@ pub fn tool_list() -> Vec<Value> {
                     "allow_other": { "type": "boolean" },
                     "terminal": terminal,
                     "wait_ms": { "type": "integer", "description": "Default 300000." },
+                    "async": super::requests::async_schema(),
                 },
                 "required": ["question"],
             },
         }),
         json!({
             "name": "history_search",
-            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (you, agent, assisted, jnana) and the query's name.",
+            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it (user, agent, assisted, jnana) and the query's name.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Words that must all appear." },
-                    "by": { "type": "string", "enum": ["you", "agent", "assisted", "jnana"] },
+                    "by": { "type": "string", "enum": ["user", "agent", "assisted", "jnana"] },
                     "limit": { "type": "integer" },
                     "terminal": terminal,
                 },
@@ -553,17 +934,158 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Brings Jnana's window to the front, if the user's preference allows it. When it doesn't come, why_not says why.",
             "inputSchema": { "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] },
         }),
+        json!({
+            "name": "resume",
+            "description": "Takes your earlier session back after a new connection (your terminals and files come back as yours). session is the token open_terminal or list_tabs gave you; if you lost it, list_tabs with resumable: true lists your sessions no one holds. Works within 15 minutes of your last disconnect, for the same client and program; otherwise refused with no_session. Returns the session's terminals (last block, transaction, transaction_lost when Jnana or the connection closed with one open), files and notes (times in IST).",
+            "inputSchema": { "type": "object", "properties": { "session": { "type": "string" } }, "required": ["session"] },
+        }),
+        json!({
+            "name": "close_terminal",
+            "description": "Closes one of your terminals when you no longer need it. Refused with transaction_open while a statement runs there or its transaction is open: commit or roll back first, or pass force: true to stop the run, roll back and close (never honoured on Production). When you close your last terminal and file on a connection, another agent may work there.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminal": { "type": "string", "description": "One of your terminals: its handle (t1), id or title (list_tabs gives them)." },
+                    "force": { "type": "boolean", "description": "Stop the run and roll the open transaction back, then close. Not on Production." },
+                },
+                "required": ["terminal"],
+            },
+        }),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use jnana_db::BringToFront;
+    use serde_json::json;
+
+    #[test]
+    fn a_transaction_you_cant_run_in_is_the_users() {
+        let txn = json!({ "open": true, "writes": 1, "rows_changed": 1, "waits_for_user": true, "next": "wait_transaction", "message": "…" });
+        let out = super::users_transaction(txn);
+        assert_eq!(out["owner"], "user");
+        assert!(out.get("next").is_none() && out.get("waits_for_user").is_none());
+        assert_eq!(out["writes"], 1);
+        assert_eq!(super::users_transaction(json!({ "open": false })), json!({ "open": false }));
+    }
 
     #[test]
     fn bring_to_front_says_why_it_did_not_come() {
         assert!(super::not_in_front_reason(BringToFront::WhenNeeded).contains("When an agent needs you"));
         assert!(super::not_in_front_reason(BringToFront::Never).contains("Never"));
         assert!(super::not_in_front_reason(BringToFront::WheneverAsked).contains("dialog"));
+    }
+
+    /// Phase 14d: each argument check refuses with `bad_args` and names
+    /// the argument.
+    #[test]
+    fn argument_checks_answer_bad_args() {
+        use super::super::errors::Code;
+        use serde_json::json;
+        let hint = |e: super::AgentError| {
+            assert_eq!(e.code, Code::BadArgs, "{e}");
+            e.hint.unwrap()
+        };
+        assert_eq!(hint(super::batch_steps(&json!({})).unwrap_err()), "argument: steps");
+        assert_eq!(hint(super::batch_steps(&json!({ "steps": [] })).unwrap_err()), "argument: steps");
+        // 14c: a step without a name runs; Jnana names it.
+        let unnamed = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r" } }] });
+        assert_eq!(super::batch_steps(&unnamed).unwrap().len(), 1);
+        let named = json!({ "steps": [{ "tool": "run", "args": { "sql": "select * from orders", "reason": "r", "name": "Orders" } }] });
+        assert_eq!(super::batch_steps(&named).unwrap().len(), 1);
+
+        assert_eq!(hint(super::reason_arg(&json!({ "reason": "  " })).unwrap_err()), "argument: reason");
+        assert_eq!(hint(super::rows_and_note(&json!({})).unwrap_err()), "argument: rows");
+        assert_eq!(hint(super::rows_and_note(&json!({ "rows": "1" })).unwrap_err()), "argument: rows");
+        assert_eq!(hint(super::rows_and_note(&json!({ "rows": [1, "x"] })).unwrap_err()), "argument: rows");
+        assert_eq!(super::rows_and_note(&json!({ "note": "Look here" })).unwrap(), (None, Some("Look here".to_string())));
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::super::errors::Code;
+    use super::{close_answer, close_refusal, idle_for};
+    use serde_json::json;
+
+    #[test]
+    fn list_tabs_says_each_tab_s_kind() {
+        assert_eq!(super::file_kind(true, false), "scratch");
+        assert_eq!(super::file_kind(false, true), "table");
+        assert_eq!(super::file_kind(false, false), "query");
+    }
+
+    /// Closing a terminal with an approval waiting lists its request.
+    #[test]
+    fn close_lists_the_cancelled_requests() {
+        let out = close_answer("Oracle 2", false, Some(vec!["r1".into()]));
+        assert_eq!((out["cancelled_approval"].as_bool(), out["cancelled_requests"][0].as_str()), (Some(true), Some("r1")));
+        let plain = close_answer("Oracle 2", true, None);
+        assert!(plain.get("cancelled_requests").is_none());
+        assert_eq!(plain["rolled_back"], true);
+    }
+
+    /// A batch step whose dry run failed (or that the user declined) never
+    /// ran: it fails the batch, marked not_run.
+    #[test]
+    fn a_step_that_never_ran_fails_the_batch() {
+        let dry_failed = json!({ "status": "dry_run_failed", "message": "The dry run failed, so nothing was run: ORA-00942" });
+        assert!(super::step_failed(&dry_failed) && super::not_run(&dry_failed));
+        for status in ["running", "declined", "no_answer"] {
+            assert!(super::step_failed(&json!({ "status": status })), "{status}");
+        }
+        let errored = json!({ "status": "error", "blocks": [{ "error": { "code": "db_error" } }] });
+        assert!(super::step_failed(&errored) && !super::not_run(&errored));
+        let fine = json!({ "status": "ok", "blocks": [{ "error": null }] });
+        assert!(!super::step_failed(&fine));
+    }
+
+    /// The user's rule: a step that waits at a confirmation (or that they
+    /// declined) ends the batch, even with stop_on_error false; a step
+    /// that ran with nothing left behind doesn't.
+    #[test]
+    fn a_step_waiting_for_the_user_ends_the_batch() {
+        assert!(super::step_stops_batch(&json!({ "request": "r3", "status": "needs_user", "pending": true })));
+        assert!(super::step_stops_batch(&json!({ "status": "declined", "not_run": ["SELECT 1;"] })));
+        assert!(super::step_stops_batch(&json!({ "status": "confirmed", "not_run": ["SELECT 1;"] })), "statements left behind");
+        assert!(super::step_waits(&json!({ "status": "no_answer" })));
+        assert!(!super::step_stops_batch(&json!({ "status": "confirmed", "not_run": [] })));
+        assert!(!super::step_stops_batch(&json!({ "status": "ok", "blocks": [] })));
+    }
+
+    #[test]
+    fn the_scratch_jnana_opened_is_listed_as_jnana_s() {
+        assert_eq!(super::opened_by(false, true), "jnana");
+        assert_eq!(super::opened_by(false, false), "the user");
+        assert_eq!(super::opened_by(true, true), "you");
+    }
+
+    /// 14k: close_terminal is refused while a statement runs or a
+    /// transaction is open, unless force; force never on Production.
+    #[test]
+    fn close_terminal_refuses_a_running_or_open_terminal_unless_forced() {
+        assert!(close_refusal("t1", false, None, false, false).is_ok(), "idle: closes");
+        assert!(close_refusal("t1", false, None, false, true).is_ok(), "idle on Production: closes");
+        let open = close_refusal("t1", false, Some(2), false, false).unwrap_err();
+        assert_eq!(open.code, Code::TransactionOpen);
+        assert_eq!(open.message, "t1 wasn't closed: its transaction is open (2 writes)");
+        assert!(open.hint.as_deref().is_some_and(|h| h.contains("force: true")));
+        assert_eq!(close_refusal("t1", true, None, false, false).unwrap_err().code, Code::TransactionOpen, "running");
+        assert!(close_refusal("t1", true, Some(1), true, false).is_ok(), "forced");
+        let prod = close_refusal("t1", false, Some(1), true, true).unwrap_err();
+        assert_eq!(prod.code, Code::TransactionOpen, "force is never honoured on Production");
+        assert!(prod.hint.as_deref().is_some_and(|h| h.contains("Production")));
+        let read_only = close_refusal("t1", false, Some(0), false, false).unwrap_err();
+        assert_eq!(read_only.message, "t1 wasn't closed: its transaction is open (0 writes: ROLLBACK or force-close loses nothing)");
+        let uncounted = close_refusal("t1", false, Some(super::UNCOUNTED), false, false).unwrap_err();
+        assert_eq!(uncounted.message, "t1 wasn't closed: its transaction is open (writes not counted)");
+    }
+
+    #[test]
+    fn idle_for_counts_seconds_since_the_last_run() {
+        let now = chrono::Local::now();
+        assert_eq!(idle_for(true, Some(now - chrono::Duration::seconds(30)), now), json!(0), "running");
+        assert_eq!(idle_for(false, Some(now - chrono::Duration::seconds(30)), now), json!(30));
+        assert_eq!(idle_for(false, None, now), serde_json::Value::Null, "nothing known");
     }
 }

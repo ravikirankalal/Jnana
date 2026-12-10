@@ -386,6 +386,8 @@ pub struct OpenFacts {
     /// Sessions with a transaction open, and the changes not committed.
     pub transactions: usize,
     pub changes: u64,
+    /// A transaction holds writes Jnana couldn't count (phase 14n).
+    pub uncounted: bool,
     pub tabs: Vec<String>,
     pub database: String,
     pub schema: String,
@@ -422,6 +424,7 @@ pub fn open_details(info: &ConnInfo, o: &OpenFacts, now: i64) -> Details {
     }
     let txn = match (o.transactions, o.changes) {
         (0, _) => "None".to_string(),
+        _ if o.uncounted => format!("Open · {}", jnana_terminal::prompt::writes_text(0, true)),
         (_, 0) => "Open".to_string(),
         (_, 1) => "Open · 1 change not committed".to_string(),
         (_, n) => format!("Open · {n} changes not committed"),
@@ -670,5 +673,13 @@ mod tests {
         assert_eq!(get("Transaction").as_deref(), Some("Open · 2 changes not committed"));
         assert_eq!(get("Database").as_deref(), Some("shop · schema public"));
         assert!(d.note.is_some());
+    }
+
+    #[test]
+    fn an_uncounted_transaction_is_not_zero_changes() {
+        let o = OpenFacts { sessions: 1, limit: 4, transactions: 1, changes: 0, uncounted: true, ..Default::default() };
+        let d = open_details(&info(ConnGroup::Open, ConnState::Connected), &o, 0);
+        let txn = d.facts.iter().find(|(key, _)| key.as_ref() == "Transaction").map(|(_, v)| v.to_string());
+        assert_eq!(txn.as_deref(), Some("Open · writes not counted"));
     }
 }

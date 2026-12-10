@@ -115,6 +115,7 @@ impl QueryTab {
         let which: Vec<usize> = match kind {
             RunKind::Script => (0..self.statements.len()).collect(),
             RunKind::Numbered(ix) => vec![ix],
+            RunKind::Range(first, last) => (first..=last).collect(),
             RunKind::Statement if selection.is_empty() => self.cursor_statement.into_iter().collect(),
             RunKind::Statement => {
                 let text = self.editor.read(cx).value().to_string();
@@ -313,8 +314,9 @@ impl QueryTab {
         let Some(sql) = self.statements.get(ix).and_then(|s| text.get(s.range().clone())).map(str::to_string) else {
             return AgentNameOutcome::NotNameable;
         };
-        // A command has no name of its own (generate makes none).
-        if names::generate(&sql, engine).is_none() || name.trim().is_empty() {
+        // A command has no name of its own: the terminal's rule, so a file
+        // and a terminal agree (`SELEC 1` is a statement, if a broken one).
+        if jnana_terminal::names::is_command(&sql) || name.trim().is_empty() {
             return AgentNameOutcome::NotNameable;
         }
         match names::above(&text, stmt_start, engine).0 {

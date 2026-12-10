@@ -111,7 +111,7 @@ Test status (6 Dec 2026, batched run through the build service): all green.
 
 Written with the code: the editor's own writes (a name written on run, the save after it, the text a tab opened with) never read as a change from elsewhere, even when a run follows a keystroke at once, on a scratch tab and on a file tab (`crates/query/src/tab/ui_tests.rs`). A cancelled run reads Cancelled on every engine (57014, 1317, ORA-01013).
 
-Screenshots: `docs/screenshots/phase12/`, at 2x, from the last QA round (all items pass). `OwnWrites-*` show the cases that once raised a false "changed on disk" bar.
+Screenshots (archived: history only): `docs/archive/screenshots/phase12/`, at 2x, from the last QA round (all items pass). `OwnWrites-*` show the cases that once raised a false "changed on disk" bar.
 
 ## Backlog
 

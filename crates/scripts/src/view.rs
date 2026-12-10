@@ -1851,7 +1851,7 @@ mod tests {
             profile.name = CONN_NAME.into();
             profile.host = "127.0.0.1".into();
             profile.port = 1;
-            jnana_db::Store::at(&dir).save_profiles(std::slice::from_ref(&profile)).unwrap();
+            jnana_db::Store::at(&dir).with_password_storage(jnana_db::store::PasswordStorage::File).save_profiles(std::slice::from_ref(&profile)).unwrap();
             Fixture { conn: profile.id, root: dir.join("root") }
         })
     }

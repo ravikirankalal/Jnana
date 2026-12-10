@@ -431,12 +431,14 @@ pub fn txn_effect(stmt: &str, engine: Engine) -> TxnEffect {
 /// `ROLLBACK TO` does nothing; `None` for anything else. Also returns the
 /// first two words for the dialect's own rules.
 pub(crate) fn txn_effect_common(stmt: &str) -> (Option<TxnEffect>, String, String) {
-    let w = leading_keywords(stmt, 2);
+    let w = leading_keywords(stmt, 3);
     let first = w.first().cloned().unwrap_or_default();
     let second = w.get(1).cloned().unwrap_or_default();
+    // `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] x` keeps the transaction.
+    let to_savepoint = second == "TO" || (matches!(second.as_str(), "WORK" | "TRANSACTION") && w.get(2).is_some_and(|x| x == "TO"));
     let effect = match first.as_str() {
         "COMMIT" => Some(TxnEffect::Closes),
-        "ROLLBACK" if second == "TO" => Some(TxnEffect::None),
+        "ROLLBACK" if to_savepoint => Some(TxnEffect::None),
         "ROLLBACK" => Some(TxnEffect::Closes),
         _ => None,
     };

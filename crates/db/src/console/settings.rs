@@ -160,6 +160,8 @@ pub struct ConsoleDefaults {
     pub whenever: OnError,
     /// Sent with ALTER SESSION when the terminal connects (empty: not sent).
     pub nls_date_format: String,
+    /// The old default (FF3) loads as the new one (FF).
+    #[serde(deserialize_with = "de_timestamp_format")]
     pub nls_timestamp_format: String,
     // mysql client
     pub vertical: bool,
@@ -211,7 +213,9 @@ impl Default for ConsoleDefaults {
             verify: false,
             whenever: OnError::Continue,
             nls_date_format: "YYYY-MM-DD HH24:MI:SS".into(),
-            nls_timestamp_format: "YYYY-MM-DD HH24:MI:SS.FF3".into(),
+            // FF: the column's own precision, as SQL*Plus's default shows
+            // it (SYSTIMESTAMP: 6 digits).
+            nls_timestamp_format: TIMESTAMP_DEFAULT.into(),
             vertical: false,
             auto_vertical_output: false,
             binary_as_hex: true,
@@ -799,6 +803,33 @@ impl ConsoleDefaults {
 
 /// The NLS_TIMESTAMP_TZ_FORMAT that goes with a terminal's timestamp
 /// format: the same, then the offset (empty: the server's).
+/// Jnana's timestamp format before 9 Dec (3 digits), written into every
+/// preferences file and saved terminal: not a choice the user made.
+const OLD_TIMESTAMP_DEFAULT: &str = "YYYY-MM-DD HH24:MI:SS.FF3";
+/// Jnana's timestamp format now: the column's own precision.
+pub(crate) const TIMESTAMP_DEFAULT: &str = "YYYY-MM-DD HH24:MI:SS.FF";
+
+/// A saved timestamp format as loaded: the old default reads as the new
+/// one; anything else (the user's own) as saved.
+pub(crate) fn migrate_timestamp_format(saved: String) -> String {
+    if saved.trim() == OLD_TIMESTAMP_DEFAULT { TIMESTAMP_DEFAULT.to_string() } else { saved }
+}
+
+/// [`migrate_timestamp_format`] for the TIMESTAMP WITH TIME ZONE format.
+pub(crate) fn migrate_timestamp_tz_format(saved: String) -> String {
+    if saved.trim() == tz_format_for(OLD_TIMESTAMP_DEFAULT) { tz_format_for(TIMESTAMP_DEFAULT) } else { saved }
+}
+
+/// serde `deserialize_with` for a saved `nls_timestamp_format`.
+pub(crate) fn de_timestamp_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(migrate_timestamp_format)
+}
+
+/// serde `deserialize_with` for a saved `nls_timestamp_tz_format`.
+pub(crate) fn de_timestamp_tz_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(migrate_timestamp_tz_format)
+}
+
 pub(crate) fn tz_format_for(timestamp: &str) -> String {
     let t = timestamp.trim();
     if t.is_empty() { String::new() } else { format!("{t} TZH:TZM") }
@@ -1208,8 +1239,8 @@ mod tests {
         assert_eq!(find(&list, "spool").read_only.as_deref(), Some("Default"));
         assert_eq!(c.session_setup(), [
             "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'",
-            "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'",
-            "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM'",
+            "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF'",
+            "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM'",
         ]);
 
         // A typed SET counts as changed; its command is the normal path.
@@ -1255,6 +1286,7 @@ mod tests {
             note: None,
             kind: crate::engine::StatementKind::Ddl,
             warnings: 0,
+            sent: None,
         };
         c.observe(&ok("alter session set nls_date_format = 'DD-MON-RR'"), false);
         assert_eq!(c.settings().nls_date_format, "DD-MON-RR");
@@ -1372,6 +1404,48 @@ mod tests {
         t.for_engine_mut(Engine::MySql).colour_results = false;
         let back: TerminalDefaults = serde_json::from_str(&serde_json::to_string(&t).expect("serialize")).expect("parse");
         assert!(!back.mysql.colour_results && back.oracle.colour_results);
+    }
+
+    /// Live 9 Dec: preferences.json held the old default timestamp format
+    /// (FF3), written out by Jnana for every engine, so SYSTIMESTAMP still
+    /// showed 3 digits. A saved old default loads as the new one (FF); a
+    /// user's own format stays.
+    #[test]
+    fn the_old_default_timestamp_format_loads_as_the_new_one() {
+        let old = r#"{"postgres":{"nls_timestamp_format":"YYYY-MM-DD HH24:MI:SS.FF3"},
+            "mysql":{"nls_timestamp_format":"YYYY-MM-DD HH24:MI:SS.FF3"},
+            "oracle":{"nls_timestamp_format":"YYYY-MM-DD HH24:MI:SS.FF3","linesize":200}}"#;
+        let t: TerminalDefaults = serde_json::from_str(old).expect("parse");
+        for d in [&t.postgres, &t.mysql, &t.oracle] {
+            assert_eq!(d.nls_timestamp_format, "YYYY-MM-DD HH24:MI:SS.FF");
+        }
+        assert_eq!(t.oracle.linesize, 200, "the rest as saved");
+        // A terminal opened with them sets the new formats.
+        assert_eq!(Console::new_with(Engine::Oracle, &t.oracle).session_setup(), ConsoleDefaults::jnana(Engine::Oracle).session_setup(Engine::Oracle));
+        // The user's own formats stay, FF3 among them when it isn't exactly the old default.
+        for own in ["DD-MON-RR HH.MI.SSXFF3 AM", "YYYY-MM-DD HH24:MI:SS.FF3 TZR", "YYYY-MM-DD HH24:MI:SS", ""] {
+            let json = format!(r#"{{"oracle":{{"nls_timestamp_format":{}}}}}"#, serde_json::to_string(own).expect("json"));
+            let t: TerminalDefaults = serde_json::from_str(&json).expect("parse");
+            assert_eq!(t.oracle.nls_timestamp_format, own);
+        }
+        // A saved terminal's own settings, the TZ variant too.
+        assert_eq!(migrate_timestamp_tz_format("YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM".into()), "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM");
+        assert_eq!(migrate_timestamp_tz_format("HH24:MI TZR".into()), "HH24:MI TZR");
+        let s: Settings = serde_json::from_str(
+            r#"{"nls_timestamp_format":"YYYY-MM-DD HH24:MI:SS.FF3","nls_timestamp_tz_format":"YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM"}"#,
+        )
+        .expect("parse");
+        assert_eq!((s.nls_timestamp_format.as_str(), s.nls_timestamp_tz_format.as_str()), ("YYYY-MM-DD HH24:MI:SS.FF", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM"));
+        let s: Settings = serde_json::from_str(r#"{"nls_timestamp_tz_format":"DD-MON-RR HH.MI.SSXFF3 AM TZR"}"#).expect("parse");
+        assert_eq!(s.nls_timestamp_tz_format, "DD-MON-RR HH.MI.SSXFF3 AM TZR");
+        // Saved again, the new default is written.
+        let back = serde_json::to_string(&t_default_oracle()).expect("serialize");
+        assert!(back.contains("\"nls_timestamp_format\":\"YYYY-MM-DD HH24:MI:SS.FF\""), "{back}");
+    }
+
+    fn t_default_oracle() -> ConsoleDefaults {
+        let t: TerminalDefaults = serde_json::from_str(r#"{"oracle":{"nls_timestamp_format":"YYYY-MM-DD HH24:MI:SS.FF3"}}"#).expect("parse");
+        t.oracle
     }
 
     #[test]

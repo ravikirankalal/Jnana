@@ -4523,6 +4523,7 @@ dependencies = [
  "gpui-kit",
  "jnana-db",
  "jnana-ui",
+ "serde_json",
  "uuid",
 ]
 
@@ -4593,6 +4594,7 @@ dependencies = [
  "jnana-connections",
  "jnana-db",
  "jnana-scripts",
+ "jnana-terminal",
  "jnana-ui",
  "log",
  "lsp-types",

@@ -97,6 +97,17 @@ pub fn default_action(item: &Item) -> RowAction {
     actions_for(item).first().map(|e| e.action).unwrap_or(RowAction::Primary)
 }
 
+/// The action a pick runs in a palette opened for a terminal (⌃` with no
+/// connection open): a connection's Connect or Switch to opens a terminal
+/// on it instead (`Workspace::open_terminal` connects first when needed).
+/// Every other action, and every other row, stays as it is.
+pub fn for_terminal(action: RowAction, item: &Item) -> RowAction {
+    match (action, &item.kind, &item.target) {
+        (RowAction::Primary, Kind::Conn, Target::Connection(_)) => RowAction::NewTerminal,
+        _ => action,
+    }
+}
+
 /// Every action of an item, the default first.
 pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
     use RowAction as A;
@@ -105,20 +116,20 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
     let copy = Some("secondary-c");
     match item.kind {
         // A query goes where it lives (phase 12, boards Search and
-        // HistoryPalette): its open tab, its file at the statement, else a
-        // new tab. ⌘↵ runs it there.
+        // HistoryPalette): its open tab, its file at the statement, else its
+        // connection's scratch. ⌘↵ runs it there.
         Kind::Query => {
             let (open, open_icon) = match open_place(item) {
                 OpenPlace::Tab => ("Open in its tab".to_string(), AppIcon::Query),
                 OpenPlace::File(name) => (format!("Open in {name}"), AppIcon::Scripts),
-                OpenPlace::NewTab => ("Open in a new tab".to_string(), AppIcon::Add),
+                OpenPlace::Scratch => ("Open in scratch".to_string(), AppIcon::Scratch),
             };
             let mut out = vec![
                 ActionEntry { short: Some("Open"), ..entry(A::Primary, open, open_icon, enter) },
                 entry(A::Secondary, "Run it", AppIcon::Run, run),
             ];
             // Renaming edits the comment above it, so it needs a tab or file.
-            if open_place(item) != OpenPlace::NewTab {
+            if open_place(item) != OpenPlace::Scratch {
                 out.push(entry(A::RenameQuery, "Rename…", AppIcon::Write, None));
             }
             // Jnana's own reads are not in History: no runs to show there.
@@ -162,7 +173,9 @@ pub enum OpenPlace {
     Tab,
     /// Its file (still there), by name.
     File(String),
-    NewTab,
+    /// Its connection's scratch, added at the end (a new tab only when the
+    /// connection has no scratch).
+    Scratch,
 }
 
 pub fn open_place(item: &Item) -> OpenPlace {
@@ -174,7 +187,7 @@ pub fn open_place(item: &Item) -> OpenPlace {
                 Some(label) => label.to_string(),
                 None => name.to_string_lossy().to_string(),
             }),
-            None => OpenPlace::NewTab,
+            None => OpenPlace::Scratch,
         },
     }
 }
@@ -284,12 +297,14 @@ pub fn perform(
                 Some(path) => {
                     open_in_file(&ws, connection, path, sql, run, window, cx);
                 }
-                // As Activity does it (phase 12): an open tab whose text
-                // holds it, else a new tab under its `-- jnana:` name.
+                // No open tab holds it (the palette looked in every one)
+                // and no file: its connection's scratch, under its
+                // `-- jnana:` name. Run in a terminal or a closed query
+                // tab alike.
                 None => {
                     let name = item.q.as_ref().and_then(|q| q.name_text()).filter(|_| !item.q.as_ref().is_some_and(|q| q.by_jnana));
                     let name = name.map(|n| n.to_string());
-                    _ = ws.update(cx, |ws, cx| ws.open_query_where_it_lives(Some(connection), &sql, name.as_deref(), run, window, cx));
+                    open_in_scratch(&ws, connection, &sql, name.as_deref(), run, window, cx);
                 }
             }
         }
@@ -387,6 +402,41 @@ fn front_terminal(ws: &WeakEntity<Workspace>, cx: &App) -> Option<Entity<jnana_t
 /// new query tab on its connection, run (as a palette run) when `run`.
 fn open_in_new_tab(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut App) {
     _ = ws.update(cx, |ws, cx| ws.open_sql_tab(connection, sql, window, cx));
+    if run {
+        run_front_on(ws, connection, window, cx);
+    }
+}
+
+/// What goes at the end of the scratch for a query: its `-- jnana:` name
+/// line (when it has one), then the statement.
+fn scratch_text(sql: &str, name: Option<&str>) -> String {
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{} {name}\n{sql}", jnana_db::names::PREFIX),
+        None => sql.to_string(),
+    }
+}
+
+/// A query with no open tab or file to go back to: added at the end of its
+/// connection's scratch (opened, and the connection with it, when needed)
+/// with the statement selected. It never runs on its own, since it may write;
+/// with `run` (⌘↵) it runs there as a palette run. A new tab takes it only
+/// when the connection has no scratch.
+fn open_in_scratch(ws: &WeakEntity<Workspace>, connection: Uuid, sql: &str, name: Option<&str>, run: bool, window: &mut Window, cx: &mut App) {
+    let sql = sql.trim();
+    let text = scratch_text(sql, name);
+    _ = ws.update(cx, |ws, cx| ws.open_in_scratch(connection, &text, false, window, cx));
+    // The name line stays above, unselected: ⌘↵ runs the statement alone.
+    if text.len() != sql.len()
+        && let Some(tab) = ws.update(cx, |ws, cx| ws.front_query().filter(|t| t.read(cx).connection(cx) == Some(connection))).ok().flatten()
+    {
+        tab.update(cx, |tab, cx| {
+            let editor = tab.editor().clone();
+            let range = editor.read(cx).selected_range();
+            if range.len() == text.len() {
+                editor.update(cx, |e, cx| e.set_selected_range(range.end - sql.len()..range.end, cx));
+            }
+        });
+    }
     if run {
         run_front_on(ws, connection, window, cx);
     }
@@ -581,14 +631,57 @@ mod tests {
         assert_eq!(actions_for(&refused)[1].short, Some("Edit"));
     }
 
+    /// The user's bug (9 Dec): a query run only in a terminal opened a new
+    /// query tab. Terminal runs have no tab or file, so it goes to the
+    /// scratch, as a query from a closed query tab does, and neither runs
+    /// on ↵ (only ⌘↵, "Run it", runs).
     #[test]
-    fn a_query_without_a_tab_or_file_opens_in_a_new_tab() {
+    fn a_query_from_a_terminal_opens_in_scratch_like_one_from_a_closed_query_tab() {
+        let terminal = query(None);
+        let closed_tab = query(None);
+        assert_eq!(open_place(&terminal), OpenPlace::Scratch);
+        assert_eq!(labels(&terminal), labels(&closed_tab));
+        assert_eq!(default_action(&terminal), RowAction::Primary);
+        assert_eq!(actions_for(&terminal)[1].action, RowAction::Secondary);
+        assert_eq!(actions_for(&terminal)[1].label.as_ref(), "Run it");
+    }
+
+    #[test]
+    fn a_named_query_lands_in_the_scratch_under_its_name() {
+        assert_eq!(scratch_text("SELECT 1", None), "SELECT 1");
+        assert_eq!(scratch_text("SELECT 1", Some("  ")), "SELECT 1");
+        assert_eq!(scratch_text("SELECT 1", Some(" Top customers ")), "-- jnana: Top customers\nSELECT 1");
+        // The statement is the text's tail, so it alone is selected.
+        assert!(scratch_text("SELECT 1", Some("x")).ends_with("SELECT 1"));
+    }
+
+    #[test]
+    fn a_palette_for_a_terminal_opens_one_on_the_picked_connection() {
+        let ok = Sign::Ok { user: "u".into(), server: String::new() };
+        for group in [ConnGroup::Open, ConnGroup::Saved, ConnGroup::Found] {
+            let mut c = connection(group, ok.clone());
+            c.target = Target::Connection(Uuid::nil());
+            assert_eq!(for_terminal(RowAction::Primary, &c), RowAction::NewTerminal, "{group:?}");
+            // ⌘↵ and the panel's other actions stay what they are.
+            assert_eq!(for_terminal(RowAction::Secondary, &c), RowAction::Secondary);
+            assert_eq!(for_terminal(RowAction::Copy, &c), RowAction::Copy);
+        }
+        // Rows that are not connections keep their default.
+        for kind in [Kind::Action, Kind::QueryTab, Kind::Table, Kind::Query, Kind::File] {
+            assert_eq!(for_terminal(RowAction::Primary, &item(kind, "x")), RowAction::Primary, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_query_without_a_tab_or_file_opens_in_its_scratch() {
         let q = query(None);
+        assert_eq!(open_place(&q), OpenPlace::Scratch);
         assert_eq!(
             labels(&q),
-            vec!["Open in a new tab", "Run it", "Show all runs", "Copy SQL"],
+            vec!["Open in scratch", "Run it", "Show all runs", "Copy SQL"],
             "board HistoryPaletteSearch: no comment to rename"
         );
+        assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
         assert_eq!(actions_for(&q)[0].short, Some("Open"), "the footer says Open");
         assert_eq!(actions_for(&q)[1].key, Some("secondary-enter"));
     }
@@ -602,7 +695,7 @@ mod tests {
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
         let gone = query(Some(QueryFile { path, exists: false }));
-        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to a new tab");
+        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to the scratch");
         assert_eq!(gone.target.live_file(), None);
     }
 

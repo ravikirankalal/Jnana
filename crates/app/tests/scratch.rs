@@ -143,6 +143,25 @@ fn a_recent_query_with_no_file_is_added_at_the_end_of_scratch_and_selected(cx: &
     );
 }
 
+/// Activity's Open on a query no open tab holds: the scratch file takes it
+/// under its `-- jnana:` name, only the statement selected, never run (as
+/// the palette does), and no new tab opens.
+#[gpui_kit::test]
+fn activity_open_with_no_tab_holding_it_goes_to_scratch_unrun(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let before = ui.tabs(cx).len();
+    let sql = "SELECT count(*) FROM orders;";
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_query_where_it_lives(Some(id), sql, Some("Count orders"), false, window, cx)));
+    let tab = ui.front(cx);
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&tab)), "the scratch file, not a new tab");
+    assert!(ui.tabs(cx).len() <= before.max(1), "no new tab");
+    let (text, selected) = editor_text_and_selection(cx, &tab);
+    assert!(text.ends_with(&format!("{} Count orders\n{sql}", jnana_db::names::PREFIX)), "{text}");
+    assert_eq!(selected, sql, "the name line stays above, unselected");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "Open never runs it");
+}
+
 /// A second saved connection, open, with something in its scratch file.
 fn add_connection(ui: &Ui, cx: &mut TestAppContext, name: &str) -> (Uuid, PathBuf) {
     let id = Uuid::new_v4();

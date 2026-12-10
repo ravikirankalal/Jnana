@@ -386,7 +386,11 @@ mod shots {
             let profiles = profiles();
             if !empty {
                 let saved = [profiles.shop.clone(), profiles.warehouse.clone(), profiles.billing.clone()];
-                jnana_db::Store::at(&dir).save_profiles(&saved).expect("save the profiles");
+                // File storage explicitly: a screenshot run never touches the login keychain.
+                jnana_db::Store::at(&dir)
+                    .with_password_storage(jnana_db::PasswordStorage::File)
+                    .save_profiles(&saved)
+                    .expect("save the profiles");
                 seed_history(&dir, profiles.shop.id, long_history);
             }
 
@@ -794,7 +798,8 @@ mod shots {
     /// 9. The connection dialog: its start, each engine's form.
     fn dialog(shot: &mut Shot) {
         shot.connect();
-        shot.command(ShellCommand::NewConnection);
+        // ⌘N opens the palette at Connections since Phase 11; open the dialog itself.
+        shot.act(|window, cx| jnana_connections::open_connection_dialog(jnana_connections::Mode::New, window, cx));
         shot.look(|w, _| assert!(w.try_find("engine-tile-PG").is_some(), "the dialog's start"));
         shot.capture("dialog-start");
         for (tile, name) in [("engine-tile-PG", "dialog-postgres"), ("engine-tile-MY", "dialog-mysql"), ("engine-tile-OR", "dialog-oracle")] {
@@ -889,6 +894,7 @@ mod shots {
             note: None,
             kind,
             warnings: 0,
+            sent: None,
         }))
     }
 }

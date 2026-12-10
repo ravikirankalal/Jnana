@@ -42,9 +42,10 @@ pub enum DryRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Run,
-    /// Run it, and from now on let the agent write on this connection
-    /// (off Production only).
-    RunAlways,
+    /// Run it, and from now on let the agent run this kind (its edits,
+    /// deletes or schema changes) on this connection without asking (off
+    /// Production only; the app stores it).
+    RunAlways(jnana_db::AllowKind),
     DontRun,
 }
 
@@ -86,6 +87,22 @@ pub struct ApprovalSummary {
     pub needs_name: bool,
     /// "Dry run: would update 3 rows. Waits for your OK."
     pub line: String,
+    /// The gate's own question, when the card shows it (then the card's
+    /// run button answers it too).
+    pub question: Option<ApprovalQuestion>,
+    /// The kind the card's Always allow offers (enabled), `None` when it
+    /// offers none (on Production it shows disabled: `needs_name`).
+    pub offers_always: Option<jnana_db::AllowKind>,
+}
+
+/// The gate's question for a write (e.g. a DELETE with no WHERE), shown on
+/// the real-run card: `title` replaces the card's title, `description`
+/// shows as a row, `ok` labels the run button ("Run anyway").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalQuestion {
+    pub title: String,
+    pub description: String,
+    pub ok: String,
 }
 
 /// A write waiting for the user's OK.
@@ -97,11 +114,101 @@ pub(crate) struct Approval {
     /// Production: Run it waits for this name to be typed.
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
+    pub question: Option<ApprovalQuestion>,
+    /// The connection is Production (known when the card was asked).
+    pub production: bool,
+}
+
+/// The card's title and run button: the gate's question and its OK label
+/// when one is shown on a real-run card, else the card's own.
+fn title_and_button(kind: ApprovalKind, production: bool, question: Option<&ApprovalQuestion>) -> (String, String) {
+    match (kind, production, question) {
+        (ApprovalKind::DryRun, _, _) => ("Try it first?".into(), "Dry run".into()),
+        (ApprovalKind::Real { .. }, _, Some(q)) => (q.title.clone(), q.ok.clone()),
+        (ApprovalKind::Real { commits: true }, true, None) => ("Run it for real on Production?".into(), "Run and commit".into()),
+        (ApprovalKind::Real { .. }, true, None) => ("Run it for real on Production?".into(), "Run it".into()),
+        // Off Production, the agent's card says Allow (canvas v11).
+        (ApprovalKind::Real { .. }, false, None) => ("Run this write for real?".into(), "Allow".into()),
+    }
+}
+
+/// The answer line's first part for a run (`run`) or Don't run.
+fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, question: Option<&ApprovalQuestion>) -> String {
+    let (_, button) = title_and_button(kind, confirm_name.is_some(), question);
+    match (run, kind, confirm_name) {
+        (false, _, _) => "Not run. You chose Don't run".to_string(),
+        (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
+        (true, ApprovalKind::Real { .. }, Some(name)) => format!("{button} · you typed {name}"),
+        (true, ApprovalKind::Real { .. }, None) => format!("You chose {button}"),
+    }
 }
 
 /// "17:21", for answer lines.
 fn now() -> String {
     chrono::Local::now().format("%H:%M").to_string()
+}
+
+/// A failed block's message for the agent: the database's own error line
+/// ("ORA-03405: …"), not SQL*Plus's "ERROR at line 1:" header, the echoed
+/// statement or its `*` marker. Among `lines` (the block's error lines),
+/// the first with an error code (`ORA-`, `PLS-`, `SP2-`, …), else the first
+/// that isn't a header, a marker or blank.
+pub(crate) fn failure_line<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
+    fn header(t: &str) -> bool {
+        t.strip_prefix("ERROR at line ").and_then(|r| r.strip_suffix(':')).is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit()))
+    }
+    fn coded(t: &str) -> bool {
+        let Some((code, _)) = t.split_once(':') else { return false };
+        let Some((prefix, digits)) = code.split_once('-') else { return false };
+        (2..=4).contains(&prefix.len()) && prefix.chars().all(|c| c.is_ascii_uppercase()) && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    }
+    let kept: Vec<&str> = lines.map(str::trim).filter(|t| !t.is_empty() && !header(t) && !t.chars().all(|c| c == '*' || c.is_whitespace())).collect();
+    kept.iter().find(|t| coded(t)).or(kept.first()).map(|t| t.to_string())
+}
+
+/// The answer line of an approval withdrawn because `why`, at `time`.
+fn cancelled_line(why: &str, time: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    format!("Not run. Cancelled: {why} · {time}")
+}
+
+/// What [`TerminalTab::dry_run_outcome`] says of a dry run still running
+/// when the agent's wait ended.
+pub const DRY_RUN_RUNNING: &str = "The dry run is still running, so nothing was run for real yet; wait for it, or stop it.";
+
+/// The statements `sql` has on `engine`; a last statement without its
+/// terminator counts (the caller passes the agent's SQL with its final `;`
+/// trimmed). A PL/SQL block ends at its `/`.
+pub(crate) fn statement_count(sql: &str, engine: Engine) -> usize {
+    let mut console = jnana_db::console::Console::new(engine);
+    // SQL*Plus keeps an unterminated last statement in its buffer, even in
+    // a script: a `/` line runs it (a SQL statement or a PL/SQL block).
+    let ended = if engine == Engine::Oracle && console.completeness(sql) == jnana_db::console::Completeness::NeedMore {
+        format!("{sql}\n/")
+    } else {
+        sql.to_string()
+    };
+    console.parse_script(&ended).iter().filter(|s| matches!(s, Step::Sql { .. })).count()
+}
+
+/// Why dry-run block `b` of the agent's `sql` proves nothing, when it ran
+/// fewer of the agent's statements than `sql` has (the lines Jnana added
+/// don't count), or `sql` has none.
+pub(crate) fn dry_run_short(sql: &str, engine: Engine, b: &crate::Block) -> Option<String> {
+    let norm = |s: &str| s.trim().trim_end_matches(';').trim().to_ascii_lowercase();
+    let added: Vec<String> = b.agent.as_ref().map(|a| a.added.iter().map(|s| norm(s)).collect()).unwrap_or_default();
+    let ran = b.statements.iter().filter(|s| !added.contains(&norm(s))).count();
+    let expected = statement_count(sql, engine);
+    if expected == 0 {
+        Some("The dry run found no complete statement to run, so it shows nothing.".into())
+    } else if ran < expected {
+        Some(format!(
+            "The dry run ran {ran} of the {expected} statement{} in the input, so it shows nothing; check how the input ends (a PL/SQL block ends with a line holding only /).",
+            if expected == 1 { "" } else { "s" }
+        ))
+    } else {
+        None
+    }
 }
 
 fn engine_name(engine: Engine) -> &'static str {
@@ -115,7 +222,7 @@ fn engine_name(engine: Engine) -> &'static str {
 impl TerminalTab {
     /// Whether `text` writes, and whether a dry run can show what it would
     /// change (a transaction around it, rolled back).
-    pub fn check_writes(&self, text: &str, cx: &App) -> WriteCheck {
+    pub fn check_writes(&self, text: &str, _cx: &App) -> WriteCheck {
         let engine = self.engine();
         let steps = self.console.clone().parse(text);
         let mut writes = false;
@@ -146,9 +253,8 @@ impl TerminalTab {
                 _ => {}
             }
         }
-        if writes && self.txn(cx).is_some() {
-            why.get_or_insert("a transaction is open here, and a dry run would end it".into());
-        }
+        // Inside an open transaction the dry run is wrapped in a savepoint
+        // (14e), so an open transaction is no reason to skip it.
         WriteCheck { writes, no_dry_run: why }
     }
 
@@ -184,23 +290,49 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
-        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed });
+        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx) });
         self.collab.approval_answer = None;
         self.scroll.scroll_to_bottom();
         cx.notify();
         Ok(())
     }
 
+    /// Shows the gate's own question on the waiting real-run card (call it
+    /// right after `ask_approval`): its title, its description as a row,
+    /// and its OK label on the run button, so the card's run answers it.
+    /// Refused when no card waits, or on the dry-run question (the gate
+    /// asks about the real run).
+    pub fn set_approval_question(&mut self, question: ApprovalQuestion, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(a) = self.collab.approval.as_mut() else { return Err("no write waits for the user's OK".into()) };
+        if matches!(a.kind, ApprovalKind::DryRun) {
+            return Err("the dry-run card doesn't take the gate's question; ask it on the real run".into());
+        }
+        a.question = Some(question);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Whether block `id` (a dry run) still runs: the agent's wait ended
+    /// first, so the answer is `running` (with stop), not a failure.
+    pub fn dry_run_running(&self, id: u64) -> bool {
+        self.blocks.iter().any(|b| b.id == id && b.mark == crate::Mark::Running)
+    }
+
     /// How the dry run in block `id` of the agent's `sql` went.
     pub fn dry_run_outcome(&self, id: u64, sql: &str) -> DryRun {
         let Some(b) = self.blocks.iter().find(|b| b.id == id) else { return DryRun::Failed("The dry run didn't finish.".into()) };
         match b.mark {
+            // A dry run that ran fewer of the agent's statements than its
+            // input has (a PL/SQL block cut off by a wrong terminator ran
+            // nothing) showed nothing: never an OK for the real run.
+            crate::Mark::Ok if let Some(why) = dry_run_short(sql, self.engine(), b) => DryRun::Failed(why),
             crate::Mark::Ok => DryRun::RolledBack(crate::WriteReport::of_block(b, sql, self.engine())),
+            // The wait ended first: the dry run goes on (never an OK, and
+            // not "It failed."). The caller answers it as running.
+            crate::Mark::Running => DryRun::Failed(DRY_RUN_RUNNING.into()),
             _ => DryRun::Failed(
-                b.lines
-                    .iter()
-                    .find(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused))
-                    .map_or_else(|| "It failed.".into(), |l| l.text.clone()),
+                failure_line(b.lines.iter().filter(|l| matches!(l.kind, crate::LineKind::Error | crate::LineKind::Refused)).map(|l| l.text.as_str()))
+                    .unwrap_or_else(|| "It failed.".into()),
             ),
         }
     }
@@ -222,7 +354,10 @@ impl TerminalTab {
             (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
             _ => "No dry run. Waits for your OK.".to_string(),
         };
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line })
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
+            super::allow::AlwaysOffer::Offer(kind) => Some(kind),
+            _ => None,
+        } })
     }
 
     /// Whether an approval waits.
@@ -233,9 +368,20 @@ impl TerminalTab {
     /// The agent stopped waiting (no answer in time): the card goes, and
     /// nothing runs.
     pub fn withdraw_approval(&mut self, cx: &mut Context<Self>) {
+        self.withdraw_with(format!("Not run. No answer in 10 minutes · {}", now()), cx);
+    }
+
+    /// The approval is withdrawn for another reason than the wait (the
+    /// agent cancelled it, its session ended): "Not run. Cancelled: {why} ·
+    /// 17:21" in the terminal.
+    pub fn withdraw_approval_because(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.withdraw_with(cancelled_line(why, &now()), cx);
+    }
+
+    fn withdraw_with(&mut self, text: String, cx: &mut Context<Self>) {
         if self.collab.approval.take().is_some() {
             self.collab.line = None;
-            self.add_answer(AnswerLine { text: format!("Not run. No answer in 10 minutes · {}", now()), declined: true });
+            self.add_answer(AnswerLine { text, declined: true });
             cx.notify();
         }
     }
@@ -271,34 +417,40 @@ impl TerminalTab {
         if self.collab.approval.is_none() || (run && !self.can_run_approved(cx)) {
             return;
         }
+        let always = match self.collab.approval.as_ref().map(|a| self.always_offer_for(a)) {
+            Some(super::allow::AlwaysOffer::Offer(kind)) if always => Some(kind),
+            _ => None,
+        };
         let Some(a) = self.collab.approval.take() else { return };
-        let always = always && a.confirm_name.is_none() && matches!(a.kind, ApprovalKind::Real { .. });
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,
-            (true, true) => ApprovalAnswer::RunAlways,
-            (true, false) => ApprovalAnswer::Run,
+            (true, Some(kind)) => ApprovalAnswer::RunAlways(kind),
+            (true, None) => ApprovalAnswer::Run,
         });
-        if always {
+        if let Some(kind) = always {
             let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer(AnswerLine { text: format!("Always allow · from now on {agent} writes on {name} without asking, after a dry run · {}", now()), declined: false });
+            self.add_answer(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
         }
         let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
-        let text = match (run, &a.kind, &a.confirm_name) {
-            (false, _, _) => "Not run. You chose Don't run".to_string(),
-            (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
-            (true, ApprovalKind::Real { commits: true }, Some(name)) => format!("Run and commit · you typed {name}"),
-            (true, ApprovalKind::Real { .. }, Some(name)) => format!("Run it · you typed {name}"),
-            (true, ApprovalKind::Real { .. }, None) => "You chose Run it".to_string(),
-        };
+        let text = answer_text(run, a.kind, a.confirm_name.as_deref(), a.question.as_ref());
         let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         self.add_answer(AnswerLine { text, declined: !run });
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
+    }
+
+    /// What the card offers as Always allow for approval `a`: the kind its
+    /// statement is (one kind only), off Production, never on the dry-run
+    /// question or Jnana's question.
+    pub(super) fn always_offer_for(&self, a: &Approval) -> super::allow::AlwaysOffer {
+        let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine());
+        let production = a.confirm_name.is_some() || a.production;
+        super::allow::always_offer(production, matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
     }
 
     /// The user's answers after block `id` (`None`: before the first).
@@ -362,12 +514,7 @@ impl TerminalTab {
                 t.bg(tone).text_color(theme.background)
             }
         };
-        let (title, button) = match (&a.kind, production) {
-            (ApprovalKind::DryRun, _) => ("Try it first?".to_string(), "Dry run"),
-            (ApprovalKind::Real { commits: true }, true) => ("Run it for real on Production?".to_string(), "Run and commit"),
-            (ApprovalKind::Real { .. }, true) => ("Run it for real on Production?".to_string(), "Run it"),
-            (ApprovalKind::Real { .. }, false) => ("Run this write for real?".to_string(), "Run it"),
-        };
+        let (title, button) = title_and_button(a.kind, production, a.question.as_ref());
         let header = h_flex()
             .gap_2()
             .items_center()
@@ -381,6 +528,11 @@ impl TerminalTab {
             .children(self.approval_name(&a.sql).map(|n| div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(n)))
             .child(div().text_color(theme.muted_foreground).text_size(theme.font_size * 0.92).child(format!("{name} asks before it writes on {connection}")));
         let mut rows: Vec<AnyElement> = vec![row("Why", div().child(a.reason.clone()).into_any_element())];
+        // The gate's question: what the run does that the user is asked
+        // about ("The statement has no WHERE clause…").
+        if let Some(q) = a.question.as_ref().filter(|q| !q.description.trim().is_empty()) {
+            rows.push(row("Check", div().text_color(theme.foreground).child(q.description.clone()).into_any_element()));
+        }
         rows.push(row("Statement", div().font_family(mono.clone()).text_color(theme.foreground).child(a.sql.clone()).into_any_element()));
         match &a.kind {
             ApprovalKind::DryRun => rows.push(
@@ -416,6 +568,12 @@ impl TerminalTab {
         }
         let body = v_flex().gap(rems(0.375)).px(rems(0.875)).pb(rems(0.625)).children(rows);
         let ok = self.can_run_approved(cx);
+        let offer = self.always_offer_for(a);
+        let always_kind = match offer {
+            super::allow::AlwaysOffer::Offer(k) => Some((k, false)),
+            super::allow::AlwaysOffer::Disabled(k) => Some((k, true)),
+            super::allow::AlwaysOffer::Hidden => None,
+        };
         let footer = h_flex()
             .gap_2()
             .items_center()
@@ -426,7 +584,10 @@ impl TerminalTab {
             .when(dry_ask, |d| d.border_dashed())
             .text_size(theme.font_size * 0.92)
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(format!("{name} waits for your answer. Esc is Don't run.")))
+            .child(div().flex_1().min_w_0().child(match offer {
+                super::allow::AlwaysOffer::Disabled(_) => "Production asks every time, so Always allow is off here. Esc is Don't run.".to_string(),
+                _ => format!("{name} waits for your answer. Esc is Don't run."),
+            }))
             .when_some(a.step, |d, step| {
                 d.child(
                     Button::new("approval-step")
@@ -437,20 +598,29 @@ impl TerminalTab {
                 )
             })
             .child(Button::new("approval-decline").outline().small().label("Don't run").on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
-            // Off Production: Always allow changes this connection's access.
-            .when(!production && !dry_ask, |d| {
+            // Always allow <Agent>'s <kind>: a plain outline (the label
+            // carries it); on Production shown disabled, with its reason.
+            .when_some(always_kind, |d, (kind, off)| {
+                let (label, tip) = super::allow::always_copy(&name, kind, &connection, off);
                 d.child(
                     Button::new("approval-always")
                         .outline()
                         .small()
-                        .label("Always allow")
-                        .tooltip(format!("Run it, and let {name} write on {connection} from now on (each write still dry-runs first). Change it in Preferences › Agents."))
+                        .label(label)
+                        .disabled(off)
+                        .tooltip(tip)
                         .on_click(cx.listener(|this, _, _, cx| this.answer_always(cx))),
                 )
             })
             .child({
                 let b = Button::new("approval-run").small().label(button).disabled(!ok);
-                let b = if production && !dry_ask { b.danger() } else { b.primary() };
+                let b = if production && !dry_ask {
+                    b.danger()
+                } else if a.question.is_some() && !dry_ask {
+                    b.warning()
+                } else {
+                    b.primary()
+                };
                 b.on_click(cx.listener(|this, _, _, cx| this.answer_approval(true, cx)))
             });
         Some(
@@ -540,11 +710,115 @@ impl TerminalTab {
 
 #[cfg(test)]
 mod tests {
-    use super::engine_name;
+    use super::{dry_run_short, engine_name, failure_line, statement_count};
+    use crate::block::{Block, BlockAgent};
     use jnana_db::Engine;
+
+    fn dry_block(statements: &[&str], added: &[&str]) -> Block {
+        let mut b = Block::new(1, "SQL>".into(), String::new());
+        b.statements = statements.iter().map(|s| s.to_string()).collect();
+        b.agent = Some(BlockAgent {
+            name: "Claude Code".into(),
+            reason: "r".into(),
+            step: None,
+            from_history: false,
+            dry_run: true,
+            approved: None,
+            added: added.iter().map(|s| s.to_string()).collect(),
+            always_allowed: None,
+            sent_by: None,
+            confirmed: None,
+        });
+        b
+    }
+
+    #[test]
+    fn a_single_oracle_write_s_dry_run_counts_its_statement_after_the_run_trims_its_semicolon() {
+        // The live sequence: an unterminated SELECT (nothing ran), a PL/SQL
+        // dry run that failed (ORA-12899), then a plain INSERT whose dry run
+        // worked. The app passes the agent's SQL with its `;` trimmed.
+        assert_eq!(statement_count("SELECT id FROM jnana_o", Engine::Oracle), 1);
+        let plsql = "BEGIN UPDATE jnana_o SET note = 'way too long for twenty chars' WHERE id = 1; END;\n/";
+        assert_eq!(statement_count(plsql, Engine::Oracle), 1);
+        let insert = "INSERT INTO jnana_o (id, note) VALUES (3, '')";
+        assert_eq!(statement_count(insert, Engine::Oracle), 1, "the trimmed statement still counts");
+        let ok = dry_block(&["INSERT INTO jnana_o (id, note) VALUES (3, '')", "ROLLBACK"], &["ROLLBACK;"]);
+        assert_eq!(dry_run_short(insert, Engine::Oracle, &ok), None, "a dry run that ran it passes");
+        // A PL/SQL block without its `/` line counts as one too.
+        assert_eq!(statement_count("BEGIN NULL; END;", Engine::Oracle), 1);
+        // Several, the last without `;`.
+        assert_eq!(statement_count("INSERT INTO t VALUES (1);\nUPDATE t SET a = 2", Engine::Oracle), 2);
+        for engine in [Engine::Postgres, Engine::MySql] {
+            assert_eq!(statement_count("UPDATE t SET a = 1 WHERE id = 1", engine), 1, "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn a_plsql_write_whose_dry_run_ran_nothing_is_a_failed_dry_run() {
+        let plsql = "BEGIN UPDATE jnana_o SET note = 't' WHERE id = 1; END;\n/";
+        assert_eq!(statement_count(plsql, Engine::Oracle), 1, "the block ends at its / line");
+        // The broken wrap ("…END;\n/;\nROLLBACK;"): only Jnana's ROLLBACK
+        // reached the server, so the UPDATE inside was never tried.
+        let nothing = dry_block(&["ROLLBACK"], &["ROLLBACK;"]);
+        let why = dry_run_short(plsql, Engine::Oracle, &nothing).expect("never an OK");
+        assert!(why.starts_with("The dry run ran 0 of the 1 statement in the input"), "{why}");
+        // Wrapped right: the block ran, then the ROLLBACK undid it.
+        let ran = dry_block(&["BEGIN UPDATE jnana_o SET note = 't' WHERE id = 1; END;", "ROLLBACK"], &["ROLLBACK;"]);
+        assert_eq!(dry_run_short(plsql, Engine::Oracle, &ran), None);
+        // Under a savepoint on PostgreSQL, two statements.
+        let pg = dry_block(
+            &["SAVEPOINT jnana_dry", "UPDATE t SET a = 1 WHERE id = 1", "ROLLBACK TO SAVEPOINT jnana_dry", "RELEASE SAVEPOINT jnana_dry"],
+            &["SAVEPOINT jnana_dry;", "ROLLBACK TO SAVEPOINT jnana_dry;", "RELEASE SAVEPOINT jnana_dry;"],
+        );
+        let two = "UPDATE t SET a = 1 WHERE id = 1; UPDATE t SET a = 2 WHERE id = 2";
+        assert!(dry_run_short(two, Engine::Postgres, &pg).is_some_and(|w| w.starts_with("The dry run ran 1 of the 2 statements")));
+        assert_eq!(dry_run_short("UPDATE t SET a = 1 WHERE id = 1", Engine::Postgres, &pg), None);
+        assert!(dry_run_short("  ", Engine::Postgres, &pg).is_some(), "no statement: no OK");
+    }
+
+    #[test]
+    fn a_cancelled_approval_says_why_not_the_ten_minutes() {
+        assert_eq!(super::cancelled_line("the agent stopped it.", "17:21"), "Not run. Cancelled: the agent stopped it · 17:21");
+    }
+
+    #[test]
+    fn the_real_run_card_asks_the_gate_s_question_and_its_run_answers_it() {
+        use super::{answer_text, title_and_button, ApprovalKind, ApprovalQuestion};
+        let q = ApprovalQuestion {
+            title: "Run DELETE on every row of jnana_q?".into(),
+            description: "The statement has no WHERE clause, so it deletes every row.".into(),
+            ok: "Run anyway".into(),
+        };
+        let real = ApprovalKind::Real { commits: false };
+        assert_eq!(title_and_button(real, false, Some(&q)), (q.title.clone(), "Run anyway".to_string()));
+        assert_eq!(answer_text(true, real, None, Some(&q)), "You chose Run anyway");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), Some(&q)), "Run anyway · you typed prod");
+        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run. You chose Don't run");
+        // The dry-run question never takes it.
+        assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
+        // Without a question, the card's own words stay.
+        // Off Production the agent's card says Allow (canvas v11).
+        assert_eq!(title_and_button(real, false, None), ("Run this write for real?".to_string(), "Allow".to_string()));
+        assert_eq!(answer_text(true, real, None, None), "You chose Allow");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Run and commit · you typed prod");
+        assert_eq!(answer_text(true, real, Some("prod"), None), "Run it · you typed prod");
+    }
 
     #[test]
     fn engine_names() {
         assert_eq!(engine_name(Engine::MySql), "MySQL");
+    }
+
+    #[test]
+    fn a_failed_dry_run_says_the_database_s_own_error_line() {
+        let ora = ["", "ERROR at line 1:", "ORA-03405: End of query reached; no additional text should follow."];
+        assert_eq!(failure_line(ora.into_iter()).as_deref(), Some("ORA-03405: End of query reached; no additional text should follow."));
+        let marked = ["insert into nope values (1)", "            *", "ERROR at line 1:", "ORA-00942: table or view does not exist"];
+        assert_eq!(failure_line(marked.into_iter()).as_deref(), Some("ORA-00942: table or view does not exist"));
+        let pg = ["ERROR:  relation \"nope\" does not exist", "LINE 1: insert into nope values (1)"];
+        assert_eq!(failure_line(pg.into_iter()).as_deref(), Some("ERROR:  relation \"nope\" does not exist"));
+        let my = ["ERROR 1146 (42S02): Table 'shop.nope' doesn't exist"];
+        assert_eq!(failure_line(my.into_iter()).as_deref(), Some("ERROR 1146 (42S02): Table 'shop.nope' doesn't exist"));
+        assert_eq!(failure_line(["", "ERROR at line 3:"].into_iter()), None, "nothing but the header: the caller says it failed");
     }
 }

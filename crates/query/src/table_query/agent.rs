@@ -23,14 +23,57 @@ pub struct AgentFilter {
 #[derive(Debug, Clone)]
 pub struct TableRows {
     pub columns: Vec<String>,
-    /// View rows, in the order shown; `None` is NULL.
+    /// Each column's type, as the server names it.
+    pub types: Vec<String>,
+    /// The primary key's columns (empty until the edit check has read
+    /// them, and for a table without one).
+    pub keys: Vec<String>,
+    /// Per column: NOT NULL (all false until the edit check has read them).
+    pub not_null: Vec<bool>,
+    /// View rows, in the order shown, with unsaved edits applied; `None`
+    /// is NULL.
     pub rows: Vec<Vec<Option<String>>>,
+    /// Per row in `rows`: it has unsaved changes (edited or marked for
+    /// deletion).
+    pub pending: Vec<bool>,
     /// Rows shown in all (more than `rows` when cut).
     pub shown: usize,
     /// The server had more than the limit fetched.
     pub truncated: bool,
     /// What the empty state says when no rows show.
     pub empty: Option<String>,
+}
+
+/// What an unsaved change does to a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingKind {
+    /// A cell of a fetched row was edited.
+    Update,
+    /// A fetched row is marked for deletion (`column` is `None`).
+    Delete,
+    /// A new row's value (`row` is past the fetched rows; `old` is `None`).
+    Insert,
+}
+
+/// One unsaved change in the grid, for an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingChange {
+    pub kind: PendingKind,
+    /// The view row (0-based, as `agent_rows` numbers them); new rows
+    /// follow the shown ones. `None` for a deleted row that the local
+    /// filter hides.
+    pub row: Option<usize>,
+    /// The column; `None` for a deleted row.
+    pub column: Option<String>,
+    /// The value fetched (`None` is NULL).
+    pub old: Option<String>,
+    /// The value that would be written (`None` is NULL).
+    pub new: Option<String>,
+}
+
+/// The refusal of NULL in a NOT NULL column: "email is NOT NULL".
+pub fn not_null_error(column: &str) -> String {
+    format!("{column} is NOT NULL")
 }
 
 /// A filter operator from a word ("=", "contains", "is_null"…).
@@ -68,6 +111,16 @@ impl ResultsControls {
     ) -> Result<(), String> {
         if self.table.is_none() {
             return Err("not a table tab".into());
+        }
+        // Running the query again replaces the grid and with it any unsaved
+        // edits: never behind the user's back.
+        let pending = self.pending_changes(cx);
+        if pending > 0 {
+            return Err(format!(
+                "{} unsaved {} in the grid; ask the user to apply them in Review or discard them first",
+                pending,
+                if pending == 1 { "change" } else { "changes" }
+            ));
         }
         let types: Vec<(String, String)> = self
             .grid()
@@ -120,10 +173,58 @@ impl ResultsControls {
         let grid = self.grid()?;
         let g = grid.read(cx).delegate();
         let columns: Vec<String> = g.columns().iter().map(|c| c.name.clone()).collect();
+        let types: Vec<String> = g.columns().iter().map(|c| c.type_name.clone()).collect();
+        let (keys, not_null_names) = match &self.meta {
+            super::TableMeta::Ready { keys, not_null, .. } => (keys.clone(), not_null.clone()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let not_null = columns.iter().map(|c| not_null_names.iter().any(|n| n.eq_ignore_ascii_case(c))).collect();
         let shown = g.row_count();
-        let rows = (0..shown.min(max)).map(|r| (0..columns.len()).map(|c| g.value(r, c).map(str::to_string)).collect()).collect();
+        let n = shown.min(max);
+        let rows = (0..n).map(|r| (0..columns.len()).map(|c| g.shown_value(r, c)).collect()).collect();
+        let pending = (0..n)
+            .map(|r| g.data_row(r).zip(g.edit_session()).is_some_and(|(d, s)| s.row_changed(d)))
+            .collect();
         let empty = (shown == 0).then(|| g.empty_text().title);
-        Some(TableRows { columns, rows, shown, truncated: g.truncated(), empty })
+        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated: g.truncated(), empty })
+    }
+
+    /// Every unsaved change in the grid: edited cells (old and new value),
+    /// rows marked for deletion and new rows' values. Empty outside edit
+    /// mode.
+    pub fn agent_pending_changes(&self, cx: &App) -> Vec<PendingChange> {
+        let Some(grid) = self.grid() else { return Vec::new() };
+        let g = grid.read(cx).delegate();
+        let Some(session) = g.edit_session() else { return Vec::new() };
+        let name = |c: usize| g.columns().get(c).map(|col| col.name.clone());
+        let mut out = Vec::new();
+        for (row, c, new) in session.edited_cells() {
+            if session.is_deleted(row) {
+                continue;
+            }
+            out.push(PendingChange {
+                kind: PendingKind::Update,
+                row: g.view_row(row),
+                column: name(c),
+                old: g.cell(row, c).map(str::to_string),
+                new: new.clone(),
+            });
+        }
+        for row in session.deleted_rows() {
+            out.push(PendingChange { kind: PendingKind::Delete, row: g.view_row(row), column: None, old: None, new: None });
+        }
+        let first_new = g.row_count();
+        for ix in 0..session.new_rows() {
+            for (c, value) in session.new_row_values(ix) {
+                out.push(PendingChange { kind: PendingKind::Insert, row: Some(first_new + ix), column: name(c), old: None, new: value.clone() });
+            }
+        }
+        out
+    }
+
+    /// How the last Review ended (see [`crate::ReviewOutcome`]).
+    pub fn agent_last_review(&self) -> Option<crate::ReviewOutcome> {
+        self.last_review().cloned()
     }
 
     /// Marks shown rows (0-based) and puts a note under the grid; empty
@@ -161,12 +262,19 @@ impl ResultsControls {
         let grid = self.grid().ok_or("the tab shows no rows yet")?;
         let shown = grid.read(cx).delegate().row_count();
         let columns: Vec<String> = grid.read(cx).delegate().columns().iter().map(|c| c.name.clone()).collect();
+        let not_null: Vec<String> = match &self.meta {
+            super::TableMeta::Ready { not_null, .. } => not_null.clone(),
+            _ => Vec::new(),
+        };
         let mut resolved = Vec::new();
         for (row, column, value) in cells {
             if row >= shown {
                 return Err(format!("the tab shows {shown} rows; row {row} is past them (rows are 0-based)"));
             }
             let c = columns.iter().position(|n| n.eq_ignore_ascii_case(&column)).ok_or_else(|| format!("no column {column} in the table"))?;
+            if value.is_none() && not_null.iter().any(|n| n.eq_ignore_ascii_case(&columns[c])) {
+                return Err(not_null_error(&columns[c]));
+            }
             resolved.push((row, c, value));
         }
         grid.update(cx, |t, cx| {

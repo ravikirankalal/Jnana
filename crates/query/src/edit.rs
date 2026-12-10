@@ -70,6 +70,26 @@ impl EditSession {
         self.updates.get(&row).and_then(|r| r.get(&col))
     }
 
+    /// Every edited cell of a fetched row: (data row, column, new value).
+    pub fn edited_cells(&self) -> impl Iterator<Item = (usize, usize, &Option<String>)> {
+        self.updates.iter().flat_map(|(r, cols)| cols.iter().map(move |(c, v)| (*r, *c, v)))
+    }
+
+    /// The data rows marked for deletion.
+    pub fn deleted_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.deleted.iter().copied()
+    }
+
+    /// A new row's values set so far: (column, value).
+    pub fn new_row_values(&self, ix: usize) -> impl Iterator<Item = (usize, &Option<String>)> {
+        self.inserts.get(ix).into_iter().flat_map(|r| r.iter().map(|(c, v)| (*c, v)))
+    }
+
+    /// Whether a fetched row has unsaved changes (edited or deleted).
+    pub fn row_changed(&self, row: usize) -> bool {
+        self.deleted.contains(&row) || self.updates.contains_key(&row)
+    }
+
     pub fn is_deleted(&self, row: usize) -> bool {
         self.deleted.contains(&row)
     }
@@ -162,6 +182,34 @@ pub fn changes_label(n: usize) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewEvent {
     Apply,
+    /// Closed without applying (Cancel or Esc); the changes stay pending.
+    Cancel,
+}
+
+/// How a Review ended, for an agent that asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewResult {
+    /// Apply wrote the changes.
+    Applied,
+    /// The pending changes were discarded (the strip's Discard, Done ›
+    /// Discard, or Discard before the table query ran again).
+    Discarded,
+    /// Review closed without applying; the changes stay pending.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewOutcome {
+    pub outcome: ReviewResult,
+    pub at: chrono::DateTime<chrono::Local>,
+    /// Changed rows written (Applied), else 0.
+    pub rows_written: usize,
+}
+
+impl ReviewOutcome {
+    pub fn new(outcome: ReviewResult, rows_written: usize) -> Self {
+        Self { outcome, at: chrono::Local::now(), rows_written }
+    }
 }
 
 /// What the Review dialog's SQL box shows (copy C2).
@@ -267,6 +315,11 @@ impl ReviewPanel {
         self.plan.as_ref().err().map(BindError::message)
     }
 
+    /// Apply is running.
+    pub fn is_applying(&self) -> bool {
+        self.applying
+    }
+
     pub fn set_applying(&mut self, applying: bool, cx: &mut Context<Self>) {
         self.applying = applying;
         if applying {
@@ -278,7 +331,9 @@ impl ReviewPanel {
     /// The server's error after everything was rolled back.
     pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.applying = false;
-        self.error = Some(error.into());
+        let error: SharedString = error.into();
+        // Not PostgreSQL's "POSITION: n" line (it is for locating, not reading).
+        self.error = Some(jnana_db::error::without_position(&error).into_owned().into());
         cx.notify();
     }
 
@@ -517,7 +572,10 @@ impl Render for ReviewPanel {
                             .outline()
                             .label("Cancel")
                             .disabled(self.applying)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                cx.emit(ReviewEvent::Cancel);
+                                window.close_dialog(cx);
+                            })),
                     )
                     .child(
                         Button::new("review-apply")
@@ -535,7 +593,39 @@ impl Render for ReviewPanel {
 pub fn open_review(panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         // 640 px, as the board's dialog.
-        dialog.w(px(640.)).centered().close_button(false).title("Review changes").child(panel.clone())
+        let cancelled = panel.clone();
+        dialog
+            .w(px(640.))
+            .centered()
+            .close_button(false)
+            .title("Review changes")
+            .child(panel.clone())
+            // Esc: the same as Cancel.
+            .on_cancel(move |_, _, cx| {
+                cancelled.update(cx, |_, cx| cx.emit(ReviewEvent::Cancel));
+                true
+            })
+    });
+}
+
+/// "Discard 3 unsaved changes?" with Discard and Keep editing (the
+/// default): before the table query runs again over unsaved grid edits.
+pub fn open_discard_prompt(count: usize, on_discard: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    let on_discard = std::rc::Rc::new(on_discard);
+    let unsaved = if count == 1 { "1 unsaved change".to_string() } else { format!("{} unsaved changes", jnana_db::fmt::count(count as u64)) };
+    let title = SharedString::from(format!("Discard {unsaved}?"));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let discard = on_discard.clone();
+        // 420 px, as the Done prompt.
+        dialog.w(px(420.)).centered().close_button(false).title(title.clone()).footer(
+            DialogFooter::new()
+                .child(Button::new("requery-discard").outline().label("Discard").on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    discard(window, cx);
+                }))
+                .child(div().flex_1())
+                .child(Button::new("requery-keep").primary().label("Keep editing").on_click(|_, window, cx| window.close_dialog(cx))),
+        )
     });
 }
 

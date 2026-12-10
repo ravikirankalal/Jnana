@@ -60,6 +60,7 @@ mod agent_ui;
 pub use agent_ui::LineEdit;
 mod file_tab;
 mod gate_ui;
+pub use gate_ui::confirmation_question;
 mod gutter;
 mod history_ui;
 use history_ui::editor_context_menu;
@@ -151,6 +152,25 @@ pub enum QueryTabEvent {
     /// The agent strip's Step chip: the window shows that step on the
     /// Agent page.
     ShowAgentStep(u32),
+    /// The tab's confirmation opened ([`QueryTab::confirming`]): a window
+    /// with one open blocks agents.
+    ConfirmOpened,
+    /// The user answered it (or an earlier answer covered it).
+    ConfirmAnswered(ConfirmAnswer),
+    /// Always allow on the commit strip (phase 14): from now on the commits
+    /// of `agent` (`None`: the user's own) on `connection` go without
+    /// asking. The tab commits this transaction itself; the app keeps the
+    /// choice.
+    AlwaysAllowCommits { connection: Uuid, agent: Option<String> },
+    /// The agent strip's allowance chip: open the switches per kind for
+    /// `agent` on `connection`.
+    OpenAllowances { connection: Uuid, agent: Option<String> },
+    /// The agent strip's ⋯ › Show on the Agent page, with no step to show.
+    ShowOnAgentPage,
+    /// The agent strip's ⋯ › Release connection…: the app opens the Agent
+    /// page with its confirmation and releases there. The tab does nothing
+    /// else.
+    RequestRelease { connection: Uuid },
 }
 
 /// Which output the lower pane shows.
@@ -172,8 +192,61 @@ enum RunKind {
     Numbered(usize),
     /// The whole file (⌘⇧↵).
     Script,
+    /// File statements `first..=last` (0-based) in one run.
+    Range(usize, usize),
     /// The table query of a table tab (⌘0, the grid's table query bar).
     Table,
+}
+
+/// A file run stopped at statement `at` (0-based), which the gate asks
+/// about: the statements before it ran first; `rest` after it never run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConfirmStop {
+    at: usize,
+    rest: usize,
+    /// The statements before `at` are running (the question comes next).
+    prefix: bool,
+}
+
+/// An agent's own COMMIT (or END) that Confirm commits held back
+/// ([`QueryTab::held_commit`]): it wasn't sent, and neither were the
+/// statements after it; the transaction waits for the user's Commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCommit {
+    /// The file statement (0-based) that commits.
+    pub statement: usize,
+    /// Its SQL.
+    pub sql: String,
+    /// How many statements of the run come after it (none of them ran).
+    pub rest: usize,
+    /// Messages says so (once, when the run ends).
+    told: bool,
+}
+
+/// What the tab's open confirmation asks about ([`QueryTab::confirming`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmInfo {
+    /// The file statement (0-based) it asks about; `None` for a selection
+    /// or a run of several statements.
+    pub statement: Option<usize>,
+    /// The SQL the question is about (the run as sent).
+    pub sql: String,
+    pub reasons: Vec<jnana_db::Reason>,
+}
+
+/// How the user answered a tab's confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAnswer {
+    /// Run anyway (or Run): the run was sent with the token.
+    RunAnyway,
+    /// Cancel or Esc: nothing of the run was sent.
+    Cancelled,
+    /// An answer given before ([`QueryTab::run_statement_confirmed`])
+    /// covered it; the tab didn't ask.
+    AnsweredBefore,
+    /// The writer's Always allow covers this question (phase 14): the tab
+    /// didn't ask, and Messages says so.
+    AlwaysAllowed,
 }
 
 /// What a run of `kind` sends from the editor's `text`: the range it marks
@@ -186,12 +259,13 @@ fn run_text(
     selection: std::ops::Range<usize>,
     cursor: usize,
     engine: Engine,
-    numbered: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
+    numbered: impl Fn(usize) -> Option<std::ops::Range<usize>>,
 ) -> (Option<std::ops::Range<usize>>, String) {
     let ran = match kind {
         RunKind::Statement if !selection.is_empty() => Some(selection),
         RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
         RunKind::Numbered(ix) => numbered(ix),
+        RunKind::Range(first, last) => numbered(first).zip(numbered(last)).map(|(a, b)| a.start..b.end),
         RunKind::Script | RunKind::Table => None,
     };
     let script = match (kind, &ran) {
@@ -215,6 +289,18 @@ pub struct OutputReceipt {
     /// Rows shown, for a result with rows.
     pub rows: Option<usize>,
     pub affected: Option<u64>,
+    /// A failed statement's error as the server gave it, parsed (message,
+    /// SQLSTATE, code, position in the statement).
+    pub error: Option<jnana_db::error::DbError>,
+    /// The same error as text to show (without PostgreSQL's "POSITION: n" line).
+    pub error_text: Option<String>,
+    /// The result grid, for a result with rows.
+    pub grid: Option<Entity<TableState<ResultsGrid>>>,
+    /// What the server said while it ran, in order: PostgreSQL notices,
+    /// MySQL warnings, Oracle DBMS_OUTPUT lines (severity `OUTPUT`).
+    pub notices: Vec<jnana_db::Notice>,
+    /// Just the DBMS_OUTPUT lines (Oracle), in order.
+    pub output: Vec<String>,
 }
 
 /// The table a table tab is tied to for its whole life (schema and name, as
@@ -259,6 +345,11 @@ struct StatementOutput {
     /// (`None` until the statement is done).
     kind: Option<jnana_db::StatementKind>,
     body: OutputBody,
+    /// The server's error text, for a failed statement (with PostgreSQL's
+    /// "POSITION: n" line; see [`jnana_db::error`]).
+    error: Option<String>,
+    /// What the server said while it ran: notices, warnings, DBMS_OUTPUT.
+    notices: Vec<jnana_db::Notice>,
 }
 
 enum OutputBody {
@@ -293,6 +384,10 @@ struct Running {
     /// The connection can't cancel: Cancel is off, Esc does nothing.
     cancel_off: bool,
     cancelling: bool,
+    /// The query connection the tab holds for the run: until it ends, and
+    /// through a confirmation it comes back with (the run is sent again on
+    /// the same connection, whose transaction must stay the tab's).
+    lease: Option<Lease>,
     _task: Task<()>,
     _ticker: Task<()>,
 }
@@ -352,6 +447,21 @@ pub struct QueryTab {
     /// The last run was the whole file and nothing was typed since: the
     /// gutter keeps its ✓ and ✗.
     file_marks: bool,
+    /// A file run that stops at the first statement the gate asks about:
+    /// what runs before it, it alone behind the question, then nothing.
+    confirm_stop: Option<ConfirmStop>,
+    /// The next run adds its results after the last run's (the statement a
+    /// file run stopped at, after the ones before it).
+    append_outputs: bool,
+    /// Where this run's statement 0 is in `outputs`.
+    stmt_offset: usize,
+    /// The tab's confirmation dialog is open: what it asks about.
+    confirming: Option<ConfirmInfo>,
+    /// How the user answered the last confirmation of this tab.
+    confirm_answer: Option<ConfirmAnswer>,
+    /// An answer already given elsewhere (an agent's approval card) for
+    /// the next run of one file statement; used once.
+    preconfirmed: Option<(usize, Vec<jnana_db::Reason>)>,
     /// The script file the tab is backed by: its path, save state, autosave
     /// and watcher. `None` until a first edit creates it (or never, for a
     /// tab that asks where to save).
@@ -375,6 +485,14 @@ pub struct QueryTab {
     /// headless tests can see a run that has no database to reach.
     #[cfg(any(test, feature = "test-support"))]
     run_requests: Vec<String>,
+    /// Plays the statement a file run stopped at instead of running it
+    /// (headless tests have no database).
+    #[cfg(any(test, feature = "test-support"))]
+    test_continue: Option<Box<dyn FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>)>>,
+    /// Answers this tab's runs instead of a database (see
+    /// [`QueryTab::simulate`]).
+    #[cfg(any(test, feature = "test-support"))]
+    simulated: Option<test_support::SimulatedRuns>,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
@@ -385,6 +503,29 @@ pub struct QueryTab {
     /// The connection the wait was granted, for the action that waited
     /// (taken as soon as it runs again).
     granted: Option<(Uuid, Lease)>,
+    /// Who started the current (or last) run: `None` the user, else the
+    /// agent's name (its strip's). Its writes, its questions and its
+    /// commits are answered by that one's Always allow.
+    run_by: Option<String>,
+    /// The last run wrote on a connection that confirms commits: once its
+    /// writes are tied to the transaction, Jnana checks whether the
+    /// writer's Always allow commits it.
+    auto_commit_due: bool,
+    /// The transaction Jnana committed under an Always allow, and whose
+    /// (`None` yours): its Committed line says so.
+    auto_committing: Option<(TxnId, Option<String>)>,
+    /// The agent's own COMMIT in the current (or last) run that Confirm
+    /// commits held back.
+    held_commit: Option<HeldCommit>,
+    /// The agent whose own COMMIT in the current run is sent under its
+    /// Always allow: the Committed line says so.
+    commit_allowed_for: Option<String>,
+    /// Who wrote the open transaction, as last seen: a rollback Jnana makes
+    /// by itself (time ran out, the session ended) names an agent's writes.
+    txn_writers: Vec<Option<String>>,
+    /// The query connection of a run that came back asking for a yes,
+    /// kept until it is answered: yes sends the run again on it.
+    confirm_lease: Option<Lease>,
     /// The query connection the tab's last run (or Explain) went to.
     last_session: Option<SessionKey>,
     /// The running Explain's handle (dropping it cancels the Explain).
@@ -479,6 +620,13 @@ pub struct QueryTab {
     not_restored: Option<session_ui::NotRestored>,
     /// An agent working here (phase 9b).
     agent_strip: Option<agent_ui::AgentStrip>,
+    /// The agent's state on its strip ("Active · 4 s ago"), pushed by the app.
+    agent_chip: Option<jnana_ui::AgentChip>,
+    /// The agent holds the tab's connection (the app says): ⋯ offers Release.
+    agent_holds: bool,
+    /// After a release: "Claude Code released this file at 15:20. Its
+    /// edits stay; undo them with ⌘Z." in place of the agent's strip.
+    released: Option<String>,
     /// The statement the last lost session had in flight, as it said.
     lost_in_flight: Option<jnana_db::InFlight>,
     /// Writes of the transaction the last lost session took with it.
@@ -492,6 +640,10 @@ pub struct QueryTab {
     /// A restored table tab: its table query runs when the tab is first
     /// drawn (comes to the front), so tabs never looked at run nothing.
     run_when_shown: bool,
+    /// A table query run is deferred and not started yet (a new table tab's
+    /// first run, or a restored one's on first show); it reads the table
+    /// query's SQL when it starts, so [`Self::set_table_state`] needn't run.
+    table_run_queued: bool,
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
@@ -587,6 +739,12 @@ impl QueryTab {
             run_kind: None,
             run_base: None,
             file_marks: false,
+            confirm_stop: None,
+            append_outputs: false,
+            stmt_offset: 0,
+            confirming: None,
+            confirm_answer: None,
+            preconfirmed: None,
             file: None,
             file_detached: false,
             scratch: false,
@@ -596,6 +754,10 @@ impl QueryTab {
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test_continue: None,
+            #[cfg(any(test, feature = "test-support"))]
+            simulated: None,
             connection,
             number,
             title: SharedString::default(),
@@ -622,6 +784,13 @@ impl QueryTab {
             me: cx.entity_id(),
             waiting: None,
             granted: None,
+            confirm_lease: None,
+            run_by: None,
+            auto_commit_due: false,
+            auto_committing: None,
+            held_commit: None,
+            commit_allowed_for: None,
+            txn_writers: Vec::new(),
             last_session: None,
             explain_run: None,
             last_script: None,
@@ -652,12 +821,16 @@ impl QueryTab {
             next_run_reason: None,
             not_restored: None,
             agent_strip: None,
+            agent_chip: None,
+            agent_holds: false,
+            released: None,
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
             run_sent: 0,
             held: false,
             run_when_shown: false,
+            table_run_queued: false,
             pending_marks: Vec::new(),
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
@@ -677,8 +850,41 @@ impl QueryTab {
         this.make_table_tab(connection, target, cx);
         this.adopt_table_script(window, cx);
         this.title = this.compute_title(cx);
-        cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+        this.queue_table_run(window, cx);
         this
+    }
+
+    /// Runs the table query once the current update is done.
+    fn queue_table_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_run_queued = true;
+        cx.defer_in(window, |this, window, cx| {
+            this.table_run_queued = false;
+            this.run_table_query(window, cx);
+        });
+    }
+
+    /// A table tab's filters, sorts, limit and bar view, for the session to
+    /// keep (14l); `None` for a regular query tab.
+    pub fn table_state(&self, cx: &App) -> Option<crate::table_state::TableState> {
+        self.table.as_ref()?;
+        self.results_ui.read(cx).table_state()
+    }
+
+    /// Puts a kept [`crate::table_state::TableState`] back on a table tab and
+    /// runs its table query once: a run that is already queued (a new tab's
+    /// first run) or waits for the tab to be shown (a restored tab) picks the
+    /// new query up instead of running twice. Nothing in a regular tab. A
+    /// table query already running is not interrupted (as with any bar
+    /// change while it runs); ⌘0 runs the restored query.
+    pub fn set_table_state(&mut self, state: crate::table_state::TableState, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table.is_none() {
+            return;
+        }
+        let Some(sql) = self.results_ui.update(cx, |c, cx| c.apply_table_state(&state, cx)) else { return };
+        self.set_table_query_sql(sql, cx);
+        if !self.table_run_queued && !self.run_when_shown {
+            self.run_table_query(window, cx);
+        }
     }
 
     pub fn title(&self) -> SharedString {
@@ -727,9 +933,28 @@ impl QueryTab {
     /// Runs a table tab's table query (⌘0, and the hook the grid's table
     /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_some() && !self.run_when_shown {
-            self.start(RunKind::Table, window, cx);
+        if self.table.is_none() || self.run_when_shown {
+            return;
         }
+        // The new rows replace the grid: unsaved edits are never dropped
+        // silently (⌘0, Show table, the statements list, an agent).
+        if self.results_ui.read(cx).has_pending_changes(cx) {
+            let tab = cx.entity().downgrade();
+            self.results_ui.update(cx, |c, cx| {
+                c.confirm_discard(
+                    move |_, window, cx| {
+                        let tab = tab.clone();
+                        window.defer(cx, move |window, cx| {
+                            _ = tab.update(cx, |tab, cx| tab.start(RunKind::Table, window, cx));
+                        });
+                    },
+                    window,
+                    cx,
+                )
+            });
+            return;
+        }
+        self.start(RunKind::Table, window, cx);
     }
 
     /// Makes a table tab run its table query only when it is first shown
@@ -774,7 +999,9 @@ impl QueryTab {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.is_some()
+        // Between a file run's first statements and the one it stopped
+        // at, it is still running.
+        self.running.is_some() || self.append_outputs
     }
 
     /// The connection this tab runs on: its own, else the active one.
@@ -791,6 +1018,7 @@ impl QueryTab {
             // (closed when a transaction or session state is on it).
             self.end_wait(cx);
             self.granted = None;
+            self.confirm_lease = None;
             self.last_session = None;
             let me = self.me;
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.release(me, cx));
@@ -1052,7 +1280,7 @@ impl QueryTab {
                     }
                     Ok(Gated::NeedsConfirmation(confirmation)) => {
                         let tab = cx.entity().downgrade();
-                        this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                        this.ask_confirmation(confirmation, window, cx, |_, _| {}, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
                                 let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
                                 tab.explain_with(analyze, req, window, cx);
@@ -1222,7 +1450,7 @@ impl QueryTab {
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
         let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
-        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
+        self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 
     /// Switches the schema of the tab's own query connection to `schema`
@@ -1349,6 +1577,81 @@ impl QueryTab {
     /// Runs the whole file (⌘⇧↵).
     pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start(RunKind::Script, window, cx);
+    }
+
+    /// Runs file statements `numbers` (1-based, inclusive) in one run, as
+    /// Run file does for the whole file: it stops at the first statement
+    /// the gate asks about (see [`Self::confirming`]). Nothing when the
+    /// range is empty or past the file.
+    pub fn run_statements(&mut self, numbers: std::ops::RangeInclusive<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (first, last) = (*numbers.start(), *numbers.end());
+        if first >= 1 && first <= last && last <= self.statements.len() {
+            let kind = if first == last { RunKind::Numbered(first - 1) } else { RunKind::Range(first - 1, last - 1) };
+            self.start(kind, window, cx);
+        }
+    }
+
+    /// Runs statement `number` (1-based) with `answered`, the questions the
+    /// user already answered yes for it elsewhere (an agent's approval
+    /// card): when the gate asks only those, the tab doesn't ask again and
+    /// sends it with the gate's token (the audit line still says it was
+    /// confirmed). Anything else it asks as usual. The answer is used once.
+    pub fn run_statement_confirmed(&mut self, number: usize, answered: Vec<jnana_db::Reason>, window: &mut Window, cx: &mut Context<Self>) {
+        if number >= 1 && number <= self.statements.len() {
+            self.preconfirmed = Some((number - 1, answered));
+            self.start(RunKind::Numbered(number - 1), window, cx);
+        }
+    }
+
+    /// The tab's confirmation while it is open: the statement and the
+    /// reasons it asks about. A window with one open blocks agents.
+    pub fn confirming(&self) -> Option<&ConfirmInfo> {
+        self.confirming.as_ref()
+    }
+
+    /// How the user answered the tab's last confirmation (cleared when a
+    /// new run starts).
+    pub fn confirm_answer(&self) -> Option<ConfirmAnswer> {
+        self.confirm_answer
+    }
+
+    /// The status bar's "Transaction open": brings the Commit bar (Commit,
+    /// Roll back, what changed) into view, opening the output panel when
+    /// it is collapsed. False when this tab's session has no open
+    /// transaction (with writes or not, aborted or not).
+    pub fn show_commit_bar(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.session_key_or_primary(cx) else { return false };
+        if !crate::txn::Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some()) {
+            return false;
+        }
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
+        cx.notify();
+        true
+    }
+
+    /// The agent's own COMMIT (or END) the current (or last) run held
+    /// back under Confirm commits: not sent, nor anything after it; its
+    /// transaction waits for the user's Commit. Cleared when a new run
+    /// starts.
+    pub fn held_commit(&self) -> Option<&HeldCommit> {
+        self.held_commit.as_ref()
+    }
+
+    /// What the gate would ask about first among `statements` on this
+    /// tab's connection now (index), folding the transaction through them,
+    /// as the session's gate does.
+    fn first_confirming(&self, statements: &[String], engine: Engine, cx: &App) -> Option<usize> {
+        use jnana_db::gate;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let mode = gate::Mode::of(registry.profile(self.connection(cx)?)?);
+        let state = match self.session_key(cx).and_then(|k| registry.txn(k)) {
+            Some(t) => gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
+            None => gate::GateState::idle(jnana_db::Epoch::FIRST),
+        };
+        let prefs = gate::prefs();
+        (0..statements.len()).find(|&i| matches!(gate::evaluate(mode, engine, prefs, state, gate::Source::Typed, &statements[..=i], ""), gate::Verdict::Confirm(_)))
     }
 
     /// Whether the whole file is running: the path bar's "Run file" is
@@ -1549,6 +1852,24 @@ impl QueryTab {
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         // Every run (keys, buttons, the gutter) closes the suggestions.
         self.clear_suggestions(cx);
+        // A new run of its own: not the rest of a stopped file run.
+        if self.running.is_none() && self.confirming.is_none() {
+            self.confirm_stop = None;
+            self.append_outputs = false;
+            self.confirm_answer = None;
+            self.held_commit = None;
+            self.commit_allowed_for = None;
+        }
+        // Who runs it: an agent gives a reason for each of its runs
+        // ([`Self::set_next_run_reason`]) and works under its strip; the
+        // rest (the continuation of a stopped file run included) keep it.
+        if self.running.is_none() && self.confirming.is_none() && !self.append_outputs {
+            self.run_by = self.next_run_reason.as_ref().map(|_| self.agent_strip.as_ref().map_or_else(|| "The agent".to_string(), |s| s.agent.clone()));
+        }
+        // An earlier answer is for this statement's run only.
+        if self.preconfirmed.as_ref().is_some_and(|(ix, _)| kind != RunKind::Numbered(*ix)) {
+            self.preconfirmed = None;
+        }
         // Your own SQL ends edit mode; with pending changes the grid asks
         // first, and runs this again once they are discarded.
         if kind != RunKind::Table {
@@ -1564,6 +1885,7 @@ impl QueryTab {
         self.run_requests.push(match (kind, &self.table) {
             (RunKind::Table, Some(table)) => table.sql.to_string(),
             (RunKind::Numbered(ix), _) => format!("Statement {}", ix + 1),
+            (RunKind::Range(a, b), _) => format!("Statements {}-{}", a + 1, b + 1),
             _ => format!("{kind:?}"),
         });
         self.start_checked(kind, window, cx);
@@ -1583,7 +1905,12 @@ impl QueryTab {
             return;
         };
         let connections = ConnectionRegistry::global(cx);
-        if connections.read(cx).connection(id).is_none() {
+        // A test's simulated runs need no server connection.
+        #[cfg(any(test, feature = "test-support"))]
+        let simulated = self.simulated.is_some();
+        #[cfg(not(any(test, feature = "test-support")))]
+        let simulated = false;
+        if !simulated && connections.read(cx).connection(id).is_none() {
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
@@ -1602,8 +1929,82 @@ impl QueryTab {
             cx.notify();
             return;
         };
+        // Confirm commits holds an agent's own COMMIT (or END) too, as in its
+        // terminal: unless its commits are always allowed here, it isn't
+        // sent, nor anything after it; the statements before it run and
+        // their transaction waits for the user's Commit. Messages says so.
+        if self.held_commit.is_none()
+            && let Some(agent) = self.run_by.clone()
+            && let Some((first, last)) = match kind {
+                RunKind::Script => self.statements.len().checked_sub(1).map(|last| (0, last)),
+                RunKind::Range(first, last) => Some((first, last)),
+                RunKind::Numbered(ix) => Some((ix, ix)),
+                RunKind::Statement | RunKind::Table => None,
+            }
+            && let Some(engine) = self.engine(cx)
+        {
+            let text = self.editor.read(cx).value().to_string();
+            let commit = (first..=last).find_map(|ix| {
+                let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
+                (jnana_db::AllowKind::of_statement(sql, engine) == Some(jnana_db::AllowKind::Commits)).then(|| (ix, sql.trim().to_string()))
+            });
+            if let Some((at, sql)) = commit {
+                match self.agent_commit_held(&agent, id, cx) {
+                    Some(true) => {
+                        self.held_commit = Some(HeldCommit { statement: at, sql, rest: last - at, told: false });
+                        if at == first {
+                            // Nothing before it: nothing runs.
+                            self.next_run_reason = None;
+                            self.messages.clear();
+                            self.tell_held_commit(cx);
+                            cx.emit(QueryTabEvent::RunningChanged);
+                            cx.notify();
+                            return;
+                        }
+                        let before = if at - 1 == first { RunKind::Numbered(first) } else { RunKind::Range(first, at - 1) };
+                        self.start_checked(before, window, cx);
+                        return;
+                    }
+                    Some(false) => self.commit_allowed_for = Some(agent),
+                    None => {}
+                }
+            }
+        }
+        // The user's rule: a file run stops at the first statement the gate
+        // asks about (no WHERE, one that commits by itself). The statements
+        // before it run; it runs alone behind the question; nothing after
+        // it runs, whatever the answer, and Messages say so.
+        let file_run = match kind {
+            RunKind::Script => Some((0, self.statements.len().saturating_sub(1))),
+            RunKind::Range(first, last) => Some((first, last)),
+            _ => None,
+        };
+        if let Some((first, last)) = file_run
+            && last > first
+            && let Some(engine) = self.engine(cx)
+        {
+            let text = self.editor.read(cx).value().to_string();
+            let texts: Vec<String> =
+                (first..=last).filter_map(|ix| self.statements.get(ix).and_then(|s| text.get(s.range().clone())).map(str::to_string)).collect();
+            if let Some(k) = self.first_confirming(&texts, engine, cx) {
+                let at = first + k;
+                self.confirm_stop = Some(ConfirmStop { at, rest: last - at, prefix: k > 0 });
+                let next = match k {
+                    0 => RunKind::Numbered(at),
+                    1 => RunKind::Numbered(first),
+                    _ => RunKind::Range(first, at - 1),
+                };
+                self.start_checked(next, window, cx);
+                return;
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(runs) = self.simulated.clone() {
+            self.start_simulated(kind, runs, window, cx);
+            return;
+        }
         let statement = match kind {
-            RunKind::Numbered(ix) => Some(ix),
+            RunKind::Numbered(ix) | RunKind::Range(ix, _) => Some(ix),
             RunKind::Script => Some(0),
             RunKind::Statement => self.cursor_statement,
             RunKind::Table => None,
@@ -1620,7 +2021,7 @@ impl QueryTab {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
             let req = self.run_request(cx);
-            self.launch(sql, 1, kind, None, connection, row_limit, req, window, cx);
+            self.launch(sql, 1, kind, None, connection, Some(lease), row_limit, req, window, cx);
             return;
         }
         if self.editor.read(cx).value().trim().is_empty() {
@@ -1646,7 +2047,7 @@ impl QueryTab {
         let base = match kind {
             RunKind::Statement if !selection.is_empty() => None,
             RunKind::Statement => ran.as_ref().and_then(|r| self.statements.starting_at(r.start)),
-            RunKind::Numbered(ix) => ran.as_ref().map(|_| ix),
+            RunKind::Numbered(ix) | RunKind::Range(ix, _) => ran.as_ref().map(|_| ix),
             RunKind::Script => Some(0),
             RunKind::Table => None,
         };
@@ -1668,7 +2069,7 @@ impl QueryTab {
             return;
         }
         let req = RunRequest { names, ..self.run_request(cx) };
-        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
+        self.launch(script, total, kind, base, connection, Some(lease), row_limit, req, window, cx);
     }
 
     /// Sends `script` through the session's gate and streams its results.
@@ -1681,6 +2082,7 @@ impl QueryTab {
         kind: RunKind,
         base: Option<usize>,
         connection: Arc<UserSession>,
+        lease: Option<Lease>,
         row_limit: usize,
         req: RunRequest,
         window: &mut Window,
@@ -1737,13 +2139,14 @@ impl QueryTab {
         self.begin_outputs(total);
         self.run_kind = Some(kind);
         self.run_base = base;
-        self.file_marks = kind == RunKind::Script;
+        self.file_marks = matches!(kind, RunKind::Script | RunKind::Range(..)) || (self.file_marks && self.stmt_offset > 0);
         let cancel_off = self.cancel_unavailable(cx).is_some();
         self.running = Some(Running {
             engine: connection.engine(),
             handle: Some(handle),
             cancel_off,
             cancelling: false,
+            lease,
             _task: task,
             _ticker: ticker,
         });
@@ -1754,6 +2157,15 @@ impl QueryTab {
 
     /// Clears the last run's output for a run of `total` statements.
     fn begin_outputs(&mut self, total: usize) {
+        // The statement a file run stopped at adds its result after the
+        // ones before it.
+        if std::mem::take(&mut self.append_outputs) {
+            self.stmt_offset = self.outputs.len();
+            self.run_total = self.outputs.len() + total;
+            self.table_subscription = None;
+            return;
+        }
+        self.stmt_offset = 0;
         self.outputs.clear();
         self.run_sent = 0;
         self.selected_output = 0;
@@ -1781,28 +2193,32 @@ impl QueryTab {
                 self.complete_run(relaunch.total, window, cx);
             }
             Gated::NeedsConfirmation(confirmation) => {
-                if self.running.take().is_none() {
+                let Some(running) = self.running.take() else {
                     return;
-                }
+                };
+                // The tab keeps its connection while it asks: given back,
+                // the run sent again on it would open a transaction no tab
+                // holds (shown as none open, and the next run gets another
+                // connection).
+                self.confirm_lease = running.lease;
                 cx.emit(QueryTabEvent::RunningChanged);
                 cx.notify();
-                let this = cx.entity().downgrade();
-                self.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                let statement = if relaunch.total == 1 { relaunch.base } else { None };
+                let sql = relaunch.script.clone();
+                let send: Rc<dyn Fn(&mut Self, jnana_db::ConfirmToken, &mut Window, &mut Context<Self>)> = Rc::new(move |this, token, window, cx| {
                     let r = relaunch.clone();
-                    _ = this.update(cx, |this, cx| {
-                        if this.running.is_some() {
-                            return;
-                        }
-                        let req = RunRequest {
-                            token: Some(token),
-                            expect_epoch: r.expect_epoch,
-                            expect_txn: r.expect_txn,
-                            source: r.source.clone(),
-                            ..this.source_request()
-                        };
-                        this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
-                    });
+                    let req = RunRequest {
+                        token: Some(token),
+                        expect_epoch: r.expect_epoch,
+                        expect_txn: r.expect_txn,
+                        source: r.source.clone(),
+                        ..this.source_request()
+                    };
+                    // On the connection the tab kept through the question.
+                    let lease = this.confirm_lease.take();
+                    this.launch(r.script, r.total, r.kind, r.base, r.session, lease, r.row_limit, req, window, cx);
                 });
+                self.gate_asks(confirmation, statement, sql, send, window, cx);
             }
         }
     }
@@ -1820,9 +2236,10 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending, error: None, notices: Vec::new() });
             }
             StreamEvent::Columns { stmt, columns } => {
+                let stmt = stmt + self.stmt_offset;
                 let connection = self.connection(cx);
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
@@ -1844,6 +2261,7 @@ impl QueryTab {
                 self.output_kind = OutputKind::Results;
             }
             StreamEvent::Rows { stmt, cells } => {
+                let stmt = stmt + self.stmt_offset;
                 let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body) else { return };
                 table.update(cx, |table, cx| {
                     let first = table.delegate().row_count() == 0;
@@ -1857,6 +2275,7 @@ impl QueryTab {
                 });
             }
             StreamEvent::Done { stmt, summary } => {
+                let stmt = stmt + self.stmt_offset;
                 let mut message = match &summary.outcome {
                     // The session may have said already what became of it.
                     StreamOutcome::Unknown(_) => {
@@ -1873,11 +2292,15 @@ impl QueryTab {
                     self.run_sent += 1;
                 }
                 self.messages.push(message);
+                // What the server said while it ran (RAISE NOTICE, warnings,
+                // Oracle's DBMS_OUTPUT), after its entry.
+                self.messages.extend(messages::for_notices(&summary.notices));
                 if let Some(note) = &summary.note {
                     self.messages.push(messages::for_drift(note));
                 }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.elapsed = summary.elapsed;
+                output.notices = summary.notices.clone();
                 output.kind = Some(summary.kind);
                 match summary.outcome {
                     StreamOutcome::Rows { truncated, .. } => {
@@ -1889,11 +2312,25 @@ impl QueryTab {
                         }
                     }
                     StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
-                    StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => output.body = OutputBody::Error,
+                    StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => {
+                        output.body = OutputBody::Error;
+                        output.error = Some(e.to_string());
+                    }
                 }
             }
         }
         cx.notify();
+    }
+
+    /// Runs statement `at`, the one a file run stopped at, after the ones
+    /// before it (a test plays its run instead).
+    fn continue_stopped(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(play) = self.test_continue.take() {
+            play(self, at, window, cx);
+            return;
+        }
+        self.start_checked(RunKind::Numbered(at), window, cx);
     }
 
     fn finish(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1906,6 +2343,48 @@ impl QueryTab {
     /// Shows the outcome of the run that just ended and announces it.
     fn complete_run(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
+        // An answer given before is for one run: a later run of the same
+        // statement asks again.
+        self.preconfirmed = None;
+        let mut total = total;
+        match self.confirm_stop {
+            // The statements before the one Jnana asks about ran: it runs
+            // next, alone, behind its question, after their results.
+            Some(stop) if stop.prefix && !failed && self.outputs.len() >= total => {
+                self.confirm_stop = Some(ConfirmStop { prefix: false, ..stop });
+                self.append_outputs = true;
+                let at = stop.at;
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.append_outputs {
+                        this.continue_stopped(at, window, cx);
+                        // It didn't start (no connection, a wait): it isn't
+                        // the rest of this run any more.
+                        if this.running.is_none() && this.confirming.is_none() {
+                            this.append_outputs = false;
+                            this.confirm_stop = None;
+                        }
+                    }
+                });
+            }
+            // They failed or were cancelled: the rest never runs either.
+            Some(stop) if stop.prefix => {
+                self.confirm_stop = None;
+                total += stop.rest + 1;
+            }
+            // The statement it stopped at ran (or was refused).
+            Some(stop) => {
+                self.confirm_stop = None;
+                if !failed || stop.rest > 0 {
+                    self.messages.push(messages::stopped_at_confirmation(stop.at + 1, stop.rest, true));
+                }
+            }
+            None => {}
+        }
+        // The agent's COMMIT that Confirm commits held back, once the
+        // statements before it are done.
+        if self.confirm_stop.is_none() {
+            self.tell_held_commit(cx);
+        }
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);
         }
@@ -1980,7 +2459,14 @@ impl QueryTab {
                     OutputBody::Affected(n) => ("affected", None, Some(*n)),
                     OutputBody::Error => ("error", None, None),
                 };
-                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected }
+                let error = o.error.as_deref().map(|e| jnana_db::error::DbError::parse(o.engine, e));
+                let error_text = o.error.as_deref().map(|e| jnana_db::error::without_position(e).into_owned());
+                let grid = match &o.body {
+                    OutputBody::Rows(t) => Some(t.clone()),
+                    _ => None,
+                };
+                let output = o.notices.iter().filter(|n| n.severity == messages::OUTPUT_SEVERITY).map(|n| n.message.clone()).collect();
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected, error, error_text, grid, notices: o.notices.clone(), output }
             })
             .collect();
         (receipts, self.selected_output)
@@ -2012,7 +2498,7 @@ impl QueryTab {
                 Some((row, col, c)) => (
                     grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
                     grid.value(row, c).map(str::to_string),
-                    grid.is_editing().then_some((row, col)),
+                    grid.is_editing().then_some((row, col, grid.data_row(row).is_some() && grid.columns().get(c).is_some_and(|column| self.results_ui.read(cx).is_not_null(&column.name)))),
                 ),
                 None => (None, None, None),
             }
@@ -2040,10 +2526,12 @@ impl QueryTab {
                 filter_column.clone(),
                 filter_value.clone(),
             );
-            if let Some((row, col)) = null_cell {
+            if let Some((row, col, not_null)) = null_cell {
                 let controls = controls.clone();
+                // A NOT NULL column of a fetched row: offered, but off (the
+                // server would refuse it at Apply).
                 menu = menu
-                    .item(PopupMenuItem::new("Set to NULL").on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new("Set to NULL").disabled(not_null).on_click(move |_, _, cx| {
                         _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
                     }))
                     .separator();
@@ -3400,7 +3888,7 @@ impl Render for QueryTab {
         // Only the tab in front is drawn: a restored table tab runs its table
         // query now, the first time it is shown.
         if std::mem::take(&mut self.run_when_shown) {
-            cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+            self.queue_table_run(window, cx);
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
@@ -3448,11 +3936,15 @@ impl Render for QueryTab {
         let panel = self.panel;
         let status_row = self.render_status_row(cx);
         let commit_strip = self.render_commit_strip(cx);
+        // Commit and Roll back stay reachable with the output collapsed:
+        // the strip then sits right under the output bar.
+        let (commit_strip, commit_strip_collapsed) = if panel == PanelSize::Collapsed { (None, commit_strip) } else { (commit_strip, None) };
         let lost_strip = self.render_lost_strip(cx);
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
             .child(self.render_output_bar(window, cx))
+            .children(commit_strip_collapsed)
             .when(panel != PanelSize::Collapsed, |this| {
                 this.child(
                     v_flex()

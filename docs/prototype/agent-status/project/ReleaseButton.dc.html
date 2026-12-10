@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Release button states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; display: flex; overflow: hidden; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <sc-for list="{{cols}}" as="c" hint-placeholder-count="2">
+    <section aria-label="{{c.aria}}" style="{{c.root}}">
+      <span style="{{c.theme}}">{{c.aria}}</span>
+      <sc-for list="{{c.holds}}" as="h" hint-placeholder-count="4">
+        <div style="{{h.wrap}}">
+          <span style="{{c.cap}}">{{h.cap}}</span>
+          <div style="{{h.crop}}">
+            <div style="{{c.holdRow}}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{c.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>
+              <div style="flex: 1; min-width: 0"><div>{{h.line}}</div><div style="{{c.sub}}">{{h.sub}}</div></div>
+              <button type="button" style="{{h.btn}}" aria-label="{{h.tipText}}" aria-haspopup="dialog" aria-disabled="{{h.disabled}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg></button>
+            </div>
+            <sc-if value="{{h.tip}}" hint-placeholder-val="{{ false }}"><div role="tooltip" style="{{c.tip}}">{{h.tip}}</div></sc-if>
+          </div>
+        </div>
+      </sc-for>
+      <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 10px">
+        <span style="{{c.cap}}">Confirmation: Cancel has the focus; Release connection is solid danger</span>
+        <div style="{{c.pop}}">
+          <div style="font-weight: 600">Release Local Postgres from Claude Code?</div>
+          <div style="{{c.sub}}">The open transaction stays open, now yours: Commit or Roll back it in retest.sql.</div>
+          <div style="display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding-top: 2px">
+            <button type="button" style="{{c.btnFocus}}">Cancel</button>
+            <button type="button" style="{{c.solid}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg>Release connection</button>
+          </div>
+        </div>
+        <div style="display: flex; gap: 10px; align-items: center; padding-top: 4px">
+          <sc-for list="{{c.solids}}" as="b" hint-placeholder-count="2">
+            <span style="{{c.cap}}">{{b.cap}}</span>
+            <button type="button" style="{{b.style}}" aria-disabled="{{b.disabled}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg>{{b.label}}</button>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 10px">
+        <span style="{{c.cap}}">Agent strip ⋯ menu, Release connection… hovered</span>
+        <div style="position: relative; height: 140px">
+          <div style="{{c.strip}}">
+            <span style="{{c.who}}">Claude Code</span><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">is working in this file with you.</span>
+            <span style="{{c.chip}}"><span style="{{c.chipDot}}"></span>Active · 4 s ago</span>
+            <button type="button" aria-label="More for Claude Code" aria-expanded="true" style="{{c.btnIconOn}}">⋯</button>
+          </div>
+          <div role="menu" style="{{c.menu}}">
+            <div role="menuitem" style="{{c.item}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></svg>Show on the Agent page</div>
+            <div style="{{c.sep}}"></div>
+            <div role="menuitem" style="{{c.itemDanger}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg>Release connection…</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const L = { name: 'Light', bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', popover: '#FBFBF9', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)', green: '#2E8070',
+    red: '#B3362F', redTint: 'rgba(179,54,47,0.08)', redHover: 'rgba(179,54,47,0.16)', redLine: 'rgba(179,54,47,0.55)', redSolidHover: '#9C2E28', redDisTint: 'rgba(179,54,47,0.04)', redDisLine: 'rgba(179,54,47,0.28)', disFg: 'rgba(91,97,108,0.5)', redDisSolid: 'rgba(179,54,47,0.15)', shadow: '0 8px 24px rgba(30,34,43,0.14)' };
+  const D = { name: 'Dark', bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', popover: '#1E2128', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)', green: '#6CC3A9',
+    red: '#F07C72', redTint: 'rgba(240,124,114,0.10)', redHover: 'rgba(240,124,114,0.20)', redLine: 'rgba(240,124,114,0.55)', redSolidHover: '#F39A92', redDisTint: 'rgba(240,124,114,0.05)', redDisLine: 'rgba(240,124,114,0.28)', disFg: 'rgba(154,160,171,0.5)', redDisSolid: 'rgba(240,124,114,0.15)', shadow: '0 8px 24px rgba(0,0,0,0.45)' };
+  const sans = 'Inter, sans-serif';
+  const b = 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 6px; font: 500 12.5px ' + sans + '; white-space: nowrap; box-sizing: border-box;';
+  const sq = 'flex: none; box-sizing: border-box; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px;';
+  const tipText = 'Release Local Postgres from Claude Code';
+  const col = (t) => {
+    const crop = (w) => 'position: relative; width: ' + w + 'px; box-sizing: border-box; padding: 0 14px 10px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';';
+    const rest = sq + ' border: 1px solid ' + t.redLine + '; background: ' + t.redTint + '; color: ' + t.red + ';';
+    const wrap = (mb) => 'display: flex; flex-direction: column; gap: 6px;' + (mb ? ' margin-bottom: ' + mb + 'px;' : '');
+    return {
+      aria: t.name,
+      mutedFg: t.mutedFg,
+      root: 'flex: 1; min-width: 0; box-sizing: border-box; padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; background: ' + t.muted + '; color: ' + t.fg + ';' + (t.name === 'Dark' ? '' : ' border-right: 1px solid ' + t.border + ';'),
+      theme: 'font-size: 12px; font-weight: 600; color: ' + t.fg + ';',
+      cap: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      sub: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      holdRow: 'display: flex; align-items: center; gap: 10px; padding-top: 10px;',
+      tip: 'position: absolute; right: 8px; top: 46px; z-index: 2; padding: 6px 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; font-size: 12px; line-height: 17px; white-space: nowrap; color: ' + t.fg + ';',
+      holds: [
+        { cap: 'Hold line at rest, Agent panel 400 px', wrap: wrap(0), crop: crop(400), line: 'Holds Local Postgres since 14:31', sub: '2 terminals, 1 file, a transaction open (DELETE, 3 rows)', tip: '', tipText, disabled: 'false', btn: rest },
+        { cap: 'On hover: the kit tooltip names what it does', wrap: wrap(28), crop: crop(400), line: 'Holds Local Postgres since 14:31', sub: '2 terminals, 1 file, a transaction open (DELETE, 3 rows)', tip: tipText, tipText, disabled: 'false',
+          btn: sq + ' border: 1px solid ' + t.red + '; background: ' + t.redHover + '; color: ' + t.red + ';' },
+        { cap: 'Narrowest panel (280 px, 560 at 2x), a long name: the text wraps, the button keeps its column', wrap: wrap(0), crop: crop(280), line: 'Holds Local Oracle Free · FREEPDB1 since 14:31', sub: '2 terminals, 3 files, a transaction open (DELETE, 3 rows)', tip: '', tipText: 'Release Local Oracle Free · FREEPDB1 from Claude Code', disabled: 'false', btn: rest },
+        { cap: 'Disabled while the release runs', wrap: wrap(0), crop: crop(400), line: 'Releasing Local Postgres…', sub: 'Handing 2 terminals and retest.sql to you', tip: '', tipText, disabled: 'true',
+          btn: sq + ' border: 1px solid ' + t.redDisLine + '; background: ' + t.redDisTint + '; color: ' + t.disFg + ';' }
+      ],
+      pop: 'width: 326px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + ';',
+      btnFocus: b + ' padding: 0 10px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; outline: 2px solid ' + t.primary + '; outline-offset: 1px;',
+      solid: b + ' border: 1px solid ' + t.red + '; background: ' + t.red + '; color: ' + t.onPrimary + ';',
+      solids: [
+        { cap: 'Hover', label: 'Release connection', disabled: 'false', style: b + ' border: 1px solid ' + t.redSolidHover + '; background: ' + t.redSolidHover + '; color: ' + t.onPrimary + ';' },
+        { cap: 'Disabled', label: 'Releasing…', disabled: 'true', style: b + ' border: 1px solid ' + t.redDisSolid + '; background: ' + t.redDisSolid + '; color: ' + t.disFg + ';' }
+      ],
+      strip: 'width: 560px; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; box-sizing: border-box; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.bg + '; background-image: linear-gradient(' + t.agentTint + ', ' + t.agentTint + '); font-size: 13px;',
+      who: 'flex: none; font-weight: 500; color: ' + t.primary + ';',
+      chip: 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; font-size: 12px;',
+      chipDot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';',
+      btnIconOn: 'flex: none; width: 26px; height: 24px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.muted + '; color: ' + t.fg + '; font: 600 13px ' + sans + '; line-height: 1;',
+      menu: 'position: absolute; left: 324px; top: 38px; width: 236px; box-sizing: border-box; padding: 4px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; font-size: 13px;',
+      item: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 5px; color: ' + t.fg + '; white-space: nowrap;',
+      itemDanger: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 5px; color: ' + t.red + '; background: ' + t.redTint + '; white-space: nowrap;',
+      sep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';'
+    };
+  };
+  return { cols: [col(L), col(D)] };
+}
+}
+</script>
+</body>
+</html>

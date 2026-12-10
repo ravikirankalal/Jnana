@@ -75,12 +75,19 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// The server transaction check (phase 14n) failed on MySQL/MariaDB:
+    /// not asked again on this session.
+    txn_check_off: AtomicBool,
     /// A terminal's Oracle NLS formats (parameter, value): set when it
     /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
     terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
     /// MySQL: the warnings the last user statement raised (its packets'
     /// count; the console's `warnings` reads them only when there are some).
     last_warnings: std::sync::atomic::AtomicU32,
+    /// MySQL: the SHOW WARNINGS rows (level, code, message) of the last
+    /// statement that counted warnings, read right after it, before any of
+    /// Jnana's follow-up queries could replace the server's list.
+    warning_rows: parking_lot::Mutex<Vec<(String, String, String)>>,
     /// MySQL: what the last terminal step returned after its result (a
     /// CALL's further result sets and closing OK, the rest of a delimited
     /// group up to its first error), in order. Replaced by every step.
@@ -93,10 +100,15 @@ pub struct UserSession {
     /// set it up (off on a confirm-commits connection). Cleared when the
     /// session is replaced.
     autocommit_on: parking_lot::Mutex<Option<bool>>,
-    /// Oracle: a user statement turned DBMS_OUTPUT on (`DBMS_OUTPUT.ENABLE`)
-    /// and none turned it off since, so a query tab's statements drain it
-    /// into their notices. Cleared when the session is replaced.
+    /// Oracle: DBMS_OUTPUT is on (a query tab's session turns it on when it
+    /// opens and after a reconnect; a user statement's
+    /// `DBMS_OUTPUT.ENABLE` too) and no user statement turned it off since,
+    /// so a query tab's statements drain it into their notices.
     output_enabled: AtomicBool,
+    /// Oracle: the user turned DBMS_OUTPUT off (`DBMS_OUTPUT.DISABLE`, and
+    /// no ENABLE since): Jnana does not turn it back on, a reconnect
+    /// included.
+    output_off_by_user: AtomicBool,
     /// An AI agent's terminal (docs/AGENTS.md): its name tags the session's
     /// Activity lines, and its access can make the session read-only.
     agent: Option<crate::AgentSession>,
@@ -191,12 +203,15 @@ impl UserSession {
             runs: Mutex::new(Vec::new()),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            txn_check_off: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
+            warning_rows: parking_lot::Mutex::new(Vec::new()),
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
             output_enabled: AtomicBool::new(false),
+            output_off_by_user: AtomicBool::new(false),
             runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
             server_read_only: AtomicBool::new(false),
             agent,
@@ -526,6 +541,12 @@ impl UserSession {
         self.last_warnings.load(Ordering::Relaxed)
     }
 
+    /// MySQL: the SHOW WARNINGS rows (level, code, message) read right
+    /// after the last statement that counted warnings.
+    pub(crate) fn warning_rows(&self) -> Vec<(String, String, String)> {
+        self.warning_rows.lock().clone()
+    }
+
     /// MySQL: what the last terminal step ([`UserSession::start_console`])
     /// returned after its result, in order: a CALL's further result sets
     /// and its closing OK (`Affected`), the rest of a delimited group up to
@@ -559,6 +580,36 @@ impl UserSession {
     /// Logs a statement Jnana ran on this session outside a run's path.
     pub(crate) fn trace(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
         self.tracer.record(origin, sql, started, status);
+    }
+
+    /// Oracle query tab: turns DBMS_OUTPUT on for its session (when it
+    /// opens), so PUT_LINE from a block shows in its Messages. See
+    /// [`UserSession::enable_tab_output_on`].
+    pub(crate) async fn enable_tab_output(&self) {
+        let backend = self.backend();
+        let on = self.enable_tab_output_on(&backend).await;
+        self.output_enabled.store(on, Ordering::Relaxed);
+    }
+
+    /// `DBMS_OUTPUT.ENABLE(NULL)` on `backend` (logged as Internal; best
+    /// effort) for an Oracle query tab's session, unless the user turned
+    /// DBMS_OUTPUT off. Terminals have their own setup (and their own read).
+    /// True when output is on.
+    async fn enable_tab_output_on(&self, backend: &crate::SessionBackend) -> bool {
+        if self.id.is_terminal() || self.engine() != Engine::Oracle || self.output_off_by_user.load(Ordering::Relaxed) {
+            return false;
+        }
+        const SQL: &str = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;";
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(0);
+        let status = match backend.execute(SQL, &[], &mut sink, None).await {
+            Ok(crate::Exec::Error(e)) => Err(e),
+            Ok(_) => Ok("enabled".to_string()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let on = status.is_ok();
+        self.trace(Origin::Internal, SQL, started, status);
+        on
     }
 
     /// [`UserSession::start_script`] kept out of History (paging a table query).
@@ -695,30 +746,77 @@ impl UserSession {
         result.map_err(|e| anyhow::anyhow!(e))
     }
 
+    /// Asks the server whether a transaction is open on this session, and
+    /// whether it wrote (phase 14n), with [`session::ServerTxn::query`] on
+    /// the same connection. Sent straight to the backend: it is never
+    /// logged, so it shows in neither History nor Activity. `None` when it
+    /// could not tell, or the engine has no check an ordinary user may run
+    /// (MySQL); on MySQL/MariaDB a failure turns the check off for this
+    /// session (written to the log, never shown as the statement's output).
+    async fn server_txn(&self) -> Option<session::ServerTxn> {
+        if self.txn_check_off.load(Ordering::Relaxed) || !self.actor.usable() {
+            return None;
+        }
+        let engine = self.engine();
+        let query = session::ServerTxn::query(engine, &self.server_info().version)?;
+        let mut sink = stream::Sink::collect(1);
+        match self.backend().execute(query, &[], &mut sink, None).await {
+            Ok(Exec::Rows) => {
+                let rs = sink.into_result_set();
+                Some(session::ServerTxn::read(engine, rs.cell(0, 0)))
+            }
+            // PostgreSQL in an aborted transaction block refuses it with
+            // 25P02 ("commands ignored until end of transaction block"):
+            // that is the answer (the protocol's status `E`).
+            Ok(Exec::Error(e))
+                if engine == Engine::Postgres
+                    && crate::DbError::parse(engine, &e).sqlstate.as_deref() == Some("25P02") =>
+            {
+                Some(session::ServerTxn::Aborted)
+            }
+            other => {
+                // Unknown this time. On MySQL/MariaDB it is not asked again.
+                if engine == Engine::MySql {
+                    let why = match other {
+                        Ok(Exec::Error(e)) => e,
+                        Err(e) => format!("{e:#}"),
+                        Ok(_) => "no rows".into(),
+                    };
+                    log::info!("transaction check off for this session ({query}): {why}");
+                    self.txn_check_off.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
+    }
+
     /// What the server said about the statement that just ran on this
     /// session, read right after it (a query tab's run, per statement):
     /// PostgreSQL's notices (already in `sink`); MySQL's SHOW WARNINGS when
     /// the statement reported any; Oracle's DBMS_OUTPUT once enabled. The
     /// reads are logged as Internal activity; a failed one adds nothing.
-    async fn statement_notices(&self, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
+    async fn statement_notices(&self, stmt: &str, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
         let mut notices = sink.take_notices();
         if !self.actor.usable() {
             return notices;
         }
+        // A plain query (top-level SELECT / WITH … SELECT) skips the
+        // DBMS_OUTPUT read: one round trip less per query. A line a function
+        // in it wrote comes with the next statement's output instead.
+        if self.engine() == Engine::Oracle && reads_no_output(stmt) {
+            return notices;
+        }
         match self.engine() {
+            // Read right after the statement (see `exec`), not now: Jnana's
+            // own follow-up queries may have replaced the server's list.
             Engine::MySql if sink.warnings() > 0 => {
-                if let Ok(rs) = self.session_rows("SHOW WARNINGS").await {
-                    for i in 0..rs.row_count() {
-                        let level = rs.cell(i, 0).unwrap_or_default();
-                        let severity = match level.to_ascii_lowercase().as_str() {
-                            "note" => "Note",
-                            "error" => "Error",
-                            _ => "Warning",
-                        };
-                        let code = rs.cell(i, 1).unwrap_or_default();
-                        let message = rs.cell(i, 2).unwrap_or_default();
-                        notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
-                    }
+                for (level, code, message) in self.warning_rows() {
+                    let severity = match level.to_ascii_lowercase().as_str() {
+                        "note" => "Note",
+                        "error" => "Error",
+                        _ => "Warning",
+                    };
+                    notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
                 }
             }
             Engine::Oracle if self.output_enabled.load(Ordering::Relaxed) => {
@@ -821,6 +919,9 @@ impl UserSession {
         if self.id.is_terminal() && self.engine() == Engine::Oracle {
             crate::console::terminal_setup_on(self, &backend).await;
         }
+        // A query tab's Oracle session gets it back too (unless the user
+        // turned it off), before any statement runs on it.
+        let output_on = self.enable_tab_output_on(&backend).await;
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -837,7 +938,7 @@ impl UserSession {
         // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
         *self.autocommit_on.lock() = None;
-        self.output_enabled.store(false, Ordering::Relaxed);
+        self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
@@ -1050,6 +1151,9 @@ impl UserSession {
         let engine = self.engine();
         let class = safety::classify(stmt, engine);
         let name = self.profile().display_name();
+        // A rewrite of what was typed (the LIMIT above, a terminal's
+        // bind-variable block): what was sent, for the result.
+        let rewritten = input.typed.filter(|t| t.trim() != stmt.trim()).map(|_| stmt.to_string());
         // History: a user statement (not one Jnana generated) is recorded;
         // a read's result is captured within the limits when the
         // connection keeps results.
@@ -1074,6 +1178,7 @@ impl UserSession {
                 end_gone,
                 note,
                 sent,
+                rewritten: None,
             };
         }
         let refusal = if source == gate::Source::Internal {
@@ -1094,7 +1199,11 @@ impl UserSession {
             }
         } else {
             let in_txn = self.in_transaction();
-            let guard = if source == gate::Source::Internal { gate::Guard::None } else { gate::guard(self.mode(), engine, class, in_txn) };
+            let guard = if source == gate::Source::Internal {
+                gate::Guard::None
+            } else {
+                gate::guard(self.mode(), engine, gate::guard_class(stmt, class), in_txn)
+            };
             let (before, after) = gate::guard_statements(guard, engine);
             let opened = match before {
                 Some(b) => {
@@ -1127,9 +1236,17 @@ impl UserSession {
                         end_gone,
                         note,
                         sent,
+                        rewritten: None,
                     };
                 }
                 Ok(()) => {
+                    // The transaction Jnana's own BEGIN just opened for this
+                    // statement alone.
+                    let guard_txn = if guard == gate::Guard::Begin {
+                        self.snapshot().txn.filter(|t| t.opened_by == session::TxnOrigin::Confirming).map(|t| t.id)
+                    } else {
+                        None
+                    };
                     let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone).await;
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
@@ -1138,6 +1255,20 @@ impl UserSession {
                     {
                         let mut s = stream::Sink::collect(0);
                         let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                    }
+                    // The statement failed (the server said so) and nothing
+                    // was written in that transaction: it ends now instead of
+                    // waiting for Commit (it could only roll back).
+                    if let Some(id) = guard_txn
+                        && sent
+                        && matches!(outcome, StreamOutcome::Error(_))
+                        && self.actor.usable()
+                        && self.snapshot().txn.is_some_and(|t| {
+                            guard_rollback_due(t.id == id, t.opened_by, t.writes.len(), t.writes.uncounted())
+                        })
+                        && Box::pin(self.send_end(id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::Internal)).await.is_ok()
+                    {
+                        note = Some(GUARD_ROLLED_BACK.to_string());
                     }
                     if kind.is_none()
                         && source != gate::Source::Internal
@@ -1167,8 +1298,10 @@ impl UserSession {
                 let up = stmt.to_ascii_uppercase();
                 if up.contains("DBMS_OUTPUT.DISABLE") {
                     self.output_enabled.store(false, Ordering::Relaxed);
+                    self.output_off_by_user.store(true, Ordering::Relaxed);
                 } else if up.contains("DBMS_OUTPUT.ENABLE") {
                     self.output_enabled.store(true, Ordering::Relaxed);
+                    self.output_off_by_user.store(false, Ordering::Relaxed);
                 }
             }
         }
@@ -1185,9 +1318,10 @@ impl UserSession {
                 if *truncated { " (limit reached)" } else { "" }
             )),
             StreamOutcome::Affected(n) => Ok(format!("{n} affected")),
-            StreamOutcome::Error(e) => Err(e.clone()),
+            // Activity shows the error without the driver's POSITION line.
+            StreamOutcome::Error(e) => Err(crate::error::without_position(e).into_owned()),
             // History and Activity keep it unknown, never "failed" alone.
-            StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {e}")),
+            StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {}", crate::error::without_position(e))),
         };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
@@ -1221,7 +1355,7 @@ impl UserSession {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
         }
-        Executed { outcome, elapsed, kind, end_gone, note, sent }
+        Executed { outcome, elapsed, kind, end_gone, note, sent, rewritten: if sent { rewritten } else { None } }
     }
 
     /// Sends `stmt` on the backend and reports it to the session. A failure
@@ -1289,6 +1423,26 @@ impl UserSession {
         };
         let failed = matches!(outcome, StreamOutcome::Error(_));
         let lost = failed && !backend.ping().await;
+        // MySQL: the statement's warnings, read now. Any query Jnana sends
+        // after it (the autocommit read, the transaction check) may replace
+        // the server's list, and a failed one puts its own error there.
+        // (As `last_warnings`: every user statement replaces them.)
+        if engine == Engine::MySql && origin == Origin::User {
+            let rows = if sink.warnings() > 0 && !lost {
+                match self.session_rows("SHOW WARNINGS").await {
+                    Ok(rs) => (0..rs.row_count())
+                        .map(|i| {
+                            let cell = |c: usize| rs.cell(i, c).unwrap_or_default().to_string();
+                            (cell(0), cell(1), cell(2))
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            *self.warning_rows.lock() = rows;
+        }
         guard.disarm();
         let _ = RUN.try_with(|r| r.statement_ended());
         let autocommit_off = self.autocommit_off();
@@ -1311,6 +1465,12 @@ impl UserSession {
                 Err(_) => {}
             }
         }
+        // Phase 14n: what the server says about the transaction now.
+        let server = if lost || !session::ServerTxn::worth_asking(class, step, purpose, in_txn.is_some()) {
+            None
+        } else {
+            self.server_txn().await
+        };
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
             Some(b) => b.logged(engine, self.literal_style()),
@@ -1334,6 +1494,7 @@ impl UserSession {
             server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
                 if !lost && (sql::server_rolled_back(engine, e)
                     || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),
+            server,
         });
         *end_gone = applied.gone;
         match outcome {
@@ -1459,10 +1620,19 @@ impl UserSession {
                     stream::More::Done(n) => (Outcome::Affected(n), None),
                     stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
                 };
-                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0 }
+                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0, sent: None }
             })
             .collect();
-        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind, warnings };
+        let first = StatementResult {
+            sql: stmt.to_string(),
+            outcome,
+            elapsed: r.elapsed,
+            error_kind: r.kind,
+            note: r.note,
+            kind,
+            warnings,
+            sent: r.rewritten,
+        };
         (first, more)
     }
 
@@ -1497,7 +1667,7 @@ impl UserSession {
                         .await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
                     // Read now, before the next statement can raise its own.
-                    let notices = if r.sent { self.statement_notices(&mut sink).await } else { sink.take_notices() };
+                    let notices = if r.sent { self.statement_notices(&stmt, &mut sink).await } else { sink.take_notices() };
                     let summary = StreamSummary {
                         notices,
                         kind: self.engine().dialect().statement_kind(&stmt),
@@ -1637,6 +1807,7 @@ impl UserSession {
                     error_kind: Some(ErrorKind::Refused),
                     note: None,
                     warnings: 0,
+                    sent: None,
                 }),
                 // Settings never need a question; a bug if they do.
                 Err(GateStop::Confirm(c)) => {
@@ -1649,6 +1820,7 @@ impl UserSession {
                         error_kind: Some(ErrorKind::Refused),
                         note: None,
                         warnings: 0,
+                        sent: None,
                     });
                 }
             }
@@ -1804,7 +1976,7 @@ impl UserSession {
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings }
+        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings, sent: None }
     }
 
     async fn roll_back_edits(&self) {
@@ -1864,5 +2036,60 @@ struct InUse(Arc<UserSession>);
 impl Drop for InUse {
     fn drop(&mut self) {
         self.0.pool_use_ended();
+    }
+}
+
+/// The run's note when Jnana rolled back the transaction its own BEGIN
+/// opened for a statement that failed.
+pub const GUARD_ROLLED_BACK: &str = "Jnana's BEGIN for this statement was rolled back: it failed before writing anything.";
+
+/// Whether the transaction open after a guarded statement failed is the one
+/// Jnana's BEGIN opened for it (`same`, `Confirming`) and holds no write
+/// (none counted, none the server reported uncounted): only then is it
+/// rolled back at once. Never a user's or an agent's BEGIN.
+fn guard_rollback_due(same: bool, opened_by: session::TxnOrigin, writes: usize, uncounted: bool) -> bool {
+    same && opened_by == session::TxnOrigin::Confirming && writes == 0 && !uncounted
+}
+
+/// Oracle: a plain query (a top-level SELECT, or WITH … SELECT without
+/// a PL/SQL function or procedure in its WITH clause), whose DBMS_OUTPUT a
+/// query tab does not read right after it.
+fn reads_no_output(stmt: &str) -> bool {
+    let lead = crate::sql::leading_keywords(stmt, 2);
+    let plsql_with = lead.first().is_some_and(|w| w == "WITH") && lead.get(1).is_some_and(|w| w == "FUNCTION" || w == "PROCEDURE");
+    !plsql_with && crate::sql::first_keyword(stmt) == "SELECT"
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::guard_rollback_due;
+    use crate::session::TxnOrigin;
+
+    #[test]
+    fn only_jnanas_own_empty_guard_transaction_is_rolled_back() {
+        assert!(guard_rollback_due(true, TxnOrigin::Confirming, 0, false));
+        assert!(!guard_rollback_due(false, TxnOrigin::Confirming, 0, false), "another transaction");
+        assert!(!guard_rollback_due(true, TxnOrigin::User, 0, false), "the user's or an agent's BEGIN");
+        assert!(!guard_rollback_due(true, TxnOrigin::Implicit, 0, false));
+        assert!(!guard_rollback_due(true, TxnOrigin::Confirming, 1, false), "a write ran");
+        assert!(!guard_rollback_due(true, TxnOrigin::Confirming, 0, true), "the server holds uncounted writes");
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::reads_no_output;
+
+    #[test]
+    fn plain_queries_skip_the_dbms_output_read() {
+        assert!(reads_no_output("select * from dual"));
+        assert!(reads_no_output("/* lead */ SELECT 1 FROM dual"));
+        assert!(reads_no_output("WITH x AS (SELECT 1 a FROM dual) SELECT * FROM x"));
+        assert!(!reads_no_output("BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;"));
+        assert!(!reads_no_output("DECLARE n NUMBER; BEGIN n := 1; END;"));
+        assert!(!reads_no_output("CALL p()"));
+        assert!(!reads_no_output("UPDATE t SET v = 1"));
+        assert!(!reads_no_output("WITH x AS (SELECT 1 FROM dual) DELETE FROM t"));
+        assert!(!reads_no_output("WITH FUNCTION f RETURN NUMBER IS BEGIN DBMS_OUTPUT.PUT_LINE('f'); RETURN 1; END; SELECT f FROM dual"));
     }
 }

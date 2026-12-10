@@ -80,10 +80,13 @@ pub struct Settings {
     /// `ALTER SESSION SET NLS_DATE_FORMAT` / `NLS_TIMESTAMP_FORMAT` the
     /// terminal sent (empty: the server's).
     pub nls_date_format: String,
+    /// A saved terminal's old default (FF3) loads as the new one (FF).
+    #[serde(deserialize_with = "super::settings::de_timestamp_format")]
     pub nls_timestamp_format: String,
     /// `NLS_TIMESTAMP_TZ_FORMAT` (TIMESTAMP WITH TIME ZONE); a terminal
     /// opened with Jnana's formats sets it to the timestamp format plus
     /// `TZH:TZM`.
+    #[serde(deserialize_with = "super::settings::de_timestamp_tz_format")]
     pub nls_timestamp_tz_format: String,
     // mysql client startup options
     /// `--vertical`: every result as `\G` prints it.
@@ -916,6 +919,9 @@ fn pg_tag(sql: &str, n: u64) -> String {
 /// where the error names something found in the statement, then DETAIL and
 /// HINT.
 fn pg_error(e: &str, sql: &str) -> String {
+    // The server's position (the P field) when it sent one.
+    let server_pos = crate::DbError::parse(Engine::Postgres, e).position;
+    let e = crate::error::without_position(e);
     let mut lines = e.lines();
     let first = lines.next().unwrap_or("");
     // The driver writes "SEVERITY CODE: message".
@@ -926,7 +932,7 @@ fn pg_error(e: &str, sql: &str) -> String {
         _ => return e.to_string(),
     };
     let mut out = vec![format!("{sev}:  {msg}")];
-    if let Some(pos) = error_position(&msg, sql) {
+    if let Some(pos) = server_pos.filter(|&p| p <= sql.chars().count()).or_else(|| error_position(&msg, sql)) {
         out.extend(line_excerpt(sql, pos));
     }
     for l in lines {
@@ -1196,6 +1202,7 @@ pub(crate) mod tests {
             note: None,
             kind: crate::engine::StatementKind::Read,
             warnings: 0,
+            sent: None,
         }
     }
 
@@ -1259,6 +1266,18 @@ pub(crate) mod tests {
             e,
             "ERROR:  column \"reviewd_by\" of relation \"nfs_recon_exception_queue\" does not exist\nLINE 1: UPDATE nfs.nfs_recon_exception_queue SET reviewd_by = 'mk' W...\n                                                 ^"
         );
+        // The server's position (the driver's POSITION line) places the
+        // caret where no name in the message would, and is not shown.
+        let e = f.format(
+            &result("SELECT 1 FROM t WHERE (", Outcome::Error("ERROR 42601: syntax error at end of input\nPOSITION: 24".into()), 0),
+            false,
+        );
+        assert_eq!(e, "ERROR:  syntax error at end of input\nLINE 1: SELECT 1 FROM t WHERE (;\n                               ^");
+        let e = f.format(
+            &result("SELECT b FROM t", Outcome::Error("ERROR 42703: column \"b\" does not exist\nHINT: h\nPOSITION: 8".into()), 0),
+            false,
+        );
+        assert_eq!(e, "ERROR:  column \"b\" does not exist\nLINE 1: SELECT b FROM t;\n               ^\nHINT:  h");
     }
 
     #[test]

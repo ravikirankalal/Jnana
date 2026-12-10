@@ -46,6 +46,11 @@ pub(crate) struct ScriptFile {
     /// count as a change made elsewhere: a name written just after an
     /// autosave would otherwise show "changed on disk".
     pub(crate) sent: std::collections::VecDeque<u64>,
+    /// What the file holds, as far as the tab knows (its hash): the text
+    /// it opened with, then each text its saves wrote. An edit that puts
+    /// the text back to it leaves nothing unsaved, even before the
+    /// pending (identical) write lands.
+    pub(crate) on_disk: Option<u64>,
     /// A change was reported while edits were waiting to be saved: the tab
     /// holds its writes and checks the file again once its own writes have
     /// landed, and only then asks (see `QueryTab::on_disk_change`).
@@ -66,6 +71,19 @@ impl ScriptFile {
         while self.sent.len() > SENT_KEPT {
             self.sent.pop_front();
         }
+    }
+
+    /// The newest text this tab handed to the file has landed (its saver
+    /// reports Saved with nothing pending): the file holds it.
+    pub(crate) fn note_saved(&mut self) {
+        if let Some(newest) = self.sent.back() {
+            self.on_disk = Some(*newest);
+        }
+    }
+
+    /// Whether the file holds `text` already, as far as the tab knows.
+    pub(crate) fn holds(&self, text: &str) -> bool {
+        self.on_disk == Some(text_hash(text))
     }
 
     /// Whether `text` is one this tab wrote recently.

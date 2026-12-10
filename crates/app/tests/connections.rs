@@ -50,7 +50,7 @@ fn restore_with_prod_in_front(ui: &Ui, cx: &mut TestAppContext) -> Uuid {
     let session = SavedSession {
         connections: vec![
             SavedConnection { id: profile().id, tabs: Vec::new() },
-            SavedConnection { id: prod, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into() }] },
+            SavedConnection { id: prod, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None }] },
         ],
         front: Some(prod),
     };
@@ -128,7 +128,7 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
     let tab_id = tab.entity_id();
     cx.update(|cx| {
         Transactions::ensure(cx).update(cx, |t, cx| {
-            let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0 };
+            let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0, by: None };
             t.record(SessionKey::first(connection), run, cx)
         })
     });
@@ -336,7 +336,7 @@ fn restored_table_tabs_run_their_query_only_once_shown(cx: &mut TestAppContext) 
     let ui = boot(cx);
     ui.settle_connection(cx);
     let prod = add_prod(cx);
-    let table = |name: &str| SavedTab::Table { schema: "public".into(), name: name.into() };
+    let table = |name: &str| SavedTab::Table { schema: "public".into(), name: name.into(), state: None };
     let session = SavedSession {
         connections: vec![
             SavedConnection { id: profile().id, tabs: Vec::new() },
@@ -423,7 +423,7 @@ fn restore_with_staging_in_front(ui: &Ui, cx: &mut TestAppContext) {
     let session = SavedSession {
         connections: vec![
             SavedConnection { id: profile().id, tabs: Vec::new() },
-            SavedConnection { id: STG_ID, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into() }] },
+            SavedConnection { id: STG_ID, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into(), state: None }] },
         ],
         front: Some(STG_ID),
     };

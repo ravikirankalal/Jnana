@@ -191,29 +191,71 @@ impl Workspace {
     }
 
     /// Closes terminal `tab` now: its connection closes and its saved blocks
-    /// are forgotten.
-    fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+    /// are forgotten (an agent's `close_terminal`, 14k, too).
+    pub(crate) fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.terminals.iter().position(|(_, t)| t == tab) else { return };
+        // An agent's write waiting for the user never runs once its
+        // terminal is gone (the agent's close says which; none left here).
+        crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
         let (connection, _) = self.terminals.remove(ix);
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
         self.nav.remove(tab.entity_id());
         tab.update(cx, |t, cx| t.close(false, cx));
+        self.recheck_holds(connection, cx);
         self.persist_session(cx);
         self.focus_front(window, cx);
         cx.notify();
     }
 
+    /// 14i: a tab on `connection` closed; an agent session with no terminal
+    /// or file left there lets the connection go.
+    pub(crate) fn recheck_holds(&self, connection: Uuid, cx: &mut Context<Self>) {
+        let terminals = self.terminals_of(connection);
+        let files: Vec<Entity<jnana_query::QueryTab>> =
+            self.conns.tabs().iter().filter(|c| c.id == connection).flat_map(|c| c.all().cloned()).collect();
+        crate::agents::tabs_closed(connection, &terminals, &files, cx);
+    }
+
+    /// 14k: the Agent page's "Close finished agent terminals": agents'
+    /// terminals whose session expired and that run nothing.
+    pub(crate) fn finished_agent_terminals(&self, connection: Uuid, cx: &gpui_kit::App) -> Vec<Entity<TerminalTab>> {
+        self.terminals_of(connection).into_iter().filter(|t| crate::agents::is_finished(t, cx)).collect()
+    }
+
+    pub(crate) fn close_finished_agent_terminals(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in self.finished_agent_terminals(connection, cx) {
+            // Nothing runs there, but a transaction may still be open: ask.
+            self.request_close_terminal(&tab, window, cx);
+        }
+    }
+
+    /// Release on the Agent page (14i, canvas decision 2): the agent holding
+    /// `connection` loses its hold; its terminals there stay open as the
+    /// user's.
+    pub(crate) fn release_agent_on(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let held: Vec<Entity<TerminalTab>> = self
+            .terminals_of(connection)
+            .into_iter()
+            .filter(|t| crate::agents::holds_terminal(t, cx))
+            .collect();
+        for tab in held {
+            tab.update(cx, |t, cx| t.release_agent(cx));
+        }
+        crate::agents::release(connection, cx);
+    }
+
     /// Closes the terminals of `connection` (its tab closed, or its profile
-    /// was deleted).
-    pub(super) fn drop_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+    /// was deleted). `keep`: their saved blocks stay, for when the
+    /// connection opens again (14l).
+    pub(super) fn drop_terminals(&mut self, connection: Uuid, keep: bool, cx: &mut Context<Self>) {
         let tabs = self.terminals_of(connection);
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             self.terminal_subscriptions.remove(&tab.entity_id());
             self.conns.clear_other(tab.entity_id().as_u64());
-            tab.update(cx, |t, cx| t.close(false, cx));
+            tab.update(cx, |t, cx| t.close(keep, cx));
         }
     }
 
@@ -266,6 +308,44 @@ impl Workspace {
                 self.set_agent_mode(connection, *on, cx);
             }
             TerminalEvent::RunningChanged => self.note_user_run(tab, cx),
+            // 14l: the user released the agent on the strip; session.txt
+            // follows. 14i: the agent loses its hold on the connection and
+            // the terminal is the user's (canvas decision 2).
+            TerminalEvent::AgentReleased => {
+                let connection = tab.read(cx).connection();
+                crate::agents::forget_terminal(tab, cx);
+                self.release_agent_on(connection, cx);
+                self.persist_session(cx);
+            }
+            // Canvas agent-allow: the Commit bar's Always allow (it
+            // committed already), and the chips' switches. Stored, said in
+            // Activity, told to the agent (agents::allow).
+            TerminalEvent::AlwaysAllowCommits { agent } => {
+                let connection = tab.read(cx).connection();
+                match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, jnana_db::AllowKind::Commits, true, cx),
+                    None => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, true, cx),
+                }
+            }
+            TerminalEvent::SetAllowed { agent, kind, on } => {
+                let connection = tab.read(cx).connection();
+                match agent {
+                    Some(agent) => crate::agents::allow::set_agent_kind(agent, connection, *kind, *on, cx),
+                    // Yours on the chip: only commits.
+                    None if *kind == jnana_db::AllowKind::Commits => crate::agents::allow::set_yours(connection, jnana_db::YourAllow::Commits, *on, cx),
+                    None => {}
+                }
+            }
+            TerminalEvent::OpenAgentPrefs => crate::preferences::open_agent_preferences(window, cx),
+            // Canvas agent-status: the strip's ⋯ menu.
+            TerminalEvent::ShowOnAgentPage => {
+                let connection = tab.read(cx).connection();
+                self.show_agent_page(connection, cx);
+            }
+            TerminalEvent::RequestRelease => {
+                let connection = tab.read(cx).connection();
+                self.request_release(connection, window, cx);
+            }
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

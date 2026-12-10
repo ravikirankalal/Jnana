@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent page with terminal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <aside aria-label="Agent" style="{{s.aside}}">
+    <div style="{{s.asideHead}}">
+      <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 500">Agent</span><span style="{{s.small}}">{{conn}}</span></div>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <span style="{{s.wdotBig}}"></span>
+        <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{agentState.title}}</div><div style="{{s.small}}">{{agentState.sub}}</div></div>
+        <button type="button" style="{{s.btn}}">Release</button>
+      </div>
+      <sc-if value="{{chip}}" hint-placeholder-val="{{ true }}">
+        <div style="{{s.chipRow}}">
+          <span style="{{s.chip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="m10.7 12.3 8.8-8.8M16 7l3 3M19 4l2 2"></path></svg>{{chip.text}}</span>
+          <span style="flex: 1"></span>
+          <button type="button" style="{{s.btnXs}}">Revoke</button>
+        </div>
+      </sc-if>
+    </div>
+    <div style="{{s.actHead}}"><span style="font-weight: 500">Activity</span><span style="{{s.small}}">by who ran it</span></div>
+    <div style="{{s.actList}}">
+      <sc-for list="{{acts}}" as="r" hint-placeholder-count="6">
+        <div style="{{r.style}}">
+          <span style="width: 18px; height: 20px; flex: none; display: flex; align-items: center">
+            <sc-if value="{{r.you}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg></sc-if>
+            <sc-if value="{{r.bot}}" hint-placeholder-val="{{ true }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{r.botColor}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></sc-if>
+          </span>
+          <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+            <div style="{{r.headStyle}}">{{r.head}}</div>
+            <sc-if value="{{r.sql}}" hint-placeholder-val="{{ true }}"><div style="{{s.actSql}}">{{r.sql}}</div></sc-if>
+            <sc-if value="{{r.sub}}" hint-placeholder-val="{{ true }}"><div style="{{r.subStyle}}">{{r.sub}}</div></sc-if>
+            <sc-if value="{{r.line}}" hint-placeholder-val="{{ false }}"><div style="{{s.actLine}}">{{r.line}}</div></sc-if>
+            <sc-if value="{{r.btns}}" hint-placeholder-val="{{ false }}">
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px">
+                <sc-for list="{{r.btns}}" as="b" hint-placeholder-count="3"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for>
+              </div>
+            </sc-if>
+            <sc-if value="{{r.note}}" hint-placeholder-val="{{ false }}"><div style="{{s.actNote}}">{{r.note}}</div></sc-if>
+          </div>
+          <span style="{{r.outStyle}}">{{r.out}}</span>
+        </div>
+      </sc-for>
+    </div>
+  </aside>
+  <section aria-label="Terminal" style="{{s.term}}">
+    <div style="{{s.tabRow}}">
+      <span style="{{s.tabOn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>Claude Code, Terminal 1</span>
+      <span style="{{s.tabOff}}">orders_on_hold.sql</span>
+      <span style="flex: 1"></span>
+      <span style="{{s.tabConn}}">{{conn}}</span>
+    </div>
+    <div style="{{s.head}}">
+      <span style="{{s.dot}}"></span><span style="{{s.fg}}">Connected</span><span>{{host}}</span><span>pid 41822, own connection</span>
+      <span style="flex: 1"></span><span style="{{s.txn}}">{{txnHead}}</span>
+    </div>
+    <div style="{{s.strip}}">
+      <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Claude Code is working in this tab. Watch it here, and type at your prompt too.</span>
+      <sc-if value="{{chip}}" hint-placeholder-val="{{ true }}">
+        <span style="{{s.chipStrip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="m10.7 12.3 8.8-8.8M16 7l3 3M19 4l2 2"></path></svg>{{chip.text}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span>
+      </sc-if>
+      <span style="{{s.access}}">{{access}}</span>
+      <button type="button" style="{{s.btn}}">Release</button>
+    </div>
+    <div style="{{s.body}}">
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="10">
+        <div style="{{r.style}}"><sc-for list="{{r.segs}}" as="g" hint-placeholder-count="2"><span style="{{g.style}}">{{g.t}}</span></sc-for></div>
+      </sc-for>
+      <sc-if value="{{card}}" hint-placeholder-val="{{ true }}">
+        <div style="{{s.cardWrap}}">
+          <div style="{{card.box}}">
+            <div style="{{s.cardHead}}">
+              <span style="{{card.tagStyle}}">{{card.tag}}</span>
+              <span style="{{s.cardTitle}}">{{card.title}}</span>
+              <span style="font-weight: 500; white-space: nowrap">{{card.name}}</span>
+              <span style="{{s.cardSub}}">{{card.sub}}</span>
+            </div>
+            <div style="{{s.cardBody}}">
+              <sc-for list="{{card.rows}}" as="c" hint-placeholder-count="4">
+                <div style="display: flex; gap: 8px; align-items: flex-start"><span style="{{s.cardLabel}}">{{c.l}}</span><span style="{{c.style}}">{{c.v}}</span></div>
+              </sc-for>
+              <sc-if value="{{card.typed}}" hint-placeholder-val="{{ false }}">
+                <div style="display: flex; gap: 8px; align-items: center"><span style="{{s.cardLabel}}">Type</span><span style="{{s.input}}">{{card.typed}}<span style="{{s.inCaret}}"></span></span><span style="{{s.small}}">{{card.typedHint}}</span></div>
+              </sc-if>
+            </div>
+            <div style="{{card.foot}}">
+              <span style="flex: 1; min-width: 0">{{card.note}}</span>
+              <sc-for list="{{card.btns}}" as="b" hint-placeholder-count="3"><button type="button" style="{{b.style}}" title="{{b.tip}}">{{b.label}}</button></sc-for>
+              <sc-if value="{{card.tip}}" hint-placeholder-val="{{ true }}"><div role="tooltip" style="{{card.tipStyle}}">{{card.tip}}</div></sc-if>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+      <sc-if value="{{bar}}" hint-placeholder-val="{{ false }}">
+        <div style="{{s.cardWrap}}">
+          <div role="alert" style="{{s.gate}}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.ochre}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 3px"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"></path><path d="M12 9v4M12 17h.01"></path></svg>
+            <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+              <div style="{{s.fg}}">UPDATE changed 3 rows in Staging Postgres.</div>
+              <div style="{{s.gateNote}}">Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;</div>
+              <div style="{{s.wait}}">Claude Code is waiting for your Commit or Roll back</div>
+            </div>
+            <sc-for list="{{bar.btns}}" as="b" hint-placeholder-count="3"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for>
+            <div role="tooltip" style="{{bar.tipStyle}}">{{bar.tip}}</div>
+          </div>
+        </div>
+      </sc-if>
+      <div style="{{s.promptRow}}">
+        <span style="{{s.pill}}">pg 16</span><span style="{{s.pill}}">{{who}}</span>
+        <sc-if value="{{inTxn}}" hint-placeholder-val="{{ true }}"><span style="{{s.pillTxn}}">txn</span></sc-if>
+        <span style="{{s.chev}}">❯</span><span style="{{s.caret}}"></span>
+      </div>
+      <sc-if value="{{menu}}" hint-placeholder-val="{{ false }}">
+        <div role="menu" style="{{s.menu}}">
+          <div style="{{s.menuHead}}">Claude Code on Staging Postgres, since 16:58</div>
+          <sc-for list="{{menu}}" as="m" hint-placeholder-count="3"><div role="menuitem" style="{{m.style}}"><span style="flex: 1; display: flex; flex-direction: column"><span>{{m.label}}</span><span style="{{s.small}}">{{m.hint}}</span></span><sc-if value="{{m.sw}}" hint-placeholder-val="{{ true }}"><span role="switch" aria-checked="{{m.aria}}" aria-label="{{m.label}}" style="{{m.swS}}"><span style="{{m.knobS}}"></span></span></sc-if></div></sc-for>
+        </div>
+      </sc-if>
+    </div>
+    <div style="{{s.statusBar}}">
+      <span>PostgreSQL 16.4</span><span>shop</span><span style="flex: 1"></span>
+      <span style="{{s.statusPill}}"><span style="{{s.wdot}}"></span>{{statusText}}</span>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"scene":{"editor":"enum","options":["ask","gate","prod","commit","allowed"],"default":"ask"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const scene = this.props.scene ?? 'ask';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', popover: '#1E2128',
+      primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)', primaryLine: 'rgba(125,155,240,0.40)',
+      green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72', warnTint: 'rgba(224,174,92,0.10)', warnLine: 'rgba(224,174,92,0.55)', redTint: 'rgba(240,124,114,0.08)', redLine: 'rgba(240,124,114,0.55)',
+      kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', shadow: '0 8px 24px rgba(0,0,0,0.45)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', popover: '#FBFBF9',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)', primaryLine: 'rgba(45,86,200,0.35)',
+      green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F', warnTint: 'rgba(143,90,13,0.06)', warnLine: 'rgba(143,90,13,0.55)', redTint: 'rgba(179,54,47,0.06)', redLine: 'rgba(179,54,47,0.55)',
+      kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', shadow: '0 8px 24px rgba(30,34,43,0.14)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const prod = scene === 'prod';
+    const conn = prod ? 'Shop prod' : 'Staging Postgres';
+    const host = prod ? 'db.example.internal:5432' : 'staging.example.internal:5432';
+    const who = prod ? 'app@shop' : 'jnana@shop';
+
+    // Buttons
+    const bBase = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 500 12.5px ' + sans + '; white-space: nowrap;';
+    const B = {
+      outline: bBase + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      always: bBase + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      alwaysOff: bBase + ' border: 1px dashed ' + t.border + '; background: transparent; color: ' + t.mutedFg + '; opacity: 0.75; cursor: not-allowed;',
+      primary: bBase + ' border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
+      danger: bBase + ' border: 1px solid ' + t.red + '; background: ' + t.red + '; color: ' + t.onPrimary + '; opacity: 0.55;',
+      warn: bBase + ' border: 1px solid ' + t.ochre + '; background: ' + t.ochre + '; color: ' + t.onPrimary + ';'
+    };
+    const xs = (st) => st.replace('height: 26px; padding: 0 10px', 'height: 22px; padding: 0 8px').replace('12.5px', '12px');
+
+    // SQL colouring and terminal lines
+    const KW = /^(select|from|where|and|update|set|order|by|count|commit)$/i;
+    const hl = (src) => src.split(/('[^']*'|\s+|[(),;*=])/).filter((x) => x).map((w) => ({ t: w,
+      style: 'white-space: pre; color: ' + (/^'/.test(w) ? t.str : /^\d+$/.test(w) ? t.num : KW.test(w) ? t.kw : t.fg) + ';' }));
+    const lineBase = 'display: flex; align-items: center; min-height: 20px; padding: 0 16px 0 40px; ';
+    const muted = (x) => ({ style: lineBase + 'font-family: ' + mono + '; color: ' + t.mutedFg + ';', segs: [{ t: x, style: 'white-space: pre;' }] });
+    const out = (x) => ({ style: lineBase + 'font-family: ' + mono + ';', segs: [{ t: x, style: 'white-space: pre; color: ' + t.fg + ';' }] });
+    const gap = { style: 'height: 10px;', segs: [] };
+    const head = (name, step, allowed) => ({ style: lineBase + 'gap: 8px; margin-top: 2px; font-family: ' + sans + '; font-size: 12px;', segs: [
+      { t: 'Claude Code', style: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 8px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + ';' },
+      { t: name, style: 'color: ' + t.fg + '; font-size: 13px; font-weight: 500;' },
+      { t: allowed ? 'Always allowed' : '', style: allowed ? 'margin-left: 8px; height: 18px; padding: 0 6px; border: 1px solid ' + t.primaryLine + '; border-radius: 4px; color: ' + t.primary + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' : '' },
+      { t: '', style: 'flex: 1;' },
+      { t: step, style: 'height: 18px; padding: 0 6px; border: 1px solid ' + t.border + '; border-radius: 4px; color: ' + t.mutedFg + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' }] });
+    const reason = (x) => ({ style: lineBase + 'font-family: ' + sans + '; font-size: 12px; font-style: italic; color: ' + t.mutedFg + ';', segs: [{ t: x, style: '' }] });
+    const answer = (x, col) => ({ style: lineBase + 'font-family: ' + sans + '; font-size: 12px; color: ' + (col || t.mutedFg) + ';', segs: [{ t: x, style: '' }] });
+    const run = (sql, ms) => ({ style: lineBase.replace('padding: 0 16px 0 40px', 'padding: 0 16px 0 18px') + 'gap: 8px; font-family: ' + mono + ';', segs: [
+      { t: ms ? '●' : '', style: 'width: 14px; text-align: center; font-size: 7px; color: ' + t.green + ';' },
+      { t: who, style: 'font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + '; margin-right: 8px;' },
+      { t: '❯', style: 'color: ' + t.lineNo + '; margin-right: 8px;' }].concat(hl(sql), [{ t: '', style: 'flex: 1;' }, { t: ms || '', style: 'font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + ';' }]) });
+
+    const opening = [
+      { style: lineBase + 'font-family: ' + mono + ';', segs: [{ t: 'PostgreSQL 16.4 on ' + host + ' · database shop as ' + who.split('@')[0], style: 'color: ' + t.fg + ';' }] },
+      muted('Own connection, pid 41822. SQL only: it never starts programs.')
+    ];
+    const read = [
+      gap, head('Pending orders of customer 4410', 'Step 2', false), reason('To see what the hold would touch'),
+      run("select id, status, total from orders where customer_id = 4410 and status = 'pending';", '3.8 ms'),
+      out('  id   | status  |  total'), out('-------+---------+--------'), out(' 88102 | pending | 412.00'), out(' 88117 | pending |  96.50'), out(' 88140 | pending | 230.00'), out('(3 rows)')
+    ];
+    const holdSql = "update orders set status = 'on_hold' where customer_id = 4410 and status = 'pending';";
+    let rows = opening.concat(read);
+    let card = null, bar = null, menu = null, chip = null, inTxn = false, txnHead = '';
+    const tipBox = (right, bottom) => 'position: absolute; right: ' + right + 'px; bottom: ' + bottom + 'px; width: 330px; padding: 8px 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; color: ' + t.fg + '; font-size: 12px; line-height: 17px; white-space: normal; text-align: left; z-index: 2;';
+    const cardBox = (tone, tint) => 'display: flex; flex-direction: column; max-width: 720px; border-radius: 8px; border: 1px solid ' + tone + '; background: ' + tint + '; font-family: ' + sans + ';';
+    const cardFoot = (tone) => 'position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid ' + tone + '; font-size: 12px; color: ' + t.mutedFg + ';';
+    const tag = (bg) => 'flex: none; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 18px; background: ' + bg + '; color: ' + t.onPrimary + ';';
+    const fgv = 'color: ' + t.fg + ';', monov = 'font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + ';';
+
+    let acts, agentState, access, statusText;
+    const base = 'display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;';
+    const one = 'font-size: 13px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
+    const subS = 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
+    const outS = 'flex: none; font-size: 12px; line-height: 20px; color: ' + t.mutedFg + ';';
+    const A = (o) => ({ you: false, bot: true, botColor: t.primary, sql: '', sub: '', line: '', note: '', btns: null, out: '', style: base, headStyle: one, subStyle: subS, outStyle: outS, ...o });
+    const waitRow = (o) => A({ style: base + ' margin: 2px 0; border: 1px solid ' + (o.red ? t.redLine : t.warnLine) + '; background: ' + (o.red ? t.redTint : t.warnTint) + ';', outStyle: outS.replace(t.mutedFg, t.ochre), out: 'waiting', headStyle: one + ' font-weight: 500;', ...o });
+    const early = [
+      A({ head: 'Opened Terminal 1', sub: 'Step 1 · To look at customer 4410’s orders' }),
+      A({ head: 'Pending orders of customer 4410', headStyle: one + ' font-weight: 500;', sql: "select id, status, total from orders where customer_id = 4410 and status = 'pending'", sub: 'Step 2 · To see what the hold would touch', out: '3 rows' })
+    ];
+
+    if (scene === 'ask') {
+      rows = rows.concat([gap, head('Put customer 4410’s pending orders on hold', 'Step 3', false)]);
+      card = {
+        box: cardBox(t.warnLine, t.warnTint), tag: 'Real run', tagStyle: tag(t.ochre), title: 'Run this write for real?', name: 'Put customer 4410’s pending orders on hold',
+        sub: 'Claude Code asks before it writes on Staging Postgres',
+        rows: [
+          { l: 'Why', v: 'The customer asked to pause delivery while they move house.', style: fgv },
+          { l: 'Statement', v: holdSql, style: monov },
+          { l: 'Dry run', v: 'Would update 3 rows in orders: 88102, 88117, 88140. Rolled back; nothing changed.', style: fgv },
+          { l: 'Runs as', v: 'jnana on Staging Postgres, in its own transaction', style: fgv }
+        ],
+        typed: '', typedHint: '', foot: cardFoot(t.warnLine), note: 'Claude Code waits for your answer. Esc is Don’t run.',
+        btns: [{ label: 'Don’t run', style: B.outline, tip: '' }, { label: 'Always allow Claude Code’s edits', style: B.always, tip: '' }, { label: 'Allow', style: B.primary, tip: '' }],
+        tip: 'Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Deletes, schema changes and commits still ask. Each edit still dry-runs first. Revoke it from the strip or Preferences › Agents.',
+        tipStyle: tipBox(66, 40)
+      };
+      acts = early.concat([waitRow({ head: 'Put customer 4410’s pending orders on hold', sql: holdSql, sub: 'Step 3 · Wants to update', line: 'Dry run: would update 3 rows. Waits for your OK.',
+        btns: [{ label: 'Don’t run', style: xs(B.outline) }, { label: 'Always allow Claude Code’s edits', style: xs(B.always) }, { label: 'Allow', style: xs(B.primary) }] })]);
+      agentState = { title: 'Claude Code is waiting for you', sub: 'Step 3 needs your OK' };
+      access = 'Ask before writes'; statusText = 'Claude Code is waiting for your OK on Staging Postgres';
+    } else if (scene === 'gate') {
+      chip = { text: 'Always allowed: edits, deletes' };
+      rows = rows.concat([gap, head('Clear the test queue', 'Step 4', false), reason('From cleanup.sql, statement 2 of 3')]);
+      card = {
+        box: cardBox(t.warnLine, t.warnTint), tag: 'Real run', tagStyle: tag(t.ochre), title: 'Run DELETE on every row of jnana_q?', name: 'Clear the test queue',
+        sub: 'Claude Code runs cleanup.sql on Staging Postgres',
+        rows: [
+          { l: 'Why', v: 'Empty the queue before the next import test.', style: fgv },
+          { l: 'Check', v: 'The statement has no WHERE clause, so it changes the whole table.', style: fgv + ' font-weight: 500;' },
+          { l: 'Always allow', v: 'Covers Claude Code’s deletes, not deletes on every row. To cover those, switch on Deletes on every row in Preferences › Agents.', style: 'color: ' + t.mutedFg + ';' },
+          { l: 'Statement', v: 'DELETE FROM jnana_q', style: monov },
+          { l: 'Dry run', v: 'None: statements from a file can’t be dry-run yet. Read it before you run it.', style: fgv },
+          { l: 'Runs as', v: 'jnana on Staging Postgres, in its own transaction', style: fgv }
+        ],
+        typed: '', typedHint: '', foot: cardFoot(t.warnLine), note: 'Claude Code’s deletes are always allowed here, but not deletes on every row. Esc is Don’t run.',
+        btns: [{ label: 'Don’t run', style: B.outline, tip: '' }, { label: 'Run anyway', style: B.warn, tip: '' }],
+        tip: '', tipStyle: ''
+      };
+      acts = early.concat([
+        A({ head: 'Remove expired test rows', headStyle: one + ' font-weight: 500;', sql: "delete from jnana_q where created_at < now() - interval '1 day'", sub: 'Step 3 · cleanup.sql · Always allowed by you', subStyle: subS.replace(t.mutedFg, t.primary), out: '12 rows' }),
+        waitRow({ head: 'Run DELETE on every row of jnana_q?', sql: 'DELETE FROM jnana_q', sub: 'Step 4 · cleanup.sql · Clear the test queue', line: 'No WHERE clause, so it changes the whole table. Its deletes are always allowed, but not on every row.',
+          btns: [{ label: 'Don’t run', style: xs(B.outline) }, { label: 'Run anyway', style: xs(B.warn) }] })
+      ]);
+      agentState = { title: 'Claude Code is waiting for you', sub: 'Step 4 needs your answer' };
+      access = 'Ask before writes'; statusText = 'Claude Code is waiting for your OK on Staging Postgres';
+    } else if (scene === 'prod') {
+      rows = rows.concat([gap, head('Put customer 4410’s pending orders on hold', 'Step 3', false), answer('Dry run · you clicked Dry run · would update 3 rows · 16:57')]);
+      card = {
+        box: cardBox(t.redLine, t.redTint), tag: 'Real run', tagStyle: tag(t.red), title: 'Run it for real on Production?', name: 'Put customer 4410’s pending orders on hold',
+        sub: 'Claude Code asks before it writes on Shop prod',
+        rows: [
+          { l: 'Why', v: 'The customer asked to pause delivery while they move house.', style: fgv },
+          { l: 'Statement', v: holdSql, style: monov },
+          { l: 'Dry run', v: 'Would update 3 rows in orders: 88102, 88117, 88140. Rolled back; nothing changed.', style: fgv },
+          { l: 'Runs as', v: 'app on Shop prod, in its own transaction', style: fgv }
+        ],
+        typed: 'Shop pr', typedHint: 'Type Shop prod to run it', foot: cardFoot(t.redLine), note: 'Production asks every time, so Always allow is off here. Esc is Don’t run.',
+        btns: [{ label: 'Don’t run', style: B.outline, tip: '' }, { label: 'Always allow Claude Code’s edits', style: B.alwaysOff, tip: 'Production asks every time' }, { label: 'Run it', style: B.danger, tip: '' }],
+        tip: 'Production asks every time. Always allow never covers it, for writes or commits.',
+        tipStyle: tipBox(68, 40)
+      };
+      acts = early.concat([
+        A({ head: 'Put customer 4410’s pending orders on hold', headStyle: one + ' font-weight: 500;', sql: holdSql, sub: 'Step 3 · Dry run · You clicked Dry run', out: '3 rows' }),
+        waitRow({ red: true, head: 'Put customer 4410’s pending orders on hold', sql: holdSql, sub: 'Step 3 · Wants to update, on Production', line: 'Dry run: would update 3 rows. Type its name to run it.',
+          btns: [{ label: 'Don’t run', style: xs(B.outline) }, { label: 'Type its name in the terminal', style: xs(B.primary) }], note: 'Production asks every time; no Always allow.' })
+      ]);
+      agentState = { title: 'Claude Code is waiting for you', sub: 'Step 3 needs Shop prod typed' };
+      access = 'Production · ask before writes'; statusText = 'Claude Code is waiting for your OK on Shop prod';
+    } else if (scene === 'commit') {
+      rows = rows.concat([gap, head('Put customer 4410’s pending orders on hold', 'Step 3', false), reason('Allowed by you at 16:58'), run(holdSql, '2.1 ms'), out('UPDATE 3')]);
+      bar = {
+        btns: [{ label: 'Roll back', style: B.outline }, { label: 'Always allow Claude Code’s commits', style: B.always }, { label: 'Commit', style: B.warn }],
+        tip: 'Commit this, and let Claude Code commit its own transactions on Staging Postgres without asking. Your own commits are separate (Always allow my commits). A transaction with your writes in it still waits for you.',
+        tipStyle: tipBox(80, 48)
+      };
+      inTxn = true; txnHead = 'In transaction · 1 write · open 42 s';
+      acts = early.concat([
+        A({ head: 'Put customer 4410’s pending orders on hold', headStyle: one + ' font-weight: 500;', sql: holdSql, sub: 'Step 3 · Allowed by you', out: '3 rows' }),
+        waitRow({ head: 'Commit the hold', sub: 'Step 4 · Wants to commit', line: 'UPDATE changed 3 rows. Nothing is committed until you choose.',
+          btns: [{ label: 'Roll back', style: xs(B.outline) }, { label: 'Always allow Claude Code’s commits', style: xs(B.always) }, { label: 'Commit', style: xs(B.warn) }] })
+      ]);
+      agentState = { title: 'Claude Code is waiting for you', sub: 'Step 4 needs your Commit or Roll back' };
+      access = 'Ask before writes · Confirm commits'; statusText = 'Claude Code is waiting for your Commit on Staging Postgres';
+    } else {
+      chip = { text: 'Always allowed: edits, commits' };
+      rows = opening.concat([
+        gap, head('Put customer 4410’s pending orders on hold', 'Step 3', false), reason('Always allow chosen by you at 16:58'), run(holdSql, '2.1 ms'), out('UPDATE 3'),
+        answer('Always allow Claude Code’s edits · from now on its edits on Staging Postgres run without asking, after a dry run · 16:58'),
+        gap, head('Hold customer 5120’s pending orders', 'Step 5', true), reason('Always allowed by you since 16:58 · dry run first: would update 2 rows, rolled back'),
+        run("update orders set status = 'on_hold' where customer_id = 5120 and status = 'pending';", '1.9 ms'), out('UPDATE 2'),
+        gap, head('Commit the holds', 'Step 6', true), run('commit;', '0.8 ms'), out('COMMIT'),
+        answer('Committed automatically · Always allow for Claude Code · 17:06', t.primary)
+      ]);
+      const swOff = 'flex: none; position: relative; width: 28px; height: 16px; border-radius: 8px; background: ' + t.border + ';';
+      const knobOff = 'position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: ' + t.bg + ';';
+      menu = [
+        { label: 'Edits without asking', hint: 'UPDATE, INSERT, MERGE · since 16:58', sw: true, on: true },
+        { label: 'Deletes without asking', hint: 'DELETE, TRUNCATE · asks each time', sw: true, on: false },
+        { label: 'Schema changes without asking', hint: 'CREATE, ALTER, DROP · asks each time', sw: true, on: false },
+        { label: 'Commits without asking', hint: 'its own transactions · since 17:04', sw: true, on: true },
+        { label: 'Preferences › Agents…', hint: '', sw: false, on: false }
+      ].map((m, i) => ({ ...m, aria: m.on ? 'true' : 'false',
+        swS: m.on ? swOff.replace(t.border, t.primary) : swOff,
+        knobS: m.on ? knobOff.replace('left: 2px', 'right: 2px').replace(t.bg, t.onPrimary) : knobOff,
+        style: 'display: flex; align-items: center; gap: 12px; min-height: 28px; padding: 4px 10px; border-radius: 4px; font-size: 13px; line-height: 18px;' + (i === 0 ? ' background: ' + t.sel + ';' : '') + (i === 4 ? ' border-top: 1px solid ' + t.border + '; border-radius: 0; margin-top: 4px;' : '') }));
+      const jn = (head, out) => A({ botColor: t.mutedFg, head, headStyle: 'font-size: 12.5px; line-height: 18px; color: ' + t.fg + ';', out });
+      acts = early.concat([
+        A({ head: 'Put customer 4410’s pending orders on hold', headStyle: one + ' font-weight: 500;', sql: holdSql, sub: 'Step 3 · You chose Always allow', out: '3 rows' }),
+        A({ you: true, bot: false, head: 'You chose Always allow Claude Code’s edits on Staging Postgres · 16:58', headStyle: 'font-size: 12.5px; line-height: 18px; color: ' + t.fg + ';' }),
+        A({ head: 'Committed', sub: 'Step 4 · You chose Always allow Claude Code’s commits · 17:04' }),
+        A({ head: 'Hold customer 5120’s pending orders', headStyle: one + ' font-weight: 500;', sql: "update orders set status = 'on_hold' where customer_id = 5120 and status = 'pending'", sub: 'Step 5 · Always allowed by you · dry run first', subStyle: subS.replace(t.mutedFg, t.primary), out: '2 rows' }),
+        A({ head: 'Committed automatically', sub: 'Step 6 · Always allow for Claude Code · 17:06', subStyle: subS.replace(t.mutedFg, t.primary) }),
+        waitRow({ head: 'Remove customer 5120’s cancelled drafts', sql: "delete from orders where customer_id = 5120 and status = 'draft'", sub: 'Step 7 · Wants to delete', line: 'Dry run: would delete 4 rows. Edits are always allowed; deletes ask on their own.',
+          btns: [{ label: 'Don’t run', style: xs(B.outline) }, { label: 'Always allow Claude Code’s deletes', style: xs(B.always) }, { label: 'Allow', style: xs(B.primary) }] })
+      ]);
+      acts = acts.slice(1);
+      agentState = { title: 'Claude Code is waiting for you', sub: 'Step 7 needs your OK: a delete' };
+      access = 'Ask before writes'; statusText = 'Claude Code is waiting for your OK on Staging Postgres';
+    }
+
+    const s = {
+      root: 'width: 1280px; height: 800px; display: flex; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      aside: 'flex: none; width: 390px; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      asideHead: 'flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; border-bottom: 1px solid ' + t.border + ';',
+      small: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      wdotBig: 'flex: none; width: 8px; height: 8px; margin: 0 2px; border-radius: 50%; background: ' + t.ochre + ';',
+      chipRow: 'display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid ' + t.primaryLine + '; background: ' + t.agentTint + ';',
+      chip: 'display: inline-flex; align-items: center; gap: 6px; color: ' + t.primary + '; font-size: 12.5px; font-weight: 500;',
+      chipStrip: 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px 0 8px; border-radius: 5px; border: 1px solid ' + t.primaryLine + '; background: ' + t.sel + '; color: ' + t.primary + '; font-size: 12px; font-weight: 500;',
+      actHead: 'flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px;',
+      actList: 'flex: 1; min-height: 0; overflow: hidden; padding: 0 4px; display: flex; flex-direction: column; gap: 1px;',
+      actSql: 'font-family: ' + mono + '; font-size: 11.5px; line-height: 17px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      actLine: 'font-size: 12px; line-height: 17px; color: ' + t.fg + ';',
+      actNote: 'font-size: 11.5px; line-height: 16px; color: ' + t.mutedFg + '; padding-top: 4px;',
+      btn: 'flex: none; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12px ' + sans + ';',
+      btnXs: 'flex: none; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid ' + t.primaryLine + '; background: ' + t.bg + '; color: ' + t.primary + '; font: 500 12px ' + sans + ';',
+      term: 'flex: 1; min-width: 0; display: flex; flex-direction: column;',
+      tabRow: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      tabOn: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; background: ' + t.bg + '; color: ' + t.fg + '; border-right: 1px solid ' + t.border + '; font-weight: 500;',
+      tabOff: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
+      tabConn: 'display: flex; align-items: center; padding: 0 14px; color: ' + (prod ? t.red : t.mutedFg) + '; font-size: 12px;',
+      head: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      dot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';',
+      fg: 'color: ' + t.fg + ';',
+      txn: 'color: ' + t.ochre + '; white-space: nowrap;',
+      strip: 'flex: none; display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 4px 16px; box-sizing: border-box; border-bottom: 1px solid ' + t.border + '; background: ' + t.agentTint + ';',
+      access: 'flex: none; font-size: 12px; color: ' + t.mutedFg + ';',
+      body: 'position: relative; flex: 1; min-height: 0; overflow: hidden; padding: 8px 0; line-height: 20px;',
+      cardWrap: 'position: relative; padding: 6px 16px 2px 40px;',
+      cardHead: 'display: flex; align-items: center; gap: 8px; padding: 10px 14px 8px; flex-wrap: wrap;',
+      cardTitle: 'font-size: 14px; font-weight: 600;',
+      cardSub: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      cardBody: 'display: flex; flex-direction: column; gap: 6px; padding: 0 14px 10px;',
+      cardLabel: 'flex: none; width: 90px; color: ' + t.mutedFg + ';',
+      input: 'display: inline-flex; align-items: center; width: 240px; height: 26px; box-sizing: border-box; padding: 0 8px; border: 1px solid ' + t.primary + '; border-radius: 6px; background: ' + t.bg + '; font-size: 13px;',
+      inCaret: 'display: inline-block; width: 1px; height: 14px; margin-left: 1px; background: ' + t.primary + ';',
+      gate: 'position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 8px 12px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + (dark ? 'rgba(224,174,92,0.16)' : 'rgba(143,90,13,0.12)') + '; font-family: ' + sans + ';',
+      gateNote: 'font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+      wait: 'margin-top: 4px; font-size: 12px; line-height: 18px; font-weight: 500; color: ' + t.primary + ';',
+      promptRow: 'display: flex; align-items: center; min-height: 22px; margin-top: 10px; padding: 0 16px 0 40px;',
+      pill: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 1px; background: ' + t.muted + '; color: ' + t.mutedFg + '; font-size: 11.5px;',
+      pillTxn: 'display: inline-flex; align-items: center; height: 18px; padding: 0 6px; background: ' + t.warnTint + '; color: ' + t.ochre + '; font-size: 11.5px;',
+      chev: 'margin: 0 8px 0 6px; color: ' + t.primary + '; font-family: ' + mono + ';',
+      caret: 'display: inline-block; width: 2px; height: 16px; background: ' + t.primary + ';',
+      menu: 'position: absolute; top: 2px; right: 250px; width: 330px; padding: 4px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; z-index: 3;',
+      sw: 'flex: none; position: relative; width: 28px; height: 16px; border-radius: 8px; background: ' + t.primary + ';',
+      knob: 'position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: ' + t.onPrimary + ';',
+      menuHead:'padding: 4px 10px 6px; font-size: 12px; color: ' + t.mutedFg + ';',
+      statusBar: 'flex: none; display: flex; align-items: center; gap: 14px; height: 28px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      statusPill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; color: ' + t.fg + ';',
+      wdot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.ochre + ';'
+    };
+    return { t, s, conn, host, who, rows, card, bar, menu, chip, acts, agentState, access, statusText, inTxn, txnHead };
+  }
+}
+</script>
+</body>
+</html>

@@ -11,9 +11,12 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod allow;
 mod approval;
 mod write_rows;
 mod collab;
+mod dry_undo;
+mod last_agent;
 mod naming;
 mod suggest_ui;
 mod suggest_view;
@@ -22,8 +25,10 @@ mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
+pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
+pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
@@ -78,12 +83,33 @@ pub enum TerminalEvent {
     ShowStep(u32),
     /// The header's Agent mode switch was flipped (phase 9).
     SetAgentMode(bool),
+    /// The user released the agent on the strip (14i, 14l): the terminal
+    /// forgot it; the app drops the agent's hold on the connection.
+    AgentReleased,
+    /// The Commit bar's Always allow: commit now, and from now on the
+    /// commits of `agent` (by name), or yours (`None`), on this connection
+    /// don't ask. The app stores it; the tab has already committed.
+    AlwaysAllowCommits { agent: Option<String> },
+    /// A switch in the chip's menu: always allow `kind` for `agent` (by
+    /// name), or for you (`None`, commits), on this connection, or not.
+    SetAllowed { agent: Option<String>, kind: jnana_db::AllowKind, on: bool },
+    /// The chip menu's "Preferences › Agents…".
+    OpenAgentPrefs,
+    /// The strip's ⋯ › Show on the Agent page.
+    ShowOnAgentPage,
+    /// The strip's ⋯ › Release connection…: only a request. The app opens
+    /// the Agent page's confirmation and, on Release connection, calls
+    /// `release_agent` (which emits `AgentReleased`).
+    RequestRelease,
 }
 
 /// An open transaction, for the close guard and the commit gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnSummary {
+    /// The writes counted (with `uncounted`, the server holds more).
     pub writes: usize,
+    /// The server holds writes the parser couldn't count (phase 14n).
+    pub uncounted: bool,
     pub rows: u64,
     /// The first statement that changed data.
     pub first_write: Option<String>,
@@ -106,6 +132,13 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 const RUN_TICK: Duration = Duration::from_millis(100);
 /// How often the open transaction's age repaints.
 const TXN_TICK: Duration = Duration::from_secs(1);
+/// How long the terminal's own connection may take to open (or its
+/// connection to connect first) before it fails with the reason; a wait
+/// for the keychain doesn't count. Under the agent tools' 30 s so an
+/// agent's `open_terminal` gets the failure, not a silent `connected: false`.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+/// How often a connect in progress is checked.
+const CONNECT_TICK: Duration = Duration::from_millis(500);
 
 /// One step of an input, with the file it came from.
 #[derive(Debug, Clone)]
@@ -172,6 +205,64 @@ struct PendingConfirm {
     token: ConfirmToken,
     /// Steps of the input that were left (they are not run).
     left: usize,
+    /// Those steps: Run anyway on a dry run's block carries on with them,
+    /// its undo included.
+    rest: VecDeque<Queued>,
+    /// The statements after the question that were not run (the rest of
+    /// the block's input and of a split input). Neither answer runs them:
+    /// a question stops the input (phase 14 rule).
+    not_run: Vec<String>,
+}
+
+/// How the user answered Jnana's question ("Run anyway, or Esc").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAnswer {
+    RunAnyway,
+    Esc,
+}
+
+/// How the answer was given, so the block can say it ("Run anyway · you,
+/// button"): a later look tells a click from a key (MariaDB retest: the
+/// user wasn't sure what they pressed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmBy {
+    /// The bar's button, clicked.
+    Click,
+    /// The bar's button, pressed with Enter or Space while it had focus
+    /// (Tab moves focus onto it; nothing focuses it by itself).
+    Key,
+    /// Esc (or ⌃C) in the terminal.
+    Esc,
+    /// The user ran something else (typed at the prompt, ⌃R's run, Commit
+    /// or Roll back) while the question was open: it was left.
+    OtherRun,
+    /// The agent's stop (or its dry run's undo) left it.
+    Agent,
+}
+
+impl ConfirmBy {
+    /// The block's line for `answer` given this way.
+    pub fn line(self, answer: ConfirmAnswer) -> &'static str {
+        match (answer, self) {
+            (ConfirmAnswer::RunAnyway, ConfirmBy::Key) => "Run anyway · you, Enter on the focused Run anyway button",
+            (ConfirmAnswer::RunAnyway, _) => "Run anyway · you, button",
+            (ConfirmAnswer::Esc, ConfirmBy::Esc) => "Not run · Esc",
+            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · Enter on the focused Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::OtherRun) => "Not run · you ran something else while Jnana asked",
+            (ConfirmAnswer::Esc, ConfirmBy::Agent) => "Not run · the agent's stop left it",
+        }
+    }
+
+    /// A button's answer: a click, or Enter/Space on it while focused.
+    pub fn of_click(e: &gpui_kit::ClickEvent) -> Self {
+        if e.is_keyboard() { ConfirmBy::Key } else { ConfirmBy::Click }
+    }
+}
+
+/// "2 statements after it not run.", under a block stopped at a question.
+fn not_run_line(n: usize) -> String {
+    format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
 }
 
 /// Where the terminal's own connection is.
@@ -203,6 +294,10 @@ pub struct TerminalTab {
     focus: FocusHandle,
     scroll: ScrollHandle,
     link: Link,
+    /// When the current connect began (reset while the keychain waits),
+    /// and the watch that fails it past [`CONNECT_TIMEOUT`].
+    connect_since: Option<Instant>,
+    connect_watch: Option<Task<()>>,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
@@ -211,6 +306,8 @@ pub struct TerminalTab {
     /// A Production terminal restored at launch: waits for Connect.
     held: bool,
     confirm: Option<PendingConfirm>,
+    /// The last question's answer, with its block and how it was given.
+    last_confirm: Option<(u64, ConfirmAnswer, ConfirmBy)>,
     /// psql: text typed before a meta-command goes back to the prompt.
     put_back: Option<String>,
     copy_format: CopyFormat,
@@ -259,6 +356,20 @@ pub struct TerminalTab {
     agent_mode: Option<bool>,
     /// Whether the agent is still connected (its strip says so).
     agent_connected: bool,
+    /// The agent connected now or last, whether it holds the connection,
+    /// and a rolled-back note (14l, 14j).
+    memory: last_agent::AgentMemory,
+    /// The agent waiting on this terminal's transaction for the user's
+    /// Commit or Roll back (14a): the Commit bar says so.
+    commit_waiter: Option<SharedString>,
+    /// What the user always allows on this connection (the app keeps it
+    /// current; empty on Production).
+    allowances: allow::TabAllowances,
+    /// The agent's state chip on the strip ("Working · step 21"); the app
+    /// pushes it, ticks included.
+    agent_chip: Option<jnana_ui::agent_status::AgentChip>,
+    /// An automatic commit waiting for a run, or its COMMIT running.
+    auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -339,11 +450,14 @@ impl TerminalTab {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             link: Link::Closed,
+            connect_since: None,
+            connect_watch: None,
             running: None,
             spool: None,
             cwd,
             held: restored && production,
             confirm: None,
+            last_confirm: None,
             put_back: None,
             copy_format: CopyFormat::default(),
             copy_menu: None,
@@ -369,6 +483,11 @@ impl TerminalTab {
             collab: collab::Collab::default(),
             agent_mode: None,
             agent_connected: false,
+            memory: last_agent::AgentMemory::default(),
+            commit_waiter: None,
+            allowances: allow::TabAllowances::default(),
+            agent_chip: None,
+            auto_commit: None,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -490,6 +609,15 @@ impl TerminalTab {
         matches!(self.link, Link::Waiting | Link::Opening(_))
     }
 
+    /// The muted line under the connecting state while the connection
+    /// waits for the saved passwords from the keychain
+    /// ([`jnana_connections::KEYCHAIN_WAIT`]). The registry clears the wait
+    /// before its next status change, which redraws the tab without it.
+    pub fn keychain_wait(&self, cx: &App) -> Option<&'static str> {
+        let waits = ConnectionRegistry::global(cx).read(cx).waits_for_keychain(self.connection);
+        keychain_line(waits, self.session().is_some(), self.held)
+    }
+
     /// Why the terminal's connection didn't open.
     pub fn open_error(&self) -> Option<&str> {
         match &self.link {
@@ -515,6 +643,7 @@ impl TerminalTab {
                 registry.update(cx, |r, cx| r.connect(id, cx));
             }
             self.link = Link::Waiting;
+            self.watch_connect(cx);
             cx.notify();
             return;
         };
@@ -542,7 +671,68 @@ impl TerminalTab {
             });
         });
         self.link = Link::Opening(task);
+        self.watch_connect(cx);
         cx.notify();
+    }
+
+    /// Starts the clock on a connect (waiting for the connection, or
+    /// opening the terminal's own) and the watch over it: a connection
+    /// that is connected while the terminal still waits opens the terminal
+    /// (a missed status event), and a connect past [`CONNECT_TIMEOUT`]
+    /// fails with its reason, so a run waiting on it ends and focus, a run
+    /// or `open_now` tries again.
+    fn watch_connect(&mut self, cx: &mut Context<Self>) {
+        self.connect_since = Some(Instant::now());
+        if self.connect_watch.is_some() {
+            return;
+        }
+        self.connect_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CONNECT_TICK).await;
+                let go_on = this.update(cx, |t, cx| t.check_connect(cx)).unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+            _ = this.update(cx, |t, _| t.connect_watch = None);
+        }));
+    }
+
+    /// One look at a connect in progress; whether to keep watching.
+    fn check_connect(&mut self, cx: &mut Context<Self>) -> bool {
+        let waiting = matches!(self.link, Link::Waiting);
+        if !waiting && !matches!(self.link, Link::Opening(_)) {
+            self.connect_since = None;
+            return false;
+        }
+        let (keychain, connected) = {
+            let registry = ConnectionRegistry::global(cx).read(cx);
+            (registry.waits_for_keychain(self.connection), registry.connection(self.connection).is_some())
+        };
+        // The keychain prompt waits for the user: no deadline until it's
+        // answered.
+        if keychain {
+            self.connect_since = Some(Instant::now());
+            return true;
+        }
+        if waiting && connected {
+            self.ensure_open(cx);
+            return true;
+        }
+        let since = *self.connect_since.get_or_insert_with(Instant::now);
+        if since.elapsed() < CONNECT_TIMEOUT {
+            return true;
+        }
+        let name = self.connection_name(cx);
+        let message = connect_timeout_text(&name, waiting, CONNECT_TIMEOUT);
+        log::warn!("terminal on {name}: {message}");
+        // Dropping the opening task drops its result too (a session that
+        // opens late is closed).
+        self.link = Link::Failed(message);
+        self.connect_since = None;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        false
     }
 
     /// What the terminal's session is set up with when it opens: the
@@ -586,10 +776,47 @@ impl TerminalTab {
         if !mine {
             return;
         }
-        if let RegistryEvent::TxnEnded(key, _) = e
+        if let RegistryEvent::TxnEnded(key, ending) = e
             && Some(*key) == self.session_key()
         {
             self.console.txn_ended();
+            // Every block of the transaction keeps how it ended: the rail
+            // and each write say saved or rolled back, and by whom.
+            let (committed, auto) = match ending {
+                jnana_connections::TxnEnding::Committed(_) => (true, false),
+                jnana_connections::TxnEnding::RolledBack { cause, .. } => (false, *cause != jnana_db::RollbackCause::User),
+            };
+            let span = block::txn_span(&self.blocks);
+            let by = if auto {
+                None
+            } else {
+                // Jnana's automatic COMMIT for the agent credits Jnana.
+                self.blocks.last().map(|b| match b.run_by {
+                    _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
+                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into()),
+                    block::RunBy::Jnana => "Jnana".into(),
+                    block::RunBy::You | block::RunBy::Assisted => "you".into(),
+                })
+            };
+            let end = block::TxnEnd { committed, at: chrono::Local::now().format("%H:%M").to_string(), by };
+            for b in &mut self.blocks[span] {
+                b.txn_end = Some(end.clone());
+            }
+            self.save(cx);
+            // Rolled back without the user (auto rollback, a lost session,
+            // the server): a visible line where the Commit bar was, never a
+            // bar that just goes.
+            if let jnana_connections::TxnEnding::RolledBack { cause, statements, rows_changed, .. } = ending
+                && *cause != jnana_db::RollbackCause::User
+            {
+                let limit = ConnectionRegistry::global(cx).read(cx).profile(self.connection).and_then(|p| p.auto_rollback);
+                let after = self.txn_block.and_then(|b| self.blocks.iter().rev().find(|x| x.id >= b)).or(self.blocks.last()).map(|b| b.id);
+                let at = chrono::Local::now().format("%H:%M").to_string();
+                self.memory.note_auto_rolled_back(after, *cause, *statements, *rows_changed, limit, &at);
+                self.commit_waiter = None;
+                self.save(cx);
+                cx.notify();
+            }
             self.txn_block = None;
         }
         // The registry can learn of the transaction after the block ends.
@@ -652,17 +879,17 @@ impl TerminalTab {
     /// The open transaction on the terminal's session.
     pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
         let key = self.session_key()?;
-        let (writes, rows, first_write, opened_at) = {
+        let (writes, uncounted, rows, first_write, opened_at) = {
             let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
-            (txn.writes.len(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
+            (txn.writes.len(), txn.uncounted(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
         };
-        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx), opened_at })
+        Some(TxnSummary { writes, uncounted, rows, first_write, pid: self.pid(cx), opened_at })
     }
 
     pub fn txn_shown(&self, cx: &App) -> TxnShown {
         match self.txn(cx) {
             Some(_) if self.console.txn_failed() => TxnShown::Failed,
-            Some(t) => TxnShown::Open { writes: t.writes },
+            Some(t) => TxnShown::Open { writes: t.writes, uncounted: t.uncounted },
             None => TxnShown::Idle,
         }
     }
@@ -841,7 +1068,9 @@ impl TerminalTab {
         // The user may type in an agent's terminal (phase 9); what an ask
         // put in the prompt runs as assisted.
         self.take_ask_for_submit(text);
-        self.confirm = None;
+        // A question still open is left, and says so (it used to vanish
+        // with no answer, which the agent's run read as Run anyway).
+        self.dismiss_confirm_by(ConfirmBy::OtherRun, cx);
         // ↑ brings back the SQL only; the name stays with the run.
         self.recall.push(&names::strip_names(text));
         self.set_input("", window, cx);
@@ -853,9 +1082,119 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     /// Makes this an agent's terminal, before its session opens.
+    /// On a terminal whose session is already open (an agent resuming into
+    /// a reopened terminal, 14j), the session can't take the agent's access
+    /// (it is fixed when a session opens), so the agent's next run reopens
+    /// the session for it first, or is refused while a transaction is open
+    /// there (`last_agent::agent_attach`). The agent never runs without
+    /// its access.
     pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
+        self.memory.connected(&agent.name);
         self.agent = Some(agent);
         cx.notify();
+    }
+
+    /// The agent connected now, or the one that last was (`None` for a
+    /// terminal no agent used, or once released). Saved with the tab.
+    pub fn last_agent(&self) -> Option<LastAgent> {
+        self.memory.last.clone()
+    }
+
+    /// On reopen: the terminal is the user's ordinary terminal, but
+    /// remembers `agent` and shows "{name} · not connected" with Release
+    /// (canvas AgentStrip). Called on an agent's live terminal, it only
+    /// updates what is remembered (14j's session token).
+    pub fn set_last_agent(&mut self, agent: Option<LastAgent>, cx: &mut Context<Self>) {
+        self.memory.remember(agent);
+        cx.notify();
+    }
+
+    /// Whether the agent holds the connection, so the strip offers Release
+    /// (14i). The shell clears it after the grace (canvas decision 1) or
+    /// with "One agent per connection" off; the strip keeps the name.
+    pub fn set_agent_holds(&mut self, holds: bool, cx: &mut Context<Self>) {
+        if self.memory.holds != holds {
+            self.memory.holds = holds;
+            cx.notify();
+        }
+    }
+
+    /// Release on the strip: forgets the agent. The strip goes,
+    /// [`Self::last_agent`] is `None`, the agent's pending line, ask,
+    /// question and approval go, and the terminal is the user's. Emits
+    /// [`TerminalEvent::AgentReleased`] so the app drops the agent's hold.
+    pub fn release_agent(&mut self, cx: &mut Context<Self>) {
+        let had_agent = self.agent.take().is_some();
+        let remembered = self.memory.release();
+        if !had_agent && !remembered {
+            return;
+        }
+        self.agent_connected = false;
+        self.collab.line = None;
+        self.collab.ask = None;
+        self.collab.question = None;
+        self.collab.approval = None;
+        self.collab.next = None;
+        self.collab.mark = RunMark::default();
+        cx.emit(TerminalEvent::AgentReleased);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// The agent waiting for the user's Commit or Roll back on this
+    /// terminal's transaction (14a; the app sets it from the agent's
+    /// `WaitingCommit` state and clears it with `None`). The Commit bar adds
+    /// "{agent} is waiting for your Commit or Roll back".
+    pub fn set_commit_waiter(&mut self, agent: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.commit_waiter != agent {
+            self.commit_waiter = agent;
+            cx.notify();
+        }
+    }
+
+    /// The agent's state chip on the strip, drawn after the strip's text
+    /// while the agent is connected (`None`: no chip).
+    pub fn set_agent_chip(&mut self, chip: Option<jnana_ui::agent_status::AgentChip>, cx: &mut Context<Self>) {
+        if self.agent_chip != chip {
+            self.agent_chip = chip;
+            cx.notify();
+        }
+    }
+
+    /// The agent the Commit bar says is waiting, if any.
+    pub fn commit_waiter(&self) -> Option<&SharedString> {
+        self.commit_waiter.as_ref()
+    }
+
+    /// The rolled-back note this terminal shows, if any: why, and the
+    /// writes it undid (the app saves it with the tab).
+    pub fn rolled_back(&self) -> Option<(RolledBackWhen, usize)> {
+        self.memory.rolled_back.as_ref().map(|r| (r.when, r.writes))
+    }
+
+    /// The rolled-back note in full: why, the writes and row changes it
+    /// undid, when, and its line. For `RolledBackWhen::Automatically`, the
+    /// agent's answer and resume say `transaction_lost`.
+    pub fn rolled_back_note(&self) -> Option<&RolledBack> {
+        self.memory.rolled_back.as_ref()
+    }
+
+    /// Whether the agent is connected now (its strip says "is working").
+    pub fn agent_connected(&self) -> bool {
+        self.agent.is_some() && self.agent_connected
+    }
+
+    /// On reopen, when the connection closed (or Jnana quit) with this
+    /// terminal's transaction open: one faint line after the last block.
+    pub fn note_rolled_back(&mut self, when: RolledBackWhen, writes: usize, cx: &mut Context<Self>) {
+        self.memory.note_rolled_back(self.blocks.last().map(|b| b.id), when, writes);
+        cx.notify();
+    }
+
+    /// For saving: the writes of the transaction open on this terminal's
+    /// session now (`None`: none open).
+    pub fn open_writes(&self, cx: &App) -> Option<usize> {
+        self.txn(cx).map(|t| t.writes)
     }
 
     /// The agent connected, or left (the agents' hub says).
@@ -871,7 +1210,18 @@ impl TerminalTab {
 
     /// Opens the terminal's connection now (an agent's terminal is not
     /// focused by the user, so it opens without waiting for that).
+    /// How long the running block has run, as its running time shows it
+    /// (the wall clock since it started); `None` when nothing runs.
+    pub fn running_elapsed(&self) -> Option<Duration> {
+        self.running.as_ref().map(|r| r.started.elapsed())
+    }
+
+    /// A connect that failed (or timed out) is tried again: an agent's
+    /// `open_terminal` on a dead terminal reconnects it.
     pub fn open_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
         self.ensure_open(cx);
     }
 
@@ -939,7 +1289,7 @@ impl TerminalTab {
             // The reset dialog's Cancel (Esc).
             self.cancel_reset(cx);
         } else if self.confirm.is_some() {
-            self.dismiss_confirm(cx);
+            self.dismiss_confirm_by(ConfirmBy::Esc, cx);
         } else if self.awaits_approval() {
             self.answer_approval(false, cx);
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
@@ -1086,29 +1436,105 @@ impl TerminalTab {
         self.submit(if commit { "COMMIT;" } else { "ROLLBACK;" }, window, cx);
     }
 
+    /// The agent's stop (or its dry run's undo) leaves the question: not run.
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
-        if let Some(c) = self.confirm.take()
-            && let Some(b) = self.block_mut(c.block)
-        {
-            b.lines.push(Line::muted("Not run."));
-            self.save(cx);
+        self.dismiss_confirm_by(ConfirmBy::Agent, cx);
+    }
+
+    /// Leaves the question (Esc, Cancel, another run): its statement is not
+    /// run, and the block says how it was answered.
+    pub fn dismiss_confirm_by(&mut self, by: ConfirmBy, cx: &mut Context<Self>) {
+        if let Some(c) = self.confirm.take() {
+            self.last_confirm = Some((c.block, ConfirmAnswer::Esc, by));
+            if let Some(b) = self.block_mut(c.block) {
+                b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
+                b.lines.push(Line::muted(by.line(ConfirmAnswer::Esc)));
+                self.save(cx);
+            }
         }
         cx.notify();
     }
 
-    /// Run anyway, after the gate asked.
+    /// Jnana's question waiting for the user, if one does: its block, the
+    /// statement it asks about, and the statements after it that were not
+    /// run (neither answer runs them).
+    pub fn pending_confirm(&self) -> Option<(u64, String, Vec<String>)> {
+        let c = self.confirm.as_ref()?;
+        let statement = match &c.queued.step {
+            Step::Sql { text, .. } => text.clone(),
+            _ => String::new(),
+        };
+        Some((c.block, statement, c.not_run.clone()))
+    }
+
+    /// How the question on block `block` was answered, once it was.
+    pub fn confirm_answer(&self, block: u64) -> Option<ConfirmAnswer> {
+        self.last_confirm.filter(|(b, ..)| *b == block).map(|(_, a, _)| a)
+    }
+
+    /// How the question on block `block` was answered (a click, a key, Esc,
+    /// another run, the agent's stop), once it was.
+    pub fn confirm_by(&self, block: u64) -> Option<ConfirmBy> {
+        self.last_confirm.filter(|(b, ..)| *b == block).map(|(.., by)| by)
+    }
+
+    /// Whether the gate's question `reasons` on the agent's block `id` is
+    /// the one the user answered Run anyway to on its card.
+    fn answered_on_card(&self, id: u64, reasons: &[jnana_db::Reason]) -> bool {
+        self.blocks
+            .iter()
+            .find(|b| b.id == id && b.run_by == block::RunBy::Agent)
+            .and_then(|b| b.agent.as_ref())
+            .and_then(|a| a.confirmed.as_deref())
+            .is_some_and(|answered| same_reasons(answered, reasons))
+    }
+
+    /// Whether a block since the open transaction began starts it on
+    /// purpose (BEGIN, START TRANSACTION): such a transaction never commits
+    /// by itself.
+    pub fn began_txn(&self) -> bool {
+        let Some(from) = self.txn_block else { return false };
+        self.blocks.iter().filter(|b| b.id >= from).flat_map(|b| b.statements.iter()).any(|s| begins_txn(s))
+    }
+
+    /// Whose writes the open transaction holds, from the blocks since it
+    /// opened: (the agent's, by its name; yours). Dry runs (rolled back)
+    /// don't count.
+    pub fn txn_writers(&self) -> (Option<String>, bool) {
+        let Some(from) = self.txn_block else { return (None, false) };
+        writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
+    }
+
+    /// Run anyway, after the gate asked (as the button's click).
     pub fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_run_by(ConfirmBy::Click, window, cx);
+    }
+
+    /// Run anyway, given `by` (the bar's button is the only way: clicked,
+    /// or Enter/Space while it has focus).
+    pub fn confirm_run_by(&mut self, by: ConfirmBy, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
         let Some(c) = self.confirm.take() else { return };
+        self.last_confirm = Some((c.block, ConfirmAnswer::RunAnyway, by));
+        let engine = self.engine;
         let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
         block.finished = None;
+        // Answered: the hint goes; the question's notes stay above the run.
+        block.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
+        block.lines.push(Line::muted(by.line(ConfirmAnswer::RunAnyway)));
+        // A dry run's block carries on with the rest, its ROLLBACK included
+        // (it shouldn't hold a question at all; see `run_queue`).
+        let dry = block.agent.as_ref().filter(|a| a.dry_run).map(|a| dry_undo::DryRunGuard::resumed(engine, &a.added));
         let id = c.block;
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
-            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+        let task = cx.spawn_in(window, async move |this, cx| match dry {
+            Some(guard) => run_queue(&this, id, c.rest, guard, Some((c.queued, c.token)), cx).await,
+            None => {
+                let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
+                _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+            }
         });
         self.start_running(id, task, cx);
     }
@@ -1177,7 +1603,26 @@ impl TerminalTab {
     /// Runs `input` as a new block; `from_settings`: the settings sheet ran
     /// it, and the block says so.
     fn launch_as(&mut self, input: String, from_settings: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let steps = self.console.parse(&input);
+        // An agent's input with no terminator at the end: what's complete
+        // runs, the rest stays in the buffer as the client keeps it, and
+        // the block says so (an error), never an empty OK.
+        let agents = self.collab.next.as_ref().is_some_and(|n| n.by == block::RunBy::Agent);
+        let unended = (agents && self.console.completeness(&input) == Completeness::NeedMore).then(|| no_terminator_text(self.engine));
+        let mut steps = self.console.parse(&input);
+        if unended.is_some() {
+            // Nothing of it is kept for later: psql's and mysql's leftover
+            // would go back in the user's prompt (SQL*Plus keeps none of a
+            // typed input), and the agent's next run starts clean.
+            steps.retain(|s| !matches!(s, Step::Input(_)));
+        }
+        // The name the agent gave the statement that didn't run (the one
+        // after those that did), so the block and read_terminal keep it.
+        let tail_name = unended.as_ref().and_then(|_| {
+            let sent = self.collab.next.as_ref().map(|n| n.names.clone()).unwrap_or_default();
+            let agent = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| self.collab.next.as_ref().and_then(|n| n.guest.clone())).unwrap_or_else(|| "Agent".into());
+            let ran = steps.iter().filter(|s| matches!(s, Step::Sql { .. })).count();
+            unended_name(&sent, ran, &agent)
+        });
         let plan = self.plan_names(&input, &steps, from_settings, cx);
         let id = self.next_block;
         self.next_block += 1;
@@ -1197,6 +1642,15 @@ impl TerminalTab {
                 .map(|(input, q)| PendingBlock { input, name: q.name.clone(), steps: VecDeque::from([q]), run_by: block.run_by, agent: block.agent.clone() })
                 .collect();
             queued.extend(first);
+        }
+        if let Some(text) = unended {
+            match self.rest.back_mut() {
+                Some(last) => last.steps.push_back(Queued::named(Step::Error(text), None)),
+                // Its own block when nothing ran before it: named as the
+                // agent named it.
+                None if queued.iter().all(|q| q.name.is_none()) => queued.push_back(Queued::named(Step::Error(text), tail_name)),
+                None => queued.push_back(Queued::named(Step::Error(text), None)),
+            }
         }
         block.name = block_name(&queued);
         self.blocks.push(block);
@@ -1220,10 +1674,8 @@ impl TerminalTab {
 
     /// Drops the rest of a split input (a block stopped, or Esc); how many
     /// statements were left.
-    fn drop_rest(&mut self) -> usize {
-        let left = self.rest.len();
-        self.rest.clear();
-        left
+    fn drop_rest(&mut self) -> Vec<String> {
+        self.rest.drain(..).map(|p| p.input).collect()
     }
 
     /// Runs `steps` (built, not parsed) as a new block showing `input`.
@@ -1239,45 +1691,52 @@ impl TerminalTab {
     }
 
     fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
+        // A dry run always sends its undo (14e, phase 14 QA).
+        let guard = dry_undo::DryRunGuard::new(self.is_dry_run(id), self.engine);
         let task = cx.spawn_in(window, async move |this, cx| {
-            let mut queue = steps;
-            while let Some(q) = queue.pop_front() {
-                let left = queue.len();
-                match run_step(&this, id, q, None, cx).await {
-                    None => return,
-                    Some(Flow::Next(more)) => {
-                        for s in more.into_iter().rev() {
-                            queue.push_front(s);
-                        }
-                    }
-                    Some(Flow::Stop) => {
-                        // A split input's later statements stop too.
-                        let left = left + this.update(cx, |t, _| t.drop_rest()).unwrap_or(0);
-                        let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
-                        if !confirming && left > 0 {
-                            let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
-                            _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
-                        }
-                        break;
-                    }
-                }
-                if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
-                    break;
-                }
-            }
-            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+            run_queue(&this, id, steps, guard, None, cx).await;
         });
         self.start_running(id, task, cx);
     }
 
+    /// Whether block `id` is an agent's dry run (`RunMark.dry_run`).
+    fn is_dry_run(&self, id: u64) -> bool {
+        self.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).is_some_and(|a| a.dry_run)
+    }
+
+    /// Whether the terminal's own session has a transaction open now (the
+    /// session's view, not the registry's, which can lag). A simulated
+    /// terminal (headless tests) counts as open.
+    fn session_txn_open(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return true;
+        }
+        self.session().is_some_and(|s| s.snapshot().txn.is_some())
+    }
+
     /// Records how many steps a confirmation left behind; whether one waits.
-    fn note_left(&mut self, block: u64, left: usize) -> bool {
+    fn note_left(&mut self, block: u64, left: usize, rest: &VecDeque<Queued>, not_run: Vec<String>) -> bool {
         match self.confirm.as_mut().filter(|c| c.block == block) {
             Some(c) => {
                 c.left = left;
+                c.rest = rest.clone();
+                c.not_run = not_run;
                 true
             }
             None => false,
+        }
+    }
+
+    /// A dry run never waits on a question: one on block `id` goes, "Not
+    /// run." under it.
+    fn drop_confirm(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.confirm.as_ref().is_some_and(|c| c.block == id) {
+            self.confirm = None;
+            if let Some(b) = self.block_mut(id) {
+                b.lines.push(Line::muted("Not run: a dry run never runs past Jnana's question; the real run asks it."));
+            }
+            cx.notify();
         }
     }
 
@@ -1302,9 +1761,16 @@ impl TerminalTab {
             _ => {
                 let id = running.block;
                 let elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
+                let sent = running.handle.is_some();
                 self.running = None;
+                // Stopped while still waiting for the connection: say so,
+                // not just "Cancelled.".
+                let unsent = (!sent && self.session().is_none()).then(|| not_connected_text(&self.connection_name(cx), self.open_error()));
                 if let Some(b) = self.block_mut(id) {
                     b.elapsed = elapsed;
+                    if let Some(text) = unsent {
+                        b.lines.push(Line::new(LineKind::Refused, text));
+                    }
                 }
                 self.end_block(id, Mark::Cancelled, cx);
             }
@@ -1351,6 +1817,13 @@ impl TerminalTab {
         if let Some(text) = self.put_back.take() {
             self.set_input(&text, window, cx);
         }
+        // A block stopped at Jnana's question stops the input: the split
+        // input's later statements never run (they're kept as not run).
+        if let Some(c) = self.confirm.as_mut().filter(|c| c.block == id)
+            && !self.rest.is_empty()
+        {
+            c.not_run.extend(self.rest.drain(..).map(|p| p.input));
+        }
         // The next statement of a split input (not after Esc or a stop:
         // those cleared it).
         if mark != Mark::Cancelled
@@ -1363,6 +1836,23 @@ impl TerminalTab {
         if let Some(command) = self.settings_queue.pop_front() {
             self.launch_as(command, true, window, cx);
             return;
+        }
+        // An automatic COMMIT ended (its line goes up), or one waited for
+        // this run (e.g. a statement the user said Run anyway to).
+        let waited = self.auto_commit.is_some();
+        if waited {
+            self.auto_commit_after(id, mark == Mark::Ok, window, cx);
+        }
+        // Always allow my commits: your own statements' transaction commits
+        // when your input ends, on a visible line. Not a transaction you
+        // began yourself (BEGIN, START TRANSACTION): that one is yours to end.
+        if !waited
+            && mark == Mark::Ok
+            && self.allowances.your_commits
+            && self.blocks.iter().find(|b| b.id == id).is_some_and(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted))
+            && !self.began_txn()
+        {
+            self.commit_automatically(None, window, cx);
         }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
@@ -1406,10 +1896,7 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
-        // An agent's terminal is not restored at the next launch.
-        if self.agent.is_some() {
-            return;
-        }
+        // An agent's terminal comes back with its connection too (14l).
         store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 
@@ -1428,8 +1915,32 @@ impl TerminalTab {
         if self.simulated.is_some() {
             return Attach::Simulated;
         }
-        if let Some(s) = self.session() {
-            return Attach::Ready(s.clone());
+        if let Some(s) = self.session().cloned() {
+            // 14j: an agent's access reaches the database only through the
+            // session it was opened for. An agent that took back a terminal
+            // whose session the user opened never runs in that session.
+            let agent_runs = self.running.as_ref().and_then(|r| self.blocks.iter().find(|b| b.id == r.block)).is_some_and(|b| b.by() == block::RunBy::Agent);
+            match last_agent::agent_attach(s.agent(), self.agent.as_ref(), agent_runs, s.snapshot().txn.is_some()) {
+                last_agent::AgentAttach::Use => {
+                    // Who runs, again: the session may have been reopened
+                    // since the block was stamped (no-op on a user's session).
+                    s.set_runner(if agent_runs { jnana_db::Runner::Agent } else { jnana_db::Runner::User });
+                    return Attach::Ready(s);
+                }
+                last_agent::AgentAttach::Refuse => {
+                    let name = self.agent_name().unwrap_or("The agent").to_string();
+                    return Attach::Failed(last_agent::agent_refused_text(&name));
+                }
+                last_agent::AgentAttach::Reopen => {
+                    // Closing drops the user's session (nothing is open on
+                    // it); the next one opens for the agent, with its access.
+                    self.link = Link::Closed;
+                    self.console.txn_ended();
+                    self.ensure_open(cx);
+                    cx.emit(TerminalEvent::StateChanged);
+                    return if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) };
+                }
+            }
         }
         if self.held {
             return Attach::Failed(format!("{} waits for Connect.", self.connection_name(cx)));
@@ -1482,6 +1993,10 @@ impl TerminalTab {
         let engine = self.engine;
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
+            b.record_sent(r);
+            if failed {
+                b.record_error(r, engine);
+            }
             if let Outcome::Rows(rows) = &r.outcome {
                 b.table = Some(Table::from_result(rows));
             }
@@ -1507,24 +2022,33 @@ impl TerminalTab {
 
     fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
         let name = self.connection_name(cx);
+        let engine = self.engine;
+        let open = match self.txn_shown(cx) {
+            TxnShown::Open { writes, uncounted } => Some((writes, uncounted)),
+            TxnShown::Idle | TxnShown::Failed => None,
+        };
+        let truncates = c.reasons.iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { verb, .. } if is_truncate(verb)));
         let mut lines: Vec<Line> = c
             .reasons
             .iter()
+            // TRUNCATE's own line already says whether it can be rolled back.
+            // (With a transaction open, the question about committing it
+            // stays.)
+            .filter(|r| !(truncates && open.is_none() && matches!(r, jnana_db::Reason::ImplicitCommit { verb, .. } if is_truncate(verb))))
             .map(|r| {
                 Line::new(
                     LineKind::Note,
                     match r {
-                        jnana_db::Reason::UnboundedWrite { verb, table } => {
-                            format!("{verb} has no WHERE: it changes every row of {}.", table.as_deref().unwrap_or("the table"))
-                        }
-                        jnana_db::Reason::ImplicitCommit { verb, .. } => format!("{verb} commits at once on {name}; it can't be rolled back."),
+                        jnana_db::Reason::UnboundedWrite { verb, table } => unbounded_text(verb, table.as_deref(), engine),
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => implicit_commit_text(verb, &name, open),
                         jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
                     },
                 )
             })
             .collect();
-        lines.push(Line::muted("Run anyway, or Esc to leave it."));
-        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0 });
+        lines.push(Line::muted(RUN_ANYWAY_HINT));
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0, rest: VecDeque::new(), not_run: Vec::new() });
+        self.last_confirm = None;
         lines
     }
 
@@ -1538,6 +2062,95 @@ impl TerminalTab {
         self.simulated = Some(answer);
         self.link = Link::Closed;
     }
+}
+
+/// Runs block `id`'s steps in order (`first`: a confirmed step, with its
+/// token, before them), then finishes the block. A dry run's undo is sent
+/// however it stops (an error under ON_ERROR_STOP or WHENEVER SQLERROR, a
+/// refusal, Esc, a question), while a transaction is open: a dry run never
+/// keeps a change or its own transaction, and never waits on a question.
+async fn run_queue(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    mut queue: VecDeque<Queued>,
+    mut guard: dry_undo::DryRunGuard,
+    first: Option<(Queued, ConfirmToken)>,
+    cx: &mut AsyncWindowContext,
+) {
+    let mut first = first;
+    loop {
+        let (q, token) = match first.take() {
+            Some((q, token)) => (q, Some(token)),
+            None => match queue.pop_front() {
+                Some(q) => (q, None),
+                None => break,
+            },
+        };
+        let sql = match &q.step {
+            Step::Sql { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let flow = run_step(this, id, q, token, cx).await;
+        if let Some(sql) = &sql {
+            let ok = flow.as_ref().is_some_and(|f| matches!(f, Flow::Next(_)))
+                && this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.outcome == Mark::Ok)).unwrap_or(false);
+            guard.ran(sql, ok);
+        }
+        match flow {
+            None => return,
+            Some(Flow::Next(more)) => {
+                for s in more.into_iter().rev() {
+                    queue.push_front(s);
+                }
+            }
+            Some(Flow::Stop) => {
+                // The dry run's undo, which is sent below, doesn't count as
+                // not run.
+                let mine: Vec<&Queued> = queue.iter().filter(|q| !matches!(&q.step, Step::Sql { text, .. } if guard.is_undo(text))).collect();
+                let mut not_run: Vec<String> = mine.iter().filter_map(|q| if let Step::Sql { text, .. } = &q.step { Some(text.clone()) } else { None }).collect();
+                // A split input's later statements stop too.
+                let dropped = this.update(cx, |t, _| t.drop_rest()).unwrap_or_default();
+                let left = mine.len() + dropped.len();
+                not_run.extend(dropped);
+                let count = not_run.len();
+                let confirming = if guard.active() {
+                    // A dry run never waits on a question (it shouldn't get
+                    // one: run_sql runs past it or refuses).
+                    _ = this.update(cx, |t, cx| t.drop_confirm(id, cx));
+                    false
+                } else {
+                    this.update(cx, |t, _| t.note_left(id, left, &queue, not_run)).unwrap_or(false)
+                };
+                // A question stops the input: nothing after it runs, also
+                // after the answer (phase 14 rule).
+                let line = if confirming && count > 0 {
+                    Some(not_run_line(count))
+                } else if !confirming && left > 0 {
+                    Some(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")))
+                } else {
+                    None
+                };
+                if let Some(line) = line {
+                    _ = this.update(cx, |t, cx| t.push_lines(id, vec![Line::muted(line)], Mark::Ok, cx));
+                }
+                break;
+            }
+        }
+        if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+            break;
+        }
+    }
+    let undo = guard.pending_undo();
+    if !undo.is_empty() && this.read_with(cx, |t, _| t.session_txn_open()).unwrap_or(false) {
+        let line = Line::muted(guard.undo_line());
+        _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+        for text in undo {
+            if run_step(this, id, Queued::typed(Step::Sql { text, expanded: false, output: None }), None, cx).await.is_none() {
+                return;
+            }
+        }
+    }
+    _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
 }
 
 /// What [`TerminalTab::run_session`] found.
@@ -1745,6 +2358,19 @@ async fn run_sql(
             (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx), t.console.typed_for(text).map(str::to_string))
         })
         .ok()?;
+    // A dry run never runs what commits by itself (DDL on MySQL and Oracle,
+    // …): it couldn't be rolled back. Refused before it is sent.
+    let dry_added = this
+        .read_with(cx, |t, _| t.blocks.iter().find(|b| b.id == id).and_then(|b| b.agent.as_ref()).filter(|a| a.dry_run).map(|a| a.added.clone()))
+        .ok()?;
+    if let Some(added) = &dry_added
+        && let Some(why) = dry_undo::dry_run_refusal(text, engine, added)
+    {
+        push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
+        return Some(Flow::Stop);
+    }
+    // For a dry run's second try past the gate's question.
+    let (output_again, had_token) = (output.clone(), token.is_some());
     if production && let Some(w) = console::server_side_file(engine, text) {
         push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
     }
@@ -1858,6 +2484,34 @@ async fn run_sql(
                 }
             }
         }
+        // A dry run is rolled back: it runs past "no WHERE" and EXPLAIN
+        // ANALYZE as the token would, and is refused what commits by itself.
+        // It never stops at a question (phase 14 QA).
+        Gated::NeedsConfirmation(c) if dry_added.is_some() && !had_token =>match dry_undo::dry_run_question(&c.reasons) {
+            dry_undo::DryQuestion::RunPast => Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await,
+            dry_undo::DryQuestion::Refuse(why) => {
+                push(this, id, vec![Line::new(LineKind::Refused, why)], Mark::Refused, cx)?;
+                Some(Flow::Stop)
+            }
+        },
+        // The user already answered this very question on the agent's card
+        // (Run anyway): it runs past it, once, and says so.
+        Gated::NeedsConfirmation(c) if !had_token && this.read_with(cx, |t, _| t.answered_on_card(id, &c.reasons)).ok()? => {
+            push(this, id, vec![Line::muted(CARD_ANSWERED)], Mark::Ok, cx)?;
+            Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
+        }
+        // The user always allows what this question asks about, for this
+        // agent (each by its own switch): it runs past, on a visible line.
+        Gated::NeedsConfirmation(c) if !had_token && let Some(line) = this.read_with(cx, |t, _| t.covered_past(id, &c.reasons)).ok()? => {
+            this.update(cx, |t, _| {
+                if let Some(b) = t.block_mut(id) {
+                    b.allowed_past = Some(line.clone());
+                }
+            })
+            .ok()?;
+            push(this, id, vec![Line::muted(line)], Mark::Ok, cx)?;
+            Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
+        }
         Gated::NeedsConfirmation(c) => {
             let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
             push(this, id, lines, Mark::Refused, cx)?;
@@ -1869,6 +2523,80 @@ async fn run_sql(
             Some(Flow::Stop)
         }
     }
+}
+
+/// The gate question's last line while it waits; it goes once answered.
+const RUN_ANYWAY_HINT: &str = "Run anyway, or Esc to leave it.";
+
+/// The muted line of a run that went past Jnana's question because the
+/// user answered it on the agent's card.
+pub const CARD_ANSWERED: &str = "Run anyway: you answered Jnana's question on the card.";
+
+/// A statement that opens a transaction on purpose.
+fn begins_txn(stmt: &str) -> bool {
+    // A PL/SQL block ("BEGIN UPDATE …; END;") is not one: only BEGIN alone
+    // or BEGIN WORK / TRANSACTION / ISOLATION ….
+    let words: Vec<String> = stmt.split_whitespace().take(2).map(|w| w.trim_end_matches(';').to_ascii_uppercase()).collect();
+    match (words.first().map(String::as_str), words.get(1).map(String::as_str)) {
+        (Some("BEGIN"), None | Some("" | "WORK" | "TRANSACTION" | "ISOLATION" | "READ")) => true,
+        (Some("START" | "SET"), Some("TRANSACTION")) => true,
+        _ => false,
+    }
+}
+
+/// Which Always allow the Commit bar offers for a transaction written by
+/// `agent` and/or `you`: `Some(Some(name))` the agent's commits,
+/// `Some(None)` yours, `None` when both wrote (it always asks) or no one
+/// did.
+fn commit_always(agent: Option<String>, you: bool) -> Option<Option<String>> {
+    match (agent, you) {
+        (Some(name), false) => Some(Some(name)),
+        (None, true) => Some(None),
+        _ => None,
+    }
+}
+
+/// The Commit bar's Always allow button and its tooltip, for the agent's
+/// commits (`agent`) or yours, on `connection`.
+fn commit_always_copy(agent: Option<&str>, connection: &str, production: bool) -> (String, String) {
+    let label = match agent {
+        Some(a) => format!("Always allow {a}'s commits"),
+        None => "Always allow my commits".to_string(),
+    };
+    let tip = match (production, agent) {
+        (true, _) => "Production asks every time. Always allow never covers it, for writes or commits.".to_string(),
+        (false, Some(a)) => format!(
+            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Always allow my commits). A transaction with your writes in it still waits for you."
+        ),
+        (false, None) => format!(
+            "Commit this, and commit your own transactions on {connection} without asking. An agent's commits are separate. A transaction with an agent's writes in it still waits for you."
+        ),
+    };
+    (label, tip)
+}
+
+/// Who wrote in `blocks`: (the agent, by name, and whether you did). A
+/// block counts when one of its statements writes; the agent's dry runs
+/// never do. A statement you ran from the agent's ask (assisted) is yours.
+fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db::Engine) -> (Option<String>, bool) {
+    let (mut agent, mut you) = (None, false);
+    for b in blocks {
+        if b.agent.as_ref().is_some_and(|a| a.dry_run) || !b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine)) {
+            continue;
+        }
+        match b.run_by {
+            block::RunBy::Agent => agent = agent.or_else(|| b.agent.as_ref().map(|a| a.name.clone())),
+            block::RunBy::You | block::RunBy::Assisted => you = true,
+            block::RunBy::Jnana => {}
+        }
+    }
+    (agent, you)
+}
+
+/// Whether `answered` (the reasons the card showed) is exactly the gate's
+/// question `asked`, in any order.
+fn same_reasons(answered: &[jnana_db::Reason], asked: &[jnana_db::Reason]) -> bool {
+    answered.len() == asked.len() && asked.iter().all(|r| answered.contains(r)) && answered.iter().all(|r| asked.contains(r))
 }
 
 /// psql `\watch`: the statement again every `every`, until Esc.
@@ -2152,9 +2880,247 @@ async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowCont
     None
 }
 
+/// [`TerminalTab::keychain_wait`]: only while the registry waits for the
+/// keychain and the terminal shows a connecting state (no session yet, not
+/// held for Connect).
+fn keychain_line(waits: bool, connected: bool, held: bool) -> Option<&'static str> {
+    (waits && !connected && !held).then_some(jnana_connections::KEYCHAIN_WAIT)
+}
+
+/// The agent's name for the statement after the `ran` ones that ran (the
+/// unterminated one), from the names it sent.
+fn unended_name(sent: &[String], ran: usize, agent: &str) -> Option<BlockName> {
+    sent.get(ran).map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| BlockName::new(s, block::NameBy::Agent(agent.to_string())))
+}
+
+/// An agent's input that ends without a terminator: the error its block
+/// shows (the text stays in the buffer, as the client keeps it).
+pub fn no_terminator_text(engine: Engine) -> String {
+    let end = match engine {
+        Engine::Oracle => "add ; at the end, or a line holding only / after a PL/SQL block",
+        Engine::Postgres | Engine::MySql => "add ; at the end",
+    };
+    format!("No terminator: the last statement didn't run and nothing was kept; {end}.")
+}
+
+/// The gate's line for a statement that commits by itself: db's question
+/// while a transaction is open (it would commit those writes first), else
+/// that it can't be rolled back.
+fn implicit_commit_text(verb: &str, name: &str, open: Option<(usize, bool)>) -> String {
+    jnana_db::gate::implicit_commit_question(verb, open).unwrap_or_else(|| format!("{verb} commits at once on {name}; it can't be rolled back."))
+}
+
+fn is_truncate(verb: &str) -> bool {
+    verb.eq_ignore_ascii_case("TRUNCATE")
+}
+
+/// The gate's line for a write with no WHERE. TRUNCATE empties the table,
+/// and only PostgreSQL can take it back (until COMMIT).
+fn unbounded_text(verb: &str, table: Option<&str>, engine: Engine) -> String {
+    let table = table.unwrap_or("the table");
+    if is_truncate(verb) {
+        let undo = match engine {
+            Engine::Postgres => "It can be undone until COMMIT.",
+            Engine::MySql | Engine::Oracle => "It can't be rolled back.",
+        };
+        format!("TRUNCATE empties {table}: every row goes. {undo}")
+    } else {
+        format!("{verb} has no WHERE: it changes every row of {table}.")
+    }
+}
+
+/// Why a connect failed after `after`: `waiting` while the connection
+/// itself was connecting, else the terminal's own connection; ends with how
+/// to try again.
+fn connect_timeout_text(name: &str, waiting: bool, after: Duration) -> String {
+    let s = after.as_secs();
+    if waiting {
+        format!("{name} didn't connect within {s} s. Focus the prompt or run again to retry.")
+    } else {
+        format!("the terminal's own connection to {name} didn't open within {s} s (no answer from the server). Focus the prompt or run again to retry.")
+    }
+}
+
+/// A run stopped while the terminal's connection hadn't opened: what it
+/// says above "Cancelled." (`failed`: why the connect failed, if it did).
+fn not_connected_text(name: &str, failed: Option<&str>) -> String {
+    match failed {
+        Some(why) => format!("Not run: the terminal's connection to {name} didn't open: {why}"),
+        None => format!("Not run: the terminal's connection to {name} hadn't opened yet."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_commit_bar_offers_always_allow_to_the_only_writer() {
+        assert_eq!(commit_always(Some("Claude Code".into()), false), Some(Some("Claude Code".into())));
+        assert_eq!(commit_always(None, true), Some(None));
+        assert_eq!(commit_always(Some("Claude Code".into()), true), None, "both wrote: it always asks");
+        assert_eq!(commit_always(None, false), None);
+        assert_eq!(commit_always_copy(Some("Claude Code"), "Staging", false).0, "Always allow Claude Code's commits");
+        assert_eq!(commit_always_copy(None, "Staging", false).0, "Always allow my commits");
+        assert!(commit_always_copy(None, "Staging", true).1.starts_with("Production asks every time."));
+    }
+
+    #[test]
+    fn whose_writes_a_transaction_holds_comes_from_its_blocks() {
+        let pg = Engine::Postgres;
+        let block = |id: u64, sql: &str, by: block::RunBy, dry: bool| {
+            let mut b = crate::Block::new(id, "shop=>".into(), sql.into());
+            b.statements = vec![sql.into()];
+            b.run_by = by;
+            if by == block::RunBy::Agent {
+                b.agent = Some(block::BlockAgent {
+                    name: "Claude Code".into(),
+                    reason: "r".into(),
+                    step: None,
+                    from_history: false,
+                    dry_run: dry,
+                    approved: None,
+                    added: Vec::new(),
+                    always_allowed: None,
+                    sent_by: None,
+                    confirmed: None,
+                });
+            }
+            b
+        };
+        let agent = block(1, "UPDATE t SET a = 1 WHERE id = 1", block::RunBy::Agent, false);
+        let dry = block(2, "UPDATE t SET a = 2 WHERE id = 1", block::RunBy::Agent, true);
+        let read = block(3, "SELECT 1", block::RunBy::You, false);
+        let mine = block(4, "DELETE FROM t WHERE id = 9", block::RunBy::You, false);
+        assert_eq!(writers([&agent, &read].into_iter(), pg), (Some("Claude Code".into()), false));
+        assert_eq!(writers([&dry, &mine].into_iter(), pg), (None, true), "a dry run never counts");
+        assert_eq!(writers([&agent, &mine].into_iter(), pg), (Some("Claude Code".into()), true));
+    }
+
+    #[test]
+    fn a_card_answer_goes_past_only_the_same_question() {
+        let every = jnana_db::Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("jnana_q".into()) };
+        let analyze = jnana_db::Reason::AnalyzeRuns { verb: "DELETE".into() };
+        assert!(same_reasons(std::slice::from_ref(&every), std::slice::from_ref(&every)));
+        assert!(same_reasons(&[every.clone(), analyze.clone()], &[analyze.clone(), every.clone()]), "any order");
+        assert!(!same_reasons(std::slice::from_ref(&every), &[every.clone(), analyze.clone()]), "a reason the card didn't show still asks");
+        assert!(!same_reasons(&[], std::slice::from_ref(&analyze)));
+    }
+
+    #[test]
+    fn only_a_transaction_begun_on_purpose_waits_for_you() {
+        for s in ["BEGIN", "begin;", "BEGIN WORK", "START TRANSACTION", "SET TRANSACTION READ WRITE", "BEGIN ISOLATION LEVEL SERIALIZABLE"] {
+            assert!(begins_txn(s), "{s}");
+        }
+        for s in ["BEGIN UPDATE t SET a = 1; END;", "BEGIN NULL; END;", "UPDATE t SET a = 1", "COMMIT"] {
+            assert!(!begins_txn(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_question_says_how_many_statements_after_it_were_not_run() {
+        assert_eq!(not_run_line(1), "1 statement after it not run.");
+        assert_eq!(not_run_line(3), "3 statements after it not run.");
+        assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
+    }
+
+    /// MariaDB retest: the block says how its question was answered, so a
+    /// later look tells a click from a key, and Esc from another run.
+    #[test]
+    fn a_question_s_block_says_how_it_was_answered() {
+        use ConfirmAnswer::{Esc, RunAnyway};
+        assert_eq!(ConfirmBy::Click.line(RunAnyway), "Run anyway · you, button");
+        assert_eq!(ConfirmBy::Key.line(RunAnyway), "Run anyway · you, Enter on the focused Run anyway button");
+        assert_eq!(ConfirmBy::Esc.line(Esc), "Not run · Esc");
+        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · Cancel button");
+        assert_eq!(ConfirmBy::OtherRun.line(Esc), "Not run · you ran something else while Jnana asked");
+        assert_eq!(ConfirmBy::Agent.line(Esc), "Not run · the agent's stop left it");
+        // Every way of leaving it says Not run; only the button says Run anyway.
+        for by in [ConfirmBy::Click, ConfirmBy::Key, ConfirmBy::Esc, ConfirmBy::OtherRun, ConfirmBy::Agent] {
+            assert!(by.line(Esc).starts_with("Not run · "), "{by:?}");
+        }
+    }
+
+    #[test]
+    fn an_unterminated_statement_keeps_the_agent_s_name() {
+        let sent = vec!["Ids without terminator".to_string()];
+        assert_eq!(unended_name(&sent, 0, "Claude Code"), Some(BlockName::new("Ids without terminator", block::NameBy::Agent("Claude Code".into()))));
+        let two = vec!["First".to_string(), "Second".to_string()];
+        assert_eq!(unended_name(&two, 1, "Claude Code").map(|n| n.text), Some("Second".into()), "the one after those that ran");
+        assert_eq!(unended_name(&two, 2, "Claude Code"), None);
+        assert_eq!(unended_name(&["  ".into()], 0, "Claude Code"), None);
+    }
+
+    #[test]
+    fn an_agent_s_input_without_a_terminator_is_an_error_not_an_empty_ok() {
+        for engine in [Engine::Oracle, Engine::Postgres, Engine::MySql] {
+            let c = jnana_db::console::Console::new(engine);
+            assert_eq!(c.completeness("SELECT id FROM jnana_o"), Completeness::NeedMore, "{engine:?}");
+            assert_eq!(c.completeness("SELECT id FROM jnana_o;"), Completeness::Complete, "{engine:?}");
+        }
+        assert_eq!(
+            no_terminator_text(Engine::Oracle),
+            "No terminator: the last statement didn't run and nothing was kept; add ; at the end, or a line holding only / after a PL/SQL block."
+        );
+        assert_eq!(no_terminator_text(Engine::Postgres), "No terminator: the last statement didn't run and nothing was kept; add ; at the end.");
+        // The next run starts clean: a typed input leaves nothing in the
+        // SQL*Plus buffer, and a bare / then has nothing to run.
+        let mut c = jnana_db::console::Console::new(Engine::Oracle);
+        assert!(c.parse("SELECT id FROM jnana_o").is_empty());
+        assert!(matches!(c.parse("/").as_slice(), [Step::Error(e)] if e.starts_with("SP2-0103")), "nothing kept");
+    }
+
+    #[test]
+    fn ddl_in_an_open_transaction_says_it_would_commit_it_first() {
+        assert_eq!(
+            implicit_commit_text("ALTER TABLE", "Local Oracle", Some((2, false))),
+            "ALTER TABLE commits by itself: it would commit the open transaction (2 writes) first."
+        );
+        assert_eq!(
+            implicit_commit_text("ALTER TABLE", "Local Oracle", Some((0, true))),
+            "ALTER TABLE commits by itself: it would commit the open transaction (writes not counted) first."
+        );
+        assert_eq!(implicit_commit_text("ALTER TABLE", "Local Oracle", None), "ALTER TABLE commits at once on Local Oracle; it can't be rolled back.");
+    }
+
+    #[test]
+    fn truncate_says_it_empties_the_table_and_whether_it_can_be_undone() {
+        assert_eq!(unbounded_text("TRUNCATE", Some("orders"), Engine::Postgres), "TRUNCATE empties orders: every row goes. It can be undone until COMMIT.");
+        assert_eq!(unbounded_text("truncate", Some("orders"), Engine::MySql), "TRUNCATE empties orders: every row goes. It can't be rolled back.");
+        assert_eq!(unbounded_text("TRUNCATE", None, Engine::Oracle), "TRUNCATE empties the table: every row goes. It can't be rolled back.");
+        assert_eq!(unbounded_text("DELETE", Some("orders"), Engine::Postgres), "DELETE has no WHERE: it changes every row of orders.");
+    }
+
+    #[test]
+    fn a_connect_that_hangs_fails_with_why_and_how_to_retry() {
+        let own = connect_timeout_text("Local Oracle", false, CONNECT_TIMEOUT);
+        assert_eq!(
+            own,
+            "the terminal's own connection to Local Oracle didn't open within 25 s (no answer from the server). Focus the prompt or run again to retry."
+        );
+        assert!(connect_timeout_text("Local Oracle", true, CONNECT_TIMEOUT).starts_with("Local Oracle didn't connect within 25 s."));
+        assert!(CONNECT_TIMEOUT < Duration::from_secs(30), "under the agent tools' open wait");
+    }
+
+    #[test]
+    fn a_run_stopped_before_the_connection_opened_says_so() {
+        assert_eq!(not_connected_text("Local Oracle", None), "Not run: the terminal's connection to Local Oracle hadn't opened yet.");
+        assert_eq!(
+            not_connected_text("Local Oracle", Some("timed out")),
+            "Not run: the terminal's connection to Local Oracle didn't open: timed out"
+        );
+    }
+
+    #[test]
+    fn the_keychain_wait_shows_only_while_connecting_waits_for_it() {
+        assert_eq!(keychain_line(true, false, false), Some(jnana_connections::KEYCHAIN_WAIT));
+        // The next status change clears the registry's wait: the line goes.
+        assert_eq!(keychain_line(false, false, false), None);
+        assert_eq!(keychain_line(true, true, false), None, "connected");
+        assert_eq!(keychain_line(true, false, true), None, "held for Connect");
+        #[cfg(target_os = "macos")]
+        assert_eq!(jnana_connections::KEYCHAIN_WAIT, "Waiting for macOS keychain access (answer the keychain prompt)");
+    }
 
     #[test]
     fn psql_o_writes_the_output_alone_and_the_others_echo() {

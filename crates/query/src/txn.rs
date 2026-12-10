@@ -37,6 +37,10 @@ use gpui_kit::{
 use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
+/// What a transaction's writes are called when the server holds some the
+/// parser couldn't count (14n); the terminal's `prompt::NOT_COUNTED`.
+pub const NOT_COUNTED: &str = "writes not counted";
+
 /// Whether runs on `profile` wait for Commit: Production always does, and
 /// any connection with "Confirm commits" on.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
@@ -61,6 +65,21 @@ pub trait TxnView: Clone + PartialEq + std::fmt::Debug {
     fn first_write(&self) -> Option<String>;
     fn rows_changed(&self) -> u64;
     fn deadline(&self) -> Option<Instant>;
+    /// The server holds writes the parser could not count (phase 14n):
+    /// dynamic SQL, a function behind a SELECT.
+    fn uncounted(&self) -> bool {
+        false
+    }
+    /// PostgreSQL: a statement failed in it, so only Roll back goes on
+    /// (COMMIT would roll it back).
+    fn aborted(&self) -> bool {
+        false
+    }
+    /// Jnana's own BEGIN opened it (Confirm commits, before a statement
+    /// not known to be a read).
+    fn opened_by_jnana(&self) -> bool {
+        false
+    }
 }
 
 impl TxnView for TxnInfo {
@@ -83,6 +102,15 @@ impl TxnView for TxnInfo {
     fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
+    fn uncounted(&self) -> bool {
+        TxnInfo::uncounted(self)
+    }
+    fn aborted(&self) -> bool {
+        TxnInfo::aborted(self)
+    }
+    fn opened_by_jnana(&self) -> bool {
+        self.opened_by == jnana_db::TxnOrigin::Confirming
+    }
 }
 
 /// One connection's open transaction, as its session published it, with
@@ -97,6 +125,9 @@ pub struct OpenTxn<T: TxnView = TxnInfo> {
     tab: Option<EntityId>,
     marks: Vec<usize>,
     returned_rows: u64,
+    /// Who made its writes, in order of their first write: `None` is the
+    /// user, `Some(name)` an agent (phase 14, Always allow).
+    writers: Vec<Option<String>>,
 }
 
 /// An open transaction as the app shows it.
@@ -104,7 +135,22 @@ pub type PendingCommit = OpenTxn<TxnInfo>;
 
 impl<T: TxnView> OpenTxn<T> {
     fn new(info: T, confirms: bool) -> Self {
-        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0 }
+        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0, writers: Vec::new() }
+    }
+
+    /// Who made its writes, as the runs that made them said (`None` is the
+    /// user). Empty when no run of a query tab was tied to it.
+    pub fn writers(&self) -> &[Option<String>] {
+        &self.writers
+    }
+
+    /// The one writer of all its writes, when there is exactly one: the
+    /// user (`Some(None)`) or one agent. `None` with both, or none known.
+    pub fn sole_writer(&self) -> Option<Option<&str>> {
+        match self.writers.as_slice() {
+            [one] => Some(one.as_deref()),
+            _ => None,
+        }
     }
 
     /// The transaction, for Commit and Roll back.
@@ -143,15 +189,59 @@ impl<T: TxnView> OpenTxn<T> {
     }
 
     /// Whether it is shown as waiting for Commit: writes on a connection
-    /// that confirms commits.
+    /// that confirms commits, counted or not (14n: the server says it
+    /// wrote though the parser counted nothing; the terminal's Commit bar
+    /// shows those too).
     pub fn waits_for_commit(&self) -> bool {
-        self.confirms && self.info.write_count() > 0
+        self.confirms && self.has_writes()
+    }
+
+    /// It holds writes, counted or not, on any connection: a query tab
+    /// shows its Commit bar for them (Oracle opens one with any DML, and a
+    /// BEGIN does on the others), so the user can always end it.
+    pub fn has_writes(&self) -> bool {
+        self.info.write_count() > 0 || self.info.uncounted()
+    }
+
+    /// The connection confirms commits (Production, "Confirm commits").
+    pub fn confirms(&self) -> bool {
+        self.confirms
+    }
+
+    /// PostgreSQL: a statement failed in it; only Roll back goes on.
+    pub fn aborted(&self) -> bool {
+        self.info.aborted()
+    }
+
+    /// The Commit bar's sentence for a transaction with no writes:
+    /// "Transaction open in shop (pid 4242), nothing written yet." and, when
+    /// Jnana's own BEGIN opened it, why; for an aborted one, what to do.
+    pub fn empty_summary(&self, connection: &str) -> String {
+        if self.aborted() {
+            return format!("An error ended this transaction’s work in {connection}. Roll back to go on.");
+        }
+        let why = if self.info.opened_by_jnana() {
+            " Jnana began it under Confirm commits, for a statement it couldn’t tell was a read."
+        } else {
+            ""
+        };
+        format!("Transaction open in {connection}, nothing written yet.{why}")
+    }
+
+    /// The server holds writes that were not counted (14n).
+    pub fn uncounted(&self) -> bool {
+        self.info.uncounted()
     }
 
     /// The strip's sentence after "Not committed yet.":
-    /// "UPDATE changed 42 rows in nfs-prod (Production)." or
-    /// "2 statements changed 57 rows in nfs-prod (Production)."
+    /// "UPDATE changed 42 rows in nfs-prod (Production).",
+    /// "2 statements changed 57 rows in nfs-prod (Production)." or, with
+    /// writes the parser could not count (14n, the terminal's copy),
+    /// "1 transaction open in nfs-prod (Production) · writes not counted."
     pub fn summary(&self, connection: &str) -> String {
+        if self.info.uncounted() {
+            return format!("1 transaction open in {connection} · {NOT_COUNTED}.");
+        }
         let rows = self.rows();
         let rows = format!("{} row{}", jnana_db::fmt::count(rows), if rows == 1 { "" } else { "s" });
         let verb = match self.statements() {
@@ -166,6 +256,9 @@ impl<T: TxnView> OpenTxn<T> {
 
     fn adopt(&mut self, run: RunWrites) {
         self.returned_rows += run.returned_rows;
+        if !self.writers.contains(&run.by) {
+            self.writers.push(run.by.clone());
+        }
         if self.tab.is_none() || self.tab == run.tab {
             self.tab = run.tab;
             for mark in run.marks {
@@ -190,6 +283,8 @@ pub struct RunWrites {
     /// Rows the writes returned (DELETE … RETURNING), which the session
     /// does not count as changed.
     pub returned_rows: u64,
+    /// Who ran it: `None` the user, `Some(name)` an agent.
+    pub by: Option<String>,
 }
 
 impl RunWrites {
@@ -334,7 +429,7 @@ impl<T: TxnView> Book<T> {
             return notes;
         }
         if let Some(p) = ended
-            && p.info.write_count() > 0
+            && (p.info.write_count() > 0 || p.info.uncounted())
         {
             notes.push(Note::Ended { txn, how, tab: p.tab });
         }
@@ -476,6 +571,13 @@ impl Transactions {
     /// `connection`'s writes waiting for Commit.
     pub fn pending(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.pending(connection)
+    }
+
+    /// `connection`'s open transaction with writes in it, whether or not
+    /// the connection confirms commits: what a query tab's Commit bar
+    /// shows (see [`OpenTxn::has_writes`]).
+    pub fn uncommitted(&self, connection: SessionKey) -> Option<&PendingCommit> {
+        self.book.open(connection).filter(|p| p.has_writes())
     }
 
     /// Any open transaction of `connection` (also one the user's BEGIN
@@ -875,6 +977,20 @@ pub fn confirm_implicit_commit(
     cx: &mut App,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    confirm_implicit_commit_or_cancel(verb, engine, connection, window, cx, run, |_, _| {});
+}
+
+/// [`confirm_implicit_commit`], with `cancel` called on Cancel or Esc.
+pub fn confirm_implicit_commit_or_cancel(
+    verb: &str,
+    engine: Engine,
+    connection: &str,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+    cancel: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let cancel = Rc::new(cancel);
     let title: SharedString = implicit_commit_title(verb, engine).into();
     let body: SharedString = format!("Run it on {connection}?").into();
     let run = Rc::new(run);
@@ -886,10 +1002,15 @@ pub fn confirm_implicit_commit(
             cancel_focus.focus(window, cx);
         }
         let run = run.clone();
+        let (on_esc, on_button) = (cancel.clone(), cancel.clone());
         dialog
             .w(width)
             .centered()
             .close_button(false)
+            .on_cancel(move |_, window, cx| {
+                on_esc(window, cx);
+                true
+            })
             .title(title.clone())
             .child(
                 v_flex().child(
@@ -909,7 +1030,10 @@ pub fn confirm_implicit_commit(
                             .outline()
                             .label("Cancel")
                             .track_focus(&cancel_focus)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                on_button(window, cx);
+                            }),
                     )
                     .child(Button::new("implicit-commit-run").warning().label("Run").on_click(move |_, window, cx| {
                         window.close_dialog(cx);
@@ -1024,6 +1148,7 @@ mod tests {
         id: u64,
         writes: Vec<(String, u64)>,
         deadline: Option<Instant>,
+        uncounted: bool,
     }
 
     impl TxnView for Txn {
@@ -1046,6 +1171,9 @@ mod tests {
         fn deadline(&self) -> Option<Instant> {
             self.deadline
         }
+        fn uncounted(&self) -> bool {
+            self.uncounted
+        }
     }
 
     fn txn(id: u64, writes: &[(&str, u64)]) -> Txn {
@@ -1053,6 +1181,7 @@ mod tests {
             id,
             writes: writes.iter().map(|(s, n)| (s.to_string(), *n)).collect(),
             deadline: Some(Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK),
+            uncounted: false,
         }
     }
 
@@ -1061,6 +1190,34 @@ mod tests {
     }
 
     const CONN: SessionKey = SessionKey { connection: uuid::Uuid::from_u128(1), session: jnana_db::SessionId::FIRST };
+
+    /// #111: writes the server holds but the parser didn't count (14n) wait
+    /// for Commit like counted ones, and the strip says so.
+    #[test]
+    fn uncounted_writes_wait_for_commit() {
+        let mut book: Book<Txn> = Book::default();
+        let uncounted = Txn { uncounted: true, ..txn(7, &[]) };
+        book.set(CONN, Some(&uncounted), true);
+        let p = book.pending(CONN).expect("an uncounted transaction waits for Commit");
+        assert!(p.uncounted());
+        assert_eq!(p.summary("shop"), "1 transaction open in shop · writes not counted.");
+        // Counted writes as before.
+        book.set(CONN, Some(&txn(8, &[("UPDATE t SET a = 1", 3)])), true);
+        assert_eq!(book.pending(CONN).map(|p| p.summary("shop")).as_deref(), Some("UPDATE changed 3 rows in shop."));
+        // No writes at all, or a connection that doesn't confirm commits: no strip.
+        book.set(CONN, Some(&txn(9, &[])), true);
+        assert!(book.pending(CONN).is_none());
+        book.set(CONN, Some(&uncounted), false);
+        assert!(book.pending(CONN).is_none());
+    }
+
+    #[test]
+    fn an_uncounted_transaction_s_rollback_is_reported() {
+        let mut book: Book<Txn> = Book::default();
+        book.set(CONN, Some(&Txn { uncounted: true, ..txn(7, &[]) }), true);
+        let notes = book.end(CONN, 7, Ended::RolledBack(RollbackCause::Timeout));
+        assert!(notes.iter().any(|n| matches!(n, Note::Ended { .. })), "{notes:?}");
+    }
 
     #[test]
     fn the_strip_names_the_connection_by_pid() {
@@ -1094,6 +1251,7 @@ mod tests {
             marks: marks.to_vec(),
             tab: Some(tab(tab_id)),
             returned_rows: 0,
+            by: None,
         }
     }
 
@@ -1137,7 +1295,19 @@ mod tests {
         book.set(CONN, Some(&txn(1, &[("UPDATE t SET a = 1", 1)])), false);
         assert!(book.open(CONN).is_some(), "the user's BEGIN is still an open transaction");
         assert!(book.pending(CONN).is_none());
-        assert!(book.counting_down().is_empty(), "no strip, so no countdown to repaint");
+        assert!(book.counting_down().is_empty(), "no countdown to repaint");
+        // Its writes still show a Commit bar in the query tab (P0, Oracle
+        // retest): the user can always end it.
+        assert!(book.open(CONN).is_some_and(|p| p.has_writes() && !p.confirms()));
+    }
+
+    #[test]
+    fn an_empty_or_aborted_transaction_says_what_it_is() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[])), true);
+        let p = book.open(CONN).expect("open, no writes");
+        assert!(!p.has_writes());
+        assert_eq!(p.empty_summary("shop"), "Transaction open in shop, nothing written yet.");
     }
 
     #[test]

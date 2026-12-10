@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent status states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto; gap: 24px; align-content: start; overflow: hidden; background: #E5E5DF; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <sc-for list="{{panels}}" as="p" hint-placeholder-count="5">
+    <section aria-label="{{p.aria}}" style="display: flex; flex-direction: column; border: 1px solid #DADAD2; border-radius: 8px; overflow: hidden; background: #EFEFEA">
+      <div style="display: flex; flex-direction: column; gap: 10px; padding: 12px 14px">
+        <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 600">Agent</span><span style="font-size: 12.5px; color: #5B616C">Local Postgres</span></div>
+        <div style="display: flex; align-items: flex-start; gap: 10px">
+          <span style="{{p.mark}}"></span>
+          <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{p.title}}</div><div style="font-size: 12.5px; color: #5B616C">{{p.detail}}</div></div>
+          <sc-if value="{{p.btn}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{p.btnStyle}}">{{p.btn}}</button></sc-if>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px">
+          <div role="img" aria-label="{{p.railAria}}" style="flex: 1; display: flex; align-items: flex-end; gap: 2px; height: 18px; padding-left: 18px">
+            <sc-for list="{{p.ticks}}" as="k" hint-placeholder-count="30"><span style="{{k}}"></span></sc-for>
+          </div>
+          <span style="font-size: 12px; color: #5B616C; white-space: nowrap">{{p.railLabel}}</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid #DADAD2">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>
+          <div style="flex: 1; min-width: 0"><div>{{p.hold}}</div><div style="font-size: 12px; color: #5B616C">{{p.holdSub}}</div></div>
+          <button type="button" aria-haspopup="dialog" aria-label="Release Local Postgres from Claude Code" title="Release Local Postgres from Claude Code" style="flex: none; box-sizing: border-box; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid rgba(179,54,47,0.55); background: rgba(179,54,47,0.08); color: #B3362F"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg></button>
+        </div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-top: 1px solid #DADAD2; background: rgba(45,86,200,0.07); font-size: 12.5px">
+        <span style="font-weight: 500; color: #2D56C8">Claude Code</span><span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">is working in this file with you.</span>
+        <span style="{{p.chip}}"><span style="{{p.chipDot}}"></span>{{p.chipText}}</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-top: 1px solid #DADAD2; font-size: 12px; color: #5B616C">
+        <span style="display: flex; align-items: center; gap: 6px; min-width: 0; height: 22px; padding: 0 8px; border-radius: 5px; background: rgba(45,86,200,0.12); color: #1E222B; white-space: nowrap; overflow: hidden"><span style="{{p.chipDot}}; flex: none"></span><span style="overflow: hidden; text-overflow: ellipsis">{{p.pill}}</span></span>
+      </div>
+    </section>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const dot = (c, ring) => 'flex: none; width: 8px; height: 8px; margin-top: 6px; box-sizing: border-box; border-radius: 50%; ' + (ring ? 'border: 1px solid ' + c + ';' : 'background: ' + c + ';');
+  const small = (c, ring) => 'width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; ' + (ring ? 'border: 1px solid ' + c + ';' : 'background: ' + c + ';');
+  const base = [0, 0, 1, 0, 2, 1, 0, 0, 3, 1, 0, 0, 0, 1, 2, 0, 1, 0, 0, 2, 1, 0, 0, 1, 0, 3, 1, 0, 1, 2];
+  const rail = (shift, hot) => base.map((n, i) => {
+    const j = i + shift; const v = j < 30 ? base[j] : 0;
+    return 'flex: none; width: 4px; border-radius: 1px; height: ' + (v ? 4 + v * 4 : 2) + 'px; background: ' + (v ? (hot && i >= 28 ? '#2D56C8' : '#5B616C') : '#DADAD2') + ';' + (v && !(hot && i >= 28) ? ' opacity: 0.7;' : '');
+  });
+  const chip = 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: rgba(45,86,200,0.12); font-size: 12px; white-space: nowrap;';
+  const btn = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #2D56C8; background: #2D56C8; color: #FFFFFF; font: 500 12.5px Inter, sans-serif;';
+  const P = (o) => ({ btn: '', btnStyle: btn, hold: 'Holds Local Postgres since 14:31', holdSub: '2 terminals, 1 file', chip, ...o });
+  const panels = [
+    P({ aria: 'Working', title: 'Claude Code is working', detail: 'Step 21 · Running statement 3 of retest.sql', mark: 'flex: none; width: 10px; height: 10px; margin-top: 5px; box-sizing: border-box; border-radius: 50%; border: 2px solid #2D56C8; border-right-color: transparent;', ticks: rail(0, true), railAria: '21 steps in 5 minutes', railLabel: '21 steps in 5 min', chipText: 'Working · step 21', chipDot: small('#2D56C8'), pill: 'Claude Code · working on Local Postgres' }),
+    P({ aria: 'Active', title: 'Claude Code is active', detail: 'Last step 4 s ago · Ran statement 2 of retest.sql', mark: dot('#2E8070'), ticks: rail(0, true), railAria: '20 steps in 5 minutes', railLabel: '20 steps in 5 min', chipText: 'Active · 4 s ago', chipDot: small('#2E8070'), pill: 'Claude Code · active on Local Postgres' }),
+    P({ aria: 'Waiting for you', title: 'Claude Code is waiting for your Commit', detail: 'Step 15 · DELETE changed 3 rows in retest.sql', btn: 'Show it', mark: dot('#8F5A0D'), ticks: rail(2, false), railAria: '18 steps in 5 minutes', railLabel: 'Waiting 1 min 10 s', holdSub: '2 terminals, 1 file, a transaction open', chipText: 'Waiting for you', chipDot: small('#8F5A0D'), pill: 'Claude Code is waiting for your Commit on Local Postgres' }),
+    P({ aria: 'Idle', title: 'Claude Code is idle', detail: 'No step since 15:02 · 20 steps this session', mark: dot('#5B616C', true), ticks: rail(30, false), railAria: 'No steps in the last 5 minutes', railLabel: 'Quiet 6 min', chipText: 'Idle since 15:02', chipDot: small('#5B616C', true), pill: 'Claude Code · idle on Local Postgres' }),
+    P({ aria: 'Holding the connection', title: 'Claude Code left; it still holds Local Postgres', detail: 'Frees at 15:17 unless it comes back', mark: dot('#8F5A0D', true), ticks: rail(30, false), railAria: 'No steps since it left', railLabel: 'Left 14:59', hold: 'Holds Local Postgres until 15:17', holdSub: 'Its terminals wait for it; release them now if you want them', chipText: 'Left · frees at 15:17', chipDot: small('#8F5A0D', true), pill: 'Claude Code not connected · holds Local Postgres' })
+  ];
+  return { panels };
+}
+}
+</script>
+</body>
+</html>

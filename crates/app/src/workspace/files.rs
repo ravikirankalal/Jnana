@@ -66,7 +66,7 @@ impl Workspace {
         let existing = self.conns.get(connection).and_then(|c| {
             c.all().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
-        self.conns.open(connection);
+        self.open_conn_tab(connection, window, cx);
         self.point_at(connection, cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
@@ -118,7 +118,7 @@ impl Workspace {
         };
         match found {
             Some((tab, range)) => {
-                self.conns.open(connection);
+                self.open_conn_tab(connection, window, cx);
                 self.conns.show_query(&tab);
                 self.sync_open_tables(cx);
                 tab.update(cx, |t, cx| {
@@ -131,12 +131,28 @@ impl Workspace {
                 });
                 cx.notify();
             }
+            // No tab holds it: the connection's scratch file takes it (as
+            // the palette does), under its `-- jnana:` name, with only the
+            // statement selected; it runs only for Run it.
             None => {
+                let sql = sql.trim();
                 let text = match name.map(str::trim).filter(|n| !n.is_empty()) {
-                    Some(name) => format!("{} {name}\n{}", jnana_db::names::PREFIX, sql.trim()),
-                    None => sql.trim().to_string(),
+                    Some(name) => format!("{} {name}\n{sql}", jnana_db::names::PREFIX),
+                    None => sql.to_string(),
                 };
-                self.open_sql_on(connection, text, run, window, cx);
+                self.open_in_scratch(connection, &text, false, window, cx);
+                let Some(tab) = self.front_query().filter(|t| t.read(cx).connection(cx) == Some(connection)) else { return };
+                tab.update(cx, |t, cx| {
+                    let editor = t.editor().clone();
+                    let range = editor.read(cx).selected_range();
+                    // The name line stays above, unselected.
+                    if text.len() != sql.len() && range.len() == text.len() {
+                        editor.update(cx, |e, cx| e.set_selected_range(range.end - sql.len()..range.end, cx));
+                    }
+                    if run {
+                        t.run_statement(window, cx);
+                    }
+                });
             }
         }
     }
@@ -418,7 +434,9 @@ impl Workspace {
     /// pending edits, without dialogs; never-saved tabs in Ask mode then get
     /// their close prompt, in turn. `then` runs unless one was cancelled.
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
-        // Which connections and tabs are open, for the next launch.
+        // Which connections and tabs are open, for the next launch, with
+        // untitled tabs' text as drafts (14l).
+        self.keep_drafts_for_leaving(cx);
         self.persist_session(cx);
         let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect();
         let outcome = flush(&tabs, cx);
@@ -426,6 +444,26 @@ impl Workspace {
             log::warn!("couldn’t save {} file(s) before leaving: {}", outcome.failed, outcome.error);
         }
         let unsaved: Vec<Entity<QueryTab>> = tabs.into_iter().filter(|t| scripts::needs_close_prompt(t, cx)).collect();
+        // Then every open transaction holding writes, Confirm commits on or
+        // off, gets the close guard (Commit, Roll back or Cancel): Oracle
+        // commits on a clean disconnect, so leaving would save writes the
+        // user never chose to save (the orchestrator's decision).
+        let then: Then = Box::new(move |this, go_on, window, cx| {
+            if !go_on {
+                then(this, false, window, cx);
+                return;
+            }
+            let ids: Vec<uuid::Uuid> = this.conns.tabs().iter().map(|t| t.id).collect();
+            let keys: Vec<jnana_connections::SessionKey> = ids.into_iter().flat_map(|id| super::connection::uncommitted_sessions(id, cx)).collect();
+            if keys.is_empty() {
+                then(this, true, window, cx);
+                return;
+            }
+            let me = cx.entity().downgrade();
+            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+                _ = me.update(cx, |this, cx| then(this, true, window, cx));
+            });
+        });
         self.prompt_in_turn(unsaved, window, cx, then);
     }
 
@@ -626,7 +664,10 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
             .sessions(id)
             .into_iter()
             .map(|v| v.key)
-            .find(|key| jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())))
+            .find(|key| {
+                // Its writes, Confirm commits on or off (uncommitted()).
+                jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())) || super::connection::uncommitted_tab(*key, cx) == Some(tab.entity_id())
+            })
     })
 }
 

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, Agents</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 720px; display: flex; overflow: hidden; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <nav aria-label="Preferences" style="flex: none; width: 200px; box-sizing: border-box; padding: 12px 8px; background: #EFEFEA; border-right: 1px solid #DADAD2; display: flex; flex-direction: column; gap: 2px">
+    <div style="padding: 0 8px 8px; font-weight: 600">Preferences</div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="9"><button type="button" style="{{n.style}}">{{n.label}}</button></sc-for>
+  </nav>
+  <main style="flex: 1; min-width: 0; box-sizing: border-box; padding: 20px 28px; display: flex; flex-direction: column; gap: 18px">
+    <div style="display: flex; align-items: flex-start; gap: 24px">
+      <div style="flex: 1; min-width: 0">
+        <div style="font-size: 15px; font-weight: 600">Agents</div>
+        <div style="color: #5B616C">Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, so you can watch every statement, and everything it sends is in Activity and Result history.</div>
+      </div>
+      <div style="flex: none; display: flex; align-items: center; gap: 8px; padding-top: 2px"><span style="font-weight: 500">Let agents connect</span><button type="button" role="switch" aria-checked="true" aria-label="Let agents connect" style="{{sw.on}}"><span style="{{sw.knobOn}}"></span></button></div>
+    </div>
+    <div style="display: flex; align-items: flex-start; gap: 32px">
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="font-weight: 600">Access by environment</div>
+          <div style="color: #5B616C">Set by each connection’s environment. Production confirmations always come to you, not to the agent.</div>
+          <div style="border: 1px solid #DADAD2; border-radius: 8px">
+            <sc-for list="{{envs}}" as="e" hint-placeholder-count="5">
+              <div style="{{e.row}}"><span style="{{e.labelStyle}}">{{e.label}}</span><span style="flex: 1"></span><button type="button" style="{{sw.drop}}"><span>{{e.access}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button></div>
+            </sc-for>
+          </div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <div style="font-weight: 500">Bring Jnana to the front</div>
+          <div style="color: #5B616C">When an agent asks you to run something or asks a question. Never while you have a dialog open.</div>
+          <button type="button" style="{{sw.dropWide}}"><span>When an agent needs you</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        </div>
+        <div style="border: 1px solid #DADAD2; border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; align-items: flex-start; gap: 10px"><div style="flex: 1"><div style="font-weight: 500">One agent per connection</div><div style="color: #5B616C">While one agent works on a connection, others are refused.</div></div><button type="button" role="switch" aria-checked="true" aria-label="One agent per connection" style="{{sw.on}}"><span style="{{sw.knobOn}}"></span></button></div>
+          <div style="display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid #DADAD2"><label for="tpa" style="flex: 1; font-weight: 500">Terminals per agent per connection</label><input id="tpa" type="number" value="2" style="width: 96px; height: 26px; box-sizing: border-box; padding: 0 8px; border: 1px solid #DADAD2; border-radius: 6px; background: #F7F7F4; color: #1E222B; font: 13px Inter, sans-serif"></div>
+        </div>
+      </div>
+      <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="font-weight: 600">Connect Claude Code</div>
+          <div style="color: #5B616C">Run this once in a shell. Other MCP clients start the same command over stdio.</div>
+          <div style="display: flex; align-items: flex-start; gap: 8px; padding: 6px 6px 6px 12px; border: 1px solid #DADAD2; border-radius: 6px; background: #E5E5DF"><span style="flex: 1; min-width: 0; font-family: 'JetBrains Mono', monospace; font-size: 12px">claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp</span><button type="button" style="{{sw.btnXs}}">Copy</button></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="font-weight: 600">Allowed clients</div>
+          <div style="border: 1px solid #DADAD2; border-radius: 8px; overflow: hidden">
+            <sc-for list="{{clients}}" as="c" hint-placeholder-count="2">
+              <div style="{{c.wrap}}">
+                <div style="display: flex; align-items: flex-start; gap: 12px; padding: 8px 8px 8px 14px">
+                  <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px">
+                    <div style="display: flex; align-items: center; gap: 6px; font-weight: 500"><span style="{{c.dot}}"></span>{{c.name}}</div>
+                    <div style="font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 16px; color: #5B616C">{{c.path}}</div>
+                    <div style="color: #5B616C">{{c.status}}</div>
+                  </div>
+                  <button type="button" style="{{sw.btnSm}}">Remove</button>
+                </div>
+                <div style="{{c.always}}">
+                  <div style="flex: 1; min-width: 0"><div style="{{c.alwaysLabel}}">{{c.alwaysText}}</div><div style="font-size: 12px; line-height: 17px; color: #5B616C">Agent mode on every connection except Production, without asking, after restarts too.</div></div>
+                  <button type="button" role="switch" aria-checked="{{c.ariaOn}}" aria-label="{{c.aria}}" style="{{c.sw}}"><span style="{{c.knob}}"></span></button>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+          <div style="color: #5B616C">A client you remove has to ask again next time it connects.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+renderVals() {
+  const navBase = 'height: 28px; padding: 0 8px; border: 0; border-radius: 6px; text-align: left; font: 13px Inter, sans-serif; color: #1E222B; background: transparent;';
+  const nav = ['General', 'Editor', 'Results', 'History', 'Terminal', 'Agents', 'Scripts', 'Keyboard shortcuts', 'About']
+    .map((label) => ({ label, style: navBase + (label === 'Agents' ? ' background: rgba(45,86,200,0.12); font-weight: 500;' : '') }));
+  const sw = {
+    on: 'flex: none; width: 28px; height: 16px; margin-top: 2px; padding: 0; border: 0; border-radius: 8px; background: #2D56C8; position: relative;',
+    off: 'flex: none; width: 28px; height: 16px; margin-top: 2px; padding: 0; border: 0; border-radius: 8px; background: #DADAD2; position: relative;',
+    knobOn: 'position: absolute; right: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF;',
+    knobOff: 'position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; border-radius: 50%; background: #FFFFFF;',
+    drop: 'flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 160px; height: 26px; padding: 0 8px 0 10px; border: 1px solid #DADAD2; border-radius: 6px; background: #F7F7F4; color: #1E222B; font: 12.5px Inter, sans-serif;',
+    btnSm: 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; font: 500 12.5px Inter, sans-serif;',
+    btnXs: 'flex: none; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid #DADAD2; background: #F7F7F4; color: #1E222B; font: 500 12px Inter, sans-serif;'
+  };
+  sw.dropWide = sw.drop.replace('width: 160px', 'width: 208px');
+  const row = (i) => 'display: flex; align-items: center; gap: 12px; padding: 5px 8px 5px 14px;' + (i ? ' border-top: 1px solid #DADAD2;' : '');
+  const envs = [
+    ['Production', 'No access', 'color: #B3362F; font-weight: 500;'],
+    ['Staging', 'Ask before writes', 'color: #8F5A0D; font-weight: 500;'],
+    ['Development', 'Read and write', ''],
+    ['Local', 'Read and write', ''],
+    ['No environment set', 'Ask before writes', '']
+  ].map(([label, access, c], i) => ({ label, access, row: row(i), labelStyle: c }));
+  const client = (name, path, status, connected, always, i) => ({
+    name, path, status,
+    wrap: i ? 'border-top: 1px solid #DADAD2;' : '',
+    dot: 'flex: none; width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; ' + (connected ? 'background: #2D56C8;' : 'border: 1px solid #5B616C;'),
+    always: 'display: flex; align-items: flex-start; gap: 12px; margin: 0 8px 8px 14px; padding: 8px 10px; border-radius: 6px; ' + (always ? 'background: rgba(45,86,200,0.06); border: 1px solid rgba(45,86,200,0.30);' : 'border: 1px solid #DADAD2;'),
+    alwaysLabel: 'font-weight: 500; color: ' + (always ? '#2D56C8' : '#1E222B') + ';',
+    alwaysText: always ? 'Always allowed' : 'Always allow',
+    aria: 'Always allow ' + name,
+    ariaOn: always ? 'true' : 'false',
+    sw: always ? sw.on : sw.off,
+    knob: always ? sw.knobOn : sw.knobOff
+  });
+  const clients = [
+    client('Claude Code', '/usr/local/bin/claude', 'Connected now. Allowed 5 December.', true, true, 0),
+    client('Codex', '/opt/homebrew/bin/codex', 'Last connected today at 10:41.', false, false, 1)
+  ];
+  return { nav, sw, envs, clients };
+}
+}
+</script>
+</body>
+</html>

@@ -501,6 +501,13 @@ impl Statement {
         &self.bind_info_list
     }
 
+    /// jnana patch: the first bind (not a RETURNING INTO one) that `given`
+    /// values leave without a value. Sent that way, the server waits for
+    /// the value and the call never ends, so callers refuse it first.
+    pub fn first_unbound(&self, given: usize) -> Option<&str> {
+        self.bind_info_list.iter().filter(|b| !b.is_return_bind).nth(given).map(|b| b.name.as_str())
+    }
+
     /// Get the column metadata
     pub fn columns(&self) -> &[ColumnInfo] {
         &self.columns
@@ -666,6 +673,17 @@ impl Statement {
                     i += 4;
                     continue;
                 }
+            }
+
+            // jnana patch: `::` (a PostgreSQL-style cast) is no bind. Oracle
+            // has no such operator and says so (ORA-00923…) at once, where a
+            // bind with no value would leave the call waiting.
+            if ch == ':' && i + 1 < len && chars[i + 1] == ':' {
+                i += 2;
+                while i < len && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$' || chars[i] == '#') {
+                    i += 1;
+                }
+                continue;
             }
 
             // Parse bind variable
@@ -905,6 +923,28 @@ mod tests {
         let stmt = Statement::new("SELECT * FROM t WHERE x = ':not_a_bind' AND y = :y");
         assert_eq!(stmt.bind_info().len(), 1);
         assert_eq!(stmt.bind_info()[0].name, "Y");
+    }
+
+    #[test]
+    fn test_double_colon_is_no_bind() {
+        // jnana patch: a PostgreSQL-style cast is not a bind named VARCHAR2.
+        let stmt = Statement::new("SELECT note::varchar2(10) FROM jnana_o");
+        assert!(stmt.bind_info().is_empty());
+        assert_eq!(stmt.first_unbound(0), None);
+        let stmt = Statement::new("SELECT a::int, :b FROM t");
+        assert_eq!(stmt.bind_info().len(), 1);
+        assert_eq!(stmt.bind_info()[0].name, "B");
+        // PL/SQL assignments are no binds either.
+        let stmt = Statement::new("BEGIN x := 1; END;");
+        assert!(stmt.bind_info().is_empty());
+    }
+
+    #[test]
+    fn test_first_unbound() {
+        let stmt = Statement::new("SELECT * FROM t WHERE a = :a AND b = :b");
+        assert_eq!(stmt.first_unbound(0), Some("A"));
+        assert_eq!(stmt.first_unbound(1), Some("B"));
+        assert_eq!(stmt.first_unbound(2), None);
     }
 
     #[test]

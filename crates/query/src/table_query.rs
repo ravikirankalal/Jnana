@@ -39,14 +39,14 @@ use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
 use uuid::Uuid;
 
-use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewPanel};
+use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewOutcome, ReviewPanel, ReviewResult};
 use crate::find::{FindBar, FindEvent};
 use crate::grid::{EmptyNote, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
 mod agent;
-pub use agent::{AgentFilter, TableRows, filter_op};
+pub use agent::{AgentFilter, PendingChange, PendingKind, TableRows, filter_op, not_null_error};
 
 /// Rows "Load 100 more" fetches.
 const PAGE_ROWS: usize = 100;
@@ -105,7 +105,7 @@ enum TableMeta {
     Loading,
     /// `bind_types`: the catalog's base type per column name, for the
     /// placeholders of bound edits (PostgreSQL; `None` elsewhere).
-    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)> },
+    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)>, not_null: Vec<String> },
     Failed(String),
 }
 
@@ -149,6 +149,11 @@ pub struct ResultsControls {
     connection: Option<Uuid>,
     table: Option<TableInfo>,
     query: TableQuery,
+    /// The table query last run: what the grid on show holds (the bar goes
+    /// back to it when a change waits for unsaved edits).
+    applied: TableQuery,
+    /// How the last Review ended.
+    last_review: Option<ReviewOutcome>,
     /// The bar shows the SQL instead of pills.
     sql_mode: bool,
     meta: TableMeta,
@@ -195,6 +200,8 @@ impl ResultsControls {
             connection,
             table: None,
             query: TableQuery::default(),
+            applied: TableQuery::default(),
+            last_review: None,
             sql_mode: false,
             meta: TableMeta::Unknown,
             shown: None,
@@ -216,6 +223,7 @@ impl ResultsControls {
     pub fn set_table(&mut self, engine: Engine, schema: &str, name: &str, cx: &mut Context<Self>) {
         self.table = Some(TableInfo { engine, target: TableRef::new(schema, name) });
         self.query = TableQuery::default();
+        self.applied = TableQuery::default();
         self.meta = TableMeta::Unknown;
         cx.notify();
     }
@@ -236,6 +244,25 @@ impl ResultsControls {
     /// tab's local query bar).
     pub fn query(&self) -> &TableQuery {
         &self.query
+    }
+
+    /// A table tab's table query bar as the session keeps it (14l); `None`
+    /// in a regular tab.
+    pub fn table_state(&self) -> Option<crate::table_state::TableState> {
+        self.table.as_ref()?;
+        Some(crate::table_state::TableState::from_query(&self.query, self.sql_mode))
+    }
+
+    /// Puts a kept table query bar back, without running it (the tab runs
+    /// it). The table query's SQL; `None` in a regular tab.
+    pub fn apply_table_state(&mut self, state: &crate::table_state::TableState, cx: &mut Context<Self>) -> Option<String> {
+        self.table.as_ref()?;
+        self.query = state.to_query();
+        self.applied = self.query.clone();
+        self.sql_mode = state.sql_view;
+        self.filters_open = false;
+        cx.notify();
+        self.table_sql()
     }
 
     /// Edit mode is on.
@@ -402,6 +429,19 @@ impl ResultsControls {
     /// and sorts what it fetched.
     fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.table {
+            // Unsaved grid edits are never dropped silently: the bar goes
+            // back to the query on show, and the change waits for Discard.
+            Some(_) if self.pending_changes(cx) > 0 => {
+                let wanted = std::mem::replace(&mut self.query, self.applied.clone());
+                self.confirm_discard(
+                    move |this, window, cx| {
+                        this.query = wanted;
+                        this.run_table(window, cx);
+                    },
+                    window,
+                    cx,
+                );
+            }
             Some(_) => self.run_table(window, cx),
             None => {
                 let local = Some(self.query.clone());
@@ -420,6 +460,7 @@ impl ResultsControls {
     /// called while the tab itself is being updated).
     pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sql) = self.table_sql() else { return };
+        self.applied = self.query.clone();
         let tab = self.tab.clone();
         window.defer(cx, move |window, cx| {
             _ = tab.update(cx, |tab, cx| {
@@ -566,6 +607,7 @@ impl ResultsControls {
                         is_view: matches!(snapshot_kind, Some(ObjectKind::View | ObjectKind::MaterializedView)),
                         keys: columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect(),
                         bind_types: columns.iter().map(|c| (c.name.clone(), c.bind_type.clone())).collect(),
+                        not_null: columns.iter().filter(|c| !c.nullable).map(|c| c.name.clone()).collect(),
                     },
                     Err(MetaError::Superseded) => {
                         this.meta_superseded = true;
@@ -635,6 +677,47 @@ impl ResultsControls {
 
     fn pending_changes(&self, cx: &App) -> usize {
         self.grid().and_then(|g| g.read(cx).delegate().edit_session().map(|s| s.change_count())).unwrap_or(0)
+    }
+
+    /// Unsaved grid edits (changed rows).
+    pub fn has_pending_changes(&self, cx: &App) -> bool {
+        self.pending_changes(cx) > 0
+    }
+
+    /// Before something re-runs the table query and so replaces the grid:
+    /// with unsaved edits, asks "Discard N unsaved changes?" (Discard /
+    /// Keep editing) and calls `then` only after Discard. Without any,
+    /// calls `then` at once.
+    pub fn confirm_discard(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.pending_changes(cx);
+        if count == 0 {
+            then(self, window, cx);
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let then = std::cell::Cell::new(Some(then));
+        edit::open_discard_prompt(
+            count,
+            move |window, cx| {
+                let Some(then) = then.take() else { return };
+                _ = me.update(cx, |this, cx| {
+                    this.discard(cx);
+                    then(this, window, cx);
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// How the last Review ended (Applied, Discarded or Cancelled).
+    pub fn last_review(&self) -> Option<&ReviewOutcome> {
+        self.last_review.as_ref()
     }
 
     /// The Edit toggle (and ToggleEditMode): on when allowed; off asks first
@@ -713,11 +796,19 @@ impl ResultsControls {
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new() };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new(), not_null: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
         self.toggle_edit(window, cx);
+    }
+
+    /// The table's NOT NULL columns, as the edit check would read them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_not_null_for_test(&mut self, columns: Vec<String>) {
+        if let TableMeta::Ready { not_null, .. } = &mut self.meta {
+            *not_null = columns;
+        }
     }
 
     /// Marks the first shown row for deletion (a pending change), for tests.
@@ -765,6 +856,9 @@ impl ResultsControls {
     }
 
     pub fn discard(&mut self, cx: &mut Context<Self>) {
+        if self.pending_changes(cx) > 0 {
+            self.last_review = Some(ReviewOutcome::new(ReviewResult::Discarded, 0));
+        }
         if let Some(grid) = self.grid() {
             grid.update(cx, |t, cx| {
                 let grid = t.delegate_mut();
@@ -849,8 +943,15 @@ impl ResultsControls {
             table.target.display()
         );
         let panel = cx.new(|_| ReviewPanel::new(table.engine, summary, plan, style));
-        let sub = cx.subscribe_in(&panel, window, move |this, panel, _: &ReviewEvent, window, cx| {
-            this.apply(panel.clone(), window, cx);
+        let sub = cx.subscribe_in(&panel, window, move |this, panel, event: &ReviewEvent, window, cx| match event {
+            ReviewEvent::Apply => this.apply(panel.clone(), window, cx),
+            ReviewEvent::Cancel => {
+                if !panel.read(cx).is_applying() {
+                    this.review = None;
+                    this.last_review = Some(ReviewOutcome::new(ReviewResult::Cancelled, 0));
+                    cx.notify();
+                }
+            }
         });
         self._subscriptions.push(sub);
         self.review = Some(panel.clone());
@@ -870,6 +971,7 @@ impl ResultsControls {
                 return;
             }
         };
+        let rows = self.pending_changes(cx);
         panel.update(cx, |p, cx| p.set_applying(true, cx));
         cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's (waiting while all are busy);
@@ -891,6 +993,7 @@ impl ResultsControls {
                         window.close_dialog(cx);
                         this.review = None;
                         this.discard(cx);
+                        this.last_review = Some(ReviewOutcome::new(ReviewResult::Applied, rows));
                         // Fresh rows, still in edit mode.
                         this.run_table(window, cx);
                     }
@@ -1003,7 +1106,9 @@ impl ResultsControls {
                                     if let Some(window) = cx.active_window() {
                                         _ = window.update(cx, |_, window, cx| {
                                             window.push_notification(
-                                                gpui_kit::component::notification::Notification::error(SharedString::from(e)),
+                                                gpui_kit::component::notification::Notification::error(SharedString::from(
+                                                    jnana_db::error::without_position(&e).into_owned(),
+                                                )),
                                                 cx,
                                             )
                                         });
@@ -1613,9 +1718,26 @@ impl ResultsControls {
         menu
     }
 
-    /// Edit mode's "Set to NULL" for a cell.
+    /// Whether `column` is NOT NULL, as the edit check read it (false until
+    /// then).
+    pub fn is_not_null(&self, column: &str) -> bool {
+        match &self.meta {
+            TableMeta::Ready { not_null, .. } => not_null.iter().any(|n| n.eq_ignore_ascii_case(column)),
+            _ => false,
+        }
+    }
+
+    /// Edit mode's "Set to NULL" for a cell; a fetched row's NOT NULL
+    /// column is left as it is (the menu item is off for it).
     pub fn set_null(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
         if let Some(grid) = self.grid() {
+            let refused = {
+                let g = grid.read(cx).delegate();
+                g.data_row(row).is_some() && g.data_col(col).and_then(|c| g.columns().get(c)).is_some_and(|c| self.is_not_null(&c.name))
+            };
+            if refused {
+                return;
+            }
             grid.update(cx, |t, cx| {
                 t.delegate_mut().set_cell_null(row, col);
                 cx.notify();

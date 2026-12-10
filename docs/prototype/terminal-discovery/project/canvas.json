@@ -1,0 +1,30 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-09T09:30:00Z"},
+  "title": "Jnana: finding the terminal",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "A, recommended: the terminal beside +, first time (hover shows New terminal ⌃`), light"},
+    "ADaily.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "A: every day, a terminal in front, dark"},
+    "BFirst.dc.html": {"x": 0, "y": 1220, "w": 1280, "h": 800, "title": "B: + opens a menu, first time, light"},
+    "BDaily.dc.html": {"x": 1360, "y": 1220, "w": 1280, "h": 800, "title": "B: every day, dark"},
+    "CFirst.dc.html": {"x": 0, "y": 2440, "w": 1280, "h": 800, "title": "C: say it once, the first time a connection opens, light"},
+    "CDaily.dc.html": {"x": 1360, "y": 2440, "w": 1280, "h": 800, "title": "C: every day, the empty state offers both, dark"},
+    "EntryPoints.dc.html": {"x": 0, "y": 3660, "w": 1280, "h": 800, "title": "Every place a terminal opens, with A (light)"},
+    "Window.dc.html": {"x": 1360, "y": 3660, "w": 1280, "h": 800, "title": "Component: the main window"}
+  },
+  "order": ["Main.dc.html", "ADaily.dc.html", "BFirst.dc.html", "BDaily.dc.html", "CFirst.dc.html", "CDaily.dc.html", "EntryPoints.dc.html", "Window.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "t4", "plan", "today", "bold", "open"],
+  "notes": {
+    "t1": {"kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "A: the terminal beside + (recommended)"},
+    "t2": {"kind": "title1", "x": 0, "y": 920, "w": 240, "maxW": 2640, "text": "B: + opens a menu"},
+    "t3": {"kind": "title1", "x": 0, "y": 2140, "w": 240, "maxW": 2640, "text": "C: say it once"},
+    "t4": {"kind": "title1", "x": 0, "y": 3360, "w": 240, "maxW": 2640, "text": "Entry points and the component"},
+    "today": {"x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Today, from the code\n\nA terminal opens from: ⌃` (Ctrl+` elsewhere, the terminal crate's one global key); ⌘K › New terminal (on the front connection); ⌘K › a connection's actions › New terminal; the connection tab's right-click menu › New terminal; the Connections page row menu › New terminal in it; an agent's open_terminal; and a reopened connection bringing its terminals back.\n\nWhat a user sees without being told: none of these. The tab bar's + makes only a query tab (tooltip \"New query tab ⌘T\"), the empty state offers only \"New query tab\", the start view and status bar never mention a terminal, and Preferences › Keyboard shortcuts doesn't list ⌃`. Preferences › Terminal holds the terminal's defaults, which you only find once you have one.\n\nOther tab kinds: query tabs from ⌘T, + and the empty state; table tabs from the Database sidebar; history from ⌘Y (Ctrl+H). There is no app menu bar."},
+    "plan": {"x": 2720, "y": 920, "w": 560, "fill": "gray", "text": "Plan\n\nColor: Jnana's tokens only (Main.dc.html renderVals()): bg, chrome, border, fg, muted fg, primary for the selected tab's line. Type: Inter for UI, JetBrains Mono for SQL and the terminal. Layout: the real main window at 1280×800, Database sidebar, one connection, Shop Postgres scratch in front.\n\nPrinciples: a terminal is a tab like a query, so it is offered where tabs are offered; reuse the icons, button sizes, tooltips and key chips the tab bar already has; never a badge, dot or coach mark.\n\nChecked against defaults: a coach-mark popover, a \"New!\" badge or a status bar button would each be a new widget style and read as nagging, so none is drawn."},
+    "bold": {"x": 2720, "y": 1840, "w": 560, "fill": "blue", "text": "Recommendation: A, the terminal beside +\n\nOne idea: the icon that already marks every terminal tab becomes its own new-tab button, right next to +. Same ghost extra-small button, same tooltip with its key as + has. You learn the icon once and it means terminal everywhere: on the button, on the tab, in ⌘K.\n\nWhy A: it is always visible while a connection is open, one click, costs ⌘T and + nothing, and needs no hint, so nothing to dismiss and nothing nags. B hides the terminal behind a click and adds a click to every query tab. C teaches once and then leaves the terminal as hidden as today.\n\nA also takes C's quiet parts that cost nothing: the empty state gets a second button, and Keyboard shortcuts lists New terminal."},
+    "open": {"x": 2720, "y": 2760, "w": 560, "fill": "orange", "text": "To confirm\n\n1. ⌃` with no connection open does nothing today. Proposed: open ⌘K on its connections, and the picked one opens with a terminal.\n2. The terminal button on a narrow window: it stays with + after the last tab, so tabs overflow before it hides, as + does today.\n3. An app menu bar (View › New terminal) would help macOS users who look there first. Jnana has none today; that is a bigger change than this.\n4. Engine words in C's hint: \"psql-style\" for Postgres, \"mysql-style\" for MariaDB, \"SQL*Plus-style\" for Oracle. Only matters if C is picked."}
+  },
+  "designSystems": []
+}

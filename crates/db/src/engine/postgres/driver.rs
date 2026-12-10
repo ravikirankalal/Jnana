@@ -37,6 +37,11 @@ pub(crate) fn describe_error(e: &sqlx::Error) -> String {
             if let Some(h) = pg.hint() {
                 s.push_str(&format!("\nHINT: {h}"));
             }
+            // The P field: where in the statement (1-based, in characters).
+            // Read into `DbError::position`; the displays leave it out.
+            if let Some(sqlx::postgres::PgErrorPosition::Original(p)) = pg.position() {
+                s.push_str(&format!("\n{}{p}", crate::error::POSITION_LINE));
+            }
             return s;
         }
         return db.message().to_string();

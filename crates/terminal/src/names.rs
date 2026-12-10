@@ -89,9 +89,10 @@ pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who, split:
 }
 
 fn name_one(input: &str, start: Option<usize>, sql: &str, engine: Engine, who: &Who, i: usize) -> Option<BlockName> {
-    // The real run after a dry run: the dry run's name (the user's, if
-    // they renamed it before answering).
-    if let Some(n) = who.dry_named.and_then(|m| m.get(&sql_key(sql))) {
+    // The real run after a dry run: the user's rename of the dry run (made
+    // before answering) wins; otherwise the agent's own name for this run
+    // does, as any other run.
+    if let Some(n) = who.dry_named.and_then(|m| m.get(&sql_key(sql))).filter(|n| n.by == NameBy::User || who.agent.is_none()) {
         return Some(n.clone());
     }
     if let Some((agent, sent)) = who.agent {
@@ -390,5 +391,14 @@ mod tests {
         let who = Who { agent: Some(("Claude Code", &other)), dry_named: Some(&dry), ..Who::default() };
         let p = plan("update orders set status = 'on_hold' where customer_id = 4410;", &[Some("update orders set status = 'on_hold' where customer_id = 4410")], Engine::Postgres, &who, true);
         assert_eq!(p.names, vec![Some(BlockName::new("Hold 4410", NameBy::User))]);
+        // A stale dry-run name the agent gave never overrides the name it
+        // sends now (retest 3: "Final rows…" over "All rows…").
+        let sql = "SELECT * FROM jnana_b ORDER BY id";
+        let mut stale = HashMap::new();
+        stale.insert(sql_key(sql), BlockName::new("Final rows of jnana_b", NameBy::Agent("Claude Code".into())));
+        let now = vec!["All rows of jnana_b".to_string()];
+        let who = Who { agent: Some(("Claude Code", &now)), dry_named: Some(&stale), ..Who::default() };
+        let p = plan(&format!("{sql};"), &[Some(sql)], Engine::Postgres, &who, true);
+        assert_eq!(p.names, vec![Some(BlockName::new("All rows of jnana_b", NameBy::Agent("Claude Code".into())))]);
     }
 }

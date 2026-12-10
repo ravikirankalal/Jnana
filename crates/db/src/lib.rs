@@ -3,10 +3,12 @@
 
 pub mod agents;
 pub mod bind;
+pub mod catalog;
 pub mod connect;
 pub mod console;
 pub mod engine;
 pub mod control;
+pub mod error;
 pub mod discover;
 pub mod fmt;
 pub mod found;
@@ -31,6 +33,7 @@ pub mod stream;
 pub mod tns;
 pub mod tls;
 pub mod safety;
+pub mod savepoint;
 pub mod session;
 pub mod ssh;
 mod url;
@@ -39,7 +42,11 @@ pub use history::{
     History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
-pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
+pub use agents::{
+    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CoveredQuestion, YourAllow,
+};
+pub use catalog::{CatalogColumn, ForeignKey};
+pub use error::DbError;
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -53,7 +60,8 @@ pub use store::{
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
-pub use safety::StatementClass;
+pub use safety::{CheckKind, StatementClass, check_kind};
+pub use savepoint::{DRY_RUN_SAVEPOINT, commits_implicitly, savepoint_release, savepoint_wrap};
 pub use session::{
     Clock, Epoch, InFlight, Link, LostTxn, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot,
     SystemClock, TxnError, TxnId, TxnInfo, TxnOrigin, Writes,
@@ -360,6 +368,10 @@ pub struct StatementResult {
     /// MySQL: the warnings the server counted for the statement (the
     /// client's "1 row in set, 1 warning"); 0 elsewhere.
     pub warnings: u32,
+    /// The SQL actually sent when Jnana rewrote the statement (Oracle's
+    /// LIMIT as FETCH FIRST, a terminal's bind-variable block); `None`
+    /// when it was sent as typed.
+    pub sent: Option<String>,
 }
 
 /// The outcome of a COMMIT the link dropped under (the approved "Outcome
@@ -1403,6 +1415,9 @@ pub struct Connection {
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Terminal tabs' own connections (outside the pool's limit).
     pub(crate) terminals: parking_lot::RwLock<Vec<Arc<UserSession>>>,
+    /// Terminal ids taken by opens under way (not in `terminals` yet), so
+    /// two opens at once never pick the same id.
+    pub(crate) terminals_opening: parking_lot::Mutex<Vec<SessionId>>,
 }
 
 /// The session's link, for the status dot.
@@ -1501,6 +1516,8 @@ impl Connection {
         shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
         // Best effort: a server that refuses the read leaves it unknown.
         let _ = s1.refresh_current_schema().await;
+        // Oracle: DBMS_OUTPUT on, so a block's PUT_LINE shows in the tab.
+        s1.enable_tab_output().await;
         let cancel = detect_cancel(&shared, &s1).await;
         *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
@@ -1514,6 +1531,7 @@ impl Connection {
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
             terminals: parking_lot::RwLock::new(Vec::new()),
+            terminals_opening: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = conn.shared.owner.set(Arc::downgrade(&conn));
         // The snapshot with S1, published as the subscription's first `Pool`.
@@ -1686,7 +1704,30 @@ impl Connection {
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
-        let _ = user.refresh_current_schema().await;
+        // Bounded: this open holds the open lock, which terminals wait on.
+        if tokio::time::timeout(Duration::from_secs(20), user.refresh_current_schema()).await.is_err() {
+            log::warn!("open session {id}: the current schema read took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Reading its current schema took longer than 20 s. Try again.",
+                "",
+            )));
+        }
+        // Oracle: DBMS_OUTPUT on (bounded like the schema read).
+        if tokio::time::timeout(Duration::from_secs(20), user.enable_tab_output()).await.is_err() {
+            log::warn!("open session {id}: turning on DBMS_OUTPUT took longer than 20 s");
+            user.close(CLOSE_DRAIN, "-- disconnect: the new session did not answer").await;
+            return Err(OpenSessionError::Connect(ConnectError::new(
+                connect::Stage::Open { target: String::new() },
+                connect::ConnectErrorKind::Timeout,
+                "The new session didn’t answer.",
+                "Turning on DBMS_OUTPUT took longer than 20 s. Try again.",
+                "",
+            )));
+        }
         {
             // Opened, then its first State, ahead of any of its events.
             let mut sessions = self.sessions.write();
@@ -1893,6 +1934,65 @@ impl Connection {
     /// The columns of one table or view.
     pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
         self.shared.list_columns(schema, table, r)
+    }
+
+    /// Every column of `schema`, or of every user schema (`None`), in one
+    /// dictionary query (phase 14f): `(schema, table, column)`, ordered by
+    /// schema, table and column position. System schemas are left out, as
+    /// in [`Connection::list_objects`]. On Oracle before 23ai the defaults
+    /// are not read (`None`).
+    pub fn all_columns(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<CatalogColumn>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::AllColumns(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.all_columns(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.all_columns(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::AllColumns(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::AllColumns(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// Every foreign key whose referencing table is in `schema`, or in any
+    /// user schema (`None`), in one dictionary query (phase 14f), so the
+    /// keys that point at a table come from one call too. Multi-column keys
+    /// keep their column order. Ordered by schema, table and key name.
+    pub fn foreign_keys(&self, schema: Option<&str>, r: MetaRequest) -> MetaTicket<Arc<Vec<ForeignKey>>> {
+        let s = schema.map(str::to_string);
+        self.submit(
+            meta::MetaKey::ForeignKeys(s.clone()),
+            r,
+            move |b, t| {
+                let s = s.clone();
+                Box::pin(async move {
+                    let v = match &*b {
+                        meta::MetaBackend::Postgres(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::MySql(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        meta::MetaBackend::Oracle(m) => m.foreign_keys(s.as_deref(), &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
+                    }?;
+                    Ok(meta::MetaOutput::ForeignKeys(Arc::new(v)))
+                })
+            },
+            |o| match o {
+                meta::MetaOutput::ForeignKeys(v) => Some(v),
+                _ => None,
+            },
+        )
     }
 
     /// One part of a table's details, for the inspector tab that shows it:
@@ -2110,7 +2210,7 @@ pub(crate) struct SetupError {
 pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, info: &ServerInfo, tracer: &Tracer) -> Result<(), SetupError> {
     let mariadb = info.version.starts_with("MariaDB");
     let own = safety::session_sql(p);
-    let state = gate::GateState { epoch: Epoch::FIRST, txn: None };
+    let state = gate::GateState::idle(Epoch::FIRST);
     if let gate::Verdict::Refuse(r) =
         gate::evaluate(gate::Mode::of(p), p.engine, gate::prefs(), state, gate::Source::Setup, &own, &p.display_name())
     {
@@ -2201,6 +2301,9 @@ pub(crate) struct Executed {
     pub note: Option<String>,
     /// The statement reached the server.
     pub sent: bool,
+    /// The SQL sent, when it was a rewrite of what was typed
+    /// ([`StatementResult::sent`]).
+    pub rewritten: Option<String>,
 }
 
 /// What became of `stmt`, running when the link dropped: undone with the

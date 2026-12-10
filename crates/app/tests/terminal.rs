@@ -238,6 +238,7 @@ fn open_answering(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> {
                     error_kind: None,
                     note: None,
                     warnings: 0,
+                    sent: None,
                 }))
             }))
         })
@@ -501,4 +502,334 @@ fn tab_after_moving_the_caret_takes_no_stale_grey_text(cx: &mut TestAppContext) 
     let text = prompt(&tab, cx);
     assert!(!text.contains("ect"), "no grey text went in: {text:?}");
     assert_eq!(text, "sel", "Tab after the caret moved changes nothing");
+}
+
+/// Phase 14e: a dry run inside the user's open transaction runs under the
+/// savepoint `jnana_dry`. When its statement fails and ON_ERROR_STOP stops
+/// the input there, Jnana still sends ROLLBACK TO SAVEPOINT (and RELEASE on
+/// PostgreSQL), so the user's transaction keeps nothing of the dry run and
+/// isn't left aborted. Simulated terminals count their transaction as open.
+#[gpui_kit::test]
+fn a_failed_dry_run_still_sends_the_savepoint_undo(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    let engine = tab.read_with(cx, |t, _| t.engine());
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql| {
+                log.borrow_mut().push(sql.trim().trim_end_matches(';').to_string());
+                let failed = sql.contains("no_such_table");
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: if failed { jnana_db::StatementKind::Write } else { jnana_db::StatementKind::Read },
+                    sql: sql.into(),
+                    outcome: if failed { jnana_db::Outcome::Error("relation \"no_such_table\" does not exist".into()) } else { jnana_db::Outcome::Affected(0) },
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    // Stop the input at the first error, as psql's ON_ERROR_STOP does.
+    let stop = match engine {
+        jnana_db::Engine::Oracle => "WHENEVER SQLERROR EXIT",
+        _ => "\\set ON_ERROR_STOP on",
+    };
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(stop, window, cx)));
+    cx.run_until_parked();
+
+    let (open, undo) = jnana_db::savepoint_wrap(engine, jnana_db::DRY_RUN_SAVEPOINT);
+    let release = jnana_db::savepoint_release(engine, jnana_db::DRY_RUN_SAVEPOINT);
+    let statement = "UPDATE no_such_table SET a = 1 WHERE id = 1";
+    let mut lines = vec![format!("{open};"), format!("{statement};"), format!("{undo};")];
+    lines.extend(release.iter().map(|r| format!("{r};")));
+    let mut added = vec![format!("{open};"), format!("{undo};")];
+    added.extend(release.iter().map(|r| format!("{r};")));
+    sent.borrow_mut().clear();
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.mark_next_run(jnana_terminal::RunMark { dry_run: true, added, ..Default::default() });
+            assert!(t.run_as_agent(&lines.join("\n"), "Try the update", Some(1), Some("Claude Code"), window, cx), "the agent's dry run starts");
+        })
+    });
+    cx.run_until_parked();
+
+    let sent = sent.borrow().clone();
+    let at = |s: &str| sent.iter().position(|x| x.eq_ignore_ascii_case(s.trim_end_matches(';')));
+    let failed_at = at(statement).unwrap_or_else(|| panic!("the statement was sent: {sent:?}"));
+    let undo_at = at(&undo).unwrap_or_else(|| panic!("ROLLBACK TO SAVEPOINT is sent after the failure: {sent:?}"));
+    assert!(undo_at > failed_at, "{sent:?}");
+    assert!(at(&open).is_some_and(|o| o < failed_at), "the savepoint came first: {sent:?}");
+    match &release {
+        Some(r) => assert!(at(r).is_some_and(|x| x > undo_at), "RELEASE after the undo on PostgreSQL: {sent:?}"),
+        None => assert_eq!(engine, jnana_db::Engine::Oracle, "only Oracle has no RELEASE"),
+    }
+}
+
+/// P0: an agent's PL/SQL write is dry-run as a block ended by its / line,
+/// then ROLLBACK on its own line (the app once made "/;", which ran nothing
+/// and reported ok). On a simulated Oracle terminal both are sent, in order.
+#[gpui_kit::test]
+fn a_plsql_dry_run_sends_the_block_then_rolls_back(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+
+    let ui = boot(cx);
+    let id = uuid::Uuid::new_v4();
+    cx.update(|cx| {
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Oracle);
+        p.id = id;
+        p.name = format!("ora-{}", id.simple());
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "FREEPDB1".into();
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    assert_eq!(tab.read_with(cx, |t, _| t.engine()), jnana_db::Engine::Oracle);
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = sent.clone();
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(move |sql| {
+                log.borrow_mut().push(sql.trim().to_string());
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Write,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Affected(0),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    // What the app's dry run builds for `BEGIN … END;` + `/`.
+    let input = "BEGIN\n  UPDATE orders SET note = 'x' WHERE id = 1;\nEND;\n/\nROLLBACK;";
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.mark_next_run(jnana_terminal::RunMark { dry_run: true, added: vec!["ROLLBACK;".into()], ..Default::default() });
+            assert!(t.run_as_agent(input, "Try the update", Some(1), Some("Claude Code"), window, cx), "the agent's dry run starts");
+        })
+    });
+    cx.run_until_parked();
+
+    let sent = sent.borrow().clone();
+    assert_eq!(sent.len(), 2, "the block, then ROLLBACK: {sent:?}");
+    assert!(sent[0].starts_with("BEGIN") && sent[0].contains("UPDATE orders") && !sent[0].contains("ROLLBACK"), "{sent:?}");
+    assert!(sent[1].to_ascii_uppercase().starts_with("ROLLBACK"), "{sent:?}");
+    let last = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.mark)).expect("a block");
+    assert_ne!(last, jnana_terminal::Mark::Error, "not an incomplete input");
+}
+
+/// The user's rule, end to end: an agent's run of three statements whose
+/// second is a DROP stops at Jnana's question; the third is not_run. Esc
+/// leaves it, and nothing resumes. Run again with Run anyway: only the DROP
+/// runs, and the statement after it still doesn't.
+#[gpui_kit::test]
+fn an_agent_run_stops_at_jnana_s_question_and_nothing_resumes(cx: &mut TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    let sent: Rc<RefCell<Vec<String>>> = Rc::default();
+    // The DROP asks once per run; resubmitted with the token, it runs.
+    let asked = Rc::new(Cell::new(false));
+    {
+        let (sent, asked) = (sent.clone(), asked.clone());
+        ui.act(cx, |_, cx| {
+            tab.update(cx, |t, _| {
+                t.simulate(Rc::new(move |sql| {
+                    if sql.trim_start().to_ascii_uppercase().starts_with("DROP") && !asked.replace(true) {
+                        return Some(jnana_db::Gated::confirm_for_test(
+                            vec![jnana_db::Reason::ImplicitCommit { verb: "DROP TABLE".into(), engine: jnana_db::Engine::Postgres }],
+                            1,
+                        ));
+                    }
+                    sent.borrow_mut().push(sql.to_string());
+                    Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                        kind: jnana_db::StatementKind::Read,
+                        sql: sql.into(),
+                        outcome: jnana_db::Outcome::Affected(0),
+                        elapsed: std::time::Duration::ZERO,
+                        error_kind: None,
+                        note: None,
+                        warnings: 0,
+                        sent: None,
+                    }))
+                }))
+            })
+        });
+    }
+    let script = "select 1;\ndrop table old_orders;\nselect 3;";
+    let run = |cx: &mut TestAppContext| {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| assert!(t.run_as_agent(script, "Clean up", Some(1), Some("Claude Code"), window, cx))));
+        cx.run_until_parked();
+    };
+
+    // 1. The question opens on the DROP; the third statement waits as not_run.
+    run(cx);
+    let (block, question, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the DROP");
+    assert!(question.to_ascii_lowercase().contains("drop table old_orders"), "{question}");
+    assert_eq!(not_run.len(), 1, "{not_run:?}");
+    assert!(not_run[0].contains("select 3"), "{not_run:?}");
+    assert_eq!(sent.borrow().len(), 1, "only the statement before it ran: {:?}", sent.borrow());
+    assert!(sent.borrow()[0].contains("select 1"), "{:?}", sent.borrow());
+    assert!(sent.borrow().iter().all(|s| !s.contains("select 3")), "nothing after the question ran: {:?}", sent.borrow());
+
+    // 2. Esc: the DROP doesn't run, and nothing resumes.
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.dismiss_confirm(cx)));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
+    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_none());
+    assert_eq!(sent.borrow().len(), 1, "only select 1 ever ran: {:?}", sent.borrow());
+
+    // 3. The agent runs it again; Run anyway runs only the DROP.
+    asked.set(false);
+    run(cx);
+    let (block, _, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("asked again");
+    assert_eq!(not_run.len(), 1);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.confirm_run(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::RunAnyway));
+    let ran = sent.borrow().clone();
+    assert_eq!(ran.len(), 3, "select 1, select 1 again, then the DROP: {ran:?}");
+    assert!(ran[2].to_ascii_lowercase().contains("drop table old_orders"), "{ran:?}");
+    assert!(ran.iter().all(|s| !s.contains("select 3")), "the statement after the DROP never ran: {ran:?}");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "nothing resumes after the answer");
+}
+
+/// A terminal whose DROP always asks (Jnana's question), recording every
+/// statement the server got; the agent's run is open at the question.
+fn question_open(cx: &mut TestAppContext) -> (Ui, Entity<TerminalTab>, Rc<std::cell::RefCell<Vec<String>>>, u64) {
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("in front");
+    let sent: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
+    // The DROP asks once; resubmitted with the token (Run anyway), it runs.
+    let asked = Rc::new(std::cell::Cell::new(false));
+    {
+        let sent = sent.clone();
+        ui.act(cx, |_, cx| {
+            tab.update(cx, |t, _| {
+                t.simulate(Rc::new(move |sql| {
+                    if sql.trim_start().to_ascii_uppercase().starts_with("DROP") && !asked.replace(true) {
+                        return Some(jnana_db::Gated::confirm_for_test(
+                            vec![jnana_db::Reason::ImplicitCommit { verb: "DROP TABLE".into(), engine: jnana_db::Engine::Postgres }],
+                            1,
+                        ));
+                    }
+                    sent.borrow_mut().push(sql.to_string());
+                    Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                        kind: jnana_db::StatementKind::Read,
+                        sql: sql.into(),
+                        outcome: jnana_db::Outcome::Affected(0),
+                        elapsed: std::time::Duration::ZERO,
+                        error_kind: None,
+                        note: None,
+                        warnings: 0,
+                        sent: None,
+                    }))
+                }))
+            })
+        });
+    }
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| assert!(t.run_as_agent("drop table old_orders;", "Clean up", Some(1), Some("Claude Code"), window, cx))));
+    cx.run_until_parked();
+    let (block, ..) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the DROP");
+    (ui, tab, sent, block)
+}
+
+fn drop_sent(sent: &Rc<std::cell::RefCell<Vec<String>>>) -> bool {
+    sent.borrow().iter().any(|s| s.to_ascii_lowercase().contains("drop table"))
+}
+
+/// terminal-owner's answer audit: each way the question closes says how,
+/// and only Run anyway runs the DROP.
+#[gpui_kit::test]
+fn esc_in_the_prompt_declines_the_question(cx: &mut TestAppContext) {
+    let (ui, tab, sent, block) = question_open(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.press(cx, "escape");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::Esc));
+    assert!(!drop_sent(&sent), "{:?}", sent.borrow());
+}
+
+#[gpui_kit::test]
+fn esc_in_the_tab_body_declines_the_question(cx: &mut TestAppContext) {
+    let (ui, tab, sent, block) = question_open(cx);
+    ui.act(cx, |window, cx| {
+        let handle = gpui_kit::Focusable::focus_handle(tab.read(cx), cx);
+        window.focus(&handle, cx);
+    });
+    ui.press(cx, "escape");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::Esc));
+    assert!(!drop_sent(&sent), "{:?}", sent.borrow());
+}
+
+/// Esc with focus in another pane (the Connections page, as the palette's
+/// Show Connections page leaves it: it takes the keyboard) leaves the
+/// question open. (With nothing focused the window gives the keyboard back
+/// to the tab in front, and the rail's button doesn't move the keyboard,
+/// so neither is "elsewhere".)
+#[gpui_kit::test]
+fn esc_elsewhere_leaves_the_question_open(cx: &mut TestAppContext) {
+    let (ui, tab, sent, _) = question_open(cx);
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    let in_terminal = ui.look(cx, |window, cx| gpui_kit::Focusable::focus_handle(tab.read(cx), cx).contains_focused(window, cx));
+    assert!(!in_terminal, "the Connections page has the keyboard, not the terminal");
+    ui.press(cx, "escape");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_some(), "still asking");
+    assert!(sent.borrow().is_empty(), "nothing sent: {:?}", sent.borrow());
+}
+
+#[gpui_kit::test]
+fn running_something_else_leaves_the_question_as_not_run(cx: &mut TestAppContext) {
+    let (ui, tab, sent, block) = question_open(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    // With a terminator, so Enter runs it (no completion list to accept).
+    ui.type_text(cx, "select 9;");
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    let prompt = tab.read_with(cx, |t, cx| t.input(cx));
+    assert!(prompt.trim().is_empty(), "Enter ran what was typed (prompt left: {prompt:?}; running: {})", tab.read_with(cx, |t, _| t.is_running()));
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::OtherRun));
+    assert!(!drop_sent(&sent), "the DROP never ran: {:?}", sent.borrow());
+}
+
+#[gpui_kit::test]
+fn enter_in_an_empty_prompt_leaves_the_question_open(cx: &mut TestAppContext) {
+    let (ui, tab, sent, _) = question_open(cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.press(cx, "enter");
+    ui.press(cx, "secondary-enter");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_some(), "still asking");
+    assert!(sent.borrow().is_empty(), "nothing ran: {:?}", sent.borrow());
+}
+
+#[gpui_kit::test]
+fn clicking_run_anyway_runs_it_by_click(cx: &mut TestAppContext) {
+    let (ui, tab, sent, block) = question_open(cx);
+    ui.click(cx, "terminal-confirm-run");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::RunAnyway));
+    assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::Click));
+    assert!(drop_sent(&sent), "Run anyway ran the DROP: {:?}", sent.borrow());
 }

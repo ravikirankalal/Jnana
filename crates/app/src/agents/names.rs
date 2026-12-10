@@ -1,8 +1,10 @@
-//! Agents name every query they add, edit or run (Phase 12, board
-//! AgentNames): `name` is required on every tool that takes SQL (run,
-//! batch, ask_to_run, explain, dry_run, open_file, edit_file and run_file),
-//! one per statement. Jnana writes it as the query's `-- jnana:` comment
-//! (files) or keeps it with the run in History (terminals).
+//! Every query an agent adds, edits or runs has a name (Phase 12, board
+//! AgentNames; phase 14c): the agent's `name` on any tool that takes SQL
+//! (run, batch, ask_to_run, explain, dry_run, open_file, edit_file and
+//! run_file), one per statement; a statement it leaves unnamed gets Jnana's
+//! generated one (`named_by: jnana`). Jnana writes it as the query's
+//! `-- jnana:` comment (files) or keeps it with the run in History
+//! (terminals). More names than statements are refused (`names_extra`).
 //!
 //! A name the user set wins ("kept the user's name"); another comment above
 //! a query stays ("kept the existing comment").
@@ -13,11 +15,38 @@ use jnana_db::Engine;
 use jnana_db::names::{self, Above};
 use serde_json::{Value, json};
 
-/// The refusal when `name` is missing (board AgentNames, word for word).
-pub(super) const NAME_REQUIRED: &str = "name is required. Give this query a short, sentence-case name that says what it finds or changes, like “Failed payments this week”. Jnana writes it above the query.";
+use super::errors::{AgentError, Code, err};
 
 /// What the tool descriptions say about `name`.
-pub(super) const NAME_DOC: &str = "Required: a short, sentence-case name for the query that says what it finds or changes, like \"Failed payments this week\" (about 48 characters at most). Jnana writes it above the query as a -- jnana: comment and History keeps it. Several statements: a list, one name per statement in order. A name the user gave a query is kept.";
+pub(super) const NAME_DOC: &str = "A short, sentence-case name for the query that says what it finds or changes, like \"Failed payments this week\" (about 48 characters at most). Jnana writes it above the query as a -- jnana: comment and History keeps it. Several statements: a list, one name per statement in order. Leave it out (or give fewer) and Jnana names the rest itself (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept.";
+
+/// Who named a statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NamedBy {
+    /// The agent's `name`, or its own `-- jnana:` line above the statement.
+    Agent,
+    /// Jnana's generated name (`jnana_db::names::generate`), or "Query N".
+    Jnana,
+}
+
+impl NamedBy {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            NamedBy::Agent => "agent",
+            NamedBy::Jnana => "jnana",
+        }
+    }
+}
+
+/// `named_by` for an answer, in statement order.
+pub(super) fn named_by_json(named: &[(String, NamedBy)]) -> Value {
+    json!(named.iter().map(|(_, by)| by.word()).collect::<Vec<_>>())
+}
+
+/// The names alone.
+pub(super) fn only_names(named: &[(String, NamedBy)]) -> Vec<String> {
+    named.iter().map(|(n, _)| n.clone()).collect()
+}
 
 /// The longest name kept (the board's "about 48", with room).
 const NAME_MAX: usize = 80;
@@ -48,62 +77,110 @@ pub(super) fn sent(args: &Value) -> Vec<String> {
 }
 
 /// The statements of `sql` that take a name (not commands such as `\d`,
-/// SET, SHOW, BEGIN or COMMIT), as byte ranges.
+/// SET, SHOW, BEGIN or COMMIT), as byte ranges. The terminal's own rule
+/// (`is_command`), so the count is the one the run uses: a statement
+/// Jnana can't name (`SELECT … FROM (VALUES …) v`) still takes one
+/// ("Query N" when none is given).
 pub(super) fn nameable(sql: &str, engine: Engine) -> Vec<Range<usize>> {
     jnana_db::sql::split_with_ranges(sql, engine)
         .into_iter()
-        .filter(|r| sql.get(r.clone()).is_some_and(|s| names::generate(s, engine).is_some()))
+        .filter(|r| sql.get(r.clone()).is_some_and(|s| !s.trim().is_empty() && !jnana_terminal::names::is_command(s)))
         .collect()
 }
 
-/// One name per nameable statement of `sql`, in order: the ones sent, or
-/// a `-- jnana:` line the agent wrote above the statement itself. Refused
-/// with the board's hint when one is missing.
-pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<String>, String> {
+/// One name per nameable statement of `sql`, in order (14c): the ones
+/// sent, in order; else a `-- jnana:` line the agent wrote above the
+/// statement; else Jnana's generated name ("Query N" when it has none).
+/// More names than statements: `names_extra`.
+pub(super) fn fill(args: &Value, sql: &str, engine: Engine) -> Result<Vec<(String, NamedBy)>, AgentError> {
     let stmts = nameable(sql, engine);
     let sent = sent(args);
-    let mut out = Vec::with_capacity(stmts.len());
+    if !stmts.is_empty() && sent.len() > stmts.len() {
+        return Err(extra(stmts.len(), sent.len(), &commands_in(sql, engine)));
+    }
+    let mut out: Vec<(String, NamedBy)> = Vec::with_capacity(stmts.len());
     for (i, r) in stmts.iter().enumerate() {
-        let given = if stmts.len() == 1 { sent.first() } else { sent.get(i) }.filter(|s| !s.is_empty());
-        match given {
-            Some(n) => out.push(n.clone()),
+        let named = match sent.get(i).filter(|s| !s.is_empty()) {
+            Some(n) => (n.clone(), NamedBy::Agent),
             None => match names::above(sql, r.start, engine).0 {
-                Above::Jnana(n) if !n.trim().is_empty() => out.push(clean(&n)),
-                _ => return Err(missing(stmts.len(), sent.len())),
+                Above::Jnana(n) if !n.trim().is_empty() => (clean(&n), NamedBy::Agent),
+                _ => {
+                    // Unique within the call: "… (2)" for a second one alike.
+                    let taken: Vec<String> = out.iter().map(|(n, _)| n.clone()).collect();
+                    (distinct(generated(sql.get(r.clone()).unwrap_or_default(), engine, i), &taken), NamedBy::Jnana)
+                }
             },
-        }
+        };
+        out.push(named);
     }
     Ok(out)
 }
 
-/// A name is required but not all were sent.
-fn missing(statements: usize, sent: usize) -> String {
-    if statements <= 1 || sent == 0 {
-        NAME_REQUIRED.to_string()
-    } else {
-        format!("{NAME_REQUIRED} This SQL has {statements} statements and {sent} names: give name as a list, one per statement in order.")
+/// `name`, or `name (2)`, `name (3)`… when `taken` has it already (Jnana's
+/// names for statements alike in one call, so History tells them apart).
+pub(super) fn distinct(name: String, taken: &[String]) -> String {
+    let used = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if !used(&name) {
+        return name;
     }
+    (2..).map(|k| format!("{name} ({k})")).find(|n| !used(n)).expect("some number is free")
 }
 
-/// The required name of a call that takes one statement.
-pub(super) fn require_one(args: &Value) -> Result<String, String> {
-    sent(args).into_iter().find(|s| !s.is_empty()).ok_or_else(|| NAME_REQUIRED.to_string())
+/// [`fill`]'s names alone.
+pub(super) fn require(args: &Value, sql: &str, engine: Engine) -> Result<Vec<String>, AgentError> {
+    fill(args, sql, engine).map(|named| only_names(&named))
 }
 
-/// Whether a batch step's tool takes SQL, so its args need a name (checked
-/// up front, before the step's engine is known: a terminal command such as
-/// `\d` takes none; the step itself checks again on its engine).
-pub(super) fn step_needs_name(tool: &str, args: &Value) -> bool {
-    let has = |k: &str| args.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-    let sql_named = || args.get("sql").and_then(Value::as_str).is_some_and(|s| !nameable(s, Engine::Postgres).is_empty());
-    match tool {
-        "run" | "ask_to_run" => sql_named(),
-        "explain" | "dry_run" => has("sql"),
-        "edit_file" => has("text"),
-        "open_file" => has("text") && args.get("path").is_some(),
-        "run_file" => true,
-        _ => false,
+/// The name of a call that takes one statement (`explain`, `dry_run`):
+/// the first sent, or Jnana's for `sql`.
+pub(super) fn fill_one(args: &Value, sql: &str, engine: Engine) -> Result<(String, NamedBy), AgentError> {
+    let sent = sent(args);
+    if sent.len() > 1 {
+        return Err(extra(1, sent.len(), &[]));
     }
+    Ok(match sent.into_iter().find(|s| !s.is_empty()) {
+        Some(n) => (n, NamedBy::Agent),
+        None => (generated(sql, engine, 0), NamedBy::Jnana),
+    })
+}
+
+/// Jnana's name for statement `i` (0-based): generated, or "Query N".
+pub(super) fn generated(stmt: &str, engine: Engine, i: usize) -> String {
+    names::generate(stmt, engine).map(|n| clean(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Query {}", i + 1))
+}
+
+/// More names than statements (`names_extra`); `commands`: the statements
+/// of the input that take no name ([`commands_in`]), said so the agent
+/// sees why its count was off.
+pub(super) fn extra(statements: usize, sent: usize, commands: &[String]) -> AgentError {
+    let what = if statements == 1 { "1 statement".to_string() } else { format!("{statements} statements") };
+    let why = match commands {
+        [] => String::new(),
+        [one] => format!(" ({one} takes no name: commands such as BEGIN, COMMIT, SET and \\d never do)"),
+        many => format!(" ({} take no name: commands such as BEGIN, COMMIT, SET and \\d never do)", many.join(", ")),
+    };
+    let hint = match commands {
+        [] => "argument: name; leave a name out and Jnana names that statement".to_string(),
+        cmds => format!("leave {} unnamed: name only the other statements, in order (argument: name); leave a name out and Jnana names that statement", cmds.join(", ")),
+    };
+    err(Code::NamesExtra, format!("{sent} names for {what}{why}: give at most one name per statement, in order")).hint(hint)
+}
+
+/// The statements of `sql` that take no name (commands: BEGIN, COMMIT,
+/// SET, `\d`…), each by its first word, in order, once each.
+pub(super) fn commands_in(sql: &str, engine: Engine) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in jnana_db::sql::split_with_ranges(sql, engine) {
+        let Some(s) = sql.get(r) else { continue };
+        if s.trim().is_empty() || !jnana_terminal::names::is_command(s) {
+            continue;
+        }
+        let word = s.split_whitespace().find(|w| !w.starts_with("--")).unwrap_or("").trim_end_matches(';').to_ascii_uppercase();
+        if !word.is_empty() && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// The words a tool answers with, for what happened to a name.
@@ -178,20 +255,63 @@ pub(super) fn listed(text: &str, engine: Engine, only: Option<&[usize]>) -> Vec<
 mod tests {
     use super::*;
 
+    /// 14c: a statement without a name gets Jnana's.
     #[test]
-    fn a_name_is_required_with_the_boards_words() {
-        let err = require(&json!({ "sql": "select 1" }), "select * from orders", Engine::Postgres).unwrap_err();
-        assert_eq!(err, NAME_REQUIRED);
-        assert!(err.starts_with("name is required."));
+    fn a_missing_name_is_filled_in_by_jnana() {
+        let sql = "select * from orders";
+        let named = fill(&json!({ "sql": "select 1" }), sql, Engine::Postgres).unwrap();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].1, NamedBy::Jnana);
+        assert_eq!(named[0].0, generated(sql, Engine::Postgres, 0));
+        assert!(!named[0].0.is_empty());
+        assert_eq!(named_by_json(&named), json!(["jnana"]));
+        // A blank name counts as none.
+        assert_eq!(fill_one(&json!({ "name": "  " }), sql, Engine::Postgres).unwrap().1, NamedBy::Jnana);
+        assert_eq!(fill_one(&json!({ "name": "Orders" }), sql, Engine::Postgres).unwrap(), ("Orders".to_string(), NamedBy::Agent));
+    }
+
+    /// Acceptance: three INSERTs alike, unnamed, in one run got one name.
+    #[test]
+    fn generated_names_are_unique_within_a_call() {
+        let sql = "insert into jnana_accept (id) values (1);\ninsert into jnana_accept (id) values (2);\ninsert into jnana_accept (id) values (3);\ncommit;";
+        let named = fill(&json!({}), sql, Engine::Oracle).unwrap();
+        let names = only_names(&named);
+        assert_eq!(names.len(), 3, "COMMIT takes no name: {names:?}");
+        assert_eq!(names[1], format!("{} (2)", names[0]));
+        assert_eq!(names[2], format!("{} (3)", names[0]));
+        assert!(named.iter().all(|(_, by)| *by == NamedBy::Jnana));
+        // The agent's own name is never changed.
+        let given = fill(&json!({ "name": ["Add row", "Add row"] }), sql, Engine::Oracle).unwrap();
+        assert_eq!((given[0].0.as_str(), given[1].0.as_str()), ("Add row", "Add row"));
+        assert_eq!(distinct("X".into(), &["x".into(), "X (2)".into()]), "X (3)");
     }
 
     #[test]
-    fn one_name_per_statement() {
+    fn given_names_apply_in_order_and_the_rest_are_generated() {
         let sql = "select * from orders;\nselect * from refunds;";
-        let ok = require(&json!({ "name": ["Orders", "Refunds"] }), sql, Engine::Postgres).unwrap();
-        assert_eq!(ok, vec!["Orders", "Refunds"]);
-        let err = require(&json!({ "name": "Orders" }), sql, Engine::Postgres).unwrap_err();
-        assert!(err.contains("2 statements and 1 names"), "{err}");
+        let both = fill(&json!({ "name": ["Orders", "Refunds"] }), sql, Engine::Postgres).unwrap();
+        assert_eq!(both, vec![("Orders".to_string(), NamedBy::Agent), ("Refunds".to_string(), NamedBy::Agent)]);
+        let one = fill(&json!({ "name": "Orders" }), sql, Engine::Postgres).unwrap();
+        assert_eq!(one[0], ("Orders".to_string(), NamedBy::Agent), "the given name is the first statement's");
+        assert_eq!(one[1].1, NamedBy::Jnana, "the second is Jnana's");
+        assert_eq!(named_by_json(&one), json!(["agent", "jnana"]));
+    }
+
+    #[test]
+    fn more_names_than_statements_are_refused() {
+        let e = fill(&json!({ "name": ["A", "B", "C"] }), "select 1;\nselect 2;", Engine::Postgres).unwrap_err();
+        assert_eq!(e.code, super::super::errors::Code::NamesExtra);
+        assert_eq!(e.message, "3 names for 2 statements: give at most one name per statement, in order");
+        // A COMMIT among them: said, so the agent sees why.
+        let e = fill(&json!({ "name": ["A", "B", "C"] }), "insert into t values (1);\ninsert into t values (2);\ncommit;", Engine::Postgres).unwrap_err();
+        assert_eq!(e.message, "3 names for 2 statements (COMMIT takes no name: commands such as BEGIN, COMMIT, SET and \\d never do): give at most one name per statement, in order");
+        assert_eq!(commands_in("begin;\nset x = 1;\nselect 1;\ncommit;\nCOMMIT;", Engine::Postgres), vec!["BEGIN", "SET", "COMMIT"]);
+        assert_eq!(fill_one(&json!({ "name": ["A", "B"] }), "select 1", Engine::Postgres).unwrap_err().code, super::super::errors::Code::NamesExtra);
+    }
+
+    #[test]
+    fn a_statement_jnana_cannot_name_is_query_n() {
+        assert_eq!(generated("\\d orders", Engine::Postgres, 2), "Query 3");
     }
 
     #[test]
@@ -203,7 +323,7 @@ mod tests {
     #[test]
     fn a_name_written_above_counts() {
         let sql = "-- jnana: Open orders\nselect * from orders where status = 'open'";
-        assert_eq!(require(&json!({}), sql, Engine::Postgres).unwrap(), vec!["Open orders"]);
+        assert_eq!(fill(&json!({}), sql, Engine::Postgres).unwrap(), vec![("Open orders".to_string(), NamedBy::Agent)]);
     }
 
     #[test]
@@ -234,10 +354,15 @@ mod tests {
     }
 
     #[test]
-    fn batch_steps_that_take_sql_need_names() {
-        assert!(step_needs_name("run", &json!({ "sql": "select 1" })));
-        assert!(!step_needs_name("annotate", &json!({ "block": 1 })));
-        assert!(!step_needs_name("run", &json!({ "sql": "\\d orders" })));
-        assert!(step_needs_name("run_file", &json!({})));
+    fn a_statement_jnana_cannot_name_still_counts() {
+        let values = "select * from (values (1, 'a'), (2, 'b')) v";
+        assert_eq!(nameable(values, Engine::Postgres).len(), 1);
+        assert_eq!(fill(&json!({}), values, Engine::Postgres).unwrap()[0].0, "Query 1");
+        let script = format!("select 1;\nselect 2;\n{values};\nselect 3;");
+        let names = json!({ "name": ["One", "Two", "Values", "Three"] });
+        let filled = fill(&names, &script, Engine::Postgres).expect("4 names for 4 statements");
+        assert_eq!(only_names(&filled), vec!["One", "Two", "Values", "Three"]);
+        // Commands still take none.
+        assert_eq!(nameable("begin;\nselect 1;\ncommit;", Engine::Postgres).len(), 1);
     }
 }
