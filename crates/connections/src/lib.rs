@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod doors;
 pub mod groups_ui;
 pub mod log;
+pub mod merge;
 mod model;
 pub mod profiles;
 mod projection;

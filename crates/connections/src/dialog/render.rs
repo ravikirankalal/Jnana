@@ -181,9 +181,46 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         let v = view.clone();
         Button::new(id).primary().label(text).on_click(move |_, window, cx| v.update(cx, |this, cx| action(this, window, cx)))
     };
+    // Phase 15d: the saved connection this form already describes; a
+    // problem or a connect in progress speaks first.
+    let twin = if running || !this.problems(cx).is_empty() { None } else { this.twin(cx) };
     let (status, buttons): (Option<AnyElement>, Vec<AnyElement>) = match (this.step, &this.kind) {
         (Step::Start, _) => (Some(muted_note("Enter to connect · Esc to close".into(), &theme)), vec![cancel.into_any_element()]),
         (Step::Engine, _) => (None, vec![link("back", "Back", |this, window, cx| this.back(window, cx)).into_any_element(), cancel.into_any_element()]),
+        // Phase 15d: Edit whose form matches another saved connection.
+        (Step::Form, Kind::Edit { .. }) if twin.is_some() => {
+            let line = twin.clone().expect("checked");
+            let test_only = link("test-only", "Test only", |this, window, cx| this.connect(true, window, cx));
+            let v = view.clone();
+            let open = Button::new("open-twin").outline().label("Open it").on_click(move |_, window, cx| v.update(cx, |this, cx| this.open_twin(window, cx)));
+            (
+                Some(twin_status(&line, &theme)),
+                vec![
+                    test_only.into_any_element(),
+                    cancel.into_any_element(),
+                    open.into_any_element(),
+                    primary("save-anyway", "Save anyway".into(), |this, window, cx| this.save_anyway(window, cx)).into_any_element(),
+                ],
+            )
+        }
+        // Phase 15d: New whose form is already saved: Open it, or save a
+        // second copy anyway (canvas Dialog.dc.html, variant new).
+        (Step::Form, Kind::New) if twin.is_some() => {
+            let line = twin.clone().expect("checked");
+            let v = view.clone();
+            let save = Button::new("save-anyway")
+                .outline()
+                .label("Save anyway")
+                .on_click(move |_, window, cx| v.update(cx, |this, cx| this.save_anyway(window, cx)));
+            (
+                Some(twin_status(&line, &theme)),
+                vec![
+                    cancel.ghost().into_any_element(),
+                    save.into_any_element(),
+                    primary("open-twin", format!("Open {}", line.name), |this, window, cx| this.open_twin(window, cx)).into_any_element(),
+                ],
+            )
+        }
         (Step::Form, Kind::Edit { original, open }) => {
             let current = this.preview_profile(cx);
             let changes = logic::changes(original, &current);
@@ -216,6 +253,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 (_, Attempt::Running { .. }) => muted_note("Connecting… Esc stops.".into(), &theme),
                 (Some(p), _) => two_tone(&p.long, "", theme.danger, &theme),
                 (None, Attempt::Tested { summary, .. }) => two_tone(summary, "", theme.success, &theme),
+                (None, _) if twin.is_some() => twin_status(twin.as_ref().expect("checked"), &theme),
                 (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => muted_note("Connect saves the copy.".into(), &theme),
                 (None, _) => muted_note("Save without connecting is in ⋯.".into(), &theme),
             };
@@ -274,6 +312,20 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
         .border_color(theme.border)
         .child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status))
         .children(buttons)
+        .into_any_element()
+}
+
+/// Phase 15d: "⧉ Already saved as {name}. Same database and user." The
+/// glyph in the accent colour, the lead in the foreground, the rest muted.
+fn twin_status(line: &super::twin::TwinLine, theme: &Theme) -> AnyElement {
+    let rest = if line.detail.is_empty() { String::new() } else { format!(" {}", line.detail) };
+    h_flex()
+        .id("twin-line")
+        .test_support()
+        .items_start()
+        .gap_2()
+        .child(div().text_color(theme.primary).child("⧉"))
+        .child(div().flex_1().min_w_0().child(two_tone(&line.lead, &rest, theme.foreground, theme)))
         .into_any_element()
 }
 

@@ -288,6 +288,11 @@ impl ConnectionRegistry {
         cx.global::<GlobalRegistry>().0.clone()
     }
 
+    /// The registry, when one is installed (not in some store tests).
+    pub fn try_global(cx: &App) -> Option<Entity<ConnectionRegistry>> {
+        cx.try_global::<GlobalRegistry>().map(|g| g.0.clone())
+    }
+
     /// A profile, as the [`ProfileStore`] last announced it (the registry's
     /// mirror; changes go through the store).
     pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {

@@ -161,7 +161,14 @@ impl StartView {
                 if text.contains("://") || text.trim_start().starts_with("jdbc:") || text.contains(" -h ") {
                     if let Ok(parsed) = crate::core_api::connection_string(&text) {
                         input.update(cx, |s, cx| s.set_value("", window, cx));
-                        open_with(Mode::New, Entry::Pasted(parsed), false, window, cx);
+                        // Phase 15d: a string for a saved connection selects
+                        // its row instead of starting a draft.
+                        match saved_for(&parsed, cx) {
+                            Some(id) => self.select(id, cx),
+                            None => {
+                                open_with(Mode::New, Entry::Pasted(parsed), false, window, cx);
+                            }
+                        }
                     }
                 }
                 cx.notify();
@@ -268,6 +275,14 @@ impl Focusable for StartView {
 }
 
 /// "PostgreSQL 15.6" style server text, else `host:port`.
+/// The saved connection a pasted string describes (same database and user,
+/// `found::same_target`), the first in saved order.
+fn saved_for(parsed: &crate::core_api::ParsedConnection, cx: &App) -> Option<Uuid> {
+    let mut form = ConnectionProfile::new(parsed.engine);
+    parsed.apply_to(&mut form);
+    ProfileStore::global(cx).read(cx).saved_match(&form, None).map(|p| p.id)
+}
+
 fn server_text(row: &Row) -> String {
     match row.server() {
         Some(server) => server.to_string(),

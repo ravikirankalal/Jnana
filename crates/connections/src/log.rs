@@ -65,6 +65,11 @@ impl StatementLog {
         cx.global::<GlobalLog>().0.clone()
     }
 
+    /// The log, when one is installed (not in some store tests).
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalLog>().map(|g| g.0.clone())
+    }
+
     /// The ring itself, for `jnana-db` (`Connection::open`) and the
     /// dialog's test run.
     pub fn activity(&self) -> &ActivityLog {

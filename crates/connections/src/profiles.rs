@@ -16,9 +16,21 @@ pub enum ProfileEvent {
     Deleted { id: Uuid, keep_scratch: bool },
     /// A group was folded or unfolded (nothing saved changed).
     Folded,
+    /// Phase 15: two copies of one database became one (after `Changed`):
+    /// what was on `dropped` moves to `kept`.
+    Merged { kept: Uuid, dropped: Uuid },
+    /// Undo of a merge (after `Changed`): `dropped` is back.
+    MergeUndone { kept: Uuid, dropped: Uuid },
+    /// An automatic pass ended (launch, scan, import):
+    /// [`ProfileStore::take_pass`] has what it merged (one toast) and the
+    /// pairs that ask (the Start view notice).
+    PassDone,
 }
 
 const GROUPS_FILE: &str = "groups.txt";
+
+mod merging;
+pub use merging::{OpenStateHook, PassOutcome};
 
 /// A group path as kept: segments trimmed, empty ones dropped, joined by
 /// '/' ("prod / finance" is "prod/finance"). None when nothing is left.
@@ -72,6 +84,15 @@ pub struct ProfileStore {
     /// Saves run off the main thread too (the keychain item is written);
     /// a save older than one already written is dropped.
     saves: std::sync::Arc<SaveOrder>,
+    /// Phase 15: pairs the user kept both of, and merged ids (dropped ->
+    /// kept), in `connection-links.json`.
+    links: jnana_db::store::ConnectionLinks,
+    /// The merges of this run, newest last, for Undo until quit.
+    undos: Vec<crate::merge::MergeUndo>,
+    /// What the last automatic pass did, until the app takes it.
+    pass: Option<merging::PassOutcome>,
+    /// The pairs that ask (safety differs), as the last pass found them.
+    asking: Vec<(Uuid, Uuid)>,
 }
 
 /// While the keychain loads: the list as read from the file (what changed
@@ -162,7 +183,22 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
     let profiles = store.as_ref().map(read_plain).unwrap_or_default();
     let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
-    let mut this = ProfileStore { profiles, store: store.clone(), store_error: None, deleted: Vec::new(), groups, folded, loading, load_error: None, saves: Default::default() };
+    let links = store.as_ref().and_then(|s| s.load_links().ok()).unwrap_or_default();
+    let mut this = ProfileStore {
+        profiles,
+        store: store.clone(),
+        store_error: None,
+        deleted: Vec::new(),
+        groups,
+        folded,
+        loading,
+        load_error: None,
+        saves: Default::default(),
+        links,
+        undos: Vec::new(),
+        pass: None,
+        asking: Vec::new(),
+    };
     this.sync_groups();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
@@ -546,6 +582,9 @@ impl ProfileStore {
         self.sync_groups();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+        // Phase 15b: at launch, once the secrets are in (the password pick
+        // needs them), the safe twins merge by themselves.
+        self.run_pass(cx);
     }
 
     /// Reads the saved list's secrets off the main thread ([`Self::loaded`]
