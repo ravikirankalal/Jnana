@@ -4,7 +4,7 @@ The same database ends up in Jnana's list twice. The user types "Local Oracle" b
 
 This phase catches a duplicate before it is saved, merges the harmless ones by itself with an Undo, and asks only when the two copies differ in something that matters for safety.
 
-Status: **draft** (9 Dec 2026). The plan follows the canvas "Jnana: duplicate connections" (https://claude.ai/artifact/RJZbvJ5nQWC6o954JtKK7D, version 6, approved by the project owner on 9 Dec; source in `docs/prototype/connection-dedupe/project/`) and the decisions below, which answer the canvas's "Still open" list.
+Status: **built** (10 Dec 2026), parts 15a to 15g; tests are written but not run, and QA is pending. The plan follows the canvas "Jnana: duplicate connections" (https://claude.ai/artifact/RJZbvJ5nQWC6o954JtKK7D, version 6, approved by the project owner on 9 Dec; source in `docs/prototype/connection-dedupe/project/`) and the decisions below, which answer the canvas's "Still open" list.
 
 This phase is mostly UI, so everything visual was drawn first, as the standing rule asks. It adds no shortcut and no Preferences entry (decision 12).
 
@@ -293,20 +293,29 @@ Unit and headless tests are written with the code and run together in the QA pha
 
 ## Status
 
-Draft. The plan awaits review; the canvas (version 6) and the decisions above were given on 9 Dec. Nothing is built.
+Built on branch `phase15/connection-dedupe` (10 Dec 2026; code committed through 273e517). The canvas (version 6) and the decisions above were given on 9 Dec. Unit and headless tests are written with the code and not yet run; they run together with the live tests in QA.
 
 No open questions. The design agent updates the canvas's entry-points board to match decisions 7 to 9: the Preferences "Ask again" row goes, and the "To confirm" tags on the paste and first-run rows are settled.
 
 ### Tracker
 
-| Part | Owner | State |
-|---|---|---|
-| 15a | db-owner | Not started |
-| 15b | shell-owner | Not started |
-| 15c | shell-owner | Not started |
-| 15d | shell-owner | Not started |
-| 15e | shell-owner | Not started |
-| 15f | explorer-owner | Not started |
-| 15g | query-owner | Not started |
-| Docs | docs | Not started |
-| QA | qa | Not started |
+| Part | Owner | State | Commits |
+|---|---|---|---|
+| 15a | db-owner | Built; tests written, not run | 0831bfe, 47a315c |
+| 15b | shell-owner | Built; tests written, not run | b3698c4 |
+| 15c | shell-owner | Built; tests written, not run | f40e7e6, 273e517 |
+| 15d | shell-owner | Built; tests written, not run | b3698c4 |
+| 15e | shell-owner | Built; tests written, not run | 273e517 |
+| 15f | explorer-owner | Built; tests written, not run | 273e517 |
+| 15g | query-owner | Built; tests written, not run | 8f371e3, cd51a87 |
+| Docs | docs | Done (10 Dec): AGENTS.md, HLD.html (D18, D17, safety model, persistence) | |
+| QA | qa | Not started | |
+
+### Built differently from the plan
+
+- **Where the links live.** The kept-both pairs and the merge aliases are not saved with the profiles (15a said so). They are in their own file, `connection-links.json`, beside `connections.json`, which stays a plain list so an older Jnana still reads it (`ConnectionLinks` in `db/src/store.rs`, held by the `ProfileStore`).
+- **History's move takes the engine.** `History::move_connection(from, to, engine)`, because query identity is rehashed per engine; `QueryKey::moved` is public for retargeting a history tab (47a315c, cd51a87).
+- **Tabs retarget with `move_connection`.** The plan had the app call the existing `QueryTab::set_connection`. Query, terminal and history tabs each got a `move_connection(from, to)` (`QueryTab`, `TerminalTab`, `HistoryTab`) that keeps text, cursor, results, blocks and input, and waits for a running run or an open question.
+- **Save anyway on Edit is the primary button.** On New connection "Open it" is primary and "Save anyway" secondary, as planned. On Edit connection "Save anyway" is the primary button and "Open it" the secondary.
+- **No Name or Group pickers in the merge sheet.** The sheet asks the environment, the safety settings and the password only; the merged profile takes the named copy's name, group and other non-safety values (decision 14).
+- **The ⧉ in the kit's menu is not in the accent colour.** The row marker is; the glyph in the kit's menu uses the menu's own colour.
