@@ -236,6 +236,8 @@ pub struct Workspace {
     /// The step rail's picked slot (canvas Header: a click or ← → picks
     /// one; the log selects its steps).
     agent_rail_pick: Option<(Uuid, usize)>,
+    /// The log's tab in front and the exact answers open.
+    agent_log: agent_ui::LogState,
     agent_ticker: Option<gpui_kit::Task<()>>,
     agent_tick: agent_status_ui::StatusTick,
     /// Details of one table or view, at the window's right edge.
@@ -569,6 +571,7 @@ impl Workspace {
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
             agent_rail_pick: None,
+            agent_log: Default::default(),
             agent_ticker: None,
             agent_tick: Default::default(),
             inspector,

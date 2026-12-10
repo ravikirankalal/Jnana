@@ -1405,6 +1405,81 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
     assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
 }
 
+/// The Agent page's log (canvas agent activity): the agent's steps on one
+/// thread under its reason, the tabs' counts and filters, an exact answer
+/// opened in place, and a waiting step that only points (nothing to open).
+#[gpui_kit::test]
+fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry, Told};
+    let ui = boot(cx);
+    let id = profile().id;
+    let entry = |step: u32, title: &str, reason: &str, name: Option<&str>, outcome: Option<&str>, tag: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        title: title.into(),
+        reason: reason.into(),
+        tab: None,
+        block: None,
+        file: None,
+        outcome: outcome.map(str::to_string),
+        name: name.map(str::to_string),
+        sql: None,
+        tag: tag.map(str::to_string),
+        queries: Vec::new(),
+    };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, entry(1, "Opened Terminal 2", "find the late refunds", None, None, None), cx);
+            let told = Told { sub: "Shop answered on the second try.".into(), answer: r#"{"status":"connected","attempts":2}"#.into(), at: chrono::Local::now(), failed: false };
+            s.push_told(id, entry(2, "Reconnected Shop", "", None, Some("connected"), None), told, cx);
+            s.push(id, entry(3, "select refund_at from refunds", "", Some("Find late refunds"), Some("error"), None), cx);
+            s.push(id, entry(4, "insert into archive select 1", "", Some("Archive 2023"), None, Some("waiting")), cx);
+        });
+    });
+    cx.run_until_parked();
+    // Drawn, whether or not scrolled into view (the log follows its end).
+    let labels = |w: &gpui_kit::Window| w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect::<Vec<_>>();
+    ui.look(cx, |w, _| {
+        let all = labels(w);
+        assert!(all.iter().any(|l| l == "Why: “find the late refunds”"), "one thread under its reason: {all:?}");
+        assert!(all.iter().any(|l| l.starts_with("steps 1–4 · ")), "the thread's steps: {all:?}");
+        assert!(all.iter().any(|l| l == "ran “Find late refunds”"), "a named run says what it ran: {all:?}");
+        for ix in 0..4 {
+            assert!(shown(w, format!("agent-entry-{ix}")), "entry {ix} under All");
+        }
+        assert!(w.try_find("agent-entry-3-answer").is_none(), "a waiting step has nothing to open");
+        assert!(shown(w, "agent-entry-3-wait"), "it points to where it waits");
+        assert!(w.try_find("agent-entry-1-answer-lines").is_none(), "answers start closed");
+    });
+    // Problems: only the failed run, still under its thread's head.
+    // The test panel is narrower than the tabs: the last is reached with
+    // the keyboard (the tab list roves with the arrow keys, Return picks).
+    ui.click_label(cx, "Needs you");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Needs you", "a click picks a tab");
+    ui.press(cx, "end");
+    ui.press(cx, "enter");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems", "End, then Return, picks the last tab");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-2"), "the error is a problem");
+        assert!(!shown(w, "agent-entry-0") && !shown(w, "agent-entry-3"), "nothing else under Problems: {:?}", labels(w));
+        assert!(labels(w).iter().any(|l| l.starts_with("step 3 · ")), "its head names its step");
+    });
+    ui.press(cx, "left");
+    ui.press(cx, "left");
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what waits for you");
+    });
+    ui.press(cx, "home");
+    ui.press(cx, "enter");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "All");
+    // The exact answer opens in place.
+    ui.click(cx, "agent-entry-1-answer");
+    ui.look(cx, |w, _| assert!(shown(w, "agent-entry-1-answer-lines"), "the answer the agent got shows under its entry"));
+}
+
 /// With a query tab in front, a file run grows its one Activity entry in
 /// place (its statements, then its outcome): the list still follows while
 /// the user is at the bottom, and keeps their place when scrolled up.

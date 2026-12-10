@@ -17,6 +17,9 @@ pub mod agent_steps;
 /// The agent's status per session (canvas agent-status): working, active,
 /// waiting, idle, left but holding, as every surface shows it.
 pub mod agent_status;
+/// The Agent page's log (canvas agent activity): each entry's words and
+/// look, its threads, breaks and filters. Pure: the workspace draws it.
+pub mod agent_log;
 /// The automation driver (docs/AUTOMATION.md): debug builds only, off
 /// unless `JNANA_AUTOMATION=1`. `main.rs` runs its bridge for
 /// `--automation-mcp` and starts its server once the window is open.

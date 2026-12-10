@@ -63,6 +63,8 @@ pub struct Entry {
 struct Connection {
     agent: String,
     entries: Vec<Entry>,
+    /// When each entry was added (the log's times and its breaks).
+    times: Vec<DateTime<Local>>,
     last_step: u32,
     state: AgentState,
     /// Canvas agent-status: when each of the agent's steps began, for the
@@ -156,15 +158,16 @@ impl AgentSteps {
     /// Adds an entry; returns its index.
     pub fn push(&mut self, connection: Uuid, entry: Entry, cx: &mut Context<Self>) -> usize {
         let c = self.conn(connection);
+        let now = Local::now();
         // An agent's step: the rail and "Last step" count it, and a
         // connection it works on again is no longer "released".
         if entry.step.is_some() {
-            let now = Local::now();
             c.step_times.retain(|t| now.signed_duration_since(*t) <= chrono::Duration::minutes(crate::agent_status::RAIL_MINUTES));
             c.step_times.push(now);
             c.released = None;
         }
         c.entries.push(entry);
+        c.times.push(now);
         cx.notify();
         c.entries.len() - 1
     }
@@ -198,6 +201,11 @@ impl AgentSteps {
 
     pub fn entries(&self, connection: Uuid) -> &[Entry] {
         self.by_connection.get(&connection).map(|c| c.entries.as_slice()).unwrap_or_default()
+    }
+
+    /// When entry `ix` was added.
+    pub fn entry_time(&self, connection: Uuid, ix: usize) -> Option<DateTime<Local>> {
+        self.by_connection.get(&connection).and_then(|c| c.times.get(ix).copied())
     }
 
     /// The entry of step `step`.
