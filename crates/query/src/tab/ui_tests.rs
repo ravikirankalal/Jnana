@@ -1108,6 +1108,13 @@ mod pending_edits {
         vcx.run_until_parked();
         let events = rows(0, SQL, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
+        // A re-run (⌘0, a filter after Discard) is answered here, never by a
+        // real connect: that would wake the test from the jnana-db thread.
+        tab.update(&mut vcx, |t, _| {
+            t.simulate(std::rc::Rc::new(|script: &str, _, _| {
+                Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
+            }))
+        });
         let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
         controls.update_in(&mut vcx, |c, window, cx| {
             c.edit_for_test(vec!["id".into()], window, cx);
