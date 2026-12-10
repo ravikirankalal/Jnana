@@ -540,7 +540,11 @@ impl Workspace {
                     window.defer(cx, move |window, cx| crate::merge::open_sheet(a, b, window, cx));
                 }
                 E::UndoMerge { kept } => {
-                    ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(*kept, cx));
+                    let kept = *kept;
+                    if !ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx)) {
+                        let name: Vec<String> = ProfileStore::global(cx).read(cx).profile(kept).map(|p| p.display_name()).into_iter().collect();
+                        crate::merge::say_not_undone(&name, window, cx);
+                    }
                 }
             }
         }));

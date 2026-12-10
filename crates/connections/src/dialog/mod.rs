@@ -1554,9 +1554,16 @@ impl ConnectionDialog {
     /// target matches nothing and records nothing.
     fn record_twin(&self, profile: &ConnectionProfile, cx: &mut App) {
         let saved = ProfileStore::global(cx).read(cx).profiles().to_vec();
-        if let Some(line) = twin::twin_line(self.twin_kind(), profile, &saved) {
+        if twin::twin_line(self.twin_kind(), profile, &saved).is_some() {
+            // QA D4: against every saved copy it matches, not just the one
+            // the line named, or the pass would merge it with another.
             let id = profile.id;
-            ProfileStore::global(cx).update(cx, |s, cx| s.mark_kept_both(id, line.other, cx));
+            let twins = twin::all_twins(self.twin_kind(), profile, &saved);
+            ProfileStore::global(cx).update(cx, |s, cx| {
+                for other in twins {
+                    s.mark_kept_both(id, other, cx);
+                }
+            });
         }
     }
 

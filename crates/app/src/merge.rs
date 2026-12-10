@@ -576,7 +576,14 @@ impl MergeSheet {
                         .gap_2()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.set(|m| m.path = path, cx)))
-                        .child(Radio::new((id, 2usize)).checked(on).accessibility_label(title))
+                        // QA D8: the radio itself takes a press (keyboard,
+                        // accessibility), not only the row's click.
+                        .child(
+                            Radio::new((id, 2usize))
+                                .checked(on)
+                                .accessibility_label(title)
+                                .on_change(cx.listener(move |this, _: &bool, _, cx| this.set(|m| m.path = path, cx))),
+                        )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
                 )
                 .child(div().ml(px(22.)).child(body))
@@ -783,12 +790,16 @@ pub fn toast_pass(window: &mut Window, cx: &mut App) {
         return;
     }
     let s = store.read(cx);
+    // QA D5: each merge as its own record has it: the kept connection by
+    // the name it had, the dropped copy by its own name or place.
     let names: Vec<(Uuid, String, String)> = pass
         .merged
         .iter()
-        .filter_map(|(kept, _)| {
-            let undo = s.undo_for(*kept)?;
-            Some((*kept, s.profile(*kept)?.display_name(), undo.dropped_description()))
+        .filter_map(|(kept, dropped)| {
+            let undo = s.undo_of_pair(*kept, *dropped)?;
+            let name = undo.kept_before.display_name();
+            let theirs = undo.dropped_description_beside(&name);
+            Some((*kept, name, theirs))
         })
         .collect();
     let Some(text) = toast_text(&names) else { return };
@@ -797,16 +808,36 @@ pub fn toast_pass(window: &mut Window, cx: &mut App) {
         .title(SharedString::from(text.0))
         .message(SharedString::from(text.1))
         .with_type(NotificationType::Success)
+        // Clear of the title bar and the Start view's header buttons.
+        .placement(gpui_kit::Anchor::BottomRight)
         .action(move |_, _, cx| {
             let kept = kept.clone();
             Button::new("merge-undo").outline().small().label("Undo").on_click(cx.listener(move |this, _, window, cx| {
                 let store = ProfileStore::global(cx);
+                let mut not_undone = Vec::new();
                 for k in &kept {
-                    store.update(cx, |s, cx| s.undo_merge_of(*k, cx));
+                    if !store.update(cx, |s, cx| s.undo_merge_of(*k, cx)) {
+                        not_undone.extend(store.read(cx).profile(*k).map(|p| p.display_name()));
+                    }
                 }
                 this.dismiss(window, cx);
+                say_not_undone(&not_undone, window, cx);
             }))
         });
+    window.push_notification(note, cx);
+}
+
+/// QA D1: an Undo that can't run says so, never nothing: the connection
+/// was edited since the merge (or deleted), and undoing would lose that.
+pub fn say_not_undone(names: &[String], window: &mut Window, cx: &mut App) {
+    if names.is_empty() {
+        return;
+    }
+    let note = Notification::new()
+        .title(SharedString::from(format!("Couldn’t undo the merge into {}", names.join(", "))))
+        .message(SharedString::from("It was edited since the merge, and undoing would lose that edit. Both copies stay merged."))
+        .with_type(NotificationType::Warning)
+        .placement(gpui_kit::Anchor::BottomRight);
     window.push_notification(note, cx);
 }
 
@@ -817,7 +848,7 @@ pub fn toast_text(merged: &[(Uuid, String, String)]) -> Option<(String, String)>
         [] => None,
         [(_, name, dropped)] => Some((
             format!("Merged a second copy of {name}"),
-            format!("{dropped} was the same database and user. {name} keeps its name and settings; Undo keeps both."),
+            format!("{dropped} was the same database and user; they are one connection now. Undo keeps both."),
         )),
         many => Some((
             format!("Merged {} second copies", many.len()),
@@ -929,7 +960,8 @@ mod tests {
         let id = Uuid::new_v4();
         let (title, line) = toast_text(&[(id, "Local Oracle".into(), "APP@localhost/FREEPDB1, found in SQL Developer".into())]).expect("a toast");
         assert_eq!(title, "Merged a second copy of Local Oracle");
-        assert!(line.starts_with("APP@localhost/FREEPDB1, found in SQL Developer was the same database and user."));
+        assert!(line.starts_with("APP@localhost/FREEPDB1, found in SQL Developer was the same database and user;"), "{line}");
+        assert!(line.ends_with("Undo keeps both."), "{line}");
         assert!(toast_text(&[]).is_none());
     }
 }

@@ -416,8 +416,19 @@ fn not_answering_summary(rows: &[&Row]) -> Option<String> {
 fn env_color(env: Environment, theme: &Theme) -> Hsla {
     match env {
         Environment::Production => theme.danger,
-        _ => theme.warning,
+        Environment::Staging => theme.warning,
+        // QA D6 (canvas board 2a): Development and Local in muted text.
+        _ => theme.muted_foreground,
     }
+}
+
+/// QA D6 (canvas board 2a): "⧉ Same as Ledger dev" on a row whose
+/// connection has a twin (same database and user, not kept both).
+fn twin_note(id: Uuid, cx: &App) -> Option<String> {
+    let store = ProfileStore::try_global(cx)?;
+    let store = store.read(cx);
+    let twin = store.twins_of(id).into_iter().next()?;
+    Some(format!("⧉ Same as {}", store.profile(twin)?.display_name()))
 }
 
 fn row_id(prefix: &str, id: Uuid) -> ElementId {
@@ -644,7 +655,8 @@ impl StartView {
                     .into_any_element(),
             ),
         };
-        let environment = p.environment.filter(|e| e.is_marked());
+        let environment = p.environment;
+        let twin = twin_note(id, cx);
         let line = h_flex()
             .gap_3()
             .child(glyph(engine_mark(row), open, &theme))
@@ -690,6 +702,17 @@ impl StartView {
                             .child(second_line(row)),
                     ),
             )
+            .children(twin.map(|note| {
+                div()
+                    .id(row_id("start-twin", id))
+                    .test_support()
+                    .flex_none()
+                    .max_w(rems(12.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note)
+            }))
             .child(
                 h_flex()
                     .flex_none()
@@ -1196,6 +1219,32 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+
+    /// QA D6: twins say "⧉ Same as …" on both rows; kept both, neither does.
+    #[gpui_kit::test]
+    fn twin_rows_say_which_connection_they_are_the_same_as(cx: &mut gpui_kit::TestAppContext) {
+        let make = |name: &str, env: Environment| {
+            let mut p = ConnectionProfile::new(Engine::Postgres);
+            p.name = name.into();
+            p.host = "db.example.internal".into();
+            p.database = "ledger".into();
+            p.user = "app".into();
+            p.environment = Some(env);
+            p
+        };
+        let (a, b) = (make("Ledger", Environment::Production), make("Ledger dev", Environment::Development));
+        let s = cx.update(|cx| crate::profiles::install(cx, None));
+        s.update(cx, |s, cx| {
+            s.insert_for_test(a.clone(), cx);
+            s.insert_for_test(b.clone(), cx);
+        });
+        cx.update(|cx| {
+            assert_eq!(twin_note(a.id, cx).as_deref(), Some("⧉ Same as Ledger dev"));
+            assert_eq!(twin_note(b.id, cx).as_deref(), Some("⧉ Same as Ledger"));
+        });
+        s.update(cx, |s, cx| s.mark_kept_both(a.id, b.id, cx));
+        cx.update(|cx| assert!(twin_note(a.id, cx).is_none()));
+    }
 
     fn row(port: u16, engine: Engine, reach: Reach) -> Row {
         let mut profile = ConnectionProfile::new(engine);

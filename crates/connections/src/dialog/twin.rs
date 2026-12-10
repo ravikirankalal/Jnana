@@ -71,10 +71,33 @@ pub(crate) fn twin_line(kind: TwinKind, form: &ConnectionProfile, saved: &[Conne
     Some(TwinLine { other: other.id, name, lead, detail })
 }
 
+/// Every saved connection the form matches by `same_target` (QA D4: Save
+/// anyway keeps it apart from each of them), oldest first.
+pub(crate) fn all_twins(kind: TwinKind, form: &ConnectionProfile, saved: &[ConnectionProfile]) -> Vec<Uuid> {
+    let own = match kind {
+        TwinKind::Edit(id) => Some(id),
+        _ => None,
+    };
+    saved.iter().filter(|p| p.id != form.id && Some(p.id) != own && found::same_target(p, form)).map(|p| p.id).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use jnana_db::Engine;
+
+    /// QA D4: a form matching two saved copies names the oldest and keeps
+    /// apart from both.
+    #[test]
+    fn save_anyway_keeps_apart_from_every_twin() {
+        let a = profile("A", Engine::Postgres, "db", "shop", "app");
+        let b = profile("B", Engine::Postgres, "db", "shop", "app");
+        let c = profile("C", Engine::Postgres, "db", "other", "app");
+        let form = profile("", Engine::Postgres, "db", "shop", "app");
+        let saved = vec![a.clone(), b.clone(), c];
+        assert_eq!(twin_line(TwinKind::New, &form, &saved).map(|l| l.other), Some(a.id));
+        assert_eq!(all_twins(TwinKind::New, &form, &saved), vec![a.id, b.id]);
+    }
 
     fn profile(name: &str, engine: Engine, host: &str, db: &str, user: &str) -> ConnectionProfile {
         let mut p = ConnectionProfile::new(engine);

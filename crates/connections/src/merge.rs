@@ -167,6 +167,21 @@ impl MergeUndo {
             _ => format!("{} ({target})", p.name),
         }
     }
+
+    /// The dropped copy in words beside the kept one's `kept_name` (QA D5):
+    /// its own name when it had a different one, else where it came from
+    /// ("the copy found in DBeaver (APP@localhost/FREEPDB1)") or "the
+    /// second copy (…)", never the kept connection's name.
+    pub fn dropped_description_beside(&self, kept_name: &str) -> String {
+        let p = &self.dropped;
+        let target = format!("{}@{}/{}", p.user, if p.host.is_empty() { "localhost" } else { &p.host }, p.database);
+        let own = !p.name.trim().is_empty() && p.name != kept_name && p.display_name() != kept_name;
+        match &p.origin {
+            _ if own => format!("{} ({target})", p.name),
+            Some(o) if !o.sources.is_empty() => format!("The copy found in {} ({target})", o.sources[0].label),
+            _ => format!("The second copy ({target})"),
+        }
+    }
 }
 
 /// Whether the user named `p` (a profile they made, with a name), as
@@ -542,6 +557,35 @@ mod tests {
         assert_eq!(password_pick(&found(SignInKind::Refused, "a"), &found(SignInKind::Ok, "b")), PasswordPick::Dropped);
         assert_eq!(password_pick(&found(SignInKind::Ok, "a"), &found(SignInKind::Unreachable, "b")), PasswordPick::Kept);
         assert_eq!(password_pick(&found(SignInKind::Untried, "a"), &found(SignInKind::Untried, "b")), PasswordPick::Kept);
+    }
+
+    /// QA D5: the toast names the dropped copy by its own name, or by
+    /// where it was found, never by the kept connection's name.
+    #[test]
+    fn the_dropped_copy_is_named_in_its_own_words() {
+        let kept = profile("Local Oracle", "localhost");
+        let undo = |dropped: ConnectionProfile| MergeUndo {
+            kept_before: kept.clone(),
+            kept_after: kept.clone(),
+            dropped,
+            dropped_index: 1,
+            was_kept_both: false,
+            history: None,
+            agents: None,
+            automatic: true,
+        };
+        let own = undo(profile("Oracle (old)", "127.0.0.1"));
+        assert!(own.dropped_description_beside("Local Oracle").starts_with("Oracle (old) ("));
+        let same = undo(profile("Local Oracle", "127.0.0.1"));
+        let line = same.dropped_description_beside("Local Oracle");
+        assert!(line.starts_with("The second copy ("), "{line}");
+        let mut found = profile("Local Oracle", "127.0.0.1");
+        let mut o = origin(None);
+        o.sources.push(jnana_db::found::SourceRef { place: "dbeaver", label: "DBeaver".into(), detail: None, has_password: false });
+        found.origin = Some(o);
+        let line = undo(found).dropped_description_beside("Local Oracle");
+        assert!(line.starts_with("The copy found in DBeaver ("), "{line}");
+        assert!(!line.contains("Local Oracle"), "{line}");
     }
 
     /// The saved password survives a merge: an empty one never wins, the

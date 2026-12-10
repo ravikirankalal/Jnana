@@ -23,6 +23,8 @@ pub(crate) struct MovedOpen {
     folders: Vec<PathBuf>,
     /// The pins that moved (Undo puts back only those).
     pins: jnana_query::pins::PinsMove,
+    /// What the merged-away copy's closed tabs remembered (QA D3).
+    remembered: crate::restore::RememberedMove,
     /// Whether the merged-away copy had a connection tab.
     had_tab: bool,
 }
@@ -93,11 +95,7 @@ impl Workspace {
         let folders = jnana_scripts::Scripts::try_global(cx)
             .map(|s| s.update(cx, |s, cx| s.merge_folders(dropped, kept, cx)))
             .unwrap_or_default();
-        for r in &mut self.remembered {
-            if r.saved.id == dropped {
-                r.saved.id = kept;
-            }
-        }
+        let remembered = crate::restore::merge_remembered(&mut self.remembered, dropped, kept);
         // The tabs keep working: when the merged-away copy was open, the
         // kept one opens in its place.
         let registry = ConnectionRegistry::global(cx);
@@ -105,7 +103,7 @@ impl Workspace {
         if had_tab && was_open && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, cx));
         }
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, histories, folders, pins, had_tab });
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, histories, folders, pins, remembered, had_tab });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
@@ -158,6 +156,7 @@ impl Workspace {
             scripts.update(cx, |s, cx| s.unmerge_folders(kept, &moved.folders, cx));
         }
         jnana_query::pins::undo_move(&moved.pins, cx);
+        crate::restore::unmerge_remembered(&mut self.remembered, &moved.remembered, kept);
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);

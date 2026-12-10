@@ -136,6 +136,33 @@ fn the_sheet_closes_on_esc_with_nothing_changed_and_merges_on_enter(cx: &mut Tes
     clean_up(cx, twin);
 }
 
+/// QA D8: a path radio takes a press of its own (Tab to it, Space), as an
+/// accessibility press does, not only a click on its card's row.
+#[gpui_kit::test]
+fn a_path_radio_takes_a_keyboard_press(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let kept = profile().id;
+    let twin = save_twin(cx, "Shop pressed", |p| p.read_only = true);
+    ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
+    settle(&ui, cx);
+    let focused = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| w.find_all(KEEP_RADIO).iter().any(|e| e.focused() == Some(true)));
+    for _ in 0..40 {
+        if focused(&ui, cx) {
+            break;
+        }
+        ui.press(cx, "tab");
+    }
+    let drawn = sheet_drawn(&ui, cx);
+    assert!(focused(&ui, cx), "Tab reaches the Keep both radio: {drawn}");
+    ui.press(cx, "space");
+    settle(&ui, cx);
+    let drawn = sheet_drawn(&ui, cx);
+    ui.look(cx, |w, _| assert!(w.find_all(KEEP_RADIO).iter().any(pressed), "Space picks Keep both: {drawn}"));
+    ui.press(cx, "escape");
+    settle(&ui, cx);
+    clean_up(cx, twin);
+}
+
 #[gpui_kit::test]
 fn keep_both_keeps_the_two_and_a_copy_that_becomes_production_asks_before_commits(cx: &mut TestAppContext) {
     let ui = boot(cx);
@@ -174,11 +201,19 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
     settle(&ui, cx);
     ui.look(cx, |w, _| assert!(shown(w, "merge-undo"), "the toast offers Undo"));
 
+    // QA D1: the kept connection is used meanwhile (as restored tabs
+    // reconnecting at launch do); Undo still works.
+    let kept = profile().id;
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.touch(kept, cx)));
     ui.click(cx, "merge-undo");
     assert!(saved(cx, twin).is_some(), "Undo brings the copy back");
     assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).resolve(twin)), twin);
     settle(&ui, cx);
     ui.look(cx, |w, _| assert!(!shown(w, "merge-undo"), "and the toast goes"));
+    // QA D2: "Undo keeps both": the next pass leaves the two apart.
+    assert!(cx.update(|cx| ProfileStore::global(cx).read(cx).kept_both_with(kept)).contains(&twin));
+    ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
+    assert!(saved(cx, twin).is_some(), "not merged again");
 
     clean_up(cx, twin);
 }

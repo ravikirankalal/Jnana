@@ -287,6 +287,9 @@ impl ProfileStore {
             let clears = secret_clears(old, &profile);
             self.secret_clears.extend(clears);
         }
+        // An edit of a merged connection: its merge's Undo would undo the
+        // edit too, so it is withdrawn (the toast's Undo then says so).
+        self.withdraw_stale_undos(&profile);
         match self.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(slot) => *slot = profile,
             None => self.profiles.push(profile),

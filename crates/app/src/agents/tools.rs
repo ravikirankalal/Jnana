@@ -469,13 +469,24 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     {
         // Every answer says it (live retest 3: a reused terminal's had none).
         let on = cx.update(|cx| crate::agent_mode::AgentMode::is_on(c, cx));
+        // QA D9: who turned it on and when, never a bare "already on".
+        let how = cx.update(|cx| crate::agent_mode::AgentMode::turned_on(c, cx));
         out["agent_mode"] = json!({
             "on": on,
             "turned_on": false,
-            "message": if on { "Agent mode was already on for this connection." } else { "Agent mode is off on this connection: run asks the user to turn it on." },
+            "message": already_on_message(on, how),
         });
     }
     Ok(out)
+}
+
+/// `open_terminal`'s line when this call didn't turn agent mode on.
+fn already_on_message(on: bool, how: Option<(crate::agent_mode::TurnedOnBy, std::time::SystemTime)>) -> String {
+    match (on, how) {
+        (false, _) => "Agent mode is off on this connection: run asks the user to turn it on.".into(),
+        (true, Some((by, at))) => format!("Agent mode is on for this connection: {}.", by.sentence(at)),
+        (true, None) => "Agent mode is on for this connection.".into(),
+    }
 }
 
 async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {

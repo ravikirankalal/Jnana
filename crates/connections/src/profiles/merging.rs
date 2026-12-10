@@ -12,6 +12,22 @@ use uuid::Uuid;
 use super::{ProfileEvent, ProfileStore};
 use crate::merge::{self, EnvChoice, MergeChoice, MergePlan, MergeUndo, OpenState, PasswordPick};
 
+/// Whether `a` and `b` are the same as the user sees and edits them:
+/// what using a connection changes by itself (last used, the kept
+/// sign-in, the server's flavor) doesn't count (QA D1).
+pub fn same_for_user(a: &ConnectionProfile, b: &ConnectionProfile) -> bool {
+    let plain = |p: &ConnectionProfile| {
+        let mut p = p.clone();
+        p.last_used = None;
+        p.server_flavor = None;
+        if let Some(o) = p.origin.as_mut() {
+            o.last_sign_in = None;
+        }
+        p
+    };
+    plain(a) == plain(b)
+}
+
 /// What only the app knows about a connection, for the plan: agents'
 /// open requests and holds (decision 10). The app installs it; without it
 /// the plan sees none.
@@ -148,17 +164,32 @@ impl ProfileStore {
         self.undos.iter().rev().find(|u| u.kept() == kept)
     }
 
+    /// The Undo record of the merge of `dropped` into `kept`.
+    pub fn undo_of_pair(&self, kept: Uuid, dropped: Uuid) -> Option<&MergeUndo> {
+        self.undos.iter().rev().find(|u| u.kept() == kept && u.dropped_id() == dropped)
+    }
+
     /// Undoes the newest merge into `kept`. False, with nothing changed,
     /// when there is none or the kept profile changed since (edited or
     /// deleted).
     pub fn undo_merge_of(&mut self, kept: Uuid, cx: &mut Context<Self>) -> bool {
         let Some(at) = self.undos.iter().rposition(|u| u.kept() == kept) else { return false };
-        if self.profile(kept) != Some(&self.undos[at].kept_after) {
+        // QA D1: opening it since (last used, its sign-in, the server's
+        // flavor) is no change; only what the user can edit is.
+        if !self.profile(kept).is_some_and(|p| same_for_user(p, &self.undos[at].kept_after)) {
             return false;
         }
         let undo = self.undos.remove(at);
         self.undo_merge(undo, cx);
         true
+    }
+
+    /// The user changed `p` (a save): an Undo of a merge into it that would
+    /// now overwrite that change is withdrawn. True when one was.
+    pub(super) fn withdraw_stale_undos(&mut self, p: &ConnectionProfile) -> bool {
+        let before = self.undos.len();
+        self.undos.retain(|u| u.kept() != p.id || same_for_user(p, &u.kept_after));
+        self.undos.len() != before
     }
 
     /// Splits a merge back: both profiles as they were (the dropped one
@@ -167,7 +198,18 @@ impl ProfileStore {
     pub fn undo_merge(&mut self, undo: MergeUndo, cx: &mut Context<Self>) {
         let (keep, drop) = (undo.kept(), undo.dropped_id());
         if let Some(slot) = self.profiles.iter_mut().find(|p| p.id == keep) {
-            *slot = undo.kept_before.clone();
+            // As it was, with what happened since (opened, signed in) kept.
+            let mut before = undo.kept_before.clone();
+            before.last_used = slot.last_used.max(before.last_used);
+            if slot.server_flavor.is_some() {
+                before.server_flavor = slot.server_flavor;
+            }
+            if let (Some(b), Some(now)) = (before.origin.as_mut(), slot.origin.as_ref())
+                && now.last_sign_in.is_some()
+            {
+                b.last_sign_in = now.last_sign_in.clone();
+            }
+            *slot = before;
         }
         let at = undo.dropped_index.min(self.profiles.len());
         self.profiles.insert(at, undo.dropped.clone());
@@ -183,9 +225,9 @@ impl ProfileStore {
             AppPrefs::update(cx, |p| p.agents.undo_merge_connection(moved));
         }
         self.links.remove_merged(drop);
-        if undo.was_kept_both {
-            self.links.keep_both(keep, drop);
-        }
+        // QA D2: "Undo keeps both": the pair is never merged again by
+        // itself (the next launch's pass included).
+        self.links.keep_both(keep, drop);
         self.save_links();
         self.undos.retain(|u| !(u.kept() == keep && u.dropped_id() == drop));
         self.sync_groups();
@@ -401,8 +443,54 @@ mod tests {
         assert_eq!(outcome.merged, vec![(a.id, b.id)]);
         assert!(s.update(cx, |s, cx| s.undo_merge_of(a.id, cx)));
         let after = s.read_with(cx, |s, _| (s.profiles().to_vec(), s.links().clone()));
-        assert_eq!(before, after, "profiles (the dropped password included), aliases and pairs as they were");
+        assert_eq!(before.0, after.0, "profiles (the dropped password included) as they were");
+        assert_eq!(after.1.resolve(b.id), b.id, "no alias left");
         assert!(s.read_with(cx, |s, _| s.undo_for(a.id).is_none()));
+    }
+
+    /// QA D1: opening the kept connection after the merge (last used, the
+    /// server's flavor) doesn't take its Undo away; an edit does.
+    #[gpui_kit::test]
+    fn undo_still_works_after_the_kept_one_connected_but_not_after_an_edit(cx: &mut TestAppContext) {
+        let a = profile("Shop", "localhost");
+        let b = profile("Shop 2", "127.0.0.1");
+        let s = store(cx, vec![a.clone(), b.clone()]);
+        s.update(cx, |s, cx| s.merge_pass(cx));
+        s.update(cx, |s, cx| {
+            s.touch(a.id, cx);
+            if let Some(p) = s.profiles.iter_mut().find(|p| p.id == a.id) {
+                p.server_flavor = Some(jnana_db::Flavor::MariaDb);
+            }
+        });
+        assert!(s.update(cx, |s, cx| s.undo_merge_of(a.id, cx)), "connecting is no change");
+        s.read_with(cx, |s, _| {
+            assert_eq!(s.profiles().len(), 2);
+            assert!(s.profile(a.id).is_some_and(|p| p.last_used.is_some()), "what happened since stays");
+        });
+
+        s.update(cx, |s, cx| {
+            s.forget_kept_both(a.id, b.id, cx);
+            s.merge_pass(cx)
+        });
+        let mut edited = s.read_with(cx, |s, _| s.profile(a.id).cloned()).expect("kept");
+        edited.name = "Shop (edited)".into();
+        s.update(cx, |s, cx| s.save(edited, cx));
+        assert!(s.read_with(cx, |s, _| s.undo_for(a.id).is_none()), "the offer is withdrawn");
+        assert!(!s.update(cx, |s, cx| s.undo_merge_of(a.id, cx)));
+        assert_eq!(s.read_with(cx, |s, _| s.profile(a.id).map(|p| p.name.clone())), Some("Shop (edited)".into()));
+    }
+
+    /// QA D2: "Undo keeps both": the pair is kept both, so the next pass
+    /// (the next launch's) doesn't merge it again.
+    #[gpui_kit::test]
+    fn undo_of_an_automatic_merge_keeps_both_for_good(cx: &mut TestAppContext) {
+        let a = profile("Shop", "localhost");
+        let b = profile("Shop 2", "127.0.0.1");
+        let s = store(cx, vec![a.clone(), b.clone()]);
+        assert_eq!(s.update(cx, |s, cx| s.merge_pass(cx)).merged, vec![(a.id, b.id)]);
+        assert!(s.update(cx, |s, cx| s.undo_merge_of(a.id, cx)));
+        assert_eq!(s.read_with(cx, |s, _| s.kept_both_with(a.id)), vec![b.id]);
+        assert!(s.update(cx, |s, cx| s.merge_pass(cx)).merged.is_empty(), "not merged again");
     }
 
     #[gpui_kit::test]
