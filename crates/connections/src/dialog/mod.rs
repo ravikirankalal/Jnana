@@ -16,6 +16,7 @@ pub(crate) mod pickers;
 mod render;
 mod start;
 mod style;
+pub(crate) mod twin;
 #[cfg(test)]
 mod ui_tests;
 
@@ -207,7 +208,7 @@ pub(crate) enum Step {
 pub(crate) enum Kind {
     New,
     Edit { original: ConnectionProfile, open: bool },
-    Duplicate { source: String, from_edit: Option<Uuid> },
+    Duplicate { source: String, source_id: Uuid, from_edit: Option<Uuid> },
 }
 
 /// How the form was filled, for its note and subtitle.
@@ -644,7 +645,8 @@ impl ConnectionDialog {
     fn duplicate_of(&mut self, source: ConnectionProfile, from_edit: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let mut copy = source.clone();
         copy.id = Uuid::new_v4();
-        copy.name = format!("{} copy", source.display_name());
+        let taken: Vec<String> = ProfileStore::try_global(cx).map(|s| s.read(cx).profiles().iter().map(|p| p.display_name()).collect()).unwrap_or_default();
+        copy.name = twin::copy_name(&source.display_name(), &taken);
         copy.password.clear();
         if let Some(ssh) = &mut copy.ssh {
             ssh.secret.clear();
@@ -652,7 +654,7 @@ impl ConnectionDialog {
                 hop.secret.clear();
             }
         }
-        self.kind = Kind::Duplicate { source: source.display_name(), from_edit };
+        self.kind = Kind::Duplicate { source: source.display_name(), source_id: source.id, from_edit };
         self.page = Page::Connection;
         self.origin = Origin::Existing;
         self.fill(&copy, window, cx);
@@ -1115,6 +1117,12 @@ impl ConnectionDialog {
                 if self.attempt.is_running() {
                     return;
                 }
+                // New with the line "Already saved as …": ↵ is its primary,
+                // Open {name}.
+                if matches!(self.kind, Kind::New) && self.twin(cx).is_some() {
+                    self.open_twin(window, cx);
+                    return;
+                }
                 match self.kind {
                     Kind::Edit { .. } => self.save_edit(window, cx),
                     _ => self.connect(false, window, cx),
@@ -1392,6 +1400,7 @@ impl ConnectionDialog {
             profile.name = logic::suggested_name(&profile);
         }
         self.profile = profile.clone();
+        self.record_twin(&profile, cx);
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
@@ -1521,10 +1530,74 @@ impl ConnectionDialog {
     }
 
     /// Saves the profile, opens it, and closes the dialog.
+    /// Which dialog this is, for the twin line.
+    fn twin_kind(&self) -> twin::TwinKind {
+        match &self.kind {
+            Kind::New => twin::TwinKind::New,
+            Kind::Edit { original, .. } => twin::TwinKind::Edit(original.id),
+            Kind::Duplicate { source_id, .. } => twin::TwinKind::Duplicate(*source_id),
+        }
+    }
+
+    /// Phase 15d: the saved connection the form already describes, on the
+    /// form only. Pure (no I/O), so it follows every field change.
+    pub(crate) fn twin(&self, cx: &App) -> Option<twin::TwinLine> {
+        if self.step != Step::Form {
+            return None;
+        }
+        let form = self.preview_profile(cx);
+        twin::twin_line(self.twin_kind(), &form, ProfileStore::global(cx).read(cx).profiles())
+    }
+
+    /// Saving a connection the line named is the user's explicit choice to
+    /// keep both (decision 16): the pair is recorded so the next launch's
+    /// automatic merge doesn't undo it. A Duplicate changed to another
+    /// target matches nothing and records nothing.
+    fn record_twin(&self, profile: &ConnectionProfile, cx: &mut App) {
+        let saved = ProfileStore::global(cx).read(cx).profiles().to_vec();
+        if twin::twin_line(self.twin_kind(), profile, &saved).is_some() {
+            // QA D4: against every saved copy it matches, not just the one
+            // the line named, or the pass would merge it with another.
+            let id = profile.id;
+            let twins = twin::all_twins(self.twin_kind(), profile, &saved);
+            ProfileStore::global(cx).update(cx, |s, cx| {
+                for other in twins {
+                    s.mark_kept_both(id, other, cx);
+                }
+            });
+        }
+    }
+
+    /// "Open {name}" / "Open it": opens the saved connection as Connect does
+    /// (asking for its password first when none is kept) and closes the
+    /// dialog without saving.
+    pub(crate) fn open_twin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = self.twin(cx) else { return };
+        self.cancel_connect(cx);
+        self.drop_held();
+        window.close_dialog(cx);
+        let id = line.other;
+        if crate::password_prompt::needs_password(id, cx) {
+            crate::password_prompt::enter_password(id, window, cx);
+        } else {
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+        }
+    }
+
+    /// "Save anyway": New saves the second copy without connecting; Edit
+    /// saves as usual. Either way the pair is recorded as kept both.
+    pub(crate) fn save_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.kind {
+            Kind::Edit { .. } => self.save_edit(window, cx),
+            _ => self.save_without_connecting(window, cx),
+        }
+    }
+
     fn finish(&mut self, profile: ConnectionProfile, schema: Option<String>, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The session Connect opened served the checklist; the saved
         // connection opens its own, under its final name.
         self.drop_held();
+        self.record_twin(&profile, cx);
         let id = profile.id;
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);
@@ -1630,6 +1703,7 @@ impl ConnectionDialog {
             _ => false,
         };
         let id = profile.id;
+        self.record_twin(&profile, cx);
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);

@@ -6,6 +6,10 @@ use crate::AppPrefs;
 
 const THEMES: &str = include_str!("themes/jnana.json");
 
+/// Bottom toasts' gap from the window's edge: the kit's 16px plus the
+/// status bar's 32px (QA D-H).
+pub const NOTIFICATION_BOTTOM: gpui_kit::Pixels = gpui_kit::px(48.);
+
 /// The approved type: Inter for the interface, JetBrains Mono for SQL, data,
 /// identifiers and timings. Embedded so every platform draws the same letters
 /// (both under the SIL Open Font License; texts beside the files).
@@ -61,6 +65,11 @@ fn sql_highlights(query: &str) -> String {
     let to = format!("@{SQL_TYPE_CAPTURE}");
     let query = SQL_TYPE_CAPTURES.iter().fold(query.to_string(), |q, from| q.replace(from, &to));
     let query = SQL_KEYWORD_CAPTURES.iter().fold(query, |q, from| q.replace(from, "@keyword"));
+    // Each theme init registers again from the registered query: the
+    // patterns go first once, so it doesn't grow every time.
+    if query.starts_with(SQL_FIRST_PATTERNS) {
+        return query;
+    }
     format!("{SQL_FIRST_PATTERNS}\n{query}")
 }
 
@@ -94,6 +103,10 @@ pub(crate) fn init(cx: &mut App) {
         if let Some(dark) = dark {
             theme.dark_theme = dark;
         }
+        // QA D-H: toasts at the bottom sit above the status bar (one line,
+        // about 2rem), not over its right-hand items. The kit's margins are
+        // pixels; this is its 16px gap plus the bar.
+        theme.notification.margins.bottom = NOTIFICATION_BOTTOM;
     }
     let mode = AppPrefs::global(cx).prefs().theme;
     apply_theme_mode(mode, None, cx);
@@ -201,6 +214,22 @@ mod tests {
         assert_ne!(color_of("count"), Some(plum), "a function isn't a table");
         assert_ne!(color_of("o.id"), Some(plum), "an alias qualifier isn't a table");
         assert_ne!(color_of("public"), Some(plum), "nor is the schema");
+    }
+
+    /// Two theme inits leave the same registered query (the first patterns
+    /// were prepended on every init, so it grew each time).
+    #[test]
+    fn registering_twice_leaves_the_same_sql_query() {
+        let query = "[(keyword_int)] @type.builtin\n(order_by (direction) @attribute)\n(object_reference name: (identifier) @type)";
+        let once = sql_highlights(query);
+        assert_eq!(sql_highlights(&once), once);
+        register_sql_highlights();
+        let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+        let first = registry.language("sql").expect("sql").highlights.to_string();
+        register_sql_highlights();
+        let second = registry.language("sql").expect("sql").highlights.to_string();
+        assert_eq!(first, second);
+        assert_eq!(second.matches(SQL_FIRST_PATTERNS).count(), 1, "the patterns are there once");
     }
 
     #[test]

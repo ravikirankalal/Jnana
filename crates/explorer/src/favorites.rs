@@ -18,7 +18,8 @@ use std::collections::HashMap;
 
 use gpui_kit::component::{menu::PopupMenuItem, tree::TreeItem};
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, actions};
-use jnana_db::{DbObject, FavoriteTable, FavoriteTables, Store};
+use jnana_connections::{ProfileEvent, ProfileStore};
+use jnana_db::{DbObject, FavoriteTable, FavoriteTables, MovedFavorites, Store};
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
@@ -40,6 +41,10 @@ actions!(
 struct Favorites {
     list: FavoriteTables,
     store: Option<Store>,
+    /// Merges this run (phase 15): what each moved, by (kept, dropped), so
+    /// Undo splits the favorites back. Gone at quit, like the merge's Undo.
+    moves: HashMap<(Uuid, Uuid), MovedFavorites>,
+    _merges: Option<Subscription>,
 }
 
 impl Global for Favorites {}
@@ -53,7 +58,29 @@ fn ensure_loaded(cx: &mut App) {
     if !cx.has_global::<Favorites>() {
         let store = cx.try_global::<AppPrefs>().and_then(|p| p.store().cloned());
         let list = store.as_ref().map(load).unwrap_or_default();
-        cx.set_global(Favorites { list, store });
+        cx.set_global(Favorites { list, store, moves: HashMap::new(), _merges: None });
+        // One subscription for the app, not one per window: each merge
+        // moves the favorites once.
+        let merges = cx.subscribe(&ProfileStore::global(cx), |_, event: &ProfileEvent, cx| follow_merge(*event, cx));
+        cx.global_mut::<Favorites>()._merges = Some(merges);
+    }
+}
+
+/// A merge moves the dropped copy's favorites to the kept one (a table
+/// favourited on both stays once); its Undo splits them back.
+fn follow_merge(event: ProfileEvent, cx: &mut App) {
+    match event {
+        ProfileEvent::Merged { kept, dropped } => {
+            let moved = edit(cx, |list| list.move_connection(dropped, kept));
+            cx.global_mut::<Favorites>().moves.insert((kept, dropped), moved);
+        }
+        ProfileEvent::MergeUndone { kept, dropped } => {
+            let moved = cx.global_mut::<Favorites>().moves.remove(&(kept, dropped));
+            if let Some(moved) = moved {
+                edit(cx, |list| list.undo_move(&moved));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -316,6 +343,36 @@ mod tests {
 
     fn fav(connection: Uuid, schema: &str, name: &str) -> FavoriteTable {
         FavoriteTable::new(connection, schema, name, ObjectKind::Table)
+    }
+
+    /// Phase 15: a merge moves the dropped copy's favorites to the kept one
+    /// (one favourited on both stays once) and its Undo splits them back.
+    #[gpui_kit::test]
+    fn a_merge_moves_favorites_and_its_undo_splits_them_back(cx: &mut gpui_kit::TestAppContext) {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut list = FavoriteTables::default();
+        list.add(fav(kept, "shop", "orders"));
+        list.add(fav(dropped, "shop", "orders"));
+        list.add(fav(dropped, "shop", "refunds"));
+        // No file and no store subscription: the global as a window has it.
+        cx.update(|cx| cx.set_global(Favorites { list, store: None, moves: HashMap::new(), _merges: None }));
+        let names = |id: Uuid, cx: &App| -> Vec<String> { of(id, cx).iter().map(|f| f.name().to_string()).collect() };
+
+        cx.update(|cx| follow_merge(ProfileEvent::Merged { kept, dropped }, cx));
+        cx.read(|cx| {
+            assert_eq!(names(kept, cx), vec!["orders", "refunds"], "orders once, refunds moved");
+            assert!(names(dropped, cx).is_empty());
+        });
+
+        cx.update(|cx| follow_merge(ProfileEvent::MergeUndone { kept, dropped }, cx));
+        cx.read(|cx| {
+            assert_eq!(names(kept, cx), vec!["orders"]);
+            assert_eq!(names(dropped, cx), vec!["orders", "refunds"], "both copies as before");
+        });
+
+        // An Undo with no merge recorded this run changes nothing.
+        cx.update(|cx| follow_merge(ProfileEvent::MergeUndone { kept, dropped }, cx));
+        cx.read(|cx| assert_eq!(names(dropped, cx), vec!["orders", "refunds"]));
     }
 
     #[test]

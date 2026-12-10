@@ -166,6 +166,7 @@ Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `histor
 | Tool | Does |
 |---|---|
 | `wait_transaction` | Waits for the user to Commit or Roll back (see Waiting for the user) |
+| `reconnect` | Opens a terminal's or a connection's own connection again when it isn't connected; `why` required (see Reconnecting) |
 | `wait`, `requests` | Collect or list async requests (see Answers that need the user) |
 | `resume` | Takes an earlier agent session back (see Sessions and resume) |
 | `check` | Says what each statement would need, without running anything |
@@ -221,6 +222,7 @@ What `run`, `dry_run` and `read_terminal` send back, beyond the basics:
 - **Names filled in (14c).** A statement's `name` is optional now. When the agent gives none, Jnana generates one and the answer says `named_by: "jnana"` (otherwise `"agent"`). More names than statements gives `names_extra`. Commands (SET, `\d`) take no name. Generated names are unique within one call: a repeat becomes "… (2)", "… (3)".
 - **Handles (14g).** Terminals and files have short handles, `t1`, `f1`, numbered per agent session and never reused in it. They are accepted wherever a terminal or file is asked for, along with the numeric id and the title. Answers carry `handle`; the numeric `id` stays for one release. A handle is given when the agent opens, adopts or resumes a tab, or when it is first shown a tab of the user's (`list_tabs`). Handles are not saved across a Jnana restart; `resume` numbers the tabs again.
 - **Connection names (14g).** `list_connections` flags `duplicate_name: true` when two connections share a name and `name_empty: true` when one has none (it then shows as `user@host/db`). Using a name that matches two connections gives `bad_args`, with the ids in the hint.
+- **Merged connections (15c).** When the user merges two saved copies of one database (or Jnana does it for them at launch, with an Undo), the copy that goes is gone from `list_connections`: it lists the kept connection only. An agent that still holds the old id is not given an error. Every tool that takes a `connection` and is sent a merged-away id runs on the kept connection, and its answer carries `connection_merged {was, now, note}`: the old id, the kept id, and a note naming the kept connection and telling the agent to use that id from now on. There is no `hint` to retry; the call has already run. Refusals carry it too, and so does the first answer through a handle that moved with the merge. Sessions resolve old ids the same way (`sessions.json`, handles and holds move to the kept id; `resume` shows the kept one). A merge never happens while an agent has a request open on either copy, or while two different agents each hold one: it waits for a later pass. If the user Undoes the merge, both connections are listed again and the old id works as itself.
 
 ### Answers that need the user
 
@@ -340,6 +342,28 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 - The cap is **Preferences › Agents › Terminals per agent per connection**: 1 to 5, 2 by default. Past it, `too_many_terminals`.
 - `close_terminal { terminal, force? }` closes one. It refuses with `transaction_open` while the terminal runs or has a transaction open. `force` stops it, rolls back and closes; it is never allowed on Production.
 - `list_tabs` adds `handle`, `session` and `idle_for`: seconds since the last run or block ended, null only while it runs or when unknown.
+
+### Reconnecting (phase 15)
+
+When a terminal's server stops answering, the agent can reconnect by itself, in plain sight. It never enters or sees a password and never edits the connection.
+
+**`reconnect { why, terminal?, connection? }`**
+- **`why`** is required (at most 300 characters). The user reads it in the terminal's strip and in Activity.
+- **Which one.** `terminal` is one of the agent's own (handle `t1`, id or title; the latest it opened by default). `connection` (name or id) reconnects a connection without a terminal; its access and the one-agent hold are checked like any tool's.
+- **Limits.** Up to 3 attempts per call, the second 2 s and the third 5 s after the one before; then the agent may call again 30 s later (`retry_after`). Each attempt waits at most 60 s for the server. A refused password is never sent again by an agent: `reconnect` is not run until the saved password has changed since the refusal (`refused_at`), which only the user's Enter password… does.
+
+| Answer | Code | Fields |
+|---|---|---|
+| `connected` | (none) | `connection`, `pid`, `attempts`, `by: "agent"`. When the terminal was already connected: `attempts: 0`, no `by`, and a note that nothing was tried |
+| `not_connected` | `disconnected` | `reason` (`not_answering`, or `failed` for any other error, which isn't retried), `detail` (the server's words), `attempts`, `retry_after` (HH:MM:SS), `retry_after_ms`, `note`. Called again before `retry_after`: `attempts: 0` and the note starts "Not tried" |
+| `stopped` | `declined` | `by: "user"`, `attempts`, `note`: the user pressed Stop, nothing ran |
+| `not_run` | `needs_user` | `reason: "password_refused"` with `refused_at`, or `reason: "waits_for_connect"` (Production waits for the user's Connect) |
+
+`message` is the same as `note` in every error answer. `connection_merged` is added as for every tool (see Names and handles).
+
+**`run` reconnects by itself first** when its terminal's server wasn't answering, within the same limits and with the run's reason as the `why`. On success the run goes on and its answer adds `reconnected` (the connected answer above). On failure the run answers the reconnect's error with its message starting "Your run didn't run: " and nothing runs. A refused password, a failed open or a Production waiting for Connect is not retried by `run`: it answers as before.
+
+**What the user sees.** The terminal's strip says what the agent is doing and has Stop; the prompt's pill reads "Reconnecting… 2 of 3 · Claude Code"; the transcript gets a line per attempt (with the server's words), then a "Reconnected by …" line or why it ended; the status bar says "Claude Code is reconnecting {name}’s terminal · attempt 2 of 3"; and Activity gets an entry with who, why, and the exact answer the agent got. Stop ends the attempts at once and the agent is told `stopped`.
 
 ### Transaction state from the server (14n)
 

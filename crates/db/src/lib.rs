@@ -39,11 +39,12 @@ pub mod ssh;
 mod url;
 
 pub use history::{
-    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
+    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, MovedHistory, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{
-    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CoveredQuestion, YourAllow,
+    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CoveredQuestion, MovedAgentPrefs,
+    YourAllow,
 };
 pub use catalog::{CatalogColumn, ForeignKey};
 pub use error::DbError;
@@ -55,7 +56,7 @@ pub use profile::{
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };
 pub use store::{
-    ColumnPins, FavoriteTable, FavoriteTables, HintKey, HintUses, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    ColumnPins, ConnectionLinks, FavoriteTable, FavoriteTables, HintKey, HintUses, MovedFavorites, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SecretClear, SidebarGroup,
     SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };

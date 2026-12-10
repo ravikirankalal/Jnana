@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Entry points, terminal not connected</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 1040px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">How a terminal ends up not connected, and every way out</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut. Reconnect, Enter password… and Stop are clicks. ⌘↵ is the query editor’s (↵ runs in a terminal), ⌃` opens a terminal, Esc interrupts: none clash.</div>
+  <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+    <h2 style="margin: 18px 0 0; font-size: 13px; font-weight: 600">{{g.title}}</h2>
+    <table style="margin-top: 6px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+      <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 320px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it opens or does</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+      <tbody><sc-for list="{{g.rows}}" as="r" hint-placeholder-count="6"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+    </table>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1040}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const into = [
+    row('Open a terminal: ⌃`, palette New terminal, the sidebar’s connection menu', 'On a connection whose password is refused or whose server doesn’t answer: the failure lines, and the Not connected prompt', 'Changes'),
+    row('Launch restores a terminal', 'Same, once its connection fails to open', 'Changes'),
+    row('The connection fails elsewhere (sidebar Connect or Try again) while the terminal waits', 'The terminal shows Not connected too; the header uses the sidebar’s words: Password refused (red) or Not answering (ochre), not “Couldn’t connect”', 'Changes'),
+    row('Production terminal restored at launch', 'Not this state: Waiting for Connect, no error colour; the Production tag and the header’s Connect (board e)', 'Changes'),
+    row('An agent opens or runs in a terminal whose connection fails', 'Its run is answered not run with the reason; its block says Not run · not connected. It may then call reconnect (below)', 'Changes')
+  ];
+  const out = [
+    row('Reconnect, on the prompt', 'Tries again; the pill turns Reconnecting… with the header’s Connecting… (board c). Ghost button', 'Changes'),
+    row('Enter password…, on the prompt (Password refused only)', 'The password prompt the sidebar and palette already open; on OK it reconnects', 'New'),
+    row('Claude Code: the reconnect tool (MCP), with a why', 'In plain sight: strip “Claude Code is reconnecting…”, the pill “Reconnecting… 2 of 3 · Claude Code”, a line per attempt, “Reconnected by Claude Code” or the failure; Activity records who and why. Not answering: up to 3 attempts, 2 s then 5 s apart. Password refused: not run until the saved password changes. Never a password, never the connection’s settings', 'New'),
+    row('Stop (strip and prompt), while an agent reconnects', 'Ends its attempts at once; it is told “stopped by the user, nothing ran”. Reconnect stays yours', 'New'),
+    row('Focusing the prompt (click, switching to the tab)', 'Today it retries. Proposed: retries only when Not answering; a refused password is never sent again by a focus', 'Changes'),
+    row('↵ in the prompt with SQL typed', 'Nothing runs; a line under the prompt says why and the SQL stays in the prompt. Today the first ↵ reports the failure and the next one retries', 'Changes'),
+    row('⌘↵ in a terminal', 'Not bound here (Run statement is the query editor’s); ↵ runs a complete statement', 'Unchanged'),
+    row('Sidebar panel: Try again · Enter password… · Edit connection…', 'Once the connection connects, the prompt turns live and the terminal opens its own connection (board d)', 'Unchanged'),
+    row('Palette, the connection’s row: Enter password… · Edit connection… · Try again', 'As the sidebar', 'Unchanged'),
+    row('Header Connect (Production)', 'Opens its own connection; the live prompt returns', 'Unchanged'),
+    row('Edit connection…', 'Not on the prompt: sidebar and palette only, so the prompt keeps two buttons at most', 'Unchanged'),
+    row('Close the tab: ⌘W or \\q', 'Closes it; nothing was open', 'Unchanged')
+  ];
+  return { groups: [{ title: 'Ways in', rows: into }, { title: 'Ways out', rows: out }] };
+}
+}
+</script>
+</body>
+</html>

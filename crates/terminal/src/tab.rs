@@ -18,6 +18,8 @@ mod collab;
 mod dry_undo;
 mod last_agent;
 mod naming;
+mod offline;
+pub use offline::{AgentReconnect, CancelOpen, Offline, StatusTone};
 mod suggest_ui;
 mod suggest_view;
 mod question;
@@ -101,6 +103,12 @@ pub enum TerminalEvent {
     /// the Agent page's confirmation and, on Release connection, calls
     /// `release_agent` (which emits `AgentReleased`).
     RequestRelease,
+    /// The not-connected prompt's Enter password… (Password refused): the
+    /// app opens the sidebar's own password prompt for `connection`.
+    EnterPassword { connection: Uuid },
+    /// Stop on an agent's reconnect (the prompt's pill or the strip): the
+    /// app ends its attempts at once.
+    StopAgentReconnect,
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -260,6 +268,11 @@ impl ConfirmBy {
     }
 }
 
+/// The tab's one line after a merge moved it to the kept copy (15c).
+fn moved_connection_text(kept: &str) -> String {
+    format!("Now on {kept}: the two saved copies were merged.")
+}
+
 /// "2 statements after it not run.", under a block stopped at a question.
 fn not_run_line(n: usize) -> String {
     format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
@@ -291,6 +304,9 @@ pub struct TerminalTab {
     selected: Option<usize>,
     recall: Recall,
     editor: Entity<EditorState>,
+    /// Not connected: the failure, the connection lines, an agent's
+    /// reconnect, the prompt's placeholder (canvas "terminal not connected").
+    offline: offline::OfflineState,
     focus: FocusHandle,
     scroll: ScrollHandle,
     link: Link,
@@ -447,6 +463,7 @@ impl TerminalTab {
             selected: None,
             recall: saved.recall,
             editor,
+            offline: Default::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             link: Link::Closed,
@@ -505,6 +522,33 @@ impl TerminalTab {
         self.connection
     }
 
+    /// Phase 15c: two saved copies of a connection were merged, and this
+    /// tab's (`from`, the dropped copy) now belongs to `to`. Its blocks,
+    /// input and history stay. Its own session was the dropped copy's (the
+    /// registry closes it with the profile), so the next command opens one
+    /// on `to`, as after a lost connection, and the tab says so once. The
+    /// merge waits for a running statement or an open transaction, so
+    /// neither is here. False when the tab isn't on `from`.
+    pub fn move_connection(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.connection != from {
+            return false;
+        }
+        if from == to {
+            return true;
+        }
+        self.connection = to;
+        // Dropping the old session (or a pending open on the dropped copy).
+        self.link = Link::Closed;
+        self.console.txn_ended();
+        let text = moved_connection_text(&self.connection_name(cx));
+        let after = self.blocks.last().map(|b| b.id);
+        self.collab.answers.push((after, approval::AnswerLine { text, declined: false }));
+        self.save(cx);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        true
+    }
+
     pub fn engine(&self) -> Engine {
         self.engine
     }
@@ -558,11 +602,17 @@ impl TerminalTab {
 
     /// Focuses the prompt; the terminal's connection opens (again) when it
     /// is not open (decision 8), unless a Production terminal waits for
-    /// Connect.
+    /// Connect. After a failed open it retries only when the server wasn't
+    /// answering: a refused password is never sent again by a focus (it
+    /// could lock the account); Try again is the user's.
     pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
+        if !self.focus_may_retry(cx) || self.offline.agent_reconnecting() {
+            return;
+        }
         if matches!(self.link, Link::Failed(_)) {
             self.link = Link::Closed;
+            self.offline.retrying_from_focus();
         }
         self.ensure_open(cx);
     }
@@ -663,8 +713,9 @@ impl TerminalTab {
                         // Jnana" in the settings).
                         this.console.set_session_names(&info.current_user, &target);
                         this.link = Link::Open { session, seen: false };
+                        this.link_opened();
                     }
-                    Err(e) => this.link = Link::Failed(e.to_string()),
+                    Err(e) => this.fail_link(e.to_string()),
                 }
                 cx.emit(TerminalEvent::StateChanged);
                 cx.notify();
@@ -728,7 +779,7 @@ impl TerminalTab {
         log::warn!("terminal on {name}: {message}");
         // Dropping the opening task drops its result too (a session that
         // opens late is closed).
-        self.link = Link::Failed(message);
+        self.fail_link(message);
         self.connect_since = None;
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
@@ -835,9 +886,13 @@ impl TerminalTab {
             match status {
                 // Connected: open the terminal's own connection now.
                 ConnStatus::Connected => self.ensure_open(cx),
-                ConnStatus::Failed(m) => self.link = Link::Failed(m),
+                ConnStatus::Failed(m) => self.fail_link(m),
                 _ => {}
             }
+        } else if matches!(self.link, Link::Failed(_)) && status == ConnStatus::Connected {
+            // Connected elsewhere (the sidebar, Enter password…): this
+            // terminal opens again, and says so.
+            self.connection_back(cx);
         } else if let Link::Open { seen, .. } = &mut self.link {
             if known {
                 *seen = true;
@@ -1005,6 +1060,11 @@ impl TerminalTab {
         }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        // Not connected: SQL doesn't run and stays in the prompt; a line
+        // under it says why (client commands such as \q still work).
+        if !offline::client_only(&text) && self.hold_submit(cx) {
             return;
         }
         self.submit(&text, window, cx);
@@ -1218,7 +1278,12 @@ impl TerminalTab {
 
     /// A connect that failed (or timed out) is tried again: an agent's
     /// `open_terminal` on a dead terminal reconnects it.
+    /// Never after a refused password, unless the saved password changed
+    /// since (repeated refused sign-ins can lock the account).
     pub fn open_now(&mut self, cx: &mut Context<Self>) {
+        if self.offline(cx) == Some(offline::Offline::PasswordRefused) && !self.password_changed_since_refusal() {
+            return;
+        }
         if matches!(self.link, Link::Failed(_)) {
             self.link = Link::Closed;
         }
@@ -1238,6 +1303,11 @@ impl TerminalTab {
         let text = self.input(cx);
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        // Not connected: SQL doesn't run and stays in the prompt; a line
+        // under it says why (client commands such as \q still work).
+        if !offline::client_only(&text) && self.hold_submit(cx) {
             return;
         }
         self.submit(&text, window, cx);
@@ -1945,6 +2015,11 @@ impl TerminalTab {
         if self.held {
             return Attach::Failed(format!("{} waits for Connect.", self.connection_name(cx)));
         }
+        // Not connected (canvas "terminal not connected"): not run, and no
+        // retry from a run; Try again (or an agent's reconnect) is the way.
+        if let Some(m) = self.not_connected_attach(cx) {
+            return Attach::Failed(m);
+        }
         if let Link::Failed(m) = std::mem::replace(&mut self.link, Link::Closed) {
             return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
         }
@@ -2235,6 +2310,16 @@ fn is_production(p: &jnana_db::ConnectionProfile) -> bool {
 
 /// Waits for the terminal's session; `None` when the tab is gone, else the
 /// session (or `None` in a simulated run) or why there is none.
+/// A block's lines and mark when its session couldn't be had: "Not run ·
+/// not connected: …" is not run (Refused), anything else an error.
+fn attach_failed(m: String) -> (Vec<Line>, Mark) {
+    if m.starts_with(offline::NOT_CONNECTED) {
+        (vec![Line::new(LineKind::Refused, m)], Mark::Refused)
+    } else {
+        (vec![Line::new(LineKind::Error, m)], Mark::Error)
+    }
+}
+
 async fn attach(this: &WeakEntity<TerminalTab>, cx: &mut AsyncWindowContext) -> Option<Result<Option<Arc<UserSession>>, String>> {
     loop {
         match this.update(cx, |t, cx| t.run_session(cx)).ok()? {
@@ -2346,7 +2431,10 @@ async fn run_sql(
     let session = match attach(this, cx).await? {
         Ok(s) => s,
         Err(m) => {
-            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            {
+                let (lines, mark) = attach_failed(m);
+                push(this, id, lines, mark, cx)?;
+            }
             return Some(Flow::Stop);
         }
     };
@@ -2632,7 +2720,10 @@ async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut 
             return Some(Flow::Next(Vec::new()));
         }
         Err(m) => {
-            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            {
+                let (lines, mark) = attach_failed(m);
+                push(this, id, lines, mark, cx)?;
+            }
             return Some(Flow::Stop);
         }
     };
@@ -2757,7 +2848,10 @@ async fn run_file(
                 Ok(Some(s)) => s,
                 Ok(None) => return Some(Flow::Next(Vec::new())),
                 Err(m) => {
-                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    {
+                let (lines, mark) = attach_failed(m);
+                push(this, id, lines, mark, cx)?;
+            }
                     return Some(Flow::Stop);
                 }
             };
@@ -2812,7 +2906,10 @@ async fn run_file(
                 Ok(Some(s)) => s,
                 Ok(None) => return Some(Flow::Next(Vec::new())),
                 Err(m) => {
-                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    {
+                let (lines, mark) = attach_failed(m);
+                push(this, id, lines, mark, cx)?;
+            }
                     return Some(Flow::Stop);
                 }
             };
@@ -3022,6 +3119,11 @@ mod tests {
         assert_eq!(not_run_line(1), "1 statement after it not run.");
         assert_eq!(not_run_line(3), "3 statements after it not run.");
         assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
+    }
+
+    #[test]
+    fn a_merged_tab_says_once_where_it_now_is() {
+        assert_eq!(moved_connection_text("Local Postgres"), "Now on Local Postgres: the two saved copies were merged.");
     }
 
     /// MariaDB retest: the block says how its question was answered, so a

@@ -3,10 +3,36 @@
 //! saved). Only state lives here; the tab, the rail and the terminals'
 //! switch read it, and the agents' tools ask the user to turn it on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 use gpui_kit::{App, AppContext as _, Entity, Global};
 use uuid::Uuid;
+
+/// Who turned agent mode on (QA D9: an agent is told who, and when).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnedOnBy {
+    /// The user, with the terminal header's switch.
+    UserSwitch,
+    /// The user's yes in the dialog an agent's request opened.
+    UserYes { agent: String },
+    /// Jnana, without asking, by the user's Always allow for this agent.
+    AlwaysAllow { agent: String },
+}
+
+impl TurnedOnBy {
+    /// "the user turned it on at 10:42 with the terminal's switch".
+    pub fn sentence(&self, at: SystemTime) -> String {
+        let at = jnana_ui::status::clock(at);
+        match self {
+            TurnedOnBy::UserSwitch => format!("the user turned it on at {at} with the terminal's switch"),
+            TurnedOnBy::UserYes { agent } => format!("the user turned it on at {at}, answering yes to {agent}'s request"),
+            TurnedOnBy::AlwaysAllow { agent } => {
+                format!("Jnana turned it on at {at} without asking, because the user chose Always allow for {agent}")
+            }
+        }
+    }
+}
 
 /// The connections in agent mode.
 #[derive(Default)]
@@ -15,6 +41,8 @@ pub struct AgentMode {
     /// Connections where the user turned agent mode off this run: an
     /// always-allowed agent asks there again (phase 14, Always allow).
     user_off: HashSet<Uuid>,
+    /// Who turned each one on, and when.
+    turned_on: HashMap<Uuid, (TurnedOnBy, SystemTime)>,
 }
 
 struct GlobalAgentMode(Entity<AgentMode>);
@@ -42,18 +70,36 @@ impl AgentMode {
         cx.try_global::<GlobalAgentMode>().map(|g| g.0.read(cx).on.iter().copied().collect()).unwrap_or_default()
     }
 
-    /// Turns agent mode on or off for `connection`; observers follow.
+    /// Turns agent mode on or off for `connection`; observers follow. On
+    /// counts as the user's switch; see [`Self::turn_on_by`].
     pub fn set(connection: Uuid, on: bool, cx: &mut App) {
-        let e = Self::global(cx);
-        e.update(cx, |m, cx| {
-            if on {
-                m.user_off.remove(&connection);
-            }
-            let changed = if on { m.on.insert(connection) } else { m.on.remove(&connection) };
-            if changed {
+        if on {
+            Self::turn_on_by(connection, TurnedOnBy::UserSwitch, cx);
+            return;
+        }
+        Self::global(cx).update(cx, |m, cx| {
+            m.turned_on.remove(&connection);
+            if m.on.remove(&connection) {
                 cx.notify();
             }
         });
+    }
+
+    /// Turns agent mode on for `connection`, remembering who and when
+    /// (kept when it was on already).
+    pub fn turn_on_by(connection: Uuid, by: TurnedOnBy, cx: &mut App) {
+        Self::global(cx).update(cx, |m, cx| {
+            m.user_off.remove(&connection);
+            if m.on.insert(connection) {
+                m.turned_on.insert(connection, (by, SystemTime::now()));
+                cx.notify();
+            }
+        });
+    }
+
+    /// Who turned agent mode on for `connection`, and when.
+    pub fn turned_on(connection: Uuid, cx: &App) -> Option<(TurnedOnBy, SystemTime)> {
+        cx.try_global::<GlobalAgentMode>().and_then(|g| g.0.read(cx).turned_on.get(&connection).cloned())
     }
 
     /// The user turned agent mode off on `connection` (its switch): until
@@ -98,6 +144,22 @@ mod tests {
             assert!(!AgentMode::is_on(b, cx) && AgentMode::turned_off_by_user(b, cx));
             AgentMode::set(b, true, cx);
             assert!(!AgentMode::turned_off_by_user(b, cx), "turning it on again clears it");
+        });
+    }
+
+    /// QA D9: who turned it on, and when, for the agent's answer.
+    #[gpui_kit::test]
+    fn it_remembers_who_turned_it_on(cx: &mut gpui_kit::TestAppContext) {
+        let a = Uuid::new_v4();
+        cx.update(|cx| {
+            AgentMode::turn_on_by(a, TurnedOnBy::UserYes { agent: "claude".into() }, cx);
+            AgentMode::turn_on_by(a, TurnedOnBy::UserSwitch, cx);
+            let (by, at) = AgentMode::turned_on(a, cx).expect("recorded");
+            assert_eq!(by, TurnedOnBy::UserYes { agent: "claude".into() }, "the first turn-on is the one that counts");
+            assert!(by.sentence(at).starts_with("the user turned it on at "));
+            assert!(by.sentence(at).ends_with("answering yes to claude's request"));
+            AgentMode::set(a, false, cx);
+            assert!(AgentMode::turned_on(a, cx).is_none());
         });
     }
 }

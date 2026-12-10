@@ -163,6 +163,10 @@ pub struct ConnInfo {
     /// Its server didn't answer the last reachability check
     /// (`Discovery::reach`, phase 11f amendment): "Not answering", ochre.
     pub not_answering: bool,
+    /// The same database and user saved again under another connection
+    /// (phase 15f), kept-both pairs included: each one's id and name, in the
+    /// row menu's order, for one "Merge with {other}…" row action each.
+    pub twins: Vec<(uuid::Uuid, SharedString)>,
 }
 
 impl ConnInfo {
@@ -505,6 +509,7 @@ mod tests {
             last_used: None,
             earlier: false,
             not_answering: false,
+            twins: Vec::new(),
         }
     }
 

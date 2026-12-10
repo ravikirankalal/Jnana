@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connection dialog</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.backdrop}}" aria-hidden="true">
+    <div style="{{s.ghostTitle}}"></div>
+  </div>
+  <div style="{{s.scrim}}"></div>
+  <div style="{{s.center}}">
+    <div style="{{s.dialog}}" role="dialog" aria-labelledby="dlg-title">
+      <div style="{{s.head}}"><h2 id="dlg-title" style="{{s.h2}}">{{d.title}}</h2><span style="{{s.headMeta}}">{{d.meta}}</span><span style="{{s.grow}}"></span><button style="{{s.iconBtn}}" aria-label="Close">×</button></div>
+      <div style="{{s.cols}}">
+        <nav style="{{s.nav}}" aria-label="Sections">
+          <sc-for list="{{nav}}" as="n" hint-placeholder-count="6">
+            <div style="{{n.style}}"><div style="{{s.navTitle}}">{{n.t}}</div><div style="{{s.navSub}}">{{n.sub}}</div></div>
+          </sc-for>
+        </nav>
+        <div style="{{s.page}}">
+          <div style="{{s.pageTitle}}">Connection</div>
+          <div style="{{s.pageSub}}">Where Jnana connects and who it signs in as.</div>
+          <div style="{{s.grid}}">
+            <label style="{{s.field}}"><span style="{{s.label}}">Name</span><span style="{{s.input}}">{{d.name}}</span></label>
+            <label style="{{s.field}}"><span style="{{s.label}}">Group</span><span style="{{s.inputMuted}}">{{d.group}}</span></label>
+          </div>
+          <div style="{{s.field}}"><span style="{{s.label}}">Environment</span>
+            <div style="{{s.seg}}" role="radiogroup" aria-label="Environment">
+              <sc-for list="{{envs}}" as="e" hint-placeholder-count="5"><span role="radio" style="{{e.style}}">{{e.t}}</span></sc-for>
+            </div>
+          </div>
+          <div style="{{s.grid}}">
+            <label style="{{s.field}}"><span style="{{s.label}}">Host</span><span style="{{s.input}}">{{d.host}}<span style="{{s.port}}">{{d.port}}</span></span></label>
+            <label style="{{s.field}}"><span style="{{s.label}}">{{d.dbLabel}}</span><span style="{{s.input}}">{{d.db}}</span></label>
+            <label style="{{s.field}}"><span style="{{s.label}}">Opens in <span style="{{s.labelMuted}}">schema</span></span><span style="{{s.inputMono}}">Server default</span></label>
+            <label style="{{s.field}}"><span style="{{s.label}}">User</span><span style="{{s.input}}">{{d.user}}</span></label>
+          </div>
+        </div>
+      </div>
+      <div style="{{s.foot}}">
+        <div style="{{s.footLine}}" role="status">
+          <span style="{{s.twin}}" aria-hidden="true">⧉</span>
+          <span><b style="{{s.b}}">{{d.lead}}</b> {{d.detail}}</span>
+        </div>
+        <sc-if value="{{d.isNew}}" hint-placeholder-value="true">
+          <button style="{{s.btnGhost}}">Cancel</button>
+          <button style="{{s.btn}}">Save anyway</button>
+          <button style="{{s.btnPrimary}}">Open Local Oracle</button>
+        </sc-if>
+        <sc-if value="{{d.isDup}}" hint-placeholder-value="false">
+          <button style="{{s.btnGhost}}">Test only</button>
+          <button style="{{s.btn}}">Cancel</button>
+          <button style="{{s.btnPrimary}}">Save</button>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"variant":{"editor":"enum","options":["new","dup"],"default":"new"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const isNew = (this.props.variant ?? 'new') === 'new';
+    const t = { bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', red: '#B3362F', popover: '#FBFBF9',
+      scrim: 'rgba(30,34,43,0.28)', shadow: '0 12px 32px rgba(30,34,43,0.18)' };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const d = isNew ? {
+      title: 'New connection', meta: 'Oracle', name: 'Oracle on this Mac', group: 'No group', host: 'localhost', port: ':1521',
+      dbLabel: 'Service', db: 'FREEPDB1', user: 'app', env: 'None',
+      lead: 'Already saved as Local Oracle.', detail: 'Same database and user (Oracle users ignore case).', isNew: true, isDup: false
+    } : {
+      title: 'Duplicate connection', meta: 'of Ledger', name: 'Ledger copy', group: 'Finance', host: 'db.example.internal', port: ':5432',
+      dbLabel: 'Database', db: 'ledger', user: 'app_ledger', env: 'Production',
+      lead: 'Same database and user as Ledger.', detail: 'Change the environment, safety or user to make it a variant; Jnana won’t offer to merge the two.', isNew: false, isDup: true
+    };
+    const segOn = 'padding: 5px 14px; border-radius: 6px; background: ' + t.popover + '; box-shadow: 0 1px 2px rgba(30,34,43,0.12); font-weight: 500; ';
+    const envs = ['None', 'Development', 'Staging', 'Production', 'Local'].map(e => ({ t: e,
+      style: e === d.env ? segOn + 'color: ' + (e === 'Production' ? t.red : t.fg) + ';' : 'padding: 5px 14px; color: ' + t.mutedFg + ';' }));
+    const navItem = (tt, sub, on) => ({ t: tt, sub, style: 'padding: 8px 12px; border-radius: 6px; ' + (on ? 'background: ' + t.sel + ';' : '') });
+    const nav = [
+      navItem('Connection', isNew ? 'app@localhost:1521/FREEPDB1' : 'app_ledger@db.example.internal…', true),
+      navItem('Safety and agents', isNew ? 'Defaults · agents ask before writes' : 'Read only · no agent access', false),
+      navItem('SSH tunnel', 'Off', false),
+      navItem('TLS', isNew ? 'Off' : 'Required', false),
+      navItem(isNew ? 'Oracle session' : 'PostgreSQL session', 'Default', false),
+      navItem('Connections', 'Up to 4 for queries', false)
+    ];
+    const btn = 'flex: none; height: 30px; padding: 0 14px; border-radius: 6px; font: 500 13px ' + sans + '; cursor: pointer; ';
+    const inputBase = 'display: flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; font-size: 13px; ';
+    const s = {
+      root: 'position: relative; width: 1280px; height: 800px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px;',
+      backdrop: 'position: absolute; inset: 0; background: ' + t.bg + ';',
+      ghostTitle: 'height: 38px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      scrim: 'position: absolute; inset: 0; background: ' + t.scrim + ';',
+      center: 'position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start; padding-top: 84px;',
+      dialog: 'width: 960px; box-sizing: border-box; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; display: flex; flex-direction: column; overflow: hidden;',
+      head: 'display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid ' + t.border + ';',
+      h2: 'margin: 0; font-size: 16px; font-weight: 600;',
+      headMeta: 'font-size: 12.5px; color: ' + t.mutedFg + ';',
+      grow: 'flex: 1;',
+      iconBtn: 'border: 0; background: none; font-size: 18px; color: ' + t.mutedFg + '; cursor: pointer;',
+      cols: 'display: flex; min-height: 440px;',
+      nav: 'flex: none; width: 236px; padding: 12px 10px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + '; display: flex; flex-direction: column; gap: 4px;',
+      navTitle: 'font-size: 13px;',
+      navSub: 'font-size: 12px; color: ' + t.mutedFg + '; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      page: 'flex: 1; padding: 20px 28px; display: flex; flex-direction: column; gap: 14px;',
+      pageTitle: 'font-size: 14px; font-weight: 600; margin-bottom: -10px;',
+      pageSub: 'color: ' + t.mutedFg + ';',
+      grid: 'display: grid; grid-template-columns: 1fr 1fr; gap: 14px 20px;',
+      field: 'display: flex; flex-direction: column; gap: 6px;',
+      label: 'font-size: 12.5px; font-weight: 500;',
+      labelMuted: 'font-weight: 400; color: ' + t.mutedFg + ';',
+      input: inputBase + 'color: ' + t.fg + ';',
+      inputMuted: inputBase + 'color: ' + t.mutedFg + ';',
+      inputMono: inputBase + 'font-family: ' + mono + '; font-size: 12.5px; color: ' + t.mutedFg + ';',
+      port: 'margin-left: auto; font-family: ' + mono + '; font-size: 12.5px; color: ' + t.mutedFg + ';',
+      seg: 'display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border-radius: 8px; background: ' + t.muted + '; font-size: 13px;',
+      foot: 'display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-top: 1px solid ' + t.border + ';',
+      footLine: 'flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; line-height: 18px; color: ' + t.mutedFg + '; padding-right: 12px;',
+      twin: 'color: ' + t.primary + '; margin-top: 0;',
+      b: 'font-weight: 500; color: ' + t.fg + ';',
+      btn: btn + 'border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      btnGhost: btn + 'border: 1px solid transparent; background: none; color: ' + t.fg + ';',
+      btnPrimary: btn + 'border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';'
+    };
+    return { s, d, envs, nav };
+  }
+}
+</script>
+</body>
+</html>

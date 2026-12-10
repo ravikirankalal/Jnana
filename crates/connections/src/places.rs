@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Theme, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     progress::Progress as ProgressBar,
@@ -410,6 +410,7 @@ pub fn open_where_jnana_looks(window: &mut Window, cx: &mut App) {
                             Button::new("where-scan-again")
                                 .outline()
                                 .label("Scan again")
+                                .disabled(crate::discovery::scanning_off())
                                 .on_click(move |_, _, cx| scan.update(cx, |d, cx| d.scan_again(cx))),
                         )
                     })

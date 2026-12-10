@@ -386,15 +386,28 @@ fn moving_a_tab_holding_a_transaction_asks_first(cx: &mut TestAppContext) {
 fn the_status_bar_says_confirm_commits_for_production_even_with_the_switch_off(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
-    let id = profile().id;
+    // A connection of its own, not the fixture's: the test makes it
+    // Production, and the store is shared with tests running meanwhile.
+    let mut own = profile().clone();
+    own.id = Uuid::new_v4();
+    own.name = "Shop status".into();
+    own.database = format!("status_{}", own.id.simple());
+    own.confirm_commits = false;
+    own.environment = None;
+    own.max_sessions = 1;
+    let id = own.id;
     let mode = |ui: &Ui, cx: &mut TestAppContext| label_of(ui, cx, "status-commit-mode".to_string());
-    ui.act(cx, move |_, cx| {
-        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
-        p.confirm_commits = false;
-        p.environment = None;
-        p.max_sessions = 1;
-        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
-    });
+    ui.act(cx, move |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(own, cx)));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+        if status != jnana_connections::ConnStatus::Connecting {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     ui.act(cx, move |_, cx| {
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);
@@ -409,4 +422,5 @@ fn the_status_bar_says_confirm_commits_for_production_even_with_the_switch_off(c
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
     });
     assert_eq!(mode(&ui, cx).as_deref(), Some("Confirm commits"));
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx)));
 }

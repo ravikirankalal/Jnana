@@ -83,6 +83,9 @@ pub struct Progress {
     pub now: Option<String>,
     /// Connections found in this run (each key once).
     pub found: usize,
+    /// Of those, the ones the user had already saved (phase 15e: "3 found ·
+    /// 1 already saved"); they add their place to the saved one, no row.
+    pub already_saved: usize,
     /// When the last run finished or was stopped.
     pub finished_at: Option<SystemTime>,
 }
@@ -105,6 +108,8 @@ pub struct Discovery {
     this_run: HashSet<Uuid>,
     /// Keys seen in this run (counts each connection once).
     seen: HashSet<String>,
+    /// Phase 15e: the user's own connections this run found again.
+    saved_again: HashSet<Uuid>,
     /// Keys the user forgot: the next scans skip them.
     forgotten: HashSet<String>,
     scanned_once: bool,
@@ -155,6 +160,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             fresh: HashSet::new(),
             this_run: HashSet::new(),
             seen: HashSet::new(),
+            saved_again: HashSet::new(),
             forgotten: state.forgotten.clone(),
             scanned_once: state.scanned_once,
             brought: state.brought.clone(),
@@ -244,6 +250,12 @@ impl Discovery {
         self.fresh.contains(&id)
     }
 
+    /// Phase 15e: the user's own connection `id` was found again in this
+    /// run ("Already saved · also in SQL Developer").
+    pub fn is_saved_again(&self, id: Uuid) -> bool {
+        self.saved_again.contains(&id)
+    }
+
     /// The last scan could not read DBeaver: no workspace in the usual
     /// places, or one it could not read. Only then do the doors to Import
     /// from DBeaver… show.
@@ -315,7 +327,9 @@ impl Discovery {
 
     /// Starts a new run over every place. Nothing while one runs.
     pub fn scan_again(&mut self, cx: &mut Context<Self>) {
-        if self.progress.running {
+        // QA 2: JNANA_NO_DISCOVERY means never read this computer, Scan
+        // again included (the Start view says it is off).
+        if self.progress.running || scanning_off() {
             return;
         }
         let launch = self.checked_at.is_none();
@@ -328,6 +342,7 @@ impl Discovery {
         };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.saved_again.clear();
         let mut rx = {
             // The scanner spawns its readers on the database runtime.
             let _rt = jnana_db::runtime().enter();
@@ -530,6 +545,7 @@ impl Discovery {
         self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
         self.progress.total = self.progress.places.len();
         self.seen.clear();
+        self.saved_again.clear();
         self.scan = None;
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -598,33 +614,39 @@ impl Discovery {
         // The rows this scan found get their reach check (QA: a fresh
         // config with its servers stopped said nothing about them).
         self.check_unchecked(cx);
+        // Phase 15e: the found copies of one connection merge.
+        cx.defer(Self::merge_pass);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
 
     /// Saves `candidate` to the profile store at once: a new found profile,
-    /// or its places merged into the found profile with the same key. A
-    /// profile the user made is never changed; its key is just counted.
+    /// or its places merged into the saved profile with the same target
+    /// (phase 15, decision 15: `same_target`, so an edited host still
+    /// matches). A profile the user made keeps its settings; the place, its
+    /// scripts and history counts go to its `also_in`.
     fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
         if self.forgotten.contains(&candidate.key) {
             return;
         }
-        if self.seen.insert(candidate.key.clone()) {
+        let first = self.seen.insert(candidate.key.clone());
+        if first {
             self.progress.found += 1;
         }
         let store = ProfileStore::global(cx);
-        let existing = store
-            .read(cx)
-            .profiles()
-            .iter()
-            .find(|p| match &p.origin {
-                Some(o) => o.key == candidate.key,
-                None => found::key(p) == candidate.key,
-            })
-            .cloned();
+        let existing = store.read(cx).profiles().iter().find(|p| found::same_target(p, &candidate.profile)).cloned();
         let id = match existing {
-            // The user's own: leave it as it is.
-            Some(p) if p.origin.is_none() => return,
+            // The user's own: "Already saved · also in SQL Developer".
+            Some(mut p) if p.origin.is_none() => {
+                if first {
+                    self.progress.already_saved += 1;
+                }
+                self.saved_again.insert(p.id);
+                if add_also_in(&mut p, &candidate) {
+                    store.update(cx, |s, cx| s.save(p, cx));
+                }
+                return;
+            }
             Some(mut p) => {
                 let origin = p.origin.as_mut().expect("a found profile");
                 let before = origin.sources.len();
@@ -670,6 +692,13 @@ impl Discovery {
         };
         self.fresh.insert(id);
         self.try_sign_in(id, cx);
+    }
+
+    /// Phase 15e: a scan or import ends with the automatic merge pass (15b).
+    fn merge_pass(cx: &mut App) {
+        if let Some(store) = ProfileStore::try_global(cx) {
+            store.update(cx, |s, cx| s.run_pass(cx));
+        }
     }
 
     /// Queues a sign-in try for `id` (at most [`SIGN_IN_AT_ONCE`] run).
@@ -725,7 +754,23 @@ impl Discovery {
             {
                 self.sign_ins.insert(p.id, kind.to_sign_in(p));
             }
+            // A password is there now (typed in the prompt or Edit, or loaded
+            // from the keychain): "Needs a password" no longer holds, and
+            // the rows offer Connect. The next sign-in says how it went.
+            if !p.password.is_empty() && matches!(self.sign_ins.get(&p.id), Some(SignIn::NoPassword)) {
+                self.sign_ins.insert(p.id, SignIn::Untried);
+            }
         }
+    }
+
+    /// A connect signed in to `id` (the user opened it): a found profile's
+    /// sign-in state, and the kept `last_sign_in`, say so.
+    pub fn note_connected(&mut self, id: Uuid, server: String, cx: &mut Context<Self>) {
+        let Some(user) = ProfileStore::global(cx).read(cx).profile(id).filter(|p| p.origin.is_some()).map(|p| p.user.clone()) else { return };
+        if matches!(self.sign_ins.get(&id), Some(SignIn::Ok { .. })) && self.this_run.contains(&id) {
+            return;
+        }
+        self.signed_in(id, SignIn::Ok { user, server }, cx);
     }
 
     fn place_mut(&mut self, id: &str) -> Option<&mut PlaceStatus> {
@@ -739,6 +784,8 @@ impl Discovery {
         if !self.project_folders {
             opts.project_dirs.clear();
         }
+        // QA 2: a DBeaver fixture for QA replaces the usual DBeaver place.
+        opts.dbeaver_data = dbeaver_fixture();
         opts
     }
 
@@ -868,12 +915,44 @@ fn load_state(dir: &std::path::Path) -> State {
     state
 }
 
+/// Whether discovery is switched off for this run (`JNANA_NO_DISCOVERY`,
+/// set by tests and QA): no scan at launch, and Scan again does nothing.
+pub fn scanning_off() -> bool {
+    std::env::var_os("JNANA_NO_DISCOVERY").is_some()
+}
+
+/// QA hook (debug builds driven by automation only): with
+/// `JNANA_AUTOMATION=1`, `JNANA_DBEAVER_DATA` names a `DBeaverData` folder
+/// (a test fixture) that the scan and Import from DBeaver read instead of
+/// the usual places. Release builds never read it.
+pub fn dbeaver_fixture() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) || std::env::var_os("JNANA_AUTOMATION").is_none_or(|v| v != "1") {
+        return None;
+    }
+    std::env::var_os("JNANA_DBEAVER_DATA").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+}
+
 fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
     found::places(opts)
 }
 
 fn waiting(p: found::Place) -> PlaceStatus {
     PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths }
+}
+
+/// Phase 15e: `candidate`'s places, scripts and history counted on the
+/// user's own profile `p` (its `also_in`). Whether anything changed.
+fn add_also_in(p: &mut ConnectionProfile, candidate: &Candidate) -> bool {
+    let also = p.also_in.get_or_insert_with(Default::default);
+    let before = (also.sources.len(), also.scripts, also.history);
+    for s in &candidate.sources {
+        if !also.sources.iter().any(|o| o.place == s.place && o.label == s.label) {
+            also.sources.push(s.clone());
+        }
+    }
+    also.scripts = also.scripts.max(candidate.scripts);
+    also.history = also.history.max(candidate.history);
+    before != (also.sources.len(), also.scripts, also.history)
 }
 
 /// The profiles found on this computer (with an origin), in store order.
@@ -902,6 +981,49 @@ mod tests {
             scripts: 0,
             history: 0,
         }
+    }
+
+    /// QA 2: with JNANA_NO_DISCOVERY, Scan again reads nothing.
+    #[gpui_kit::test]
+    fn scan_again_does_nothing_when_discovery_is_off(cx: &mut TestAppContext) {
+        // Safety: tests here never read it concurrently except to skip scans.
+        unsafe { std::env::set_var("JNANA_NO_DISCOVERY", "1") };
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        assert!(scanning_off());
+        discovery.update(cx, |d, cx| d.scan_again(cx));
+        assert!(!discovery.read_with(cx, |d, _| d.progress.running), "no scan started");
+    }
+
+    /// Phase 15e: a found copy of the user's own connection adds its place
+    /// to `also_in`, counts as already saved, and adds no row; an edited
+    /// host (a found key from before) still matches by `same_target`.
+    #[gpui_kit::test]
+    fn a_found_copy_of_the_users_own_lands_in_also_in(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        let mut own = candidate("127.0.0.1").profile;
+        own.name = "mine".into();
+        let own_id = own.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(own, cx)));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                let mut c = candidate("localhost");
+                c.scripts = 3;
+                d.apply(ScanEvent::Found(c), cx);
+            })
+        });
+        cx.update(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.profiles().len(), 1, "no row for the copy");
+            let also = s.profile(own_id).and_then(|p| p.also_in.clone()).expect("also_in");
+            assert_eq!(also.sources.len(), 1);
+            assert_eq!(also.scripts, 3);
+            let p = discovery.read(cx).progress();
+            assert_eq!((p.found, p.already_saved), (1, 1));
+        });
     }
 
     #[gpui_kit::test]
@@ -991,6 +1113,45 @@ mod tests {
                 d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
                 assert!(!d.dbeaver_unread());
             })
+        });
+    }
+
+    /// The user's report (10 Dec, POD2_ORACLE1): a found connection whose
+    /// last sign-in said "no password" kept saying "Needs a password"
+    /// after the user typed one (prompt or Edit), and after it connected.
+    /// A password there now offers Connect; a connect that signed in is
+    /// kept as signed in.
+    #[gpui_kit::test]
+    fn a_saved_password_clears_needs_a_password_and_a_connect_says_signed_in(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let mut p = candidate("10.0.0.9").profile;
+        p.origin = Some(found::Origin {
+            key: found::key(&p),
+            sources: Vec::new(),
+            imported_at: SystemTime::now(),
+            last_sign_in: Some((found::SignInKind::NoPassword, SystemTime::now())),
+            scripts: 0,
+            history: 0,
+        });
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        let discovery = cx.update(|cx| install(cx, None));
+        cx.update(|cx| assert_eq!(discovery.read(cx).sign_in(id), SignIn::NoPassword, "as it was kept"));
+
+        // The prompt (or Edit) saves a password.
+        let mut typed = p.clone();
+        typed.password = "pw".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(typed, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(discovery.read(cx).sign_in(id), SignIn::Untried, "a password is there: Connect, not Enter password"));
+
+        // A connect signs in: kept as signed in, on the profile too.
+        cx.update(|cx| discovery.update(cx, |d, cx| d.note_connected(id, "Oracle 19c".into(), cx)));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(matches!(discovery.read(cx).sign_in(id), SignIn::Ok { .. }));
+            let kept = store.read(cx).profile(id).and_then(|p| p.origin.as_ref()).and_then(|o| o.last_sign_in).map(|(k, _)| k);
+            assert_eq!(kept, Some(found::SignInKind::Ok));
         });
     }
 }

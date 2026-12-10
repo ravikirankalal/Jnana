@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::Theme;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::component::highlighter::{LanguageRegistry, SyntaxHighlighter};
 use gpui_kit::component::input::{HighlightStyleResolver, Rope};
 use gpui_kit::{FontWeight, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
 use jnana_db::QueryKey;
@@ -152,15 +152,18 @@ impl Budget {
     }
 }
 
-/// Whether the shared highlighter is made (making it is the slow part).
+/// Whether the shared highlighter is made for the SQL highlights registered
+/// now (making it is the slow part).
 pub fn ready() -> bool {
-    HIGHLIGHTER.with(|h| h.borrow().is_some())
+    let query = sql_query();
+    HIGHLIGHTER.with(|h| h.borrow().as_ref().is_some_and(|s| s.query == query))
 }
 
 /// Makes the shared highlighter.
 pub fn warm() {
+    let query = sql_query();
     HIGHLIGHTER.with(|h| {
-        h.borrow_mut().get_or_insert_with(|| SyntaxHighlighter::new("sql"));
+        shared(&mut h.borrow_mut(), query);
     });
 }
 
@@ -173,22 +176,54 @@ thread_local! {
     /// One SQL highlighter for every recent query: making one compiles the
     /// grammar's whole highlight query (tens of ms), parsing a statement
     /// takes well under one.
-    static HIGHLIGHTER: RefCell<Option<SyntaxHighlighter>> = const { RefCell::new(None) };
+    static HIGHLIGHTER: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-/// `sql` styled by `resolver`, with the shared highlighter.
+/// The shared highlighter and the SQL highlights query it was made from.
+struct Shared {
+    query: SharedString,
+    highlighter: SyntaxHighlighter,
+}
+
+/// The SQL highlights query registered now. `jnana_ui`'s theme init
+/// re-registers the kit's SQL grammar with Jnana's own patterns first
+/// (numbers, a column's qualifier plain, …); a highlighter compiles the
+/// query it finds when it is made and keeps it.
+fn sql_query() -> SharedString {
+    LanguageRegistry::singleton().language("sql").map(|c| c.highlights).unwrap_or_default()
+}
+
+/// The shared highlighter, made again when the registered query is no
+/// longer the one it was made from.
+fn shared(cell: &mut Option<Shared>, query: SharedString) -> &mut SyntaxHighlighter {
+    if cell.as_ref().is_none_or(|s| s.query != query) {
+        *cell = Some(Shared { query, highlighter: SyntaxHighlighter::new("sql") });
+    }
+    &mut cell.as_mut().expect("made above").highlighter
+}
+
+/// `sql` styled by `resolver`, with the shared highlighter, as a highlighter
+/// made now would style it.
+///
+/// The flake of 10 Dec (`c` in `c.country` Plum, `1` green): the shared
+/// highlighter had been made before a test on another thread ran the theme
+/// init that registers Jnana's SQL patterns, so it still used the kit's own
+/// query while a new highlighter used Jnana's. In the app the init runs
+/// before the palette, but the highlighter follows the registry either way:
+/// it is made again when the registered query changes.
 ///
 /// `update(None, ..)` on a highlighter that parsed other text reads the
 /// change as the new text inserted before the old: the old tree's nodes all
-/// move to after the new text, so nothing inside it can be reused and the
-/// new text is lexed from scratch. Only at its very end could an old node be
-/// taken over; that would make the tree longer than the text, so such a tree
-/// is thrown away with its highlighter and the text parsed by a new one.
+/// move to after the new text, so nothing inside it is reused. Only at its
+/// very end could an old node be taken over; that would make the tree longer
+/// than the text, so such a tree is thrown away with its highlighter and the
+/// text parsed by a new one.
 pub fn highlight_with(sql: &str, resolver: &dyn HighlightStyleResolver) -> Spans<Tok> {
     let rope = Rope::from(sql);
+    let query = sql_query();
     HIGHLIGHTER.with(|cell| {
         let mut cell = cell.borrow_mut();
-        let highlighter = cell.get_or_insert_with(|| SyntaxHighlighter::new("sql"));
+        let highlighter = shared(&mut cell, query);
         highlighter.update(None, &rope, None);
         let stale = highlighter.tree().is_some_and(|t| t.root_node().end_byte() > sql.len());
         if stale {
@@ -523,14 +558,26 @@ mod tests {
         assert!(lines[1].toks.iter().all(|(_, t)| !t.comment));
     }
 
+    /// `sql` from the shared highlighter and from a new one. Other tests run
+    /// the theme init, which registers Jnana's SQL patterns, on other
+    /// threads at any moment; a pair made across a registration is made
+    /// again.
+    fn shared_and_new(sql: &str, theme: &HighlightTheme) -> (Spans<Tok>, Spans<Tok>) {
+        loop {
+            let query = sql_query();
+            let shared = highlight_with(sql, theme);
+            let mut h = SyntaxHighlighter::new("sql");
+            h.update(None, &Rope::from(sql), None);
+            let new = tokens(sql, h.styles(&(0..sql.len()), theme));
+            if sql_query() == query {
+                return (shared, new);
+            }
+        }
+    }
+
     #[test]
     fn the_shared_highlighter_styles_each_text_as_a_new_one_would() {
         let theme = HighlightTheme::default_light();
-        let fresh = |sql: &str| {
-            let mut h = SyntaxHighlighter::new("sql");
-            h.update(None, &Rope::from(sql), None);
-            tokens(sql, h.styles(&(0..sql.len()), &*theme))
-        };
         // Longer, shorter, a prefix of the one before, one that ends where
         // the last one's nodes would start, and the same text twice.
         let texts = [
@@ -543,8 +590,46 @@ mod tests {
             "/* block */ delete from order_items where order_id in (1, 2);",
             "select",
         ];
-        for sql in texts {
-            assert_eq!(highlight_with(sql, &*theme), fresh(sql), "{sql:?}");
+        for _ in 0..5 {
+            for sql in texts {
+                let (shared, new) = shared_and_new(sql, &theme);
+                assert_eq!(shared, new, "{sql:?}");
+            }
+        }
+    }
+
+    /// The flake of 10 Dec: `c` in `c.country` Plum and `1` green from the
+    /// shared highlighter, plain and blue from a new one. The shared one had
+    /// been made before another test registered Jnana's SQL patterns; it is
+    /// now made again when the registered query changes.
+    #[test]
+    fn the_shared_highlighter_follows_the_registered_sql_patterns() {
+        let mut cell = None;
+        shared(&mut cell, "kit".into());
+        assert_eq!(cell.as_ref().map(|s| s.query.clone()), Some("kit".into()));
+        shared(&mut cell, "jnana".into());
+        assert_eq!(cell.as_ref().map(|s| s.query.clone()), Some("jnana".into()), "made again for the new patterns");
+    }
+
+    /// What the shared highlighter parsed before never changes how it styles
+    /// the next text, whatever came before (many texts, in turn).
+    #[test]
+    fn what_was_highlighted_before_never_changes_the_next_text() {
+        let theme = HighlightTheme::default_light();
+        let checked = "-- Revenue\nselect c.country, sum(o.total) from orders o join customers c on c.id = o.customer_id;";
+        let befores: Vec<String> = (0..40)
+            .map(|i| match i % 5 {
+                0 => format!("-- report {i}\nselect c.country, sum(o.total) as revenue_{i}\n  from orders o\n  join customers c on c.id = o.customer_id\n where o.total > {i}\n group by c.country;"),
+                1 => "-- Revenue by country, last 7 days\nselect c.country, sum(o.total) as revenue\n  from orders o\n group by c.country;".to_string(),
+                2 => format!("update orders set status = 'shipped' where id = {i};"),
+                3 => "select".to_string(),
+                _ => "/* block */ delete from order_items where order_id in (1, 2);".to_string(),
+            })
+            .collect();
+        for before in &befores {
+            highlight_with(before, &*theme);
+            let (shared, new) = shared_and_new(checked, &theme);
+            assert_eq!(shared, new, "after {before:?}");
         }
     }
 

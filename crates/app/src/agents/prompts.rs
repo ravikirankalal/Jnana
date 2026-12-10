@@ -68,6 +68,19 @@ pub(super) struct Registered {
     pub statement: String,
     /// A file tab's dialog (a terminal's question is seen live).
     pub file: bool,
+    /// The connection the statement waits on (phase 15: a merge waits
+    /// while an agent's question is open there).
+    pub connection: Option<uuid::Uuid>,
+}
+
+/// The connections an agent's run waits on for the user's answer: a
+/// confirmation (Run anyway, a file's dialog) here, or an approval card.
+pub(super) fn waiting_connections(cx: &App) -> Vec<uuid::Uuid> {
+    let mut out: Vec<uuid::Uuid> = cx.try_global::<Prompts>().map(|p| p.0.values().filter_map(|r| r.connection).collect()).unwrap_or_default();
+    out.extend(super::approval::waiting_connections(cx));
+    out.sort();
+    out.dedup();
+    out
 }
 
 #[derive(Default)]
@@ -162,7 +175,8 @@ pub(super) async fn wait_for_confirm(tab: &Entity<TerminalTab>, args: &Value, mu
         return out;
     };
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
-    register(tab.entity_id(), Registered { request: request.clone(), tab: title, statement: waiting.clone(), file: false }, cx);
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    register(tab.entity_id(), Registered { request: request.clone(), tab: title, statement: waiting.clone(), file: false, connection: Some(connection) }, cx);
     let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
     let begun = Instant::now();
     while cx.update(|cx| tab.read(cx).confirming()) && begun.elapsed() < wait {

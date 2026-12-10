@@ -71,12 +71,16 @@ impl PasswordPrompt {
         }
         let store = ProfileStore::global(cx);
         if let Some(mut p) = store.read(cx).profile(self.id).cloned() {
-            p.password = typed;
-            // Kept for this run only, unless the user asked to save it.
             if self.save {
+                // Saved (the default): used from now on, after a restart too.
+                p.password = typed;
                 p.password_source = PasswordSource::Keychain;
+                store.update(cx, |s, cx| s.save(p, cx));
+            } else {
+                // Unticked: this run only, never written.
+                let id = self.id;
+                store.update(cx, |s, cx| s.use_password_this_session(id, typed, cx));
             }
-            store.update(cx, |s, cx| s.save(p, cx));
         }
         window.close_dialog(cx);
         if let Some(then) = self.then.take() {
@@ -135,7 +139,9 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
             }
             _ => {}
         });
-        PasswordPrompt { id, password, save: false, empty: false, focused: false, then: Some(Box::new(then)), _subscription: subscription }
+        // A password entered once is kept (the user's rule): ticked unless
+        // the user unticks it.
+        PasswordPrompt { id, password, save: true, empty: false, focused: false, then: Some(Box::new(then)), _subscription: subscription }
     });
     let width = rems(28.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, cx| {

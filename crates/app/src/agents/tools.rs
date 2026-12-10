@@ -26,7 +26,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -45,7 +45,95 @@ const MAX_LINES: usize = 200;
 /// A tool's answer, or its refusal in the one shape (phase 14d).
 pub(super) type Res = Result<Value, AgentError>;
 
+/// Every tool call. Phase 15c (decision 10): a connection id that was
+/// merged away is read as the connection it was merged into, and the
+/// answer says so in `connection_merged`. It isn't an error and carries no
+/// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let result = match cx.update(|cx| merged_connection_arg(args, cx)) {
+        None => run_tool(client, tool, args, t, cx).await,
+        Some((was, now, name)) => {
+            let mut args = args.clone();
+            args["connection"] = json!(now.to_string());
+            let result = run_tool(client, tool, &args, t, cx).await;
+            mark_merged(result, was, now, &name)
+        }
+    };
+    // QA D-A2: a merge that moved this session's hold (and its terminals)
+    // is told on its next answer, even one through a terminal handle.
+    let since = cx.update(|cx| Hub::try_global(cx).map(|h| h.update(cx, |h, _| h.take_merged_since(client))).unwrap_or_default());
+    cx.update(|cx| merged_since_note(result, &since, cx))
+}
+
+/// `result` with `connection_merged` for the first of `since` it doesn't
+/// carry yet (a call naming the old id already has it).
+pub(super) fn merged_since_note(result: Res, since: &[(Uuid, Uuid)], cx: &App) -> Res {
+    let carried = |r: &Res| match r {
+        Ok(v) => v.get("connection_merged").is_some(),
+        Err(e) => e.extra.as_ref().is_some_and(|x| x.get("connection_merged").is_some()),
+    };
+    let Some(&(was, now)) = since.first() else { return result };
+    if carried(&result) {
+        return result;
+    }
+    let name = jnana_connections::ProfileStore::try_global(cx)
+        .and_then(|s| s.read(cx).profile(now).map(agent_name))
+        .unwrap_or_else(|| now.to_string());
+    mark_merged(result, was, now, &name)
+}
+
+/// QA D-A: every answer for a merged-away id says so, a refusal too.
+pub(super) fn mark_merged(result: Res, was: Uuid, now: Uuid, name: &str) -> Res {
+    match result {
+        Ok(mut out) => {
+            if let Some(o) = out.as_object_mut() {
+                o.insert("connection_merged".into(), connection_merged_json(was, now, name));
+            }
+            Ok(out)
+        }
+        Err(e) => Err(merged_refusal(e, was, now, name)),
+    }
+}
+
+/// A refusal for a call on a merged-away id: it carries
+/// `connection_merged` and names the kept connection it was tried on.
+pub(super) fn merged_refusal(mut e: AgentError, was: Uuid, now: Uuid, name: &str) -> AgentError {
+    let mut extra = match e.extra.take() {
+        Some(Value::Object(o)) => o,
+        _ => serde_json::Map::new(),
+    };
+    extra.insert("connection_merged".into(), connection_merged_json(was, now, name));
+    e.extra = Some(Value::Object(extra));
+    if !e.message.contains(name) {
+        e.message = format!("{} (on {name}: the connection id {was} was merged into it, id {now})", e.message.trim_end_matches('.'));
+    }
+    e
+}
+
+/// `args.connection` when it is the id of a connection merged into another:
+/// (the old id, the kept id, the kept connection's name).
+pub(super) fn merged_connection_arg(args: &Value, cx: &App) -> Option<(Uuid, Uuid, String)> {
+    let was = Uuid::parse_str(str_arg(args, "connection")?.trim()).ok()?;
+    let store = jnana_connections::ProfileStore::try_global(cx)?;
+    let store = store.read(cx);
+    if store.profile(was).is_some() {
+        return None;
+    }
+    let now = store.resolve(was);
+    let kept = store.profile(now)?;
+    (now != was).then(|| (was, now, agent_name(kept)))
+}
+
+/// The note on an answer given for a merged-away id.
+pub(super) fn connection_merged_json(was: Uuid, now: Uuid, name: &str) -> Value {
+    json!({
+        "was": was.to_string(),
+        "now": now.to_string(),
+        "note": format!("The user's two saved copies of this connection were merged into {name}; this ran on {name} ({now}). Use that id from now on."),
+    })
+}
+
+async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // The user's rule: a confirmation (Run anyway, Run it, a typed name)
     // blocks the window; nothing acts there behind it.
     if super::prompts::guarded(tool, args)
@@ -53,6 +141,36 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     {
         return Err(super::prompts::refusal(&prompt));
     }
+    // Canvas terminal-offline (f1): run reconnects by itself when its
+    // terminal's server wasn't answering, within reconnect's limits, in
+    // plain sight; the answer says so in `reconnected`.
+    if tool == "run"
+        && args.get("_request").is_none()
+        && let Ok((tab, _)) = runnable_terminal(client, args, t, cx)
+    {
+        let reason = str_arg(args, "reason").unwrap_or("").to_string();
+        if let Some(reconnected) = super::reconnect::before_run(client, &tab, &reason, t, cx).await {
+            let reconnected = reconnected?;
+            let mut out = Box::pin(run_tool_now(client, tool, args, t, cx)).await;
+            match &mut out {
+                Ok(v) if v.is_object() => v["reconnected"] = reconnected,
+                Err(e) => {
+                    let mut extra = match e.extra.take() {
+                        Some(Value::Object(o)) => o,
+                        _ => serde_json::Map::new(),
+                    };
+                    extra.insert("reconnected".into(), reconnected);
+                    e.extra = Some(Value::Object(extra));
+                }
+                _ => {}
+            }
+            return out;
+        }
+    }
+    run_tool_now(client, tool, args, t, cx).await
+}
+
+async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     // 14b: async: true runs a waiting tool as a request of the session.
     if super::requests::wants_request(tool, args) {
         return super::wait_tools::start_request(client, tool, args, t, cx);
@@ -143,7 +261,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
                                     Some(res) => res,
                                     None => match Box::pin(super::catalog_tools::run(client, other, args, t, cx)).await {
                                         Some(res) => res,
-                                        None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                        None => match Box::pin(super::reconnect::run(client, other, args, t, cx)).await {
+                                            Some(res) => res,
+                                            None => Err(bad_args("tool", format!("unknown tool {other}"))),
+                                        },
                                     },
                                 },
                             },
@@ -429,13 +550,24 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     {
         // Every answer says it (live retest 3: a reused terminal's had none).
         let on = cx.update(|cx| crate::agent_mode::AgentMode::is_on(c, cx));
+        // QA D9: who turned it on and when, never a bare "already on".
+        let how = cx.update(|cx| crate::agent_mode::AgentMode::turned_on(c, cx));
         out["agent_mode"] = json!({
             "on": on,
             "turned_on": false,
-            "message": if on { "Agent mode was already on for this connection." } else { "Agent mode is off on this connection: run asks the user to turn it on." },
+            "message": already_on_message(on, how),
         });
     }
     Ok(out)
+}
+
+/// `open_terminal`'s line when this call didn't turn agent mode on.
+fn already_on_message(on: bool, how: Option<(crate::agent_mode::TurnedOnBy, std::time::SystemTime)>) -> String {
+    match (on, how) {
+        (false, _) => "Agent mode is off on this connection: run asks the user to turn it on.".into(),
+        (true, Some((by, at))) => format!("Agent mode is on for this connection: {}.", by.sentence(at)),
+        (true, None) => "Agent mode is on for this connection.".into(),
+    }
 }
 
 async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -487,7 +619,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
-            out["reused"] = json!(true);
+            mark_taken(&mut out, true, false);
             said_wait(&mut out, waited, &tab, cx);
             out
         }));
@@ -516,7 +648,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
         return Ok(cx.update(|cx| {
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
-            out["adopted"] = json!(true);
+            mark_taken(&mut out, false, true);
             said_wait(&mut out, waited, &tab, cx);
             let blocks = tab.read(cx).blocks();
             out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
@@ -671,7 +803,8 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connected": t.session().is_some(),
         "connection_status": connection_status(t.connection(), cx),
         "error": t.open_error(),
-        "prompt": t.native_prompt(cx),
+        // QA D-I: no "shop=>" while not connected.
+        "prompt": prompt_shown(t.session().is_some(), t.native_prompt(cx)),
         // Set to true by the reuse and adopt paths; false on a fresh open.
         "reused": false,
         "adopted": false,
@@ -682,12 +815,42 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         // Opened for another agent session or access (a terminal taken
         // over or kept from before): it reopens for you on your first run.
         answer["reopens_on_first_run"] = json!(true);
-        answer["message"] = json!("This terminal's session is open but was opened for an earlier agent session or another access; it reopens for you when you first run something. Nothing to wait for: call run.");
+        answer["message"] = json!(reopens_message(false, false));
     } else if t.is_held() && t.session().is_none() {
         answer["waiting_for"] = json!("user");
         answer["message"] = json!("This terminal is closed or waits for the user's Connect; call open_terminal with new: true for a fresh one.");
     }
     with_open_wait(answer)
+}
+
+/// The terminal's prompt for an answer: the engine client's while its
+/// session is open, "(not connected)" otherwise (QA D-I).
+fn prompt_shown(connected: bool, native: String) -> String {
+    if connected { native } else { "(not connected)".into() }
+}
+
+/// QA D-E: why a terminal's open session reopens on the first run, by how
+/// the terminal came to the agent: a reused or adopted one was opened for
+/// an earlier session; a new one opened before its access was set.
+fn reopens_message(reused: bool, adopted: bool) -> &'static str {
+    match (reused, adopted) {
+        (false, false) => {
+            "This new terminal's session opened before your access was set on it; it reopens with your access when you first run something. Nothing to wait for: call run."
+        }
+        _ => {
+            "This terminal's session is open but was opened for an earlier agent session or another access; it reopens for you when you first run something. Nothing to wait for: call run."
+        }
+    }
+}
+
+/// Marks `out` as a reused or adopted terminal's answer, with the matching
+/// reopen line.
+fn mark_taken(out: &mut Value, reused: bool, adopted: bool) {
+    out["reused"] = json!(reused);
+    out["adopted"] = json!(adopted);
+    if out.get("reopens_on_first_run") == Some(&json!(true)) {
+        out["message"] = json!(reopens_message(reused, adopted));
+    }
 }
 
 /// `answer` not connected yet, not failed and not waiting on the keychain:
@@ -2287,7 +2450,7 @@ pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> V
         "id": tab.entity_id().as_u64(),
         "connected": t.session().is_some(),
         "running": t.is_running(),
-        "prompt": t.native_prompt(cx),
+        "prompt": prompt_shown(t.session().is_some(), t.native_prompt(cx)),
         "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
 }
@@ -2404,12 +2567,59 @@ pub fn tool_list() -> Vec<Value> {
     .chain(super::wait_tools::tool_list())
     .chain(super::check_tools::tool_list())
     .chain(super::catalog_tools::tool_list())
+    .chain(super::reconnect::tool_list())
     .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA D-A: a refusal for a merged-away id carries the note too, keeps
+    /// its own extra fields, and names the kept connection.
+    #[test]
+    fn a_refusal_for_a_merged_away_id_says_where_it_went() {
+        let (was, now) = (Uuid::new_v4(), Uuid::new_v4());
+        let busy = err(Code::ConnectionBusy, "Codex is working there.").with(json!({ "next": "wait" }));
+        let e = mark_merged(Err(busy), was, now, "Ledger").expect_err("still a refusal");
+        let v = e.to_json();
+        assert_eq!(v["connection_merged"]["now"], json!(now.to_string()), "{v}");
+        assert_eq!(v["next"], json!("wait"), "its own fields stay");
+        assert!(e.message.contains("Ledger"), "{}", e.message);
+        let ok = mark_merged(Ok(json!({ "rows": 1 })), was, now, "Ledger").expect("an answer");
+        assert_eq!(ok["connection_merged"]["was"], json!(was.to_string()));
+    }
+
+    /// QA D-I: a terminal that isn't connected shows no connected prompt.
+    #[test]
+    fn a_failed_terminal_answers_with_the_not_connected_prompt() {
+        assert_eq!(prompt_shown(false, "shop=>".into()), "(not connected)");
+        assert_eq!(prompt_shown(true, "shop=>".into()), "shop=>");
+    }
+
+    /// QA D-E: a new terminal's reopen line doesn't speak of an earlier
+    /// session; a reused or adopted one's does.
+    #[test]
+    fn the_reopen_line_follows_how_the_terminal_came() {
+        assert!(!reopens_message(false, false).contains("earlier"));
+        assert!(reopens_message(true, false).contains("earlier agent session"));
+        let mut out = json!({ "reopens_on_first_run": true, "message": reopens_message(false, false) });
+        mark_taken(&mut out, false, true);
+        assert_eq!(out["adopted"], json!(true));
+        assert_eq!(out["message"], json!(reopens_message(false, true)));
+    }
+
+    /// Phase 15c: the note an answer for a merged-away id carries; no error
+    /// shape, no hint to retry.
+    #[test]
+    fn a_merged_away_id_is_told_where_it_went() {
+        let (was, now) = (Uuid::new_v4(), Uuid::new_v4());
+        let v = connection_merged_json(was, now, "Ledger");
+        assert_eq!(v["was"], json!(was.to_string()));
+        assert_eq!(v["now"], json!(now.to_string()));
+        assert!(v["note"].as_str().is_some_and(|n| n.contains("merged into Ledger")));
+        assert!(v.get("hint").is_none() && v.get("error").is_none());
+    }
 
     /// Live bug: an agent's `UPDATE …; COMMIT;` committed with Confirm
     /// commits on. The COMMIT at the end is held (not run, waits for the
@@ -2656,8 +2866,11 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).chain(super::super::reconnect::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
+        // Canvas terminal-offline: reconnect always says why.
+        let reconnect = list.iter().find(|t| t["name"] == "reconnect").unwrap();
+        assert_eq!(reconnect["inputSchema"]["required"], json!(["why"]));
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
         // 14c: every tool that takes SQL takes a name, but none requires it.

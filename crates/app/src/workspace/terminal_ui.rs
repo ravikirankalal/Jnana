@@ -346,6 +346,15 @@ impl Workspace {
                 let connection = tab.read(cx).connection();
                 self.request_release(connection, window, cx);
             }
+            // Canvas terminal-offline: the prompt's Enter password… opens
+            // the sidebar's password prompt; on OK the connection opens and
+            // the terminal reopens with it.
+            TerminalEvent::EnterPassword { connection } => jnana_connections::password_prompt::enter_password(*connection, window, cx),
+            // Stop on the strip or the pill: the agent's attempts end at
+            // once and it is told `stopped`.
+            TerminalEvent::StopAgentReconnect => {
+                crate::agents::reconnect::stop_terminal(tab, cx);
+            }
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

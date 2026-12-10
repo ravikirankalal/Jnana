@@ -263,6 +263,7 @@ impl QueryTab {
         }
         // An agent's COMMIT after it was held back too.
         self.tell_held_commit(cx);
+        self.move_when_idle(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
     }

@@ -197,7 +197,7 @@ pub(crate) fn turn_on_if_always(always: bool, agent: &str, profile: &ConnectionP
     if !turns_on_without_asking(always, production, AgentMode::turned_off_by_user(profile.id, cx)) {
         return false;
     }
-    AgentMode::set(profile.id, true, cx);
+    AgentMode::turn_on_by(profile.id, crate::agent_mode::TurnedOnBy::AlwaysAllow { agent: agent.to_string() }, cx);
     note_always_allowed(agent, profile.id, cx);
     true
 }
@@ -405,7 +405,7 @@ fn render_dialog(copy: &DialogCopy, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::App)
 #[allow(clippy::too_many_arguments)]
 fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &str, program: &str, cx: &mut gpui_kit::App) {
     if yes {
-        AgentMode::set(id, true, cx);
+        AgentMode::turn_on_by(id, crate::agent_mode::TurnedOnBy::UserYes { agent: name.to_string() }, cx);
         if always {
             let (name, program) = (name.to_string(), program.to_string());
             AppPrefs::update(cx, move |p| {

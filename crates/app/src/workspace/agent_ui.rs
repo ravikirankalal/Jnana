@@ -476,6 +476,48 @@ impl Workspace {
                 )
                 .child(div().pl(rems(0.875)).truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(sql)))
         });
+        // Board f4 (terminal-offline): a reconnect says how it went, why,
+        // and the exact answer the agent got, at its time.
+        let told = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).told(connection, ix).cloned());
+        if let Some(told) = told {
+            let time = told.at.format("%H:%M:%S").to_string();
+            return h_flex()
+                .id(("agent-entry", ix))
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(theme.radius)
+                .when(selected, |d| d.bg(theme.list_active))
+                .hover(|d| d.bg(theme.list_hover))
+                .on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx)))
+                .child(h_flex().flex_none().w(rems(1.75)).h(rems(1.125)).items_center().gap_px().children(kind_icons(e.by, cx)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().w_full().text_sm().font_weight(FontWeight::MEDIUM).child(one_line(&e.title)))
+                        .child(div().w_full().text_xs().text_color(muted).child(told.sub.clone()))
+                        .child(
+                            div()
+                                .id(("agent-entry-told", ix))
+                                .test_support()
+                                .aria_label(SharedString::from(told.answer.clone()))
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded(theme.radius)
+                                .bg(theme.muted)
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .text_color(muted)
+                                .child(told.answer.clone()),
+                        ),
+                )
+                .child(div().flex_none().text_xs().text_color(if told.failed { theme.danger } else { muted }).child(time))
+                .into_any_element();
+        }
         let sub = match (e.step, reason) {
             // One line, cut at the panel's edge as the canvas draws it: the
             // reason fills what is left of the row (flex_1), so it is cut

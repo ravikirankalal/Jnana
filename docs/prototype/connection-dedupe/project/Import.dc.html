@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Import result lines</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <!-- Start view after a scan -->
+  <div style="{{s.caption}}">Start view, after Scan again</div>
+  <div style="{{s.findRow}}">
+    <div style="{{s.find}}">⌕  Find a connection, or paste a connection string</div>
+    <span style="{{s.count}}">3 found · <span style="{{s.countStrong}}">1 already saved</span></span>
+  </div>
+  <div style="{{s.list}}">
+    <sc-for list="{{found}}" as="r" hint-placeholder-count="3">
+      <div style="{{r.style}}">
+        <dc-import name="Mark" engine="{{r.engine}}" size="18" color="{{r.mc}}" hint-size="18px,18px"></dc-import>
+        <div style="{{s.nameCol}}"><div><span style="{{s.name}}">{{r.name}}</span><span style="{{r.envStyle}}">{{r.env}}</span></div><div style="{{s.addr}}">{{r.addr}}</div></div>
+        <span style="{{r.noteStyle}}">{{r.note}}</span>
+      </div>
+    </sc-for>
+  </div>
+
+  <!-- DBeaver import, step 2 -->
+  <div style="{{s.caption2}}">Import from DBeaver, step 2</div>
+  <div style="{{s.dialog}}" role="dialog" aria-labelledby="imp-title">
+    <div style="{{s.dlgHead}}"><span id="imp-title" style="{{s.dlgTitle}}">Import from DBeaver</span><span style="{{s.step}}">Step 2 of 3 · Connections</span></div>
+    <div style="{{s.dlgH}}">4 connections · 2 already saved</div>
+    <div style="{{s.table}}" role="table">
+      <div role="row" style="{{s.thRow}}"><span style="{{s.cCheck}}"></span><span role="columnheader" style="{{s.cName}}">Name</span><span role="columnheader" style="{{s.cHost}}">Host</span><span role="columnheader" style="{{s.cEnv}}">Environment</span><span role="columnheader" style="{{s.cComes}}">Comes with</span></div>
+      <sc-for list="{{imp}}" as="r" hint-placeholder-count="4">
+        <div role="row" style="{{s.tdRow}}">
+          <span style="{{s.cCheck}}"><span style="{{r.box}}" aria-hidden="true">{{r.tick}}</span></span>
+          <span style="{{r.nameStyle}}">{{r.name}}</span>
+          <span style="{{s.cHostMono}}">{{r.host}}</span>
+          <span style="{{r.envStyle}}">{{r.env}}</span>
+          <span style="{{r.comesStyle}}">{{r.comes}}</span>
+        </div>
+      </sc-for>
+    </div>
+    <div style="{{s.dlgFoot}}">
+      <span style="{{s.footText}}">2 selected · 2 already saved, their scripts come along</span>
+      <span style="{{s.grow}}"></span>
+      <button style="{{s.btnGhost}}">Back</button><button style="{{s.btn}}">Cancel</button><button style="{{s.btnPrimary}}">Import 2 connections</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = { bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', ochre: '#8F5A0D', red: '#B3362F', popover: '#FBFBF9',
+      shadow: '0 12px 32px rgba(30,34,43,0.18)', pg: '#336791', ora: '#C74634', maria: '#A9634A', fresh: 'rgba(45,86,200,0.06)' };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const envC = e => e === 'Production' ? t.red : e === 'Staging' ? t.ochre : t.mutedFg;
+    const eng = e => e === 'pg' ? t.pg : e === 'oracle' ? t.ora : t.maria;
+    const f = (engine, name, env, addr, note, fresh) => ({ engine, name, env, addr, note, mc: eng(engine),
+      envStyle: env ? 'margin-left: 6px; font-size: 12px; font-weight: 500; color: ' + envC(env) + ';' : 'display: none;',
+      noteStyle: 'flex: none; font-size: 12px; color: ' + (fresh ? t.primary : t.mutedFg) + ';',
+      style: 'display: flex; align-items: center; gap: 14px; padding: 9px 16px; border-bottom: 1px solid ' + t.border + '; ' + (fresh ? 'background: ' + t.fresh + ';' : '') });
+    const found = [
+      f('pg', 'reports on localhost', '', 'localhost/reports', 'Just found', true),
+      f('maria', 'inventory on localhost', '', 'localhost:3307/inventory', 'Just found', true),
+      f('oracle', 'Local Oracle', 'Local', 'localhost/FREEPDB1', 'Already saved · also in SQL Developer', false)
+    ];
+    const box = on => 'width: 14px; height: 14px; box-sizing: border-box; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; ' +
+      (on ? 'background: ' + t.primary + '; color: ' + t.onPrimary + '; border: 1px solid ' + t.primary + ';' : 'border: 1px solid ' + t.mutedFg + '; color: transparent;');
+    const i = (name, host, env, comes, ticked, warn) => ({ name, host, env, comes, box: box(ticked), tick: ticked ? '✓' : '',
+      nameStyle: 'flex: none; width: 200px; font-weight: 500; color: ' + (ticked ? t.fg : t.mutedFg) + ';',
+      envStyle: 'flex: none; width: 110px; font-weight: 500; color: ' + envC(env) + ';',
+      comesStyle: 'flex: 1; min-width: 0; font-size: 12.5px; color: ' + (warn ? t.ochre : t.mutedFg) + ';' });
+    const imp = [
+      i('Shop MariaDB', 'localhost:3306', 'Staging', '1 script · 1 statement', true, false),
+      i('Warehouse', 'localhost:5433', 'Development', '3 scripts · 5 statements', true, false),
+      i('Ledger', 'db.example.internal:5432', 'Production', 'Already in Jnana as Ledger: adds 2 scripts', false, false),
+      i('ledger-dev', 'db.example.internal:5432', 'Development', 'Same database and user as Ledger, which is Production. Its script goes to Ledger; compare the two after import.', false, true)
+    ];
+    const btn = 'height: 30px; padding: 0 14px; border-radius: 6px; font: 500 13px ' + sans + '; cursor: pointer; margin-left: 8px; ';
+    const s = {
+      root: 'width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 48px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px;',
+      caption: 'font-size: 12px; font-weight: 500; color: ' + t.mutedFg + '; margin-bottom: 10px;',
+      caption2: 'font-size: 12px; font-weight: 500; color: ' + t.mutedFg + '; margin: 28px 0 10px;',
+      findRow: 'display: flex; align-items: center; gap: 14px; margin-bottom: 12px;',
+      find: 'flex: 1; height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.border + '; color: ' + t.mutedFg + ';',
+      count: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      countStrong: 'color: ' + t.fg + ';',
+      list: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden;',
+      nameCol: 'flex: 1; min-width: 0;',
+      name: 'font-weight: 500;',
+      addr: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + '; margin-top: 2px;',
+      dialog: 'border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; padding: 18px 20px;',
+      dlgHead: 'display: flex; align-items: baseline; gap: 12px;',
+      dlgTitle: 'font-size: 16px; font-weight: 600;',
+      step: 'font-size: 13px; font-weight: 500; color: ' + t.mutedFg + ';',
+      dlgH: 'font-size: 15px; font-weight: 600; margin: 12px 0 10px;',
+      table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden;',
+      thRow: 'display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      tdRow: 'display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid ' + t.border + ';',
+      cCheck: 'flex: none; width: 18px; display: flex;',
+      cName: 'flex: none; width: 200px;',
+      cHost: 'flex: none; width: 210px;',
+      cHostMono: 'flex: none; width: 210px; font-family: ' + mono + '; font-size: 12px;',
+      cEnv: 'flex: none; width: 110px;',
+      cComes: 'flex: 1;',
+      dlgFoot: 'display: flex; align-items: center; margin-top: 14px;',
+      footText: 'font-size: 12.5px; color: ' + t.mutedFg + ';',
+      grow: 'flex: 1;',
+      btn: btn + 'border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      btnGhost: btn + 'border: 1px solid transparent; background: none; color: ' + t.fg + ';',
+      btnPrimary: btn + 'border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';'
+    };
+    return { s, found, imp };
+  }
+}
+</script>
+</body>
+</html>

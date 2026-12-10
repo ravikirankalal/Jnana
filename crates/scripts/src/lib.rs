@@ -183,6 +183,46 @@ impl Scripts {
         }
     }
 
+    /// Phase 15c: the folders listed for a merged-away connection `from` are
+    /// added to `to`'s (those it doesn't list already). `from` keeps its
+    /// list so an Undo finds it; returns the folders added to `to`, for
+    /// [`Self::unmerge_folders`].
+    ///
+    /// `from`'s own Jnana folder (`<root>/<its name>/`) is listed too when it
+    /// exists and the merged name leads elsewhere, so its scripts stay in
+    /// reach whichever name the merge kept. Called on `Merged`, before the
+    /// store's `Changed` drops `from`'s name from the cache.
+    pub fn merge_folders(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> Vec<PathBuf> {
+        // The merged profile's name is live in the store already.
+        let jnana = self.jnana_folder(to, cx);
+        let mut from_folders = Vec::new();
+        if let Some(name) = self.names.get(&from) {
+            let own = paths::jnana_folder_in(&self.settings.root(), name);
+            if own.is_dir() {
+                from_folders.push(own);
+            }
+        }
+        from_folders.extend(self.settings.folders(from).iter().cloned());
+        let added: Vec<PathBuf> = from_folders.into_iter().filter(|p| self.settings.add_folder(to, p.clone(), &jnana)).collect();
+        if !added.is_empty() {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(to)));
+        }
+        added
+    }
+
+    /// Undo of [`Self::merge_folders`]: `added` is unlisted for `to` again.
+    pub fn unmerge_folders(&mut self, to: Uuid, added: &[PathBuf], cx: &mut Context<Self>) {
+        let mut changed = false;
+        for p in added {
+            changed |= self.settings.remove_folder(to, p);
+        }
+        if changed {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(to)));
+        }
+    }
+
     /// Asks every Scripts view showing the connection to read its folders
     /// from disk again.
     pub fn refresh(&mut self, conn: Uuid, cx: &mut Context<Self>) {

@@ -44,7 +44,7 @@ pub use suggest::{
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,
     tab_suffix,
 };
-pub use theme::apply_theme_mode;
+pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode};
 
 /// The height of every header row that sits beside a tab bar: the kit's
 /// default tab bar is a fixed 32px (independent of the text size), so rows

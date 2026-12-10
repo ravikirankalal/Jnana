@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dedupe window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <!-- Title bar: connection tabs -->
+  <div style="{{s.titleBar}}">
+    <div style="{{s.logo}}" aria-hidden="true"></div>
+    <div style="{{s.tabs}}" role="tablist" aria-label="Connections">
+      <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="2">
+        <div role="tab" style="{{tb.style}}">
+          <dc-import name="Mark" engine="{{tb.engine}}" size="14" color="{{tb.mc}}" hint-size="14px,14px"></dc-import>
+          <span>{{tb.name}}</span>
+          <span style="{{tb.envStyle}}">{{tb.env}}</span>
+          <span style="{{s.dot}}" aria-hidden="true"></span>
+          <span style="{{s.x}}" aria-hidden="true">×</span>
+        </div>
+      </sc-for>
+      <button style="{{s.plus}}" aria-label="New connection">+</button>
+    </div>
+    <span style="{{s.gear}}" aria-hidden="true">⚙</span>
+  </div>
+
+  <div style="{{s.body}}">
+    <div style="{{s.rail}}" aria-hidden="true">
+      <div style="{{s.railOn}}">⏚</div><div style="{{s.railIcon}}">≡</div><div style="{{s.railIcon}}">▤</div>
+    </div>
+
+    <!-- Connections page -->
+    <div style="{{s.panel}}">
+      <div style="{{s.panelHead}}"><span style="{{s.panelTitle}}">Connections <span style="{{s.count}}">{{connCount}}</span></span><span style="{{s.headIcons}}" aria-hidden="true">+ ▢ ↻</span></div>
+      <div style="{{s.filter}}">Filter connections and groups</div>
+      <div style="{{s.section}}"><span>All connections</span><span style="{{s.sectionMeta}}">{{allMeta}}</span></div>
+      <div style="{{s.group}}"><span aria-hidden="true">⌄ ▭</span> Finance <span style="{{s.count}}">2</span></div>
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+        <div style="{{r.style}}">
+          <dc-import name="Mark" engine="{{r.engine}}" size="14" color="{{r.mc}}" hint-size="14px,14px"></dc-import>
+          <span style="{{s.rowName}}">{{r.name}}</span>
+          <span style="{{r.envStyle}}">{{r.env}}</span>
+          <span style="{{s.grow}}"></span>
+          <span style="{{r.twinStyle}}" aria-label="{{r.twinLabel}}">⧉</span>
+        </div>
+      </sc-for>
+    </div>
+
+    <!-- Main area -->
+    <div style="{{s.main}}">
+      <sc-if value="{{mainEditor}}" hint-placeholder-value="true">
+        <div style="{{s.queryTabs}}"><div style="{{s.qTabOn}}">{{scratch}}</div><span style="{{s.qPlus}}">+</span></div>
+        <div style="{{s.crumb}}">{{crumb}}</div>
+        <div style="{{s.editor}}">
+          <sc-for list="{{sql}}" as="l" hint-placeholder-count="4">
+            <div style="{{s.edLine}}"><span style="{{s.lineNo}}">{{l.n}}</span><span>{{l.t}}</span></div>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{mainStart}}" hint-placeholder-value="false">
+        <div style="{{s.start}}">
+          <div style="{{s.startHead}}">
+            <div><h1 style="{{s.h1}}">Connect to a database</h1><div style="{{s.sub}}">Connect opens one; Edit changes it first.</div></div>
+            <div style="{{s.startBtns}}"><button style="{{s.btn}}">Scan again</button><button style="{{s.btnPrimary}}">New connection…</button></div>
+          </div>
+          <div style="{{s.findRow}}"><div style="{{s.find}}">⌕  Find a connection, or paste a connection string</div><span style="{{s.countText}}">5 connections</span></div>
+          <div style="{{s.startNotice}}" role="status">
+            <span style="{{s.twinGlyph}}" aria-hidden="true">⧉</span>
+            <span style="{{s.startNoticeText}}"><b style="{{s.b}}">Same database saved twice:</b> Ledger and Ledger dev sign in to ledger as app_ledger.</span>
+            <button style="{{s.btnSm}}">Compare…</button>
+            <button style="{{s.btnGhostSm}}" aria-label="Dismiss">×</button>
+          </div>
+          <div style="{{s.list}}">
+            <sc-for list="{{startRows}}" as="r" hint-placeholder-count="5">
+              <div style="{{s.startRow}}">
+                <dc-import name="Mark" engine="{{r.engine}}" size="18" color="{{r.mc}}" hint-size="18px,18px"></dc-import>
+                <div style="{{s.startName}}"><div><span style="{{s.rowNameStrong}}">{{r.name}}</span><span style="{{r.envStyle}}">{{r.env}}</span></div><div style="{{s.addr}}">{{r.addr}}</div></div>
+                <span style="{{r.noteStyle}}">{{r.note}}</span>
+                <span style="{{s.connectBtn}}">Connect</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+
+  <div style="{{s.statusBar}}"><span style="{{s.dot}}" aria-hidden="true"></span><span>{{status}}</span><span style="{{s.grow}}"></span><span>Limit 10,000 rows</span></div>
+
+  <!-- Hover tooltip on the twin marker -->
+  <sc-if value="{{showTip}}" hint-placeholder-value="false">
+    <div style="{{s.tip}}" role="tooltip">Same as Ledger dev: same database and user</div>
+  </sc-if>
+
+  <!-- Row menu on Ledger dev -->
+  <sc-if value="{{showMenu}}" hint-placeholder-value="false">
+    <div style="{{s.menu}}" role="menu" aria-label="Ledger dev">
+      <div style="{{s.menuNote}}"><span style="{{s.twinGlyph}}" aria-hidden="true">⧉</span> Same as Ledger: same database and user</div>
+      <button role="menuitem" style="{{s.menuItemStrong}}">Merge with Ledger…</button>
+      <div style="{{s.menuSep}}"></div>
+      <button role="menuitem" style="{{s.menuItem}}">Connect</button>
+      <button role="menuitem" style="{{s.menuItem}}">New query tab in it</button>
+      <button role="menuitem" style="{{s.menuItem}}">New terminal in it</button>
+      <div style="{{s.menuSep}}"></div>
+      <button role="menuitem" style="{{s.menuItem}}">Edit connection…</button>
+      <button role="menuitem" style="{{s.menuItem}}">Rename</button>
+      <button role="menuitem" style="{{s.menuItem}}">Duplicate…</button>
+      <button role="menuitem" style="{{s.menuItem}}">Delete…</button>
+    </div>
+  </sc-if>
+
+  <!-- Toast after an automatic merge -->
+  <sc-if value="{{sceneToast}}" hint-placeholder-value="false">
+    <div style="{{s.toast}}" role="status">
+      <span style="{{s.toastIcon}}" aria-hidden="true">✓</span>
+      <div style="{{s.toastBody}}">
+        <div style="{{s.toastTitle}}">Merged a second copy of Local Oracle</div>
+        <div style="{{s.toastText}}">The unnamed <span style="{{s.monoSm}}">APP@localhost/FREEPDB1</span> import was the same database and user. Local Oracle keeps its name and its Local environment; the import’s Staging label is dropped.</div>
+        <div style="{{s.toastBtns}}"><button style="{{s.btnSm}}">Undo</button></div>
+      </div>
+      <button style="{{s.toastX}}" aria-label="Close">×</button>
+    </div>
+  </sc-if>
+
+  <!-- Merge sheet -->
+  <sc-if value="{{sceneSheet}}" hint-placeholder-value="false">
+    <div style="{{s.scrim}}"></div>
+    <div style="{{s.sheet}}" role="dialog" aria-labelledby="merge-title">
+      <div style="{{s.sheetHead}}">
+        <h2 id="merge-title" style="{{s.h2}}">Same database saved twice</h2>
+        <button style="{{s.sheetX}}" aria-label="Close">×</button>
+      </div>
+      <div style="{{s.sheetScroll}}">
+        <p style="{{s.p}}">Both sign in to <span style="{{s.mono}}">ledger</span> as <span style="{{s.mono}}">app_ledger</span> on <span style="{{s.mono}}">db.example.internal:5432</span>.</p>
+
+        <!-- Before → after, the one bold element -->
+        <div style="{{s.ba}}">
+          <span style="{{s.baLabel}}">Now</span>
+          <div style="{{s.baStrip}}">
+            <sc-for list="{{before}}" as="b" hint-placeholder-count="2">
+              <div style="{{b.style}}">
+                <dc-import name="Mark" engine="pg" size="16" color="{{pgColor}}" hint-size="16px,16px"></dc-import>
+                <span style="{{s.bigName}}">{{b.name}}</span><span style="{{b.envStyle}}">{{b.env}}</span>
+              </div>
+            </sc-for>
+          </div>
+          <span style="{{s.baLabel}}">After</span>
+          <div style="{{s.baStrip}}">
+            <sc-for list="{{after}}" as="b" hint-placeholder-count="1">
+              <div style="{{b.style}}">
+                <dc-import name="Mark" engine="pg" size="16" color="{{pgColor}}" hint-size="16px,16px"></dc-import>
+                <span style="{{s.bigName}}">{{b.name}}</span><span style="{{b.envStyle}}">{{b.env}}</span>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+
+        <!-- The one real question -->
+        <fieldset style="{{s.fieldset}}">
+          <legend style="{{s.q}}">Which environment is ledger on db.example.internal?</legend>
+          <div style="{{s.envRow}}">
+            <label style="{{s.envOn}}"><span style="{{s.radioOn}}" aria-hidden="true"><span style="{{s.radioDot}}"></span></span><span style="{{s.prodWord}}">Production</span><span style="{{s.envFrom}}">as Ledger says</span></label>
+            <label style="{{s.envOff}}"><span style="{{s.radioOff}}" aria-hidden="true"></span><span style="{{s.devWord}}">Development</span><span style="{{s.envFrom}}">as Ledger dev says</span></label>
+          </div>
+          <div style="{{s.hint}}">Both copies will use it, whichever way you go below.</div>
+        </fieldset>
+
+        <!-- Two equal paths -->
+        <div style="{{s.paths}}" role="radiogroup" aria-label="What to do with the two copies">
+          <sc-if value="{{isMerge}}" hint-placeholder-value="true">
+            <div style="{{s.cardOn}}">
+              <div style="{{s.cardHead}}"><span style="{{s.radioOn}}" aria-hidden="true"><span style="{{s.radioDot}}"></span></span><span style="{{s.cardTitle}}">Merge into one connection</span></div>
+              <div style="{{s.cardBody}}">
+                <div style="{{s.subLabel}}">Safety</div>
+                <div style="{{s.choiceBox}}">
+                  <label style="{{s.choiceOn}}"><span style="{{s.radioOn}}" aria-hidden="true"><span style="{{s.radioDot}}"></span></span><span style="{{s.choiceText}}"><b style="{{s.b}}">Ledger’s.</b> Read only, asks before commits, no agent access.</span><span style="{{s.tag}}">Stricter</span></label>
+                  <label style="{{s.choiceOff}}"><span style="{{s.radioOff}}" aria-hidden="true"></span><span style="{{s.choiceTextOff}}"><b style="{{s.bMuted}}">Ledger dev’s.</b> Read and write, commits at once, agents may write.</span></label>
+                </div>
+                <button style="{{s.linkBtn}}">Choose each setting…</button>
+                <div style="{{s.pickRow}}">
+                  <label style="{{s.pick}}"><span style="{{s.pickLabel}}">Name</span><span style="{{s.select}}">Ledger <span style="{{s.caret}}">⌄</span></span></label>
+                  <label style="{{s.pick}}"><span style="{{s.pickLabel}}">Group</span><span style="{{s.select}}">Finance <span style="{{s.caret}}">⌄</span></span></label>
+                </div>
+                <ul style="{{s.ul}}">
+                  <li>Ledger dev’s 2 open tabs and its terminal move to Ledger and become read only.</li>
+                  <li>Its 214 history entries, 6 scripts and 2 pinned queries come along.</li>
+                </ul>
+                <div style="{{s.pick}}"><label style="{{s.pick}}"><span style="{{s.pickLabel}}">Password</span><span style="{{s.selectWide}}">Ledger dev’s, signed in yesterday <span style="{{s.caret}}">⌄</span></span></label><span style="{{s.pickLabel}}">Both work; Ledger’s signed in 12 days ago.</span></div>
+              </div>
+            </div>
+            <div style="{{s.cardOff}}">
+              <div style="{{s.cardHead}}"><span style="{{s.radioOff}}" aria-hidden="true"></span><span style="{{s.cardTitle}}">Keep both as variants</span></div>
+              <div style="{{s.cardLine}}">Each keeps its own safety; both are labelled with the environment above, and a Production copy asks before commits.</div>
+            </div>
+          </sc-if>
+          <sc-if value="{{isKeep}}" hint-placeholder-value="false">
+            <div style="{{s.cardOff}}">
+              <div style="{{s.cardHead}}"><span style="{{s.radioOff}}" aria-hidden="true"></span><span style="{{s.cardTitle}}">Merge into one connection</span></div>
+              <div style="{{s.cardLine}}">One connection with one safety setting; Ledger dev’s tabs move to Ledger.</div>
+            </div>
+            <div style="{{s.cardOn}}">
+              <div style="{{s.cardHead}}"><span style="{{s.radioOn}}" aria-hidden="true"><span style="{{s.radioDot}}"></span></span><span style="{{s.cardTitle}}">Keep both as variants</span></div>
+              <div style="{{s.cardBody}}">
+                <div style="{{s.cardText}}">Each keeps its own safety, with one change. Ledger stays read only; Ledger dev keeps read and write, but becomes Production, so “ask before commits” is switched on for it. You can turn that off later.</div>
+                <label style="{{s.pick}}"><span style="{{s.pickLabel}}">Rename Ledger dev</span><input style="{{s.input}}" value="Ledger admin" aria-label="New name for Ledger dev"></label>
+                <div style="{{s.hintSm}}">Suggested, so the two read apart in tabs: it’s the copy that can write.</div>
+                <ul style="{{s.ul}}">
+                  <li>Ledger dev’s 2 open tabs and its terminal stay open, now marked Production.</li>
+                  <li>Jnana remembers the pair and won’t ask about it again.</li>
+                </ul>
+              </div>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      <div style="{{s.sheetFoot}}">
+        <span style="{{s.grow}}"></span>
+        <button style="{{s.btn}}">Cancel</button>
+        <button style="{{s.btnPrimary}}">{{primary}}</button>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"scene":{"editor":"enum","options":["toast","notice","sheet"],"default":"sheet"},"path":{"editor":"enum","options":["merge","keep"],"default":"merge"},"pop":{"editor":"enum","options":["none","tooltip","menu"],"default":"none"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const scene = this.props.scene ?? 'sheet';
+    const keep = (this.props.path ?? 'merge') === 'keep';
+    const pop = this.props.pop ?? 'none';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370',
+      primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72',
+      popover: '#1E2128', scrim: 'rgba(8,9,12,0.55)', shadow: '0 12px 32px rgba(0,0,0,0.45)', pg: '#7FA6D6', ora: '#E06452', maria: '#D58C6E'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F',
+      popover: '#FBFBF9', scrim: 'rgba(30,34,43,0.28)', shadow: '0 12px 32px rgba(30,34,43,0.18)', pg: '#336791', ora: '#C74634', maria: '#A9634A'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const envColor = e => e === 'Production' ? t.red : e === 'Staging' ? t.ochre : t.mutedFg;
+    const engColor = e => e === 'pg' ? t.pg : e === 'oracle' ? t.ora : t.maria;
+    const envStyle = (e, size) => e ? 'margin-left: 6px; font-size: ' + size + 'px; font-weight: 500; white-space: nowrap; color: ' + envColor(e) + ';' : 'display: none;';
+
+    const toast = scene === 'toast';
+    const tabBase = 'display: flex; align-items: center; gap: 6px; padding: 0 12px; border-right: 1px solid ' + t.border + '; font-size: 12.5px; ';
+    const tab = (engine, name, env, on) => ({ engine, name, env, mc: engColor(engine), envStyle: envStyle(env, 11),
+      style: tabBase + (on ? 'background: ' + t.bg + '; color: ' + t.fg + '; font-weight: 500;' : 'color: ' + t.mutedFg + ';') });
+    const tabs = toast ? [tab('pg', 'Ledger', 'Production', false), tab('oracle', 'Local Oracle', 'Local', true)]
+                       : [tab('pg', 'Ledger', 'Production', true), tab('oracle', 'Local Oracle', 'Local', false)];
+
+    const twins = !toast;
+    const rowBase = 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px 0 26px; margin: 0 8px; border-radius: 6px; font-size: 13px; ';
+    const row = (engine, name, env, opts = {}) => ({ engine, name, env, mc: engColor(engine), envStyle: envStyle(env, 12),
+      twinStyle: opts.twin && twins ? 'flex: none; font-size: 13px; color: ' + t.primary + ';' : 'display: none;',
+      twinLabel: opts.twin ? 'Same as ' + opts.twin : '',
+      style: rowBase + (opts.indent ? 'padding-left: 42px; ' : '') + (opts.on ? 'background: ' + t.sel + ';' : opts.hover ? 'background: ' + t.muted + ';' : '') });
+    const rows = [
+      row('pg', 'Ledger', 'Production', { indent: true, twin: 'Ledger dev', hover: pop === 'tooltip', on: scene === 'sheet' }),
+      row('pg', 'Ledger dev', 'Development', { indent: true, twin: 'Ledger', hover: pop === 'menu' }),
+      row('oracle', 'Local Oracle', 'Local', { on: toast }),
+      row('pg', 'Shop Postgres', ''),
+      row('maria', 'Shop MariaDB', 'Staging')
+    ];
+    const startRow = (engine, name, env, addr, note) => ({ engine, name, env, addr, note, mc: engColor(engine), envStyle: envStyle(env, 12),
+      noteStyle: note ? 'flex: none; font-size: 12px; color: ' + t.mutedFg + ';' : 'display: none;' });
+    const startRows = [
+      startRow('pg', 'Ledger', 'Production', 'db.example.internal/ledger', '⧉ Same as Ledger dev'),
+      startRow('pg', 'Ledger dev', 'Development', 'db.example.internal/ledger', '⧉ Same as Ledger'),
+      startRow('oracle', 'Local Oracle', 'Local', 'localhost/FREEPDB1', ''),
+      startRow('pg', 'Shop Postgres', '', 'localhost/shop', ''),
+      startRow('maria', 'Shop MariaDB', 'Staging', 'localhost/shop', '')
+    ];
+
+    const bigTab = (name, env, on) => ({ name, env, envStyle: envStyle(env, 12),
+      style: 'display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; border-right: 1px solid ' + t.border + '; font-size: 14px; ' +
+        (on ? 'background: ' + t.bg + '; color: ' + t.fg + '; box-shadow: inset 0 2px 0 ' + envColor(env) + ';' : 'color: ' + t.mutedFg + ';') });
+    const before = [bigTab('Ledger', 'Production', true), bigTab('Ledger dev', 'Development', false)];
+    const after = keep ? [bigTab('Ledger', 'Production', true), bigTab('Ledger admin', 'Production', false)] : [bigTab('Ledger', 'Production', true)];
+
+    const btn = 'height: 28px; padding: 0 12px; border-radius: 6px; font: 500 13px ' + sans + '; cursor: pointer; ';
+    const radio = 'flex: none; width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; display: flex; align-items: center; justify-content: center; ';
+    const card = 'border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; ';
+    const choice = 'display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; font-size: 12.5px; line-height: 18px; cursor: pointer; ';
+    const s = {
+      root: 'position: relative; width: 1280px; height: 800px; overflow: hidden; display: flex; flex-direction: column; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px;',
+      titleBar: 'flex: none; display: flex; align-items: stretch; height: 38px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      logo: 'flex: none; width: 16px; height: 16px; margin: 11px 14px; border-radius: 4px; background: ' + t.fg + ';',
+      tabs: 'display: flex; align-items: stretch; flex: 1; border-left: 1px solid ' + t.border + ';',
+      dot: 'flex: none; width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';',
+      x: 'margin-left: 4px; color: ' + t.mutedFg + '; font-size: 14px;',
+      plus: 'border: 0; background: none; padding: 0 14px; color: ' + t.mutedFg + '; font: 16px ' + sans + ';',
+      gear: 'align-self: center; padding: 0 14px; color: ' + t.mutedFg + ';',
+      body: 'flex: 1; min-height: 0; display: flex;',
+      rail: 'flex: none; width: 44px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + '; color: ' + t.mutedFg + ';',
+      railOn: 'width: 30px; height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: ' + t.muted + '; color: ' + t.fg + ';',
+      railIcon: 'width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;',
+      panel: 'flex: none; width: 280px; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      panelHead: 'display: flex; align-items: center; height: 40px; padding: 0 14px;',
+      panelTitle: 'flex: 1; font-size: 14px; font-weight: 600;',
+      count: 'font-weight: 400; color: ' + t.mutedFg + '; font-size: 12px; margin-left: 4px;',
+      headIcons: 'color: ' + t.mutedFg + '; letter-spacing: 6px;',
+      filter: 'margin: 0 10px 8px; height: 28px; display: flex; align-items: center; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.mutedFg + '; font-size: 12.5px;',
+      twinGlyph: 'color: ' + t.primary + '; font-size: 13px;',
+      section: 'display: flex; justify-content: space-between; padding: 8px 18px 4px; font-size: 12px; font-weight: 600;',
+      sectionMeta: 'font-weight: 400; color: ' + t.mutedFg + ';',
+      group: 'display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 18px; font-size: 13px;',
+      rowName: 'white-space: nowrap;',
+      grow: 'flex: 1;',
+      main: 'flex: 1; min-width: 0; display: flex; flex-direction: column;',
+      queryTabs: 'flex: none; display: flex; align-items: stretch; height: 36px; border-bottom: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+      qTabOn: 'display: flex; align-items: center; padding: 0 14px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; box-shadow: inset 0 -2px 0 ' + t.primary + '; font-size: 12.5px; font-weight: 500;',
+      qPlus: 'align-self: center; padding: 0 12px; color: ' + t.mutedFg + ';',
+      crumb: 'flex: none; padding: 8px 16px; font-size: 12.5px; color: ' + t.mutedFg + '; border-bottom: 1px solid ' + t.border + ';',
+      editor: 'flex: 1; padding: 10px 0; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      edLine: 'display: flex; white-space: pre;',
+      lineNo: 'width: 44px; padding-right: 14px; box-sizing: border-box; text-align: right; color: ' + t.lineNo + ';',
+      start: 'flex: 1; padding: 36px 48px; display: flex; flex-direction: column; gap: 14px;',
+      startHead: 'display: flex; justify-content: space-between; align-items: flex-start;',
+      h1: 'margin: 0; font-size: 20px; font-weight: 600;',
+      sub: 'margin-top: 4px; color: ' + t.mutedFg + ';',
+      startBtns: 'display: flex; gap: 8px;',
+      findRow: 'display: flex; align-items: center; gap: 12px;',
+      find: 'flex: 1; height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: 6px; border: 1px solid ' + t.border + '; color: ' + t.mutedFg + ';',
+      countText: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      startNotice: 'display: flex; align-items: center; gap: 10px; font-size: 12.5px;',
+      startNoticeText: 'flex: 1; color: ' + t.mutedFg + ';',
+      b: 'font-weight: 600; color: ' + t.fg + ';',
+      bMuted: 'font-weight: 600;',
+      list: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden;',
+      startRow: 'display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-bottom: 1px solid ' + t.border + ';',
+      startName: 'flex: 1; min-width: 0;',
+      rowNameStrong: 'font-weight: 500;',
+      addr: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + '; margin-top: 2px;',
+      connectBtn: 'flex: none; width: 70px; text-align: right; color: ' + t.fg + ';',
+      statusBar: 'flex: none; display: flex; align-items: center; gap: 10px; height: 26px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      btn: btn + 'border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      btnPrimary: btn + 'border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
+      btnSm: 'height: 24px; padding: 0 10px; border-radius: 5px; font: 500 12px ' + sans + '; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; cursor: pointer;',
+      btnGhostSm: 'height: 24px; padding: 0 8px; border-radius: 5px; font: 12px ' + sans + '; border: 0; background: none; color: ' + t.mutedFg + '; cursor: pointer;',
+      tip: 'position: absolute; top: 200px; left: 236px; padding: 5px 9px; border-radius: 6px; background: ' + t.fg + '; color: ' + t.bg + '; font-size: 12px; white-space: nowrap; box-shadow: ' + t.shadow + ';',
+      menu: 'position: absolute; top: 228px; left: 236px; width: 270px; box-sizing: border-box; padding: 5px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + '; display: flex; flex-direction: column;',
+      menuNote: 'padding: 6px 9px 4px; font-size: 12px; color: ' + t.mutedFg + ';',
+      menuItem: 'text-align: left; border: 0; background: none; padding: 5px 9px; border-radius: 5px; font: 13px ' + sans + '; color: ' + t.fg + ';',
+      menuItemStrong: 'text-align: left; border: 0; padding: 5px 9px; border-radius: 5px; font: 500 13px ' + sans + '; color: ' + t.fg + '; background: ' + t.sel + ';',
+      menuSep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';',
+      toast: 'position: absolute; top: 50px; right: 16px; width: 400px; box-sizing: border-box; display: flex; gap: 10px; padding: 12px 12px 12px 14px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: ' + t.shadow + ';',
+      toastIcon: 'flex: none; width: 18px; height: 18px; border-radius: 50%; background: ' + t.green + '; color: ' + t.onPrimary + '; font-size: 11px; display: flex; align-items: center; justify-content: center; margin-top: 1px;',
+      toastBody: 'flex: 1; min-width: 0;',
+      toastTitle: 'font-size: 13px; font-weight: 600; line-height: 20px;',
+      toastText: 'font-size: 12.5px; line-height: 18px; color: ' + t.mutedFg + '; margin-top: 2px;',
+      monoSm: 'font-family: ' + mono + '; font-size: 11.5px; color: ' + t.fg + ';',
+      toastBtns: 'margin-top: 10px; display: flex; gap: 6px;',
+      toastX: 'flex: none; align-self: flex-start; border: 0; background: none; color: ' + t.mutedFg + '; font-size: 15px; cursor: pointer;',
+      scrim: 'position: absolute; inset: 0; background: ' + t.scrim + ';',
+      sheet: 'position: absolute; top: 0; right: 0; bottom: 0; width: 620px; box-sizing: border-box; display: flex; flex-direction: column; background: ' + t.popover + '; border-left: 1px solid ' + t.border + '; box-shadow: ' + t.shadow + ';',
+      sheetHead: 'flex: none; display: flex; align-items: center; padding: 16px 24px 4px;',
+      h2: 'flex: 1; margin: 0; font-size: 16px; font-weight: 600;',
+      sheetX: 'border: 0; background: none; color: ' + t.mutedFg + '; font-size: 18px; cursor: pointer;',
+      sheetScroll: 'flex: 1; min-height: 0; overflow: hidden; padding: 0 24px; display: flex; flex-direction: column; gap: 12px;',
+      p: 'margin: 0; font-size: 13px; line-height: 20px; color: ' + t.mutedFg + ';',
+      mono: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + ';',
+      ba: 'display: grid; grid-template-columns: 44px 1fr; align-items: center; gap: 6px 10px;',
+      baLabel: 'font-size: 12px; font-weight: 500; color: ' + t.mutedFg + ';',
+      baStrip: 'display: flex; align-self: start; justify-self: start; border-radius: 8px; border: 1px solid ' + t.border + '; border-right: 0; background: ' + t.chrome + '; overflow: hidden;',
+      bigName: 'font-weight: 600;',
+      fieldset: 'margin: 4px 0 0; padding: 0; border: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px;',
+      q: 'padding: 0; margin-bottom: 8px; font-size: 14px; font-weight: 600;',
+      envRow: 'display: flex; gap: 8px;',
+      envOn: 'flex: 1; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; background: ' + t.sel + '; box-shadow: inset 0 0 0 1px ' + t.primary + '; cursor: pointer;',
+      envOff: 'flex: 1; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 6px; box-shadow: inset 0 0 0 1px ' + t.border + '; cursor: pointer;',
+      prodWord: 'font-weight: 600; color: ' + t.red + ';',
+      devWord: 'font-weight: 500; color: ' + t.mutedFg + ';',
+      envFrom: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      hint: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      hintSm: 'font-size: 12px; line-height: 16px; color: ' + t.mutedFg + '; margin-top: -4px;',
+      radioOn: radio + 'border: 1px solid ' + t.primary + ';',
+      radioOff: radio + 'border: 1px solid ' + t.mutedFg + ';',
+      radioDot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.primary + ';',
+      paths: 'display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid ' + t.border + ';',
+      cardOn: card + 'background: ' + t.bg + '; box-shadow: inset 0 0 0 1px ' + t.primary + ';',
+      cardOff: card + 'box-shadow: inset 0 0 0 1px ' + t.border + ';',
+      cardHead: 'display: flex; align-items: center; gap: 8px;',
+      cardTitle: 'font-size: 13.5px; font-weight: 600;',
+      cardLine: 'margin: -4px 0 0 22px; font-size: 12.5px; color: ' + t.mutedFg + ';',
+      cardBody: 'margin-left: 22px; display: flex; flex-direction: column; gap: 8px;',
+      cardText: 'font-size: 12.5px; line-height: 18px; color: ' + t.mutedFg + ';',
+      subLabel: 'font-size: 12px; font-weight: 500; color: ' + t.mutedFg + '; margin-bottom: -4px;',
+      choiceBox: 'border-radius: 6px; border: 1px solid ' + t.border + '; overflow: hidden;',
+      choiceOn: choice + 'background: ' + t.sel + ';',
+      choiceOff: choice + 'border-top: 1px solid ' + t.border + ';',
+      choiceText: 'flex: 1; color: ' + t.fg + ';',
+      choiceTextOff: 'flex: 1; color: ' + t.mutedFg + ';',
+      tag: 'flex: none; font-size: 11px; font-weight: 600; color: ' + t.primary + ';',
+      linkBtn: 'align-self: flex-start; border: 0; background: none; padding: 0; margin-top: -2px; font: 500 12px ' + sans + '; color: ' + t.primary + '; cursor: pointer;',
+      pickRow: 'display: flex; gap: 12px;',
+      pick: 'display: flex; align-items: center; gap: 8px;',
+      pickLabel: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      select: 'display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; font-size: 12.5px;',
+      selectWide: 'display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; font-size: 12.5px;',
+      caret: 'color: ' + t.mutedFg + '; font-size: 11px;',
+      input: 'width: 200px; height: 26px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.popover + '; color: ' + t.fg + '; font: 13px ' + sans + ';',
+      ul: 'margin: 0; padding-left: 16px; font-size: 12.5px; line-height: 19px; color: ' + t.fg + ';',
+      sheetFoot: 'flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 24px 16px; border-top: 1px solid ' + t.border + ';'
+    };
+    return {
+      s, tabs, rows, startRows, before, after, pgColor: t.pg,
+      sceneToast: toast, sceneSheet: scene === 'sheet',
+      isMerge: !keep, isKeep: keep, primary: keep ? 'Keep both as variants' : 'Merge into Ledger',
+      showTip: scene === 'notice' && pop === 'tooltip', showMenu: scene === 'notice' && pop === 'menu',
+      mainEditor: scene !== 'notice', mainStart: scene === 'notice',
+      connCount: '5', allMeta: '5 in 1 group',
+      scratch: toast ? 'Local Oracle scratch' : 'Ledger scratch',
+      crumb: toast ? 'Local Oracle / FREEPDB1' : 'Ledger / ledger',
+      sql: toast ? [{ n: '1', t: 'SELECT owner, table_name' }, { n: '2', t: '  FROM all_tables' }, { n: '3', t: ' WHERE owner = USER;' }, { n: '4', t: '' }]
+                 : [{ n: '1', t: 'SELECT count(*)' }, { n: '2', t: '  FROM journal_entries' }, { n: '3', t: ' WHERE posted_on = current_date;' }, { n: '4', t: '' }],
+      status: toast ? 'Oracle 23ai  FREEPDB1  APP  Auto-commit' : 'PostgreSQL 16  ledger  app_ledger  Read only'
+    };
+  }
+}
+</script>
+</body>
+</html>

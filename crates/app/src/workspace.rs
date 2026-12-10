@@ -11,6 +11,7 @@ mod agent_ui;
 mod connection;
 mod files;
 mod history_ui;
+mod merge_ui;
 mod pool_ui;
 mod restore_ui;
 mod scratch_ui;
@@ -315,6 +316,9 @@ pub struct Workspace {
     /// opened; each connection's strip shows its own after its terminals.
     histories: Vec<(Uuid, Entity<jnana_history::HistoryTab>)>,
     history_subscriptions: HashMap<EntityId, Subscription>,
+    /// Phase 15c: what each merge moved, by the merged-away id, so Undo
+    /// moves it back.
+    merged_open: HashMap<Uuid, merge_ui::MovedOpen>,
 }
 
 impl Workspace {
@@ -352,6 +356,12 @@ impl Workspace {
                 }
             }
             Intent::ShowHistory { connection, key, sql } => self.show_history(*connection, *key, sql.clone(), window, cx),
+            // The sheet reads the workspace (the copy's open tabs): opened
+            // after this update.
+            Intent::CompareConnections { a, b } => {
+                let (a, b) = (*a, *b);
+                window.defer(cx, move |window, cx| crate::merge::open_sheet(a, b, window, cx));
+            }
         }
     }
 
@@ -451,6 +461,23 @@ impl Workspace {
                     this.persist_session(cx);
                     return;
                 }
+                // Phase 15c: a merge moves what the merged-away copy had
+                // open before Changed (emitted after it) would close it.
+                match *event {
+                    ProfileEvent::Merged { kept, dropped } => {
+                        this.on_merged(kept, dropped, window, cx);
+                        return;
+                    }
+                    ProfileEvent::MergeUndone { kept, dropped } => {
+                        this.on_merge_undone(kept, dropped, window, cx);
+                        return;
+                    }
+                    ProfileEvent::PassDone => {
+                        crate::merge::toast_pass(window, cx);
+                        return;
+                    }
+                    _ => {}
+                }
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 let removed = this.conns.retain(|id| known.contains(&id));
@@ -507,6 +534,18 @@ impl Workspace {
                 E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
                 E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+                // Phase 15: Merge with {other}… and Undo merge on the row menu.
+                E::MergeWith { id, other } => {
+                    let (a, b) = (*id, *other);
+                    window.defer(cx, move |window, cx| crate::merge::open_sheet(a, b, window, cx));
+                }
+                E::UndoMerge { kept } => {
+                    let kept = *kept;
+                    if !ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(kept, cx)) {
+                        let name: Vec<String> = ProfileStore::global(cx).read(cx).profile(kept).map(|p| p.display_name()).into_iter().collect();
+                        crate::merge::say_not_undone(&name, window, cx);
+                    }
+                }
             }
         }));
         // The scan's progress in the status bar and the dot on +.
@@ -567,9 +606,13 @@ impl Workspace {
             terminal_subscriptions: HashMap::new(),
             histories: Vec::new(),
             history_subscriptions: HashMap::new(),
+            merged_open: HashMap::new(),
         };
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
+        // Phase 15c: a pass at launch that ran before this window listened
+        // still gets its one toast.
+        cx.defer_in(window, |_, window, cx| crate::merge::toast_pass(window, cx));
         // Agent status follows the session's time (canvas agent-status).
         this.start_agent_ticker(window, cx);
         this.restoring = false;
@@ -2939,10 +2982,17 @@ impl Workspace {
                 .on_click(move |_, _, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx)))
         };
         let foreground = cx.theme().foreground;
+        // Canvas terminal-offline (f1): an agent reconnecting leads the bar.
+        let reconnecting = crate::agents::reconnect::status_line(cx).map(|line| {
+            div().id("status-agent-reconnect").test_support().aria_label(SharedString::from(line.clone())).px_2().text_xs().text_color(cx.theme().warning).truncate().child(line)
+        });
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let dark = cx.theme().is_dark();
         let mut bar = StatusBar::new();
+        if let Some(segment) = reconnecting {
+            bar = bar.left(segment);
+        }
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
         let now = std::time::Instant::now();

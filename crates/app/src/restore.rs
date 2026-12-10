@@ -167,6 +167,58 @@ impl SavedSession {
     }
 }
 
+/// What a merge did to the remembered connections, for its Undo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RememberedMove {
+    /// The merged-away copy's entry as it was.
+    pub dropped: Option<Remembered>,
+    /// How many of its tabs were added to the kept one's existing entry
+    /// (at its end); none when the entry was just renamed.
+    pub appended: Option<usize>,
+}
+
+/// QA D3: a merge of `dropped` into `kept` brings the dropped copy's
+/// remembered tabs to the kept one: into its entry when it has one (so
+/// opening it brings back both), else the entry is renamed.
+pub fn merge_remembered(list: &mut Vec<Remembered>, dropped: Uuid, kept: Uuid) -> RememberedMove {
+    let Some(ix) = list.iter().position(|r| r.saved.id == dropped) else { return RememberedMove::default() };
+    let entry = list[ix].clone();
+    match list.iter().position(|r| r.saved.id == kept) {
+        Some(k) => {
+            let new: Vec<SavedTab> = entry.saved.tabs.iter().filter(|t| !list[k].saved.tabs.contains(t)).cloned().collect();
+            let appended = new.len();
+            list[k].saved.tabs.extend(new);
+            list.remove(ix);
+            RememberedMove { dropped: Some(entry), appended: Some(appended) }
+        }
+        None => {
+            list[ix].saved.id = kept;
+            RememberedMove { dropped: Some(entry), appended: None }
+        }
+    }
+}
+
+/// Undoes [`merge_remembered`]: the dropped copy's entry comes back as it
+/// was, and the tabs it added leave the kept one's.
+pub fn unmerge_remembered(list: &mut Vec<Remembered>, moved: &RememberedMove, kept: Uuid) {
+    let Some(entry) = &moved.dropped else { return };
+    if let Some(k) = list.iter().position(|r| r.saved.id == kept) {
+        match moved.appended {
+            Some(n) => {
+                let tabs = &mut list[k].saved.tabs;
+                let keep = tabs.len().saturating_sub(n);
+                tabs.truncate(keep);
+            }
+            None => {
+                list.remove(k);
+            }
+        }
+    }
+    if !list.iter().any(|r| r.saved.id == entry.saved.id) {
+        list.push(entry.clone());
+    }
+}
+
 /// The lines of `c`'s tabs.
 fn tab_lines(out: &mut String, c: &SavedConnection) {
     for tab in &c.tabs {
@@ -210,6 +262,12 @@ impl SessionFile {
                 out.push_str(&format!("front_tab {} {ix}\n", c.id));
             }
             tab_lines(&mut out, c);
+            // QA D3: a merged-away copy's remembered tabs, now on this open
+            // id, come back with it next time instead of being lost.
+            for r in self.remembered.iter().filter(|r| r.saved.id == c.id) {
+                let rest = SavedConnection { id: c.id, tabs: r.saved.tabs.iter().filter(|t| !c.tabs.contains(t)).cloned().collect() };
+                tab_lines(&mut out, &rest);
+            }
         }
         // An open connection is never remembered as well: its tabs are the
         // open ones.
@@ -231,13 +289,20 @@ impl SessionFile {
             match kind {
                 "front" => file.session.front = rest.trim().parse().ok(),
                 "connection" => {
-                    if let Ok(id) = rest.trim().parse() {
+                    if let Ok(id) = rest.trim().parse::<Uuid>()
+                        && !file.session.connections.iter().any(|c| c.id == id)
+                    {
                         file.session.connections.push(SavedConnection { id, tabs: Vec::new() });
                     }
                 }
                 "remembered" => {
                     let (id, ended) = rest.split_once(' ').unwrap_or((rest, ""));
                     let Ok(id) = id.trim().parse::<Uuid>() else { continue };
+                    // QA D3: a second stanza for one id adds its tabs to the
+                    // first (they are read into the first anyway).
+                    if file.remembered.iter().any(|r| r.saved.id == id) {
+                        continue;
+                    }
                     let ended = if ended.trim() == "quit" { Ended::Quit } else { Ended::Closed };
                     file.remembered.push(Remembered { saved: SavedConnection { id, tabs: Vec::new() }, front: None, ended });
                 }
@@ -266,6 +331,40 @@ impl SessionFile {
         file
     }
 
+    /// Phase 15c: records saved before a merge find the kept connection.
+    /// `resolve` maps a merged-away id to the one it was merged into (and
+    /// any other id to itself); two records that land on one id become one,
+    /// the first's tabs then the second's.
+    pub fn resolve_aliases(&mut self, resolve: impl Fn(Uuid) -> Uuid) {
+        let mut connections: Vec<SavedConnection> = Vec::new();
+        for mut c in std::mem::take(&mut self.session.connections) {
+            c.id = resolve(c.id);
+            match connections.iter_mut().find(|o| o.id == c.id) {
+                Some(o) => o.tabs.extend(c.tabs),
+                None => connections.push(c),
+            }
+        }
+        self.session.connections = connections;
+        self.session.front = self.session.front.map(&resolve);
+        let mut fronts: Vec<(Uuid, usize)> = Vec::new();
+        for (id, ix) in std::mem::take(&mut self.fronts) {
+            let id = resolve(id);
+            if !fronts.iter().any(|(o, _)| *o == id) {
+                fronts.push((id, ix));
+            }
+        }
+        self.fronts = fronts;
+        let mut remembered: Vec<Remembered> = Vec::new();
+        for mut r in std::mem::take(&mut self.remembered) {
+            r.saved.id = resolve(r.saved.id);
+            match remembered.iter_mut().find(|o| o.saved.id == r.saved.id) {
+                Some(o) => o.saved.tabs.extend(r.saved.tabs),
+                None => remembered.push(r),
+            }
+        }
+        self.remembered = remembered;
+    }
+
     /// What is remembered once Jnana starts again: the connections it
     /// remembered, and the ones open when it quit (14l; relaunch opens no
     /// connection by itself, phase 11f).
@@ -280,8 +379,17 @@ impl SessionFile {
                 Remembered { saved, front, ended: Ended::Quit }
             })
             .collect();
-        let open: Vec<Uuid> = out.iter().map(|o| o.saved.id).collect();
-        out.extend(self.remembered.into_iter().filter(|r| !open.contains(&r.saved.id)));
+        // QA D3: a remembered record on an open one's id (two copies merged
+        // since) adds its tabs to it instead of being lost.
+        for r in self.remembered {
+            match out.iter_mut().find(|o| o.saved.id == r.saved.id) {
+                Some(o) => {
+                    let new: Vec<SavedTab> = r.saved.tabs.into_iter().filter(|t| !o.saved.tabs.contains(t)).collect();
+                    o.saved.tabs.extend(new);
+                }
+                None => out.push(r),
+            }
+        }
         out
     }
 }
@@ -332,7 +440,13 @@ pub fn load(cx: &App) -> Option<SavedSession> {
 /// Everything the window last saved, remembered connections included.
 pub fn load_file(cx: &App) -> Option<SessionFile> {
     let text = std::fs::read_to_string(path(cx)?).ok()?;
-    Some(SessionFile::parse(&text))
+    let mut file = SessionFile::parse(&text);
+    // Phase 15c: a record saved before a merge finds the kept connection.
+    if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
+        let profiles = profiles.read(cx);
+        file.resolve_aliases(|id| profiles.resolve(id));
+    }
+    Some(file)
 }
 
 /// Saves `session`; written through a temporary file so a crash never
@@ -435,6 +549,74 @@ fn write(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 15c: a session saved before a merge finds the kept connection;
+    /// two records on one id become one.
+    #[test]
+    fn records_saved_before_a_merge_find_the_kept_connection() {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut file = SessionFile::default();
+        file.session.connections.push(SavedConnection { id: kept, tabs: vec![SavedTab::Draft(PathBuf::from("a.sql"))] });
+        file.session.connections.push(SavedConnection { id: dropped, tabs: vec![SavedTab::Draft(PathBuf::from("b.sql"))] });
+        file.session.front = Some(dropped);
+        file.fronts = vec![(dropped, 1)];
+        file.resolve_aliases(|id| if id == dropped { kept } else { id });
+        assert_eq!(file.session.connections.len(), 1);
+        assert_eq!(file.session.connections[0].tabs.len(), 2);
+        assert_eq!(file.session.front, Some(kept));
+        assert_eq!(file.fronts, vec![(kept, 1)]);
+    }
+
+    /// QA D3: two stanzas for the kept id, or a remembered one beside an
+    /// open one, bring back every tab, the dropped copy's file included.
+    #[test]
+    fn two_stanzas_for_one_connection_bring_back_both_tabs() {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let text = format!(
+            "remembered {kept} quit\nfile {kept} /a/Query 1.sql\nremembered {kept} quit\nfile {kept} /a/Query 4.sql\n"
+        );
+        let file = SessionFile::parse(&text);
+        let back = file.remembered_at_launch();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].saved.tabs.len(), 2);
+
+        let mut file = SessionFile::default();
+        file.session.connections.push(SavedConnection { id: kept, tabs: vec![SavedTab::File(PathBuf::from("/a/Query 1.sql"))] });
+        file.remembered.push(Remembered {
+            saved: SavedConnection { id: dropped, tabs: vec![SavedTab::File(PathBuf::from("/a/Query 4.sql"))] },
+            front: None,
+            ended: Ended::Quit,
+        });
+        file.resolve_aliases(|id| if id == dropped { kept } else { id });
+        let back = file.remembered_at_launch();
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].saved.tabs, vec![SavedTab::File(PathBuf::from("/a/Query 1.sql")), SavedTab::File(PathBuf::from("/a/Query 4.sql"))]);
+    }
+
+    /// QA D3: a merge while running brings the dropped copy's remembered
+    /// tabs into the kept one's entry; Undo puts both back as they were.
+    #[test]
+    fn a_merge_joins_remembered_tabs_and_undo_splits_them() {
+        let (kept, dropped) = (Uuid::new_v4(), Uuid::new_v4());
+        let entry = |id, path: &str| Remembered {
+            saved: SavedConnection { id, tabs: vec![SavedTab::File(PathBuf::from(path))] },
+            front: None,
+            ended: Ended::Closed,
+        };
+        let before = vec![entry(kept, "/a/1.sql"), entry(dropped, "/a/4.sql")];
+        let mut list = before.clone();
+        let moved = merge_remembered(&mut list, dropped, kept);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].saved.tabs.len(), 2);
+        unmerge_remembered(&mut list, &moved, kept);
+        assert_eq!(list, before);
+
+        let mut list = vec![entry(dropped, "/a/4.sql")];
+        let moved = merge_remembered(&mut list, dropped, kept);
+        assert_eq!(list[0].saved.id, kept);
+        unmerge_remembered(&mut list, &moved, kept);
+        assert_eq!(list, vec![entry(dropped, "/a/4.sql")]);
+    }
 
     #[test]
     fn the_session_reads_back_as_written() {

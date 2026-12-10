@@ -1602,6 +1602,7 @@ pub(crate) mod tests {
             last_used: None,
             earlier: false,
             not_answering: false,
+            twins: Vec::new(),
         });
         i
     }

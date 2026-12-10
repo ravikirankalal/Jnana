@@ -65,6 +65,13 @@ impl gpui_kit::Global for Waits {}
 struct Wait {
     request: Option<String>,
     cancelled: Option<String>,
+    /// The terminal's connection (phase 15: a merge waits meanwhile).
+    connection: Option<uuid::Uuid>,
+}
+
+/// The connections whose terminals hold an approval card that still waits.
+pub(super) fn waiting_connections(cx: &gpui_kit::App) -> Vec<uuid::Uuid> {
+    cx.try_global::<Waits>().map(|w| w.0.values().filter(|w| w.cancelled.is_none()).filter_map(|w| w.connection).collect()).unwrap_or_default()
 }
 
 /// Cancels the approval waiting on `tab`, if one is (`why`: "the terminal
@@ -128,7 +135,8 @@ async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> O
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     let id = tab.entity_id();
     cx.update(|cx| {
-        cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None });
+        let connection = Some(tab.read(cx).connection());
+        cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None, connection });
     });
     let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
     let begun = Instant::now();

@@ -614,3 +614,77 @@ fn edit_at_safety_shows_safety_without_scrolling(cx: &mut TestAppContext) {
         assert!(enforced.visible(), "Safety is in view on open: {:?}", enforced.bounds());
     });
 }
+
+/// Phase 15d: a saved Oracle connection, `APP@localhost:1521/FREEPDB1`.
+fn saved_oracle(cx: &mut TestAppContext, name: &str) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(Engine::Oracle);
+    p.name = name.into();
+    p.host = "localhost".into();
+    p.port = 1521;
+    p.database = "FREEPDB1".into();
+    p.user = "APP".into();
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    p
+}
+
+/// New connection with a string for a saved one shows the line and Cancel,
+/// Save anyway, Open {name}, in that order; Save anyway keeps a second copy
+/// and records the pair as kept both (decision 16).
+#[gpui_kit::test]
+fn new_for_a_saved_connection_offers_open_and_save_anyway(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    let local = saved_oracle(cx, "Local Oracle");
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.paste_text("oracle://app@localhost:1521/FREEPDB1", window, cx)));
+    let line = view.read_with(cx, |d, cx| d.twin(cx)).expect("the line");
+    assert_eq!(line.lead, "Already saved as Local Oracle.");
+    assert_eq!(line.detail, "Same database and user (Oracle users ignore case).");
+    look(cx, window, |window, _| {
+        assert!(window.try_find("twin-line").is_some());
+        assert!(window.try_find("connect").is_none(), "Connect gives way to Open");
+        let x = |id: &'static str| window.find(id).bounds().left();
+        assert!(x("cancel") < x("save-anyway") && x("save-anyway") < x("open-twin"), "Cancel, Save anyway, Open");
+    });
+    act(cx, window, |window, cx| window.click("save-anyway", cx));
+    let (count, kept) = cx.update(|cx| {
+        let s = ProfileStore::global(cx).read(cx);
+        let copy = s.profiles().iter().find(|p| p.id != local.id).map(|p| p.id).expect("a second copy");
+        (s.profiles().len(), s.links().is_kept_both(local.id, copy))
+    });
+    assert_eq!(count, 2);
+    assert!(kept, "the pair is kept both");
+}
+
+/// Edit never names the connection being edited.
+#[gpui_kit::test]
+fn edit_has_no_line_about_itself(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let local = saved_oracle(cx, "Local Oracle");
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(local.id, None), window, cx)).unwrap();
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |d, cx| d.twin(cx)).is_none());
+}
+
+/// Duplicate… unchanged: the nudge, the usual buttons; saving records the
+/// pair as kept both.
+#[gpui_kit::test]
+fn an_unchanged_duplicate_shows_the_nudge(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let local = saved_oracle(cx, "Ledger");
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Duplicate(local.id), window, cx)).unwrap();
+    cx.run_until_parked();
+    let line = view.read_with(cx, |d, cx| d.twin(cx)).expect("the nudge");
+    assert_eq!(line.lead, "Same database and user as Ledger.");
+    assert_eq!(line.detail, super::twin::DUPLICATE_DETAIL);
+    look(cx, window, |window, _| {
+        assert!(window.try_find("test-only").is_some() && window.try_find("connect").is_some(), "the buttons stay");
+        assert!(window.try_find("open-twin").is_none());
+    });
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_without_connecting(window, cx)));
+    let kept = cx.update(|cx| {
+        let s = ProfileStore::global(cx).read(cx);
+        let copy = s.profiles().iter().find(|p| p.id != local.id).map(|p| p.id).expect("the copy");
+        s.links().is_kept_both(local.id, copy)
+    });
+    assert!(kept);
+}

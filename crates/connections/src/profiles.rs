@@ -2,6 +2,8 @@
 //! live in (phase 4 step 7.1). Nothing here knows about live sessions; the
 //! [`crate::ConnectionRegistry`] follows it through [`ProfileEvent`].
 
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString};
 use jnana_db::{ConnectionProfile, Store};
 use uuid::Uuid;
@@ -16,9 +18,34 @@ pub enum ProfileEvent {
     Deleted { id: Uuid, keep_scratch: bool },
     /// A group was folded or unfolded (nothing saved changed).
     Folded,
+    /// Phase 15: two copies of one database became one (after `Changed`):
+    /// what was on `dropped` moves to `kept`.
+    Merged { kept: Uuid, dropped: Uuid },
+    /// Undo of a merge (after `Changed`): `dropped` is back.
+    MergeUndone { kept: Uuid, dropped: Uuid },
+    /// An automatic pass ended (launch, scan, import):
+    /// [`ProfileStore::take_pass`] has what it merged (one toast) and the
+    /// pairs that ask (the Start view notice).
+    PassDone,
 }
 
 const GROUPS_FILE: &str = "groups.txt";
+
+mod merging;
+pub use merging::{OpenStateHook, PassOutcome};
+
+/// Whether the launch merge pass is off: only in test builds, with
+/// `JNANA_NO_LAUNCH_MERGE` (the UI tests' windows share one folder, and one
+/// test's copies aren't another's to merge). A shipped binary always runs it.
+#[cfg(any(test, feature = "test-support"))]
+fn skip_launch_merge() -> bool {
+    std::env::var_os("JNANA_NO_LAUNCH_MERGE").is_some()
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn skip_launch_merge() -> bool {
+    false
+}
 
 /// A group path as kept: segments trimmed, empty ones dropped, joined by
 /// '/' ("prod / finance" is "prod/finance"). None when nothing is left.
@@ -57,6 +84,19 @@ pub struct ProfileStore {
     store_error: Option<SharedString>,
     /// What the profiles deleted this run were called.
     deleted: Vec<(Uuid, String)>,
+    /// Passwords typed for this run only (the sign-in prompt with "Save it
+    /// in the keychain" unticked): used, never written.
+    session_passwords: HashSet<Uuid>,
+    /// When the user last changed each connection's password this run
+    /// (Enter password…, Edit): an agent's reconnect after a refused
+    /// password waits for a change made after the refusal.
+    password_changed: HashMap<Uuid, std::time::SystemTime>,
+    /// Profiles gone from the list (deleted, merged away, Undo import)
+    /// whose saved secrets the next save removes, so "Jnana forgets its
+    /// saved password" is true. A profile back by then (Undo) keeps them.
+    forget_secrets: Vec<Uuid>,
+    /// Secrets a save removed on purpose, for the next write.
+    secret_clears: Vec<jnana_db::SecretClear>,
     /// Every group, in the order they were made ("prod/finance" nests),
     /// empty ones included; kept in `groups.txt` next to the profiles.
     groups: Vec<String>,
@@ -72,6 +112,15 @@ pub struct ProfileStore {
     /// Saves run off the main thread too (the keychain item is written);
     /// a save older than one already written is dropped.
     saves: std::sync::Arc<SaveOrder>,
+    /// Phase 15: pairs the user kept both of, and merged ids (dropped ->
+    /// kept), in `connection-links.json`.
+    links: jnana_db::store::ConnectionLinks,
+    /// The merges of this run, newest last, for Undo until quit.
+    undos: Vec<crate::merge::MergeUndo>,
+    /// What the last automatic pass did, until the app takes it.
+    pass: Option<merging::PassOutcome>,
+    /// The pairs that ask (safety differs), as the last pass found them.
+    asking: Vec<(Uuid, Uuid)>,
 }
 
 /// While the keychain loads: the list as read from the file (what changed
@@ -115,6 +164,32 @@ pub fn keychain_failure(error: &str) -> String {
     #[cfg(not(target_os = "macos"))]
     let from = "the system keyring";
     format!("Couldn’t read saved passwords from {from}: {error}")
+}
+
+/// The secrets a save from `old` to `new` removes on purpose: a password
+/// the user emptied, an SSH hop's secret emptied or the hop gone, the
+/// tunnel gone. The store removes only these (an empty copy in memory
+/// never removes a saved secret).
+fn secret_clears(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<jnana_db::SecretClear> {
+    use jnana_db::SecretClear;
+    let mut out = Vec::new();
+    if !old.password.is_empty() && new.password.is_empty() {
+        out.push(SecretClear::Password(new.id));
+    }
+    match (&old.ssh, &new.ssh) {
+        (Some(_), None) => out.push(SecretClear::AllSsh(new.id)),
+        (Some(o), Some(n)) => {
+            let kept = n.hops();
+            for hop in o.hops().into_iter().filter(|h| !h.secret.is_empty()) {
+                let label = hop.label();
+                if !kept.iter().any(|k| k.label() == label && !k.secret.is_empty()) {
+                    out.push(SecretClear::Ssh(new.id, label));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// The saved profiles as the file has them, without the keychain (its
@@ -162,7 +237,26 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
     let profiles = store.as_ref().map(read_plain).unwrap_or_default();
     let loading = store.as_ref().map(|_| Loading { plain: profiles.clone() });
     let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
-    let mut this = ProfileStore { profiles, store: store.clone(), store_error: None, deleted: Vec::new(), groups, folded, loading, load_error: None, saves: Default::default() };
+    let links = store.as_ref().and_then(|s| s.load_links().ok()).unwrap_or_default();
+    let mut this = ProfileStore {
+        profiles,
+        store: store.clone(),
+        store_error: None,
+        deleted: Vec::new(),
+        groups,
+        folded,
+        loading,
+        load_error: None,
+        saves: Default::default(),
+        links,
+        undos: Vec::new(),
+        pass: None,
+        asking: Vec::new(),
+        session_passwords: HashSet::new(),
+        password_changed: HashMap::new(),
+        forget_secrets: Vec::new(),
+        secret_clears: Vec::new(),
+    };
     this.sync_groups();
     let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
@@ -175,6 +269,11 @@ impl ProfileStore {
         cx.global::<GlobalProfilesRef>().0.clone()
     }
 
+    /// The store, when it is installed (some headless tests don't).
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalProfilesRef>().map(|g| g.0.clone())
+    }
+
     pub fn profiles(&self) -> &[ConnectionProfile] {
         &self.profiles
     }
@@ -185,6 +284,20 @@ impl ProfileStore {
 
     /// Adds or replaces a profile and saves the list.
     pub fn save(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        // A password other than this run's one is the user's to keep.
+        if self.session_passwords.contains(&profile.id) && self.profile(profile.id).is_none_or(|p| p.password != profile.password) {
+            self.session_passwords.remove(&profile.id);
+        }
+        if let Some(old) = self.profile(profile.id) {
+            let clears = secret_clears(old, &profile);
+            if old.password != profile.password || old.password_source != profile.password_source {
+                self.password_changed.insert(profile.id, std::time::SystemTime::now());
+            }
+            self.secret_clears.extend(clears);
+        }
+        // An edit of a merged connection: its merge's Undo would undo the
+        // edit too, so it is withdrawn (the toast's Undo then says so).
+        self.withdraw_stale_undos(&profile);
         match self.profiles.iter_mut().find(|p| p.id == profile.id) {
             Some(slot) => *slot = profile,
             None => self.profiles.push(profile),
@@ -193,6 +306,27 @@ impl ProfileStore {
         self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// The sign-in prompt with "Save it in the keychain" unticked: `id`
+    /// uses `password` until Jnana quits; it is never written.
+    pub fn use_password_this_session(&mut self, id: Uuid, password: String, cx: &mut Context<Self>) {
+        let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        p.password = password;
+        self.session_passwords.insert(id);
+        self.password_changed.insert(id, std::time::SystemTime::now());
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// When the user last changed `id`'s password this run.
+    pub fn password_changed_at(&self, id: Uuid) -> Option<std::time::SystemTime> {
+        self.password_changed.get(&id).copied()
+    }
+
+    /// Whether `id`'s password is for this run only.
+    pub fn password_is_for_this_session(&self, id: Uuid) -> bool {
+        self.session_passwords.contains(&id)
     }
 
     /// Turns History's Keep results on or off for connection `id` and saves
@@ -269,6 +403,8 @@ impl ProfileStore {
             self.deleted.push((id, p.display_name()));
         }
         self.profiles.retain(|p| p.id != id);
+        self.session_passwords.remove(&id);
+        self.forget_secrets.push(id);
         self.persist(cx);
         cx.emit(ProfileEvent::Changed);
         cx.notify();
@@ -505,10 +641,30 @@ impl ProfileStore {
             return;
         }
         let Some(store) = self.store.clone() else { return };
-        let profiles = self.profiles.clone();
+        let mut profiles = self.profiles.clone();
+        // A password for this run only is never written.
+        for p in profiles.iter_mut().filter(|p| self.session_passwords.contains(&p.id)) {
+            p.password.clear();
+        }
+        // Secrets of profiles gone from the list (one back by now keeps its).
+        let forget: Vec<Uuid> = std::mem::take(&mut self.forget_secrets).into_iter().filter(|id| self.profile(*id).is_none()).collect();
+        // Secrets the user removed (an emptied password, an SSH hop or
+        // tunnel taken out): only these go; an empty copy in memory
+        // never removes a saved one.
+        let cleared = std::mem::take(&mut self.secret_clears);
         let saves = self.saves.clone();
         let ticket = saves.ticket();
-        let save = cx.background_spawn(async move { saves.write(ticket, || store.save_profiles(&profiles)) });
+        let save = cx.background_spawn(async move {
+            saves.write(ticket, || {
+                store.save_profiles_clearing(&profiles, &cleared)?;
+                // The profile is out of the file already: this removes only
+                // its keychain entries.
+                for id in forget {
+                    store.delete_profile(id)?;
+                }
+                anyhow::Ok(())
+            })
+        });
         cx.spawn(async move |this, cx| {
             if let Some(result) = save.await {
                 let _ = this.update(cx, |this, cx| {
@@ -546,6 +702,11 @@ impl ProfileStore {
         self.sync_groups();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+        // Phase 15b: at launch, once the secrets are in (the password pick
+        // needs them), the safe twins merge by themselves.
+        if !skip_launch_merge() {
+            self.run_pass(cx);
+        }
     }
 
     /// Reads the saved list's secrets off the main thread ([`Self::loaded`]
@@ -665,6 +826,27 @@ mod tests {
         cx.update(|cx| store.update(cx, |s, cx| s.delete(id, cx)));
         cx.update(|cx| assert!(store.read(cx).profiles().is_empty()));
         assert_eq!(*seen.borrow(), [ProfileEvent::Changed, ProfileEvent::Changed]);
+    }
+
+    /// An agent's reconnect after a refused password waits for a change:
+    /// only a new password (or where it comes from) counts.
+    #[gpui_kit::test]
+    fn only_a_new_password_counts_as_changed(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| install(cx, None));
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "old".into();
+        let id = p.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        cx.update(|cx| assert_eq!(store.read(cx).password_changed_at(id), None, "a new connection"));
+        p.name = "renamed".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        cx.update(|cx| assert_eq!(store.read(cx).password_changed_at(id), None, "a rename isn't a password"));
+        p.password = "new".into();
+        cx.update(|cx| store.update(cx, |s, cx| s.save(p.clone(), cx)));
+        let saved = cx.update(|cx| store.read(cx).password_changed_at(id)).expect("a saved new password");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.update(|cx| store.update(cx, |s, cx| s.use_password_this_session(id, "typed".into(), cx)));
+        assert!(cx.update(|cx| store.read(cx).password_changed_at(id)).is_some_and(|t| t > saved), "typed for this run");
     }
 
     /// `insert_for_test` adds or replaces in memory only, and announces it.
@@ -896,6 +1078,130 @@ mod tests {
             typed.password = "pw".into();
             assert_eq!(s.password_unavailable(&typed), None);
         });
+    }
+
+    /// A keychain in memory, shared by the "runs" of one test.
+    #[derive(Default)]
+    struct MemKeychain(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+    impl jnana_db::store::SecretStore for MemKeychain {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn set(&self, key: &str, value: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(key.into(), value.into());
+            Ok(())
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    /// What a later run of Jnana reads for `id` (its own keychain cache).
+    fn next_run_password(dir: &std::path::Path, keychain: &std::sync::Arc<MemKeychain>, id: Uuid) -> String {
+        let store = Store::at(dir).with_secret_store(keychain.clone());
+        store.load_profiles().expect("loads").into_iter().find(|p| p.id == id).map(|p| p.password).unwrap_or_default()
+    }
+
+    fn keychain_store(cx: &mut TestAppContext) -> (std::path::PathBuf, std::sync::Arc<MemKeychain>, Entity<ProfileStore>) {
+        let dir = std::env::temp_dir().join(format!("jnana-passwords-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let keychain = std::sync::Arc::new(MemKeychain::default());
+        let store = Store::at(&dir).with_secret_store(keychain.clone());
+        let profiles = cx.update(|cx| install(cx, Some(store)));
+        cx.run_until_parked();
+        (dir, keychain, profiles)
+    }
+
+    /// The user's rule (10 Dec): a password entered once, in the sign-in
+    /// prompt or in Edit, is saved and used from then on, a found
+    /// connection's too. Unticked "Save it in the keychain": this run only.
+    #[gpui_kit::test]
+    fn a_password_entered_once_is_kept_and_one_for_this_run_is_not(cx: &mut TestAppContext) {
+        let (dir, keychain, profiles) = keychain_store(cx);
+        let mut found = named("POD2", "10.0.0.9", 1521);
+        found.password.clear();
+        found.origin = Some(jnana_db::found::Origin {
+            key: jnana_db::found::key(&found),
+            sources: Vec::new(),
+            imported_at: std::time::SystemTime::now(),
+            last_sign_in: Some((jnana_db::found::SignInKind::NoPassword, std::time::SystemTime::now())),
+            scripts: 0,
+            history: 0,
+        });
+        let mut other = named("other", "10.0.0.8", 1521);
+        other.password.clear();
+        let (id, other_id) = (found.id, other.id);
+        cx.update(|cx| profiles.update(cx, |s, cx| {
+            s.save(found.clone(), cx);
+            s.save(other, cx);
+        }));
+        cx.run_until_parked();
+        assert_eq!(next_run_password(&dir, &keychain, id), "", "none yet");
+
+        // The prompt, ticked (its default), or Edit: saved.
+        let mut typed = found.clone();
+        typed.password = "pw".into();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(typed, cx)));
+        cx.run_until_parked();
+        assert_eq!(next_run_password(&dir, &keychain, id), "pw", "saved for the next run");
+        // A later save of something else keeps it.
+        cx.update(|cx| profiles.update(cx, |s, cx| s.touch(id, cx)));
+        cx.run_until_parked();
+        assert_eq!(next_run_password(&dir, &keychain, id), "pw");
+
+        // Unticked: used now, never written, not even by a later save.
+        cx.update(|cx| profiles.update(cx, |s, cx| s.use_password_this_session(other_id, "once".into(), cx)));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.touch(other_id, cx)));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(profiles.read(cx).profile(other_id).map(|p| p.password.clone()).as_deref(), Some("once")));
+        assert_eq!(next_run_password(&dir, &keychain, other_id), "", "this run only");
+
+        // Edit with the password emptied: the user removed it.
+        let mut emptied = cx.update(|cx| profiles.read(cx).profile(id).cloned()).expect("still saved");
+        emptied.password.clear();
+        cx.update(|cx| profiles.update(cx, |s, cx| s.save(emptied, cx)));
+        cx.run_until_parked();
+        assert_eq!(next_run_password(&dir, &keychain, id), "", "an emptied password is removed");
+    }
+
+    /// Delete connection says "Jnana forgets its settings and saved
+    /// password": the keychain entry goes too. A merge's dropped copy's
+    /// goes, and its Undo writes it back.
+    #[gpui_kit::test]
+    fn deleting_forgets_the_saved_password_and_undo_merge_brings_it_back(cx: &mut TestAppContext) {
+        let (dir, keychain, profiles) = keychain_store(cx);
+        let mut gone = named("gone", "10.0.0.7", 5432);
+        gone.password = "gone-pw".into();
+        let kept = named("shop", "db.internal", 5432);
+        let mut copy = kept.clone();
+        copy.id = Uuid::new_v4();
+        copy.name = "shop copy".into();
+        copy.password = "copy-pw".into();
+        let (gone_id, kept_id, copy_id) = (gone.id, kept.id, copy.id);
+        cx.update(|cx| profiles.update(cx, |s, cx| {
+            s.save(gone, cx);
+            s.save(kept, cx);
+            s.save(copy, cx);
+        }));
+        cx.run_until_parked();
+        assert!(!next_run_password(&dir, &keychain, gone_id).is_empty());
+
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_by_user(gone_id, true, cx)));
+        cx.run_until_parked();
+        assert!(Store::at(&dir).with_secret_store(keychain.clone()).password(gone_id).is_none(), "forgotten with it");
+
+        // Merge the copy away, then Undo.
+        cx.update(|cx| profiles.update(cx, |s, cx| {
+            let plan = s.plan_merge(kept_id, copy_id, &crate::merge::OpenState::default()).expect("a plan");
+            s.merge(&plan, crate::merge::MergeChoice::Stricter { password: crate::merge::PasswordPick::Kept }, false, cx);
+        }));
+        cx.run_until_parked();
+        assert!(Store::at(&dir).with_secret_store(keychain.clone()).password(copy_id).is_none(), "the dropped copy's goes");
+        cx.update(|cx| assert!(profiles.update(cx, |s, cx| s.undo_merge_of(kept_id, cx))));
+        cx.run_until_parked();
+        assert_eq!(next_run_password(&dir, &keychain, copy_id), "copy-pw", "Undo writes it back");
     }
 
     /// A keychain that refuses until told not to (the user's Deny, then

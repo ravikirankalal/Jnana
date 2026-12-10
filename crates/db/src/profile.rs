@@ -96,6 +96,10 @@ pub struct ConnectionProfile {
     /// for one the user made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::found::Origin>,
+    /// Where else a connection the user made was found (phase 15a); a
+    /// found one keeps its places in `origin`. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_in: Option<crate::found::AlsoIn>,
     /// When Jnana last connected with it (phase 11d): saved connections are
     /// listed last used first. Set by [`ConnectionProfile::touch`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,6 +384,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("max_sessions", &self.max_sessions)
             .field("keep_results", &self.keep_results)
             .field("origin", &self.origin)
+            .field("also_in", &self.also_in)
             .field("last_used", &self.last_used)
             .field("group", &self.group)
             .field("opens_in", &self.opens_in)
@@ -558,6 +563,7 @@ impl ConnectionProfile {
             p.environment = None;
             p.color = None;
             p.origin = None;
+            p.also_in = None;
             p.last_used = None;
             p.group = None;
             p.server_flavor = None;
@@ -596,6 +602,7 @@ impl ConnectionProfile {
             max_sessions: DEFAULT_MAX_SESSIONS,
             keep_results: true,
             origin: None,
+            also_in: None,
             last_used: None,
             group: None,
             opens_in: None,
@@ -766,6 +773,9 @@ struct ProfileFile {
     /// Before phase 11b: none.
     #[serde(default)]
     origin: Option<crate::found::Origin>,
+    /// Before phase 15a: none.
+    #[serde(default)]
+    also_in: Option<crate::found::AlsoIn>,
     /// Before phase 11d: none.
     #[serde(default)]
     last_used: Option<std::time::SystemTime>,
@@ -807,7 +817,7 @@ impl From<ProfileFile> for ConnectionProfile {
             (None, Some(true)) => TlsMode::Require,
             (None, _) => TlsMode::default_for(f.engine),
         };
-        Self {
+        let mut p = Self {
             id: f.id,
             name: f.name,
             engine: f.engine,
@@ -836,11 +846,21 @@ impl From<ProfileFile> for ConnectionProfile {
             max_sessions: clamp_sessions(f.max_sessions),
             keep_results: f.keep_results,
             origin: f.origin,
+            also_in: f.also_in.filter(|a| *a != crate::found::AlsoIn::default()),
             last_used: f.last_used,
             group: f.group.filter(|g| !g.trim().is_empty()),
             opens_in: f.opens_in.filter(|s| !s.trim().is_empty()),
             server_flavor: f.server_flavor,
+        };
+        // Phase 15a, decision 15: a found profile's key was written by the
+        // rule of its day (everything lower-cased); it is recomputed from the
+        // profile as it is now, so a scan still meets it, an edited host
+        // included. Idempotent: it runs on every load.
+        let key = crate::found::key(&p);
+        if let Some(origin) = &mut p.origin {
+            origin.key = key;
         }
+        p
     }
 }
 

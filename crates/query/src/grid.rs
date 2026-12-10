@@ -283,6 +283,14 @@ impl ResultsGrid {
         self.pin_key = Some(key);
     }
 
+    /// Phase 15g: the result's connection was merged into `to`; later pin
+    /// changes are remembered under the kept connection.
+    pub(crate) fn move_pin_connection(&mut self, from: uuid::Uuid, to: uuid::Uuid) {
+        if let Some(key) = self.pin_key.as_deref().and_then(|k| pins::moved_key(k, from, to)) {
+            self.pin_key = Some(key);
+        }
+    }
+
     pub fn is_pinned(&self, c: usize) -> bool {
         self.pinned.contains(&c)
     }

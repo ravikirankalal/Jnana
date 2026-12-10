@@ -8,6 +8,7 @@ This is a test driver for Jnana, so an agent can operate the running app while t
 - It is off unless the app is started with `JNANA_AUTOMATION=1`.
 - It listens on a Unix socket, `<config dir>/automation.sock` (the config dir honours `JNANA_CONFIG_DIR`), mode 0600. A stale socket is replaced at start and removed at quit.
 - Every request is logged at info: `automation: <tool> <short args>`. Passwords are never logged, nor text typed with `secret: true`.
+- `JNANA_DBEAVER_DATA=<DBeaverData folder>` (only with `JNANA_AUTOMATION=1` in a debug build) makes that folder the only place Import from DBeaver and the Start view card look, so a test can use a fixture workspace without the native file picker or the user's real DBeaver files. Release builds never read it.
 
 ## Shape
 

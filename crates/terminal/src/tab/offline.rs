@@ -1,0 +1,778 @@
+//! A terminal whose own connection isn't open (canvas "terminal not
+//! connected", approved 10 Dec 2026). The recovery lives where you type: the
+//! prompt line becomes the not-connected prompt (a muted "Not connected"
+//! pill holding the one or two actions that fix it, a dimmed caret, a
+//! placeholder that says what to do). Only the failure line takes the
+//! state's colour (red: Password refused, ochre: Not answering); the
+//! server's own lines stay muted. After it connects again the failure stays
+//! above as muted history, with a green "Connected" line.
+//!
+//! Rules (the user's answers, approved with the canvas):
+//! - One word for the retry: Try again.
+//! - Password refused: Enter password… (the sidebar's own prompt, opened by
+//!   the app) and Try again. Not answering: Try again, and "Start the
+//!   server, then Try again.".
+//! - Focusing the prompt retries only when the server wasn't answering;
+//!   a refused password is never sent again by a click or a tab switch.
+//! - ↵ with SQL while not connected: nothing runs, the SQL stays, a line
+//!   under the prompt says why.
+//! - Production waiting for Connect is not a failure.
+//! - An agent's reconnect (boards f1–f3) runs from the app; the tab draws it
+//!   ([`TerminalTab::set_agent_reconnect`], [`TerminalTab::push_status_line`]).
+
+use std::time::{Duration, SystemTime};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, Window, div, rems};
+use jnana_connections::{ConnStatus, ConnectionRegistry};
+
+use super::{Link, TerminalEvent, TerminalTab};
+
+/// Why the terminal's own connection isn't open, in the sidebar's words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offline {
+    /// The server refused the sign-in (red). Never retried by itself.
+    PasswordRefused,
+    /// The server didn't answer (ochre).
+    NotAnswering,
+    /// Any other failed open (red, "Couldn’t connect").
+    Other,
+}
+
+impl Offline {
+    /// The kind of the open error `error`, as the sidebar tells it.
+    pub fn of(error: &str) -> Self {
+        if jnana_ui::status::is_not_answering(error) {
+            Offline::NotAnswering
+        } else if jnana_ui::status::is_refused_sign_in(error) {
+            Offline::PasswordRefused
+        } else {
+            Offline::Other
+        }
+    }
+
+    /// The header's word for it (the sidebar's).
+    pub fn words(self) -> &'static str {
+        match self {
+            Offline::PasswordRefused => "Password refused",
+            Offline::NotAnswering => "Not answering",
+            Offline::Other => "Couldn’t connect",
+        }
+    }
+}
+
+/// An agent reconnecting this terminal (board f1), set by the app for the
+/// length of its attempts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentReconnect {
+    pub agent: SharedString,
+    pub attempt: u8,
+    pub of: u8,
+    pub why: SharedString,
+}
+
+/// A connection line's tone (after the opening lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusTone {
+    Muted,
+    Normal,
+    Success,
+}
+
+/// The failure the opening lines show: the latest failed open. `past` once
+/// the terminal connected again (muted history).
+#[derive(Debug, Clone)]
+pub(crate) struct ConnFailure {
+    text: String,
+    kind: Offline,
+    past: bool,
+}
+
+/// The tab's not-connected state.
+#[derive(Default)]
+pub(crate) struct OfflineState {
+    failure: Option<ConnFailure>,
+    failed_at: Option<SystemTime>,
+    /// Lines after the opening lines: Connected, Reconnecting with the new
+    /// password…, an agent's attempts.
+    lines: Vec<(u64, String, StatusTone)>,
+    next_line: u64,
+    /// The user's Try again (or a focus while not answering) is opening.
+    retrying: bool,
+    agent: Option<AgentReconnect>,
+    /// Under the prompt: why ↵ didn't run (decision 4).
+    note: Option<String>,
+    /// The saved password changed since the last refusal (the app says so).
+    password_changed: bool,
+    /// The agent's attempt in flight: what to go back to on Stop.
+    attempt: Option<Attempt>,
+    /// Stopped: a connect elsewhere doesn't reopen the terminal by itself
+    /// until the user acts (Try again, Enter password…, focus) or a new
+    /// attempt.
+    stopped: bool,
+    /// The placeholder the prompt shows now.
+    placeholder: Option<&'static str>,
+    /// What the strip says for the agent instead of its usual copy
+    /// ("reconnected this terminal at 16:45 and is working in it.").
+    strip_note: Option<String>,
+}
+
+impl OfflineState {
+    fn push_line(&mut self, text: String, tone: StatusTone) -> u64 {
+        self.next_line += 1;
+        self.lines.push((self.next_line, text, tone));
+        self.next_line
+    }
+
+    /// An agent's reconnect is on: a focus doesn't retry under it.
+    pub(super) fn agent_reconnecting(&self) -> bool {
+        self.agent.is_some()
+    }
+
+    /// A focus retries (the server wasn't answering): the prompt says
+    /// Reconnecting… as for Try again.
+    pub(super) fn retrying_from_focus(&mut self) {
+        self.retrying = true;
+        self.note = None;
+        self.stopped = false;
+    }
+}
+
+/// An agent's reconnect attempt in flight.
+#[derive(Debug, Clone)]
+struct Attempt {
+    /// The failure before it, verbatim.
+    previous: String,
+    /// This attempt started the registry's connect (it was failed or idle).
+    started_connect: bool,
+}
+
+/// What [`TerminalTab::cancel_agent_open`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOpen {
+    /// No attempt was in flight.
+    Nothing,
+    /// The open (and the connect it started) was cancelled.
+    Cancelled,
+    /// It had already opened: closed at once.
+    Closed,
+}
+
+/// What the prompt line is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PromptMode {
+    Live,
+    /// Production restored, waiting for the header's Connect.
+    Held,
+    Down(Offline),
+    /// The user's Try again is opening.
+    Retrying,
+    Agent(AgentReconnect),
+}
+
+/// How often [`TerminalTab::reconnect_attempt`] looks at the open.
+const ATTEMPT_POLL: Duration = Duration::from_millis(100);
+
+impl TerminalTab {
+    /// Why the terminal's own connection isn't open, if it failed: its own
+    /// open failed, or its connection failed to connect.
+    pub fn offline(&self, cx: &App) -> Option<Offline> {
+        self.offline_error(cx).map(|e| Offline::of(&e))
+    }
+
+    fn offline_error(&self, cx: &App) -> Option<String> {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return None;
+        }
+        match &self.link {
+            Link::Failed(m) => Some(m.clone()),
+            Link::Waiting | Link::Closed if !self.held => match ConnectionRegistry::global(cx).read(cx).status(self.connection) {
+                ConnStatus::Failed(m) => Some(m),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the prompt is not live (not connected, reconnecting, or a
+    /// Production terminal waiting for Connect).
+    pub fn not_connected(&self, cx: &App) -> bool {
+        self.prompt_mode(cx) != PromptMode::Live
+    }
+
+    pub(crate) fn prompt_mode(&self, cx: &App) -> PromptMode {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return PromptMode::Live;
+        }
+        if self.held {
+            return PromptMode::Held;
+        }
+        if self.session().is_some() {
+            return PromptMode::Live;
+        }
+        if let Some(a) = &self.offline.agent {
+            return PromptMode::Agent(a.clone());
+        }
+        if self.offline.retrying && (self.is_opening() || matches!(self.link, Link::Waiting)) {
+            return PromptMode::Retrying;
+        }
+        match self.offline(cx) {
+            Some(kind) => PromptMode::Down(kind),
+            None => PromptMode::Live,
+        }
+    }
+
+    /// When the terminal's own open last failed (the app's refused_at).
+    pub fn open_failed_at(&self) -> Option<SystemTime> {
+        self.offline.failed_at
+    }
+
+    /// The app saved a new password for this connection (Enter password…):
+    /// an agent's reconnect may run again.
+    pub fn note_password_changed(&mut self, cx: &mut Context<Self>) {
+        self.offline.password_changed = true;
+        cx.notify();
+    }
+
+    /// Whether the saved password changed since the last refusal.
+    pub fn password_changed_since_refusal(&self) -> bool {
+        self.offline.password_changed
+    }
+
+    /// The link failed with `message`: the failure lines show it.
+    pub(super) fn fail_link(&mut self, message: String) {
+        let kind = Offline::of(&message);
+        self.offline.failure = Some(ConnFailure { text: message.clone(), kind, past: false });
+        self.offline.failed_at = Some(SystemTime::now());
+        self.offline.retrying = false;
+        if kind == Offline::PasswordRefused {
+            self.offline.password_changed = false;
+        }
+        self.link = Link::Failed(message);
+    }
+
+    /// The terminal's own connection opened: a failure before it stays as
+    /// history, and one green line says so (unless an agent reconnects: its
+    /// own line says it).
+    pub(super) fn link_opened(&mut self) {
+        let failed = self.offline.failure.as_mut().filter(|f| !f.past);
+        let Some(f) = failed else {
+            self.offline.retrying = false;
+            return;
+        };
+        f.past = true;
+        self.offline.retrying = false;
+        self.offline.note = None;
+        if self.offline.agent.is_none() {
+            let at = chrono::Local::now().format("%H:%M").to_string();
+            let pid = self.session().map(|s| s.server_info().session_id).filter(|p| !p.is_empty());
+            self.offline.push_line(connected_text(&at, pid.as_deref()), StatusTone::Success);
+        }
+    }
+
+    /// Try again (the prompt's button): opens the terminal's connection
+    /// again, connecting its connection first when that failed. The user's
+    /// own choice, so a refused password is sent again too.
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        if self.held || self.session().is_some() {
+            return;
+        }
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
+        self.offline.retrying = true;
+        self.offline.note = None;
+        self.offline.stopped = false;
+        self.ensure_open(cx);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// Whether focusing the prompt may retry: only when the server wasn't
+    /// answering (decision 3); a refused password is never sent again.
+    pub(super) fn focus_may_retry(&self, cx: &App) -> bool {
+        matches!(self.offline(cx), None | Some(Offline::NotAnswering))
+    }
+
+    /// The connection connected elsewhere (the sidebar, Enter password…)
+    /// while this terminal's open had failed: open it again, saying so.
+    pub(super) fn connection_back(&mut self, cx: &mut Context<Self>) {
+        let Link::Failed(_) = &self.link else { return };
+        // After a Stop it waits for the user (or a new attempt).
+        if self.offline.stopped {
+            return;
+        }
+        if self.offline.failure.as_ref().is_some_and(|f| f.kind == Offline::PasswordRefused && !f.past) {
+            let at = chrono::Local::now().format("%H:%M").to_string();
+            self.offline.push_line(format!("Reconnecting with the new password… {at}"), StatusTone::Normal);
+        }
+        self.try_again(cx);
+    }
+
+    /// One reconnect for an agent (board f1): as Try again. Ok(the session's
+    /// pid) once it opened, Err(the open error, verbatim) when it failed. It
+    /// never asks for or enters a password.
+    pub fn reconnect_attempt(&mut self, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+        if self.held {
+            let name = self.connection_name(cx);
+            return Task::ready(Err(format!("{name} waits for Connect.")));
+        }
+        if let Some(pid) = self.session().map(|s| s.server_info().session_id) {
+            return Task::ready(Ok(pid));
+        }
+        // What Stop goes back to: the failure before, and whether this
+        // attempt starts the registry's connect.
+        let previous = self.offline_error(cx).or_else(|| self.offline.failure.as_ref().filter(|f| !f.past).map(|f| f.text.clone()));
+        let before = ConnectionRegistry::global(cx).read(cx).status(self.connection);
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
+        self.offline.note = None;
+        self.offline.stopped = false;
+        self.ensure_open(cx);
+        let started_connect = !matches!(before, ConnStatus::Connecting | ConnStatus::Connected) && matches!(self.link, Link::Waiting);
+        self.offline.attempt = previous.map(|previous| Attempt { previous, started_connect });
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let state = this.read_with(cx, |t, cx| {
+                    if let Some(s) = t.session() {
+                        return Some(Ok(s.server_info().session_id));
+                    }
+                    match &t.link {
+                        Link::Failed(m) => Some(Err(m.clone())),
+                        Link::Opening(_) | Link::Waiting => match ConnectionRegistry::global(cx).read(cx).status(t.connection) {
+                            ConnStatus::Failed(m) if matches!(t.link, Link::Waiting) => Some(Err(m)),
+                            _ => None,
+                        },
+                        Link::Closed => Some(Err("Not connected.".to_string())),
+                        Link::Open { .. } => None,
+                    }
+                });
+                match state {
+                    Ok(Some(done)) => return done,
+                    Ok(None) => cx.background_executor().timer(ATTEMPT_POLL).await,
+                    Err(_) => return Err("The terminal closed.".to_string()),
+                }
+            }
+        })
+    }
+
+    /// Stop on an agent's reconnect: an open still in flight must not leave
+    /// the terminal connected. Opening: the open is dropped. Waiting on the
+    /// connect this attempt started: that connect is cancelled too (a
+    /// connect already running before it is left alone). Opened after Stop:
+    /// closed at once, and `landed_line` says so. Each goes back to the
+    /// failure before the attempt; a connect elsewhere then doesn't reopen
+    /// the terminal until the user acts.
+    pub fn cancel_agent_open(&mut self, landed_line: String, cx: &mut Context<Self>) -> CancelOpen {
+        let Some(attempt) = self.offline.attempt.take() else { return CancelOpen::Nothing };
+        let done = match &self.link {
+            Link::Opening(_) => CancelOpen::Cancelled,
+            Link::Waiting => {
+                if attempt.started_connect {
+                    let id = self.connection;
+                    ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx));
+                }
+                CancelOpen::Cancelled
+            }
+            Link::Open { .. } => {
+                self.offline.push_line(landed_line, StatusTone::Muted);
+                self.console.txn_ended();
+                CancelOpen::Closed
+            }
+            Link::Closed | Link::Failed(_) => {
+                self.offline.stopped = true;
+                return CancelOpen::Nothing;
+            }
+        };
+        // Dropping the open task (or the session) cancels (or closes) it.
+        self.link = Link::Failed(attempt.previous.clone());
+        if let Some(f) = self.offline.failure.as_mut() {
+            f.past = false;
+        }
+        self.offline.retrying = false;
+        self.offline.stopped = true;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        done
+    }
+
+    /// An agent's reconnect: while Some, the prompt and the strip show its
+    /// attempt with Stop (board f1); None goes back to the usual prompt.
+    pub fn set_agent_reconnect(&mut self, state: Option<AgentReconnect>, cx: &mut Context<Self>) {
+        // Its attempts are over: a later Stop has nothing to cancel.
+        if state.is_none() {
+            self.offline.attempt = None;
+        }
+        self.offline.agent = state;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// The agent's reconnect, while it runs.
+    pub fn agent_reconnect(&self) -> Option<&AgentReconnect> {
+        self.offline.agent.as_ref()
+    }
+
+    /// A connection line after the opening lines (an agent's attempt, its
+    /// "Reconnected by …", its reconnect not run): its id, for
+    /// [`Self::update_status_line`].
+    pub fn push_status_line(&mut self, text: String, tone: StatusTone, cx: &mut Context<Self>) -> u64 {
+        let id = self.offline.push_line(text, tone);
+        cx.notify();
+        id
+    }
+
+    /// Replaces line `id`'s text and tone in place (an attempt in progress
+    /// becomes its outcome); nothing when it's gone.
+    pub fn update_status_line(&mut self, id: u64, text: String, tone: StatusTone, cx: &mut Context<Self>) {
+        if let Some(line) = self.offline.lines.iter_mut().find(|l| l.0 == id) {
+            line.1 = text;
+            line.2 = tone;
+            cx.notify();
+        }
+    }
+
+    /// The strip's words for the agent, after its name, instead of its
+    /// usual copy (board f2: "reconnected this terminal at 16:45 and is
+    /// working in it."); None for the usual copy.
+    pub fn set_strip_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        self.offline.strip_note = note;
+        cx.notify();
+    }
+
+    pub(super) fn strip_note(&self) -> Option<&str> {
+        self.offline.strip_note.as_deref()
+    }
+
+    /// ↵ with SQL while not connected (decision 4): nothing runs, the SQL
+    /// stays, and a line under the prompt says why. Whether it was held.
+    pub(super) fn hold_submit(&mut self, cx: &mut Context<Self>) -> bool {
+        let name = self.connection_name(cx);
+        let note = match self.prompt_mode(cx) {
+            PromptMode::Live | PromptMode::Held => return false,
+            PromptMode::Down(kind) => not_run_note(kind, &name),
+            PromptMode::Retrying => format!("Not run: still connecting to {name}. ↵ runs it once the prompt is live."),
+            PromptMode::Agent(a) => format!("Not run: {} is reconnecting {name}. Stop, or ↵ once the prompt is live.", a.agent),
+        };
+        self.offline.note = Some(note);
+        cx.notify();
+        true
+    }
+
+    /// The text an agent's (or any) run gets when the terminal isn't
+    /// connected: it is not run, and nothing retries (the app's reconnect
+    /// does, within its limits).
+    pub(super) fn not_connected_attach(&self, cx: &App) -> Option<String> {
+        let kind = self.offline(cx)?;
+        let why = match kind {
+            Offline::PasswordRefused => "password refused".to_string(),
+            Offline::NotAnswering => format!("{} isn’t answering", self.connection_name(cx)),
+            Offline::Other => "its connection couldn’t open".to_string(),
+        };
+        Some(format!("{NOT_CONNECTED}: the terminal’s connection isn’t open ({why})."))
+    }
+
+    /// Keeps the prompt's placeholder with the prompt's state.
+    pub(crate) fn sync_offline_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.connection_name(cx);
+        let state = self.prompt_mode(cx);
+        let text = placeholder_for(&state);
+        if self.offline.placeholder == text {
+            return;
+        }
+        self.offline.placeholder = text;
+        // "Opening Shop Bad…" names the connection, so it is made here.
+        let shown: String = match (&state, text) {
+            (PromptMode::Retrying, _) => format!("Opening {name}…"),
+            (_, Some(t)) => t.to_string(),
+            (_, None) => super::placeholder(self.engine).to_string(),
+        };
+        self.editor.update(cx, |e, cx| e.set_placeholder(shown, window, cx));
+    }
+
+    /// The failure lines of the opening lines, with their colours, and the
+    /// "Start the server, then Try again." hint while not answering.
+    pub(super) fn failure_lines(&self, cx: &App) -> Vec<(String, Hsla)> {
+        let theme = cx.theme();
+        let (text, kind, past) = match (&self.offline.failure, self.offline_error(cx)) {
+            (Some(f), _) => (f.text.clone(), f.kind, f.past),
+            (None, Some(e)) => {
+                let kind = Offline::of(&e);
+                (e, kind, false)
+            }
+            (None, None) => return Vec::new(),
+        };
+        let first = if past {
+            theme.muted_foreground
+        } else {
+            match kind {
+                Offline::NotAnswering => theme.warning,
+                Offline::PasswordRefused | Offline::Other => theme.danger,
+            }
+        };
+        let mut lines: Vec<(String, Hsla)> = open_error_lines(&text).into_iter().enumerate().map(|(i, l)| (l, if i == 0 { first } else { theme.muted_foreground })).collect();
+        if !past && kind == Offline::NotAnswering {
+            lines.push(("Start the server, then Try again.".to_string(), theme.muted_foreground));
+        }
+        lines
+    }
+
+    /// The lines after the opening lines, with their colours.
+    pub(super) fn status_lines(&self, cx: &App) -> Vec<(String, Hsla)> {
+        let theme = cx.theme();
+        self.offline
+            .lines
+            .iter()
+            .map(|(_, t, tone)| {
+                let c = match tone {
+                    StatusTone::Muted => theme.muted_foreground,
+                    StatusTone::Normal => theme.foreground,
+                    StatusTone::Success => theme.success,
+                };
+                (t.clone(), c)
+            })
+            .collect()
+    }
+
+    /// The header's state: dot colour, whether the dot is a ring, the word
+    /// and its colour.
+    pub(super) fn header_state(&self, cx: &App) -> (Hsla, bool, &'static str, Hsla) {
+        let theme = cx.theme();
+        if self.held {
+            return (theme.muted_foreground, true, "Waiting for Connect", theme.foreground);
+        }
+        if self.session().is_some() {
+            return (theme.success, false, "Connected", theme.foreground);
+        }
+        if self.is_opening() || (self.offline.retrying && matches!(self.link, Link::Waiting)) || self.offline.agent.is_some() {
+            return (theme.warning, false, "Connecting…", theme.foreground);
+        }
+        match self.offline(cx) {
+            Some(Offline::NotAnswering) => (theme.warning, false, Offline::NotAnswering.words(), theme.warning),
+            Some(kind) => (theme.danger, false, kind.words(), theme.danger),
+            None => (theme.muted_foreground, true, "Not connected", theme.foreground),
+        }
+    }
+
+    /// The prompt's lead while it isn't live (the pill, its buttons, and
+    /// the Production tag), or None for the live pills.
+    pub(super) fn render_offline_lead(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let state = self.prompt_mode(cx);
+        let pill = |bg: Hsla, fg: Hsla| {
+            h_flex()
+                .flex_none()
+                .items_center()
+                .h(rems(1.375))
+                .gap(rems(0.375))
+                .pl(rems(0.5))
+                .pr(rems(0.1875))
+                .rounded(theme.radius)
+                .bg(bg)
+                .text_color(fg)
+                .text_size(rems(0.75))
+                .font_family(theme.font_family.clone())
+        };
+        let ring = |c: Hsla| div().flex_none().size(rems(0.5625)).rounded_full().border_1().border_color(c);
+        let el = match state {
+            PromptMode::Live => return None,
+            PromptMode::Held => h_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .h(rems(1.375))
+                        .px(rems(0.5))
+                        .rounded(theme.radius)
+                        .bg(jnana_ui::tokens::danger_tint(cx))
+                        .text_color(theme.danger)
+                        .text_size(rems(0.75))
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_family(theme.font_family.clone())
+                        .child("Production"),
+                )
+                .child(pill(theme.muted, theme.muted_foreground).pr(rems(0.5)).child("Waiting for Connect")),
+            PromptMode::Down(kind) => {
+                let p = pill(theme.muted, theme.muted_foreground).child("Not connected");
+                let p = if kind == Offline::PasswordRefused {
+                    let connection = self.connection;
+                    p.child(
+                        Button::new("terminal-enter-password")
+                            .outline()
+                            .xsmall()
+                            .label("Enter password…")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The user acts: once the password works,
+                                // the terminal reopens by itself.
+                                this.offline.stopped = false;
+                                cx.emit(TerminalEvent::EnterPassword { connection });
+                            })),
+                    )
+                } else {
+                    p
+                };
+                h_flex().child(p.child(Button::new("terminal-try-again").ghost().xsmall().label("Try again").on_click(cx.listener(|this, _, _, cx| this.try_again(cx)))))
+            }
+            PromptMode::Retrying => h_flex().child(
+                pill(jnana_ui::tokens::warning_tint(cx), theme.warning)
+                    .pr(rems(0.5))
+                    .child(ring(theme.warning))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Reconnecting…")),
+            ),
+            PromptMode::Agent(a) => h_flex().child(
+                pill(jnana_ui::tokens::warning_tint(cx), theme.warning)
+                    .child(ring(theme.warning))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(agent_pill_text(&a)))
+                    .child(stop_button("terminal-agent-reconnect-stop", cx)),
+            ),
+        };
+        Some(el.into_any_element())
+    }
+
+    /// Why ↵ didn't run, under the prompt.
+    pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let note = self.offline.note.as_ref().filter(|_| self.session().is_none())?;
+        Some(div().text_color(cx.theme().muted_foreground).whitespace_nowrap().child(note.clone()).into_any_element())
+    }
+
+    /// The strip while an agent reconnects (board f1), in place of its
+    /// usual strip: who, the attempt, why, and Stop.
+    pub(super) fn render_reconnect_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let a = self.offline.agent.as_ref()?;
+        let theme = cx.theme();
+        let name = self.connection_name(cx);
+        Some(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.primary.opacity(0.07))
+                .text_sm()
+                .child(div().flex_none().size(rems(0.625)).rounded_full().border_1().border_color(theme.primary))
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(format!("{} is reconnecting…", a.agent)))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(agent_strip_text(a, &name)))
+                .child(stop_button("terminal-agent-reconnect-stop-strip", cx).outline())
+                .into_any_element(),
+        )
+    }
+}
+
+fn stop_button(id: &'static str, cx: &Context<TerminalTab>) -> Button {
+    Button::new(id).ghost().xsmall().label("Stop").on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::StopAgentReconnect)))
+}
+
+/// Whether typed `text` is the client's own (help, close the tab, clear),
+/// which needs no server: it still runs while not connected. Anything
+/// else (SQL, psql's \d…) waits for a connection.
+pub(super) fn client_only(text: &str) -> bool {
+    let first = text.trim().trim_end_matches(';').split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    matches!(first.as_str(), "\\q" | "\\?" | "\\h" | "\\help" | "help" | "exit" | "quit" | "clear" | "\\!" | "\\cd" | "\\pwd" | "\\echo")
+}
+
+/// Begins an agent's failed run's block line ("Not run · not connected: …").
+pub(crate) const NOT_CONNECTED: &str = "Not run · not connected";
+
+/// "Reconnecting… 2 of 3 · Claude Code".
+fn agent_pill_text(a: &AgentReconnect) -> String {
+    format!("Reconnecting… {} of {} · {}", a.attempt, a.of, a.agent)
+}
+
+/// "Attempt 2 of 3. Shop Bad wasn’t answering. Why: “…”."
+fn agent_strip_text(a: &AgentReconnect, name: &str) -> String {
+    let why = a.why.trim();
+    if why.is_empty() {
+        format!("Attempt {} of {}. {name} wasn’t answering.", a.attempt, a.of)
+    } else {
+        format!("Attempt {} of {}. {name} wasn’t answering. Why: “{why}”.", a.attempt, a.of)
+    }
+}
+
+/// "Connected 16:44 · own connection, pid 41822."
+fn connected_text(at: &str, pid: Option<&str>) -> String {
+    match pid {
+        Some(p) => format!("Connected {at} · own connection, pid {p}."),
+        None => format!("Connected {at} · own connection."),
+    }
+}
+
+/// Why ↵ didn't run while not connected.
+fn not_run_note(kind: Offline, name: &str) -> String {
+    match kind {
+        Offline::PasswordRefused => "Not run: not connected (password refused). Enter password… or Try again, then ↵ runs it.".to_string(),
+        Offline::NotAnswering => format!("Not run: not connected ({name} isn’t answering). Try again, then ↵ runs it."),
+        Offline::Other => "Not run: not connected. Try again, then ↵ runs it.".to_string(),
+    }
+}
+
+/// The placeholder for the prompt's state (None: the engine's usual one;
+/// Retrying names the connection, so its text is made by the caller).
+fn placeholder_for(state: &PromptMode) -> Option<&'static str> {
+    match state {
+        PromptMode::Live => None,
+        PromptMode::Held => Some("Choose Connect to open its own connection"),
+        PromptMode::Down(Offline::PasswordRefused) => Some("Enter the password, or Try again, to run SQL"),
+        PromptMode::Down(_) => Some("Try again to run SQL"),
+        PromptMode::Retrying => Some("Opening…"),
+        PromptMode::Agent(_) => Some("Stop ends its attempts; then Try again is yours"),
+    }
+}
+
+/// The opening lines' failure: "Couldn't open its connection: …", then the
+/// server's own lines (FATAL 28P01 …), each on a line of its own.
+pub(super) fn open_error_lines(e: &str) -> Vec<String> {
+    let mut lines = e.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("");
+    std::iter::once(format!("Couldn’t open its connection: {first}")).chain(lines.map(str::to_string)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_read_as_the_sidebar_says_them() {
+        assert_eq!(Offline::of("Rejected for user postgres.\nFATAL 28P01: password authentication failed for user \"postgres\""), Offline::PasswordRefused);
+        assert_eq!(Offline::of("error connecting to server: Connection refused (os error 61)"), Offline::NotAnswering);
+        assert_eq!(Offline::of("database \"nope\" does not exist"), Offline::Other);
+        assert_eq!(Offline::PasswordRefused.words(), "Password refused");
+        assert_eq!(Offline::NotAnswering.words(), "Not answering");
+    }
+
+    #[test]
+    fn a_failed_open_keeps_the_server_s_lines_apart() {
+        let e = "Rejected for user postgres. Check the password.\nFATAL 28P01: password authentication failed for user \"postgres\"";
+        assert_eq!(
+            open_error_lines(e),
+            vec!["Couldn’t open its connection: Rejected for user postgres. Check the password.".to_string(), "FATAL 28P01: password authentication failed for user \"postgres\"".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_prompt_says_what_fixes_it() {
+        assert_eq!(placeholder_for(&PromptMode::Down(Offline::PasswordRefused)), Some("Enter the password, or Try again, to run SQL"));
+        assert_eq!(placeholder_for(&PromptMode::Down(Offline::NotAnswering)), Some("Try again to run SQL"));
+        assert_eq!(placeholder_for(&PromptMode::Held), Some("Choose Connect to open its own connection"));
+        assert_eq!(placeholder_for(&PromptMode::Live), None);
+        let a = AgentReconnect { agent: "Claude Code".into(), attempt: 2, of: 3, why: "check the orders count again after the restart".into() };
+        assert_eq!(placeholder_for(&PromptMode::Agent(a.clone())), Some("Stop ends its attempts; then Try again is yours"));
+        assert_eq!(agent_pill_text(&a), "Reconnecting… 2 of 3 · Claude Code");
+        assert_eq!(agent_strip_text(&a, "Shop Bad"), "Attempt 2 of 3. Shop Bad wasn’t answering. Why: “check the orders count again after the restart”.");
+        assert_eq!(connected_text("16:44", Some("41822")), "Connected 16:44 · own connection, pid 41822.");
+    }
+
+    #[test]
+    fn enter_with_sql_while_not_connected_says_why() {
+        assert_eq!(not_run_note(Offline::PasswordRefused, "Shop Bad"), "Not run: not connected (password refused). Enter password… or Try again, then ↵ runs it.");
+        assert_eq!(not_run_note(Offline::NotAnswering, "Shop Bad"), "Not run: not connected (Shop Bad isn’t answering). Try again, then ↵ runs it.");
+    }
+}

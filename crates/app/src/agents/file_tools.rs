@@ -1383,7 +1383,8 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             && let Some(r) = confirm.clone()
             && cx.update(|cx| file.read(cx).confirming().is_some())
         {
-            super::prompts::register(file.entity_id(), r, cx);
+            let connection = cx.update(|cx| file.read(cx).connection(cx));
+            super::prompts::register(file.entity_id(), super::prompts::Registered { connection, ..r }, cx);
             let open = Instant::now();
             while cx.update(|cx| file.read(cx).confirming().is_some()) && open.elapsed() < CONFIRM_WAIT {
                 sleep(cx, Duration::from_millis(100)).await;
@@ -1540,6 +1541,7 @@ async fn run_segments(
             tab: name.to_string(),
             statement: at.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
             file: true,
+            connection: None,
         });
         let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
         let stop = one.timed_out || one.error_text.is_some() || one.held.is_some() || one.asked.is_some_and(|a| !matches!(a, Asked::Confirmed | Asked::OnCard | Asked::AlwaysAllowed));

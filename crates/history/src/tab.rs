@@ -313,6 +313,28 @@ impl HistoryTab {
         self.key
     }
 
+    /// Phase 15c/15g: connection `from` was merged into `to`, and
+    /// `History::move_connection` already moved its rows. The tab shows
+    /// the same query on `to` (its key rekeyed the way the move did, so
+    /// the dropped connection's runs are there too) and reloads. Also used
+    /// with the ids swapped on Undo. False for a tab not on `from`.
+    pub fn move_connection(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.connection != from || from == to {
+            return false;
+        }
+        let engine = {
+            let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+            registry.profile(to).or_else(|| registry.profile(from)).map(|p| p.engine)
+        };
+        if let Some(engine) = engine {
+            self.key = QueryKey::moved(self.sql(), engine, from, to, self.key);
+        }
+        self.connection = to;
+        cx.emit(HistoryTabEvent::TitleChanged);
+        self.reload(cx);
+        true
+    }
+
     /// The query's text: the store's (its most recent original text), else
     /// the text the tab was opened with.
     pub fn sql(&self) -> &str {

@@ -88,6 +88,23 @@ impl<Q: PartialEq + Clone> ConnTab<Q> {
     }
 }
 
+impl<Q: PartialEq> ConnTab<Q> {
+    /// The tab that was in front, found in `moving` (the strip taken out
+    /// of this tab, in order): `front` indexes it.
+    fn front_query_of<'a>(&self, moving: &'a [Q]) -> Option<&'a Q> {
+        moving.get(self.front)
+    }
+}
+
+/// What [`ConnTabs::merge_into`] moved.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedTabs<Q> {
+    /// The tabs that moved, in strip order (the scratch first).
+    pub moved: Vec<Q>,
+    /// The merged-away connection's scratch tab, now an ordinary tab.
+    pub scratch: Option<Q>,
+}
+
 /// The connection tabs of a window, in strip order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnTabs<Q> {
@@ -303,6 +320,52 @@ impl<Q: PartialEq> ConnTabs<Q> {
         tab.front = tab.index_of(query).unwrap_or(0);
         tab.other_front = None;
         removed
+    }
+
+    /// Phase 15c: the merged-away connection `from`'s tabs join `to`, in
+    /// order, after `to`'s own. When `to` has no tab, `from`'s tab takes its
+    /// id in place (same position, same front tab). `from`'s scratch tab
+    /// becomes an ordinary tab, first of those that moved: `to`'s own
+    /// scratch is never replaced. When `from` was in front, `to` is, with
+    /// the same query tab in front. Returns the tabs that moved, scratch
+    /// first, and which of them was the scratch; `None` when `from` has no
+    /// tab.
+    pub fn merge_into(&mut self, from: Uuid, to: Uuid) -> Option<MergedTabs<Q>>
+    where
+        Q: Clone,
+    {
+        let from_ix = self.position(from)?;
+        if from == to {
+            return None;
+        }
+        let was_active = self.active == from_ix;
+        let mut moving = self.tabs[from_ix].scratch.take().into_iter().collect::<Vec<Q>>();
+        let scratch = moving.first().cloned();
+        moving.extend(std::mem::take(&mut self.tabs[from_ix].queries));
+        let front_q = self.tabs[from_ix].front_query_of(&moving).cloned();
+        let other_front = self.tabs[from_ix].other_front;
+        match self.position(to) {
+            None => {
+                let tab = &mut self.tabs[from_ix];
+                tab.id = to;
+                tab.queries = moving.clone();
+                tab.front = front_q.as_ref().and_then(|q| tab.index_of(q)).unwrap_or(0);
+            }
+            Some(_) => {
+                self.close(from);
+                let to_ix = self.position(to).expect("still open");
+                let tab = &mut self.tabs[to_ix];
+                tab.queries.extend(moving.iter().cloned());
+                if was_active {
+                    if let Some(ix) = front_q.as_ref().and_then(|q| tab.index_of(q)) {
+                        tab.front = ix;
+                    }
+                    tab.other_front = other_front;
+                    self.active = to_ix;
+                }
+            }
+        }
+        Some(MergedTabs { moved: moving, scratch })
     }
 
     /// Drops the tabs of connections `keep` rejects (deleted profiles) and
@@ -566,5 +629,44 @@ mod tests {
         tabs.clear_other(77);
         assert_eq!(tabs.front_query(), Some(&1));
         assert!(!tabs.show_other(Uuid::new_v4(), 1));
+    }
+
+    #[test]
+    fn a_merged_connection_with_no_kept_tab_takes_its_id_in_place() {
+        let [a, dropped, kept] = ids(3)[..] else { unreachable!() };
+        let mut tabs: ConnTabs<u32> = ConnTabs::default();
+        tabs.open(a);
+        tabs.open(dropped);
+        tabs.set_scratch(dropped, 10);
+        tabs.add_query(dropped, 11);
+        tabs.add_query(dropped, 12);
+        tabs.select_query(1);
+        let merged = tabs.merge_into(dropped, kept).expect("moved");
+        assert_eq!(merged.moved, vec![10, 11, 12]);
+        assert_eq!(merged.scratch, Some(10));
+        assert_eq!(order(&tabs), vec![a, kept], "same position");
+        assert_eq!(tabs.active_id(), Some(kept));
+        assert_eq!(tabs.front_query(), Some(&11), "the same tab in front");
+        assert!(tabs.scratch(kept).is_none(), "the dropped scratch is an ordinary tab now");
+    }
+
+    #[test]
+    fn a_merged_connection_joins_the_kept_one_after_its_tabs() {
+        let [dropped, kept] = ids(2)[..] else { unreachable!() };
+        let mut tabs: ConnTabs<u32> = ConnTabs::default();
+        tabs.open(kept);
+        tabs.set_scratch(kept, 1);
+        tabs.add_query(kept, 2);
+        tabs.open(dropped);
+        tabs.add_query(dropped, 20);
+        tabs.add_query(dropped, 21);
+        tabs.select_query(0);
+        let merged = tabs.merge_into(dropped, kept).expect("moved");
+        assert_eq!(merged.moved, vec![20, 21]);
+        assert_eq!(order(&tabs), vec![kept]);
+        assert_eq!(tabs.get(kept).expect("open").strip(), vec![1, 2, 20, 21]);
+        assert_eq!(tabs.scratch(kept), Some(&1), "the kept scratch stays");
+        assert_eq!(tabs.front_query(), Some(&20), "the front tab stays in front");
+        assert!(tabs.merge_into(dropped, kept).is_none(), "nothing left to move");
     }
 }

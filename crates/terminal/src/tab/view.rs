@@ -28,7 +28,7 @@ use gpui_kit::{
     ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window,
     anchored, deferred, div, point, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::{ConnStatus, ConnectionRegistry};
+use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
 use jnana_ui::AppIcon;
 
@@ -276,17 +276,10 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let (dot, status): (Hsla, &str) = if self.held {
-            (theme.muted_foreground, "Waiting for Connect")
-        } else if self.session().is_some() {
-            (theme.success, "Connected")
-        } else if self.is_opening() {
-            (theme.warning, "Connecting…")
-        } else if self.open_error().is_some() || matches!(registry.status(self.connection), ConnStatus::Failed(_)) {
-            (theme.danger, "Couldn't connect")
-        } else {
-            (theme.muted_foreground, "Not connected")
-        };
+        // The sidebar's words and colours (canvas "terminal not connected"):
+        // Password refused red, Not answering ochre; Production waiting for
+        // Connect is a muted ring, not a failure.
+        let (dot, ring, status, word) = self.header_state(cx);
         // D: the version, database and user are in the prompt's pills; the
         // header keeps the host and the session (hidden when narrow).
         let mut items: Vec<String> = Vec::new();
@@ -318,7 +311,12 @@ impl TerminalTab {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(h_flex().gap_1p5().child(div().size_1p5().rounded_full().bg(dot)).child(div().text_color(theme.foreground).child(status)))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(div().size_1p5().rounded_full().map(|d| if ring { d.border_1().border_color(dot) } else { d.bg(dot) }))
+                    .child(div().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+            )
             .children(items.into_iter().map(|i| div().whitespace_nowrap().child(i)))
             .child(div().flex_1())
             .when(self.held, |d| {
@@ -789,13 +787,19 @@ impl TerminalTab {
             Some(p) => format!("{version} on {}:{} · database {} as {}", p.host, p.port, p.database, p.user),
             None => version,
         };
-        let pid = match (self.pid(cx), self.held, self.open_error()) {
-            (Some(p), _, _) => format!("Own connection, {} {p}. ", pid_word(self.engine)),
-            (None, true, _) => "Its own connection opens when you choose Connect. ".to_string(),
-            (None, _, Some(e)) => format!("Couldn't open its connection: {e} "),
-            (None, _, None) if self.is_opening() => "Opening its own connection… ".to_string(),
-            (None, _, None) => "Its own connection opens when the prompt has focus. ".to_string(),
+        // A failed open (canvas "terminal not connected"): its lines of their
+        // own, the first in the state's colour, the server's muted; after
+        // it connects again they stay, muted, as history. Production waiting
+        // for Connect has its own line.
+        let failed = self.failure_lines(cx);
+        let (pid, held) = match (self.pid(cx), self.held) {
+            (Some(p), _) => (format!("Own connection, {} {p}. ", pid_word(self.engine)), None),
+            (None, true) => (String::new(), Some("Its own connection opens when you choose Connect. Production: nothing runs until then.")),
+            _ if !failed.is_empty() => (String::new(), None),
+            (None, false) if self.is_opening() => ("Opening its own connection… ".to_string(), None),
+            (None, false) => ("Its own connection opens when the prompt has focus. ".to_string(), None),
         };
+        let after = self.status_lines(cx);
         let help = match self.engine {
             Engine::Postgres => "Type \\? for commands, \\h for SQL help, \\q to close this tab.",
             Engine::MySql => "Type help for commands, \\G for vertical output.",
@@ -824,10 +828,13 @@ impl TerminalTab {
                     .min_w_0()
                     .text_color(theme.muted_foreground)
                     .child(div().whitespace_nowrap().text_color(theme.foreground).child(first))
+                    .children(failed.into_iter().map(|(l, c)| div().whitespace_nowrap().text_color(c).child(l)))
+                    .children(held.map(|h| div().whitespace_nowrap().child(h)))
                     .child(div().whitespace_nowrap().child(format!("{pid}SQL only: it never starts programs.")))
                     .when_some(self.keychain_wait(cx), |d, wait| d.child(div().whitespace_nowrap().child(wait)))
                     .child(div().whitespace_nowrap().child(help))
-                    .child(div().whitespace_nowrap().child(keys)),
+                    .child(div().whitespace_nowrap().child(keys))
+                    .children(after.into_iter().map(|(l, c)| div().whitespace_nowrap().text_color(c).child(l))),
             )
     }
 
@@ -972,7 +979,15 @@ impl TerminalTab {
         let right: Option<AnyElement> = waiting.or_else(|| {
             self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme))
         });
-        let first = h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true));
+        // Canvas "terminal not connected": while there is no session the
+        // prompt holds what fixes it (Not connected with Enter password… /
+        // Try again, Reconnecting…, an agent's attempt with Stop, or
+        // Production's Waiting for Connect) and a faint caret, never the live
+        // pills.
+        let first = match self.render_offline_lead(cx) {
+            Some(lead) => h_flex().items_center().child(div().mr(rems(0.5)).child(lead)).child(cursor_mark(theme.border, false)),
+            None => h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true)),
+        };
         h_flex()
             .id("terminal-prompt-line")
             .relative()
@@ -1568,8 +1583,14 @@ impl TerminalTab {
                 "Read and write".into()
             }
         });
-        let lead = copy.lead.len();
-        let text = format!("{}{}", copy.lead, copy.rest);
+        // The app's note for the agent (board f2/f3: "reconnected this
+        // terminal at 16:45 and is working in it."), after its name.
+        let (lead_text, rest) = match self.strip_note() {
+            Some(note) => (name.clone(), format!(" {note}")),
+            None => (copy.lead.clone(), copy.rest.clone()),
+        };
+        let lead = lead_text.len();
+        let text = format!("{lead_text}{rest}");
         let len = text.len();
         let highlights = vec![
             (0..lead, HighlightStyle { color: Some(theme.foreground), font_weight: copy.gone.then_some(FontWeight::MEDIUM), ..Default::default() }),
@@ -1666,6 +1687,7 @@ impl Render for TerminalTab {
         let rem = window.rem_size();
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
+        self.sync_offline_placeholder(window, cx);
         // The settings sheet first: it syncs its fields with the console.
         let sheet = self.render_settings_sheet(window, cx);
         // One transcript, as in a terminal: the client's opening lines, the
@@ -1705,6 +1727,11 @@ impl Render for TerminalTab {
         transcript.extend(self.render_ask(line_h, cx));
         transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));
+        // Why ↵ didn't run while not connected, under the prompt, in the
+        // opening lines' indent.
+        if let Some(note) = self.render_offline_note(cx) {
+            transcript.push(h_flex().gap_2().px_4().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(note)).into_any_element());
+        }
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
         v_flex()
@@ -1731,7 +1758,7 @@ impl Render for TerminalTab {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_header(cx))
-            .children(self.render_agent_strip(cx))
+            .children(self.render_reconnect_strip(cx).or_else(|| self.render_agent_strip(cx)))
             .child(
                 // The transcript, and the settings sheet beside it.
                 h_flex()

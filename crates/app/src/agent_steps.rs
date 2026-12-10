@@ -75,6 +75,22 @@ struct Connection {
     waiting_since: Option<DateTime<Local>>,
     /// The user released the connection: when, and from which agent.
     released: Option<(DateTime<Local>, String)>,
+    /// Entries that carry what the agent was told (a reconnect, board f4),
+    /// by entry index.
+    told: HashMap<usize, Told>,
+}
+
+/// An entry's line under its header and the exact answer the agent got
+/// (canvas terminal-offline, board f4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// "Attempt 2 of 3 · the server wasn’t answering · Why: “…”".
+    pub sub: String,
+    /// The answer as sent (JSON text).
+    pub answer: String,
+    pub at: DateTime<Local>,
+    /// A failure mark (✕) instead of the agent's.
+    pub failed: bool,
 }
 
 /// What the status of an agent on a connection is worked out from
@@ -151,6 +167,18 @@ impl AgentSteps {
         c.entries.push(entry);
         cx.notify();
         c.entries.len() - 1
+    }
+
+    /// Adds an entry with what the agent was told; returns its index.
+    pub fn push_told(&mut self, connection: Uuid, entry: Entry, told: Told, cx: &mut Context<Self>) -> usize {
+        let ix = self.push(connection, entry, cx);
+        self.conn(connection).told.insert(ix, told);
+        ix
+    }
+
+    /// What the agent was told on entry `ix`, when it carries it.
+    pub fn told(&self, connection: Uuid, ix: usize) -> Option<&Told> {
+        self.by_connection.get(&connection).and_then(|c| c.told.get(&ix))
     }
 
     /// Updates entry `ix` (an ask that was run gets its block).

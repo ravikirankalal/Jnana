@@ -171,6 +171,30 @@ fn a_query_that_never_ran_shows_its_text_and_opens_in_a_query_tab(cx: &mut TestA
     assert_eq!(events, [HistoryTabEvent::TitleChanged, HistoryTabEvent::OpenInQueryTab { connection, sql: SQL.into() }]);
 }
 
+/// Phase 15c/15g: after the store moved a merged connection's rows, the
+/// tab follows the query to the kept connection, runs and all.
+#[gpui_kit::test]
+fn a_merged_connections_history_tab_moves_with_its_runs(cx: &mut TestAppContext) {
+    let (history, from, key) = store();
+    let (tab, cx) = open(cx, Some(history.clone()), from, key);
+    let to = Uuid::new_v4();
+    let mut kept = jnana_db::ConnectionProfile::new(Engine::Postgres);
+    kept.id = to;
+    cx.update(|_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(kept, cx)));
+    // The store's writer would wake the watch from its own thread.
+    tab.update(cx, |t, _| t.stop_watching());
+    history.move_connection(from, to, Engine::Postgres).expect("move");
+    assert!(!tab.update(cx, |t, cx| t.move_connection(to, from, cx)), "not on that connection");
+    assert!(tab.update(cx, |t, cx| t.move_connection(from, to, cx)));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.connection(), to);
+        assert_eq!(t.key(), QueryKey::of(to, Engine::Postgres, SQL));
+        assert_eq!(t.runs().len(), 5);
+        assert_eq!(t.sql(), SQL);
+    });
+}
+
 #[gpui_kit::test]
 fn a_cleared_history_empties_the_tab_and_keeps_the_filters_and_text(cx: &mut TestAppContext) {
     let (history, connection, key) = store();

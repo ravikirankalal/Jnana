@@ -91,6 +91,8 @@ pub struct ImportDialog {
     imported: Vec<Imported>,
     undo: Option<usize>,
     undone: bool,
+    /// Copies the merge pass took that Undo import couldn't take back.
+    undo_left: Vec<String>,
     workspace: Option<WeakEntity<Workspace>>,
     _task: Option<Task<()>>,
 }
@@ -128,6 +130,7 @@ impl ImportDialog {
             imported: Vec::new(),
             undo: None,
             undone: false,
+            undo_left: Vec::new(),
             workspace,
             _task: None,
         };
@@ -257,7 +260,9 @@ impl ImportDialog {
         } else {
             Vec::new()
         };
-        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key)) {
+        // Phase 15e: a connection already saved is unticked, and its
+        // scripts still come (to the saved one).
+        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key) || (r.existing.is_some() && (bring.scripts || bring.statements))) {
             let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
             let id = match row.existing {
                 Some(id) => id,
@@ -351,6 +356,16 @@ impl ImportDialog {
                     d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
+                // Phase 15e: the import ends with the automatic merge pass,
+                // once its scripts and statements are in (two copies of one
+                // database become one, with Undo in the toast). The done
+                // page then names the connections that remain.
+                let store = ProfileStore::global(cx);
+                store.update(cx, |s, cx| s.run_pass(cx));
+                let mut imported = imported;
+                for row in &mut imported {
+                    row.id = store.read(cx).resolve(row.id);
+                }
                 this.imported = imported;
                 this.page = Page::Done;
                 cx.notify();
@@ -360,7 +375,7 @@ impl ImportDialog {
 
     fn undo_import(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.undo.take() {
-            crate::dbeaver::undo(ix, cx);
+            self.undo_left = crate::dbeaver::undo(ix, cx);
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| d.set_dbeaver_unread(true, cx));
             }
@@ -409,6 +424,27 @@ fn env_color(env: Environment, theme: &Theme) -> Hsla {
         Environment::Production => theme.danger,
         Environment::Staging => theme.warning,
         _ => theme.muted_foreground,
+    }
+}
+
+/// Step 2's order: folders as DBeaver lists them (connections outside one
+/// last), then by name ignoring case (QA 4, canvas order).
+fn sort_rows(plan: &mut [&PlanRow]) {
+    let folder = |r: &PlanRow| (r.imported.folder.is_none(), r.imported.folder.as_deref().map(str::to_lowercase));
+    plan.sort_by(|a, b| {
+        folder(a).cmp(&folder(b)).then_with(|| a.imported.profile.display_name().to_lowercase().cmp(&b.imported.profile.display_name().to_lowercase()))
+    });
+}
+
+/// The ochre line of a found connection already saved with other safety:
+/// it names the saved one, unless that has the row's own name (QA 4).
+fn safety_line(saved: &jnana_db::ConnectionProfile, row_name: &str) -> String {
+    let name = saved.display_name();
+    let env = saved.environment.map(|e| format!(", which is {}", e.label())).unwrap_or_default();
+    if name == row_name {
+        format!("Already in Jnana with other safety{env}. Its script goes to the saved one; compare the two after import.")
+    } else {
+        format!("Same database and user as {name}{env}. Its script goes to {name}; compare the two after import.")
     }
 }
 
@@ -635,8 +671,9 @@ impl ImportDialog {
         let mut folder: Option<Option<String>> = None;
         let mut plan: Vec<&PlanRow> = self.plan.iter().collect();
         // Folders first, as DBeaver lists them; connections outside one last.
-        plan.sort_by(|a, b| (a.imported.folder.is_none(), &a.imported.folder).cmp(&(b.imported.folder.is_none(), &b.imported.folder)));
-        for row in plan {
+        // QA 4: by name, ignoring case, within each folder (canvas order).
+        sort_rows(&mut plan);
+        for (ix, row) in plan.into_iter().enumerate() {
             if folder.as_ref() != Some(&row.imported.folder) {
                 folder = Some(row.imported.folder.clone());
                 if let Some(name) = &row.imported.folder {
@@ -669,7 +706,18 @@ impl ImportDialog {
             if comes.is_empty() {
                 comes.push("Connection only: no scripts linked to it".into());
             }
-            let comes = if existing {
+            // Phase 15e: a saved one names its twin; one whose safety
+            // differs says so in ochre (the scripts still go to it).
+            let saved = row.existing.and_then(|id| ProfileStore::global(cx).read(cx).profile(id).cloned());
+            let warn = saved.as_ref().is_some_and(|s| saved_safety_differs(s, row));
+            let comes = if let Some(s) = &saved {
+                let name = s.display_name();
+                if warn {
+                    safety_line(s, &p.display_name())
+                } else {
+                    format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))
+                }
+            } else if existing {
                 format!("Already in Jnana: adds {}", plural(row.scripts, "script"))
             } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
                 "You’ll set a password".into()
@@ -679,10 +727,13 @@ impl ImportDialog {
             let quiet = existing && !ticked;
             rows.push(
                 body_row(&theme)
-                    .id(ElementId::Name(format!("import-row-{}", row.key).into()))
+                    // QA 1: ids by position: two DBeaver connections can
+                    // share a key, and a duplicate id aborts the
+                    // accessibility tree.
+                    .id(("import-row", ix))
                     .when(quiet, |r| r.text_color(theme.muted_foreground))
                     .child(
-                        Checkbox::new(ElementId::Name(format!("import-tick-{}", row.key).into()))
+                        Checkbox::new(("import-tick", ix))
                             .checked(ticked)
                             .accessibility_label(p.display_name())
                             .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -730,15 +781,24 @@ impl ImportDialog {
                             .child(mark)
                             .child(div().truncate().child(words)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(comes))
+                    .child(
+                        // QA 4: wraps rather than cutting "adds 2 scripts".
+                        div()
+                            .id(("import-comes", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(if warn { theme.warning } else { theme.muted_foreground })
+                            .child(comes),
+                    )
                     .into_any_element(),
             );
         }
-        for u in &found.unsupported {
+        for (ix, u) in found.unsupported.iter().enumerate() {
             rows.push(
                 body_row(&theme)
                     .text_color(theme.muted_foreground)
-                    .child(Checkbox::new(ElementId::Name(format!("import-unsupported-{}", u.name).into())).disabled(true))
+                    .child(Checkbox::new(("import-unsupported", ix)).disabled(true))
                     .child(
                         h_flex()
                             .w(rems(10.5))
@@ -763,12 +823,14 @@ impl ImportDialog {
             );
         }
         let n = self.plan.len() + found.unsupported.len();
+        let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
+        let heading = if saved > 0 { format!("{n} connections · {saved} already saved") } else { format!("{n} connections") };
         v_flex()
             .gap_3()
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{n} connections")))
+                    .child(div().id("import-heading").font_weight(FontWeight::SEMIBOLD).child(heading))
                     .child(
                         div()
                             .text_sm()
@@ -897,9 +959,16 @@ impl ImportDialog {
                         "The connections, their copied scripts and their statements are gone again."
                     } else {
                         "Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."
-                    })),
+                    }))
+                    .children(
+                        self.undo_left
+                            .iter()
+                            .enumerate()
+                            .map(|(i, line)| div().id(ElementId::Name(format!("import-undo-left-{i}").into())).text_sm().text_color(theme.warning).child(line.clone())),
+                    ),
             )
-            .child(table("import-done", &theme).children(rows))
+            // Not "import-done": that is the Done button's id (QA 1).
+            .child(table("import-done-list", &theme).children(rows))
             .into_any_element()
     }
 
@@ -941,9 +1010,12 @@ impl ImportDialog {
                     .filter(|r| self.ticked.contains(&r.key) && (r.imported.profile.password.is_empty() || !self.bring.passwords))
                     .count();
                 let need = self.plan.iter().filter(|r| self.ticked.contains(&r.key) && !r.imported.needs_you.is_empty()).count();
+                // Phase 15e: saved ones are unticked; their scripts still come.
+                let saved = self.plan.iter().filter(|r| r.existing.is_some()).count();
                 note = h_flex()
                     .gap_1()
                     .child(format!("{selected} selected ·"))
+                    .when(saved > 0, |n| n.child(format!("{saved} already saved, their scripts come along ·")))
                     .child(div().text_color(theme.success).child(format!("{ok} signs in")))
                     .child("·")
                     .child(div().text_color(theme.danger).child(format!("{refused} refused")))
@@ -974,7 +1046,9 @@ impl ImportDialog {
                 );
             }
             Page::Importing | Page::Done => {
-                note = if self.undone {
+                note = if self.undone && !self.undo_left.is_empty() {
+                    div().child("Undone, except the merged copies listed above.").into_any_element()
+                } else if self.undone {
                     div().child("Undone: the connections, copied scripts and their statements are gone.").into_any_element()
                 } else {
                     h_flex()
@@ -1048,4 +1122,82 @@ pub fn open(window: &mut Window, cx: &mut App) {
 /// "1 script", "3 scripts".
 fn plural(n: usize, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
+}
+
+/// Phase 15e: whether the DBeaver copy `row` differs in safety from the
+/// saved connection it matches (the ochre line): Production on one side,
+/// read only, Confirm commits, TLS (decision 2's list; agent access is
+/// Jnana's own, so the DBeaver copy has none to differ in).
+fn saved_safety_differs(saved: &jnana_db::ConnectionProfile, row: &PlanRow) -> bool {
+    copy_differs(saved, &row.imported.profile, row.environment)
+}
+
+/// `copy` landing in `environment` differs in safety from `saved`.
+fn copy_differs(saved: &jnana_db::ConnectionProfile, copy: &jnana_db::ConnectionProfile, environment: Environment) -> bool {
+    let mut copy = copy.clone();
+    copy.environment = Some(environment);
+    let open = jnana_connections::merge::OpenState::default();
+    !jnana_connections::merge::differences(saved, &copy, &open).is_empty()
+}
+
+#[cfg(test)]
+mod twin_tests {
+    use super::*;
+
+    #[test]
+    fn a_production_twin_differs_and_a_plain_one_doesnt() {
+        let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        saved.host = "db.example.internal".into();
+        saved.database = "ledger".into();
+        saved.user = "app_ledger".into();
+        saved.environment = Some(Environment::Development);
+        let copy = saved.clone();
+        assert!(!copy_differs(&saved, &copy, Environment::Development));
+        saved.environment = Some(Environment::Production);
+        assert!(copy_differs(&saved, &copy, Environment::Development));
+        assert!(!copy_differs(&saved, &copy, Environment::Production));
+    }
+
+    /// QA 4: rows by name ignoring case within a folder; loose ones last.
+    #[test]
+    fn rows_sort_by_name_ignoring_case() {
+        let row = |name: &str, folder: Option<&str>| {
+            let mut profile = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+            profile.name = name.into();
+            PlanRow {
+                imported: dbeaver::Imported {
+                    project: "General".into(),
+                    dbeaver_id: name.into(),
+                    folder: folder.map(str::to_string),
+                    description: String::new(),
+                    profile,
+                    open_in: None,
+                    brings: Vec::new(),
+                    needs_you: Vec::new(),
+                },
+                key: name.into(),
+                existing: None,
+                scripts: 0,
+                statements: 0,
+                environment: Environment::Development,
+            }
+        };
+        let rows = [row("shop", None), row("Ledger", Some("Prod")), row("analytics", Some("Prod")), row("Billing", None)];
+        let mut plan: Vec<&PlanRow> = rows.iter().collect();
+        sort_rows(&mut plan);
+        let names: Vec<&str> = plan.iter().map(|r| r.imported.profile.name.as_str()).collect();
+        assert_eq!(names, ["analytics", "Ledger", "Billing", "shop"]);
+    }
+
+    /// QA 4: the ochre line names the saved twin, never the row itself.
+    #[test]
+    fn the_safety_line_doesnt_name_the_row_itself() {
+        let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        saved.name = "Ledger".into();
+        saved.environment = Some(Environment::Production);
+        let own = safety_line(&saved, "Ledger");
+        assert!(!own.contains("as Ledger") && own.starts_with("Already in Jnana with other safety, which is Production."), "{own}");
+        let other = safety_line(&saved, "ledger-prod");
+        assert!(other.starts_with("Same database and user as Ledger, which is Production."), "{other}");
+    }
 }
