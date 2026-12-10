@@ -4,7 +4,7 @@ The same database ends up in Jnana's list twice. The user types "Local Oracle" b
 
 This phase catches a duplicate before it is saved, merges the harmless ones by itself with an Undo, and asks only when the two copies differ in something that matters for safety.
 
-Status: **built** (10 Dec 2026), parts 15a to 15g; tests are written but not run, and QA is pending. The plan follows the canvas "Jnana: duplicate connections" (https://claude.ai/artifact/RJZbvJ5nQWC6o954JtKK7D, version 6, approved by the project owner on 9 Dec; source in `docs/prototype/connection-dedupe/project/`) and the decisions below, which answer the canvas's "Still open" list.
+Status: **built** (10 Dec 2026), parts 15a to 15g built and tested, plus 15h (the terminal not connected and the agent's reconnect, added); QA rounds 1 to 3 passed on screen, the last on-screen round is paused. The plan follows the canvas "Jnana: duplicate connections" (https://claude.ai/artifact/RJZbvJ5nQWC6o954JtKK7D, version 6, approved by the project owner on 9 Dec; source in `docs/prototype/connection-dedupe/project/`) and the decisions below, which answer the canvas's "Still open" list.
 
 This phase is mostly UI, so everything visual was drawn first, as the standing rule asks. It adds no shortcut and no Preferences entry (decision 12).
 
@@ -293,7 +293,7 @@ Unit and headless tests are written with the code and run together in the QA pha
 
 ## Status
 
-Built on branch `phase15/connection-dedupe` (10 Dec 2026; code committed through fead970). The canvas (version 6) and the decisions above were given on 9 Dec. Unit and headless tests were written with the code; four QA rounds have run since and their fixes are in (see QA rounds). The per-part rows below say "tests written, not run" as the owners first reported them; a last full pass is still to do.
+Built on branch `phase15/connection-dedupe` (10 Dec 2026; code committed through fead970). The canvas (version 6) and the decisions above were given on 9 Dec. Tests: the full workspace suite passed, 2179 passed and 0 failed, at fdba543 (10 Dec, 11:40Z), and the live database tests passed earlier (35 + 4, 09:41Z). QA rounds 1 to 3 passed on screen; the last on-screen round is paused at the user's request (see QA rounds).
 
 No open questions. The design agent updates the canvas's entry-points board to match decisions 7 to 9: the Preferences "Ask again" row goes, and the "To confirm" tags on the paste and first-run rows are settled.
 
@@ -301,16 +301,16 @@ No open questions. The design agent updates the canvas's entry-points board to m
 
 | Part | Owner | State | Commits |
 |---|---|---|---|
-| 15a | db-owner | Built; tests written, not run | 0831bfe, 47a315c |
-| 15b | shell-owner | Built; tests written, not run | b3698c4 |
-| 15c | shell-owner | Built; tests written, not run | f40e7e6, 273e517 |
-| 15d | shell-owner | Built; tests written, not run | b3698c4 |
-| 15e | shell-owner | Built; tests written, not run | 273e517 |
-| 15f | explorer-owner | Built; tests written, not run | 273e517 |
-| 15g | query-owner | Built; tests written, not run | 8f371e3, cd51a87 |
-| 15h (added) | shell-owner, terminal | Done (10 Dec): the terminal's not-connected states and the agent's `reconnect` (see below) | fead970 (the first version, 63f2efc, is replaced) |
+| 15a | db-owner | Built and tested | 0831bfe, 47a315c |
+| 15b | shell-owner | Built and tested | b3698c4 |
+| 15c | shell-owner | Built and tested | f40e7e6, 273e517 |
+| 15d | shell-owner | Built and tested | b3698c4 |
+| 15e | shell-owner | Built and tested | 273e517 |
+| 15f | explorer-owner | Built and tested | 273e517 |
+| 15g | query-owner | Built and tested | 8f371e3, cd51a87 |
+| 15h (added) | shell-owner, terminal | Built; unit and app tests pass, not yet checked on screen: the terminal's not-connected states and the agent's `reconnect` (see below) | fead970 (the first version, 63f2efc, is replaced) |
 | Docs | docs | Done (10 Dec): AGENTS.md (`connection_merged`, Reconnecting), HLD.html (D18, D17, D12, safety model, persistence) | d5f6710, then this update |
-| QA | qa | Four rounds run and fixed (10 Dec, below); a last full pass is pending | see below |
+| QA | qa | Rounds 1 to 3 passed on screen (D1 to D9, D-A to D-J, and board 4's import matched the canvas); the last on-screen round (import a11y panic fix, Scan again disabled, import wraps, merge copy, the not-connected terminal) is paused at the user's request | see below |
 
 ### 15h: the terminal not connected, and the agent reconnects (added 10 Dec)
 
@@ -322,7 +322,7 @@ Not in the original plan. The canvas "terminal not connected" (`docs/prototype/t
 
 ### QA rounds (10 Dec)
 
-From the commit messages; the docs agent did not run the tests. Each round was fixed by the owners and rechecked.
+Rounds 1 to 3 (items 1 to 3) passed on screen: D1 to D9, D-A to D-J, and board 4's import matched the canvas. Round 4 is the last on-screen round; it is paused at the user's request, and its fixes (item 4) are not yet checked on screen, nor is 15h. The lists are from the commit messages.
 
 1. **First QA** (4f6598f, 8f168a3, 266aa8a, 85008e1, 95913d8, e4cc161): Compare… and Merge with… open the sheet after the Workspace update (no re-entrancy panic); Undo works after the kept connection is used (and says when it can't), and records kept both; the dropped copy's remembered tabs come back; Save anyway keeps apart from every twin; the toast names each copy and sits clear of the header; the Start view shows the twin note and environment; a profile is "named" only with a non-empty name, and an empty name, group, colour or password never wins a merge; passwords entered in the prompt or Edit are kept (keychain box ticked by default), delete and merge forget the dropped id's keychain entries and Undo restores them; keychain writes re-read the vault so an older copy (the `--mcp` relay) can't erase a newer password.
 2. **Recheck** (b4a0ce3): every answer for a merged-away id carries `connection_merged`, refusals too, and holds follow merges; the merge toast goes when its merge is undone; a failed terminal answers "not connected"; `JNANA_DBEAVER_DATA` for automation builds.
