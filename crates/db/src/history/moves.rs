@@ -10,9 +10,8 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::identity::{QueryKey, normalize, normalize_by};
+use super::identity::QueryKey;
 use crate::Engine;
-use crate::sql::LexRules;
 
 /// What [`super::History::move_connection`] changed, for
 /// [`super::History::undo_move`]. Kept in memory until quit.
@@ -101,15 +100,7 @@ impl MovedHistory {
 /// the normalisation that made `old` (the engine's, or the guessed one of an
 /// imported statement), else the engine's.
 fn rekey(text: &str, engine: Engine, from: uuid::Uuid, to: uuid::Uuid, old: &[u8; 16]) -> QueryKey {
-    let by_engine = normalize(text.trim(), engine);
-    if QueryKey::of_normalized(from, &by_engine).0 == *old {
-        return QueryKey::of_normalized(to, &by_engine);
-    }
-    let by_hint = normalize_by(text.trim(), LexRules::hint(text));
-    if QueryKey::of_normalized(from, &by_hint).0 == *old {
-        return QueryKey::of_normalized(to, &by_hint);
-    }
-    QueryKey::of_normalized(to, &by_engine)
+    QueryKey::moved(text, engine, from, to, QueryKey(*old))
 }
 
 fn stats_of(tx: &Connection, id: i64) -> rusqlite::Result<Option<QueryStats>> {

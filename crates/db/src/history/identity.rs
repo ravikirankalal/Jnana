@@ -86,6 +86,23 @@ impl QueryKey {
         Self(key)
     }
 
+    /// The key a query stored as `old` on `from` has after its connection's
+    /// history moved to `to` ([`super::History::move_connection`], phase
+    /// 15a): `text` normalised the way that made `old` (the engine's rules,
+    /// else the guessed ones of an imported statement), else by the
+    /// engine's. Any spelling of the query gives the same key.
+    pub fn moved(text: &str, engine: Engine, from: uuid::Uuid, to: uuid::Uuid, old: QueryKey) -> QueryKey {
+        let by_engine = normalize(text.trim(), engine);
+        if Self::of_normalized(from, &by_engine) == old {
+            return Self::of_normalized(to, &by_engine);
+        }
+        let by_hint = normalize_by(text.trim(), LexRules::hint(text));
+        if Self::of_normalized(from, &by_hint) == old {
+            return Self::of_normalized(to, &by_hint);
+        }
+        Self::of_normalized(to, &by_engine)
+    }
+
     pub fn to_hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -141,6 +158,8 @@ mod tests {
         assert_ne!(QueryKey::of(a, pg, "SELECT 1"), QueryKey::of(a, pg, "SELECT 2"));
         let k = QueryKey::of(a, pg, "SELECT 1");
         assert_eq!(QueryKey::from_hex(&k.to_hex()), Some(k));
+        // A move to `b` gives the key the query has there, from any spelling.
+        assert_eq!(QueryKey::moved("select   1;", pg, a, b, k), QueryKey::of(b, pg, "SELECT 1"));
         assert_eq!(QueryKey::from_hex("zz"), None);
     }
 }
