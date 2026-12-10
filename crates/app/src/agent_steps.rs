@@ -84,7 +84,7 @@ struct Connection {
 /// (canvas terminal-offline, board f4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
-    /// "Attempt 2 of 3 · the server wasn’t answering · Why: “…”".
+    /// "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “…”".
     pub sub: String,
     /// The answer as sent (JSON text).
     pub answer: String,

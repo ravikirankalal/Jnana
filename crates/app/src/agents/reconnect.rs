@@ -346,6 +346,12 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
     };
     if let Some(pid) = alive {
         let outcome = Outcome::Connected { pid, attempts: 0 };
+        cx.update(|cx| {
+            let registry = ConnectionRegistry::global(cx);
+            if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
+                registry.update(cx, |r, cx| r.reconnect(connection, cx));
+            }
+        });
         let (title, sub) = activity_words(agent, &what, why, &outcome);
         record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, false, cx);
         return outcome;
@@ -492,6 +498,13 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             }
         });
         finish(key, &outcome, cx);
+        // QA recheck 4 (D-b): the server answers again, so the
+        // connection's other sessions found lost come back too (as the
+        // status bar's Reconnect): no "Session lost" left behind.
+        let registry = ConnectionRegistry::global(cx);
+        if clears_lost(&outcome, registry.read(cx).is_lost(connection)) {
+            registry.update(cx, |r, cx| r.reconnect(connection, cx));
+        }
     });
     let (title, sub) = activity_words(agent, &what, why, &outcome);
     let by_user = matches!(outcome, Outcome::Stopped { .. });
@@ -775,20 +788,48 @@ fn end_line(agent: &str, outcome: &Outcome) -> Option<String> {
     }
 }
 
+/// Whether a terminal's reconnect also reconnects its connection's lost
+/// sessions: once it connected (the server answers) and some are lost.
+fn clears_lost(outcome: &Outcome, lost: bool) -> bool {
+    lost && matches!(outcome, Outcome::Connected { .. })
+}
+
+/// " · pid 41822", or nothing without one.
+fn pid_words(pid: &str) -> String {
+    if pid.trim().is_empty() { String::new() } else { format!(" · pid {}", pid.trim()) }
+}
+
+/// ", 2 s and 5 s apart": the gaps the attempts actually had.
+fn gaps_words(attempts: u8) -> String {
+    let gaps: Vec<String> = GAPS.iter().take(usize::from(attempts.saturating_sub(1))).map(|g| format!("{} s", g.as_secs())).collect();
+    match gaps.as_slice() {
+        [] => String::new(),
+        [one] => format!(", {one} apart"),
+        many => format!(", {} apart", many.join(" and ")),
+    }
+}
+
 /// Activity's header and line under it (board f4).
 pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> (String, String) {
     let why = format!("Why: “{}”", why.trim());
     match outcome {
-        Outcome::Connected { attempts: 0, .. } => {
-            (format!("{agent}’s reconnect: already connected"), format!("{what} answered just now · nothing was tried · {why}"))
-        }
-        Outcome::Connected { attempts, .. } => (
-            format!("{agent} reconnected {what}"),
-            format!("Attempt {attempts} of {ATTEMPTS} · the server wasn’t answering · {why}"),
+        // QA recheck 4 (D-a): each line from its own result; a failure is
+        // said only for the attempts that failed.
+        Outcome::Connected { pid, attempts: 0 } => (
+            format!("{agent}’s reconnect: already connected"),
+            format!("{what} answered just now{} · nothing was tried · {why}", pid_words(pid)),
         ),
+        Outcome::Connected { pid, attempts } => {
+            let before = match attempts - 1 {
+                0 => String::new(),
+                1 => " (attempt 1 didn’t answer)".to_string(),
+                n => format!(" (attempts 1 to {n} didn’t answer)"),
+            };
+            (format!("{agent} reconnected {what}"), format!("Reconnected on attempt {attempts} of {ATTEMPTS}{before}{} · {why}", pid_words(pid)))
+        }
         Outcome::NotConnected { reason: "not_answering", attempts, .. } if *attempts > 0 => (
             format!("{agent}’s reconnect: still not answering"),
-            format!("{attempts} of {ATTEMPTS} attempts, {} s and {} s apart · nothing ran · {why}", GAPS[0].as_secs(), GAPS[1].as_secs()),
+            format!("{attempts} of {ATTEMPTS} attempts{} · none answered · nothing ran · {why}", gaps_words(*attempts)),
         ),
         Outcome::NotConnected { attempts: 0, retry_after, .. } => (
             format!("{agent}’s reconnect: not tried again yet"),
@@ -928,13 +969,48 @@ mod tests {
     fn activity_says_who_why_and_how_it_went() {
         let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "check the orders count again after the restart", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
-        assert_eq!(sub, "Attempt 2 of 3 · the server wasn’t answering · Why: “check the orders count again after the restart”");
-        let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::Stopped { attempts: 1 });
+        assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “check the orders count again after the restart”");
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "y", &Outcome::Stopped { attempts: 1 });
         assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
         let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
-        assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · nothing ran"), "{sub}");
+        assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · none answered · nothing ran"), "{sub}");
+    }
+
+    /// QA recheck 4 (D-b): a connected terminal brings back its
+    /// connection's lost sessions; nothing else does.
+    #[test]
+    fn only_a_connected_reconnect_clears_the_lost_state() {
+        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, true));
+        assert!(clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 0 }, true));
+        assert!(!clears_lost(&Outcome::Connected { pid: "1".into(), attempts: 1 }, false), "nothing lost: nothing to do");
+        assert!(!clears_lost(&Outcome::Stopped { attempts: 1 }, true));
+        let later = SystemTime::now() + RETRY_AFTER;
+        assert!(!clears_lost(&Outcome::NotConnected { reason: "not_answering", detail: String::new(), attempts: 3, retry_after: later }, true));
+    }
+
+    /// QA recheck 4 (D-a): every kind of entry says its own result; only
+    /// the failed attempts are said as failed.
+    #[test]
+    fn each_activity_line_says_its_own_result() {
+        let sub = |o: Outcome| activity_words("Claude Code", "Shop Proxy", "y", &o).1;
+        let first = sub(Outcome::Connected { pid: "32762".into(), attempts: 1 });
+        assert_eq!(first, "Reconnected on attempt 1 of 3 · pid 32762 · Why: “y”");
+        assert!(!first.contains("answering") && !first.contains("didn’t"), "attempt 1 connected: no failure in its line");
+        assert_eq!(sub(Outcome::Connected { pid: "9".into(), attempts: 3 }), "Reconnected on attempt 3 of 3 (attempts 1 to 2 didn’t answer) · pid 9 · Why: “y”");
+        assert_eq!(sub(Outcome::Connected { pid: "32751".into(), attempts: 0 }), "Shop Proxy answered just now · pid 32751 · nothing was tried · Why: “y”");
+        let later = SystemTime::now() + RETRY_AFTER;
+        assert!(sub(Outcome::NotConnected { reason: "not_answering", detail: "x".into(), attempts: 0, retry_after: later }).starts_with("Called before "));
+        assert_eq!(
+            sub(Outcome::NotConnected { reason: "failed", detail: "database \"nope\" does not exist".into(), attempts: 1, retry_after: later }),
+            "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran · Why: “y”"
+        );
+        assert_eq!(sub(Outcome::Stopped { attempts: 2 }), "After attempt 2 · Try again stayed yours");
+        assert!(sub(Outcome::PasswordRefused { refused_at: later }).starts_with("The password was refused at "));
+        assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect · Why: “y”");
+        assert_eq!(gaps_words(1), "");
+        assert_eq!(gaps_words(2), ", 2 s apart");
     }
 
     #[test]
