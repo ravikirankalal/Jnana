@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LinkButton</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<button type="button" style="{{s.link}}"><dc-import name="Icon" icon="{{icon}}" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span>{{label}}</span><span style="{{s.detail}}">{{detail}}</span><span aria-hidden="true">›</span></button>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"terminal"},"label":{"editor":"text","default":"Terminal 2"},"detail":{"editor":"text","default":"· block 6"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":160,"height":20}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    return {
+      theme, icon: this.props.icon ?? 'terminal', label: this.props.label ?? 'Terminal 2', detail: this.props.detail ?? '· block 6',
+      s: {
+        link: 'display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0; border: 0; background: transparent; color: ' + t.primary + '; font: 400 12px ' + t.sans + '; cursor: pointer; white-space: nowrap;',
+        detail: 'color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

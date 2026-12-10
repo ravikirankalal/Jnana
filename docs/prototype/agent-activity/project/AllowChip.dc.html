@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AllowChip</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <span style="{{s.anchor}}">
+    <button type="button" aria-haspopup="menu" aria-expanded="{{expanded}}" style="{{s.chip}}"><dc-import name="Icon" icon="check" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span style="{{s.chipText}}">Always allowed: {{kinds}}</span><dc-import name="Icon" icon="chevronDown" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></button>
+    <sc-if value="{{open}}" hint-placeholder-val="{{ false }}">
+      <div role="menu" style="{{s.menu}}">
+        <sc-for list="{{items}}" as="m" hint-placeholder-count="4">
+          <div role="menuitemcheckbox" aria-checked="{{m.on}}" style="{{s.item}}"><span style="{{s.check}}"><sc-if value="{{m.checked}}" hint-placeholder-val="{{ true }}"><dc-import name="Icon" icon="check" tone="normal" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></sc-if></span><span style="{{s.itemText}}">{{m.label}} <span style="{{s.detail}}">{{m.detail}}</span></span></div>
+        </sc-for>
+        <div role="separator" style="{{s.sep}}"></div>
+        <div role="menuitem" style="{{s.item}}"><span style="{{s.check}}"><dc-import name="Icon" icon="settings" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></span><span>Preferences › Agents…</span></div>
+      </div>
+    </sc-if>
+  </span>
+  <dc-import name="Button" label="{{revoke}}" variant="outline" theme="{{theme}}" hint-size="64px,24px"></dc-import>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"kinds":{"editor":"text","default":"commits"},"open":{"editor":"boolean","default":false},"items":{"editor":"text","default":"Edits without asking|asks each time|off § Deletes without asking|asks each time|off § Schema changes without asking|asks each time|off § Commits without asking|COMMIT · since 16:38|on"},"revoke":{"editor":"text","default":"Revoke"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":342,"height":24}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const open = this.props.open === true || this.props.open === 'true';
+    const raw = this.props.items ?? 'Edits without asking|asks each time|off § Deletes without asking|asks each time|off § Schema changes without asking|asks each time|off § Commits without asking|COMMIT · since 16:38|on';
+    const items = String(raw).split('§').map(x => { const [label, detail, on] = x.trim().split('|'); return { label, detail: '· ' + detail, on: on === 'on' ? 'true' : 'false', checked: on === 'on' }; });
+    return {
+      theme, open, expanded: open ? 'true' : 'false', kinds: this.props.kinds ?? 'commits', items, revoke: this.props.revoke ?? 'Revoke',
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 8px; font-family: ' + t.sans + ';',
+        anchor: 'position: relative; flex: 1; min-width: 0; display: flex;',
+        chip: 'max-width: 100%; display: inline-flex; align-items: center; gap: 6px; height: 24px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.tone.agent.line + '; background: ' + t.tone.agent.faint + '; color: ' + t.primary + '; font: 500 12px ' + t.sans + '; cursor: pointer;',
+        chipText: 'min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+        menu: 'position: absolute; top: 28px; left: 0; z-index: 10; width: 320px; box-sizing: border-box; padding: 4px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: 0 8px 24px rgba(0,0,0,0.3); color: ' + t.fg + '; font-size: 12.5px; line-height: 18px;',
+        item: 'display: flex; align-items: flex-start; gap: 8px; padding: 4px 8px; border-radius: 4px;',
+        check: 'flex: none; width: 12px; height: 18px; display: inline-flex; align-items: center;',
+        itemText: 'flex: 1; min-width: 0;',
+        detail: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        sep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

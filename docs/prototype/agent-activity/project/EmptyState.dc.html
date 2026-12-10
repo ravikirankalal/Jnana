@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EmptyState</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <dc-import name="Icon" icon="{{icon}}" tone="muted" size="{{iconSize}}" theme="{{theme}}" hint-size="20px,20px"></dc-import>
+  <div style="{{s.text}}">
+    <div style="{{s.title}}">{{title}}</div>
+    <div style="{{s.body}}">{{body}}</div>
+  </div>
+  <sc-if value="{{hasAction}}" hint-placeholder-val="{{ true }}"><button type="button" style="{{s.action}}">{{action}}</button></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"layout":{"editor":"text","default":"center"},"icon":{"editor":"text","default":"agent"},"title":{"editor":"text","default":"Nothing yet"},"body":{"editor":"text","default":"What Claude Code does on Shop shows here, step by step, with its reasons and where it happened."},"action":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":340,"height":150}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const center = (this.props.layout ?? 'center') === 'center';
+    const action = this.props.action ?? '';
+    return {
+      theme, icon: this.props.icon ?? 'agent', iconSize: center ? 'large' : 'small', title: this.props.title ?? 'Nothing yet',
+      body: this.props.body ?? 'What Claude Code does on Shop shows here, step by step, with its reasons and where it happened.',
+      action, hasAction: action !== '',
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; font-family: ' + t.sans + '; color: ' + t.fg + '; ' + (center ? 'flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 32px 24px;' : 'flex-direction: row; align-items: flex-start; gap: 8px; padding: 8px 4px;'),
+        text: 'display: flex; flex-direction: column; gap: 2px; min-width: 0;' + (center ? '' : ' flex: 1;'),
+        title: 'font-size: 13px; line-height: 20px; font-weight: 600;',
+        body: 'font-size: 12.5px; line-height: 18px; color: ' + t.mutedFg + ';',
+        action: 'height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: transparent; color: ' + t.fg + '; font: 500 12px ' + t.sans + '; cursor: pointer; flex: none;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

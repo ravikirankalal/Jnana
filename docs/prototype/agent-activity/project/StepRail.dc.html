@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StepRail</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <div role="group" aria-label="{{aria}}" style="{{s.ticks}}">
+    <sc-for list="{{ticks}}" as="k" hint-placeholder-count="30">
+      <span aria-label="{{k.aria}}" style="{{k.hit}}"><span style="{{k.bar}}"></span></span>
+    </sc-for>
+    <sc-if value="{{hasPick}}" hint-placeholder-val="{{ false }}"><span role="tooltip" style="{{s.tip}}">{{pickText}}</span></sc-if>
+  </div>
+  <span style="{{s.label}}">{{label}}</span>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"slots":{"editor":"text","default":"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1"},"hot":{"editor":"boolean","default":false},"label":{"editor":"text","default":"Waiting 2 min 10 s"},"span":{"editor":"text","default":"10 minutes"},"pick":{"editor":"number","default":-1},"pickText":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":16}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const raw = this.props.slots ?? '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1';
+    const slots = (Array.isArray(raw) ? raw : String(raw).split(',')).map(x => Number(x) || 0);
+    const hot = this.props.hot === true || this.props.hot === 'true';
+    const pick = Number(this.props.pick ?? -1);
+    const n = slots.length;
+    // One tick per slot, newest on the right. 30 slots: 4 px ticks, 2 px apart (today’s size).
+    // More slots keep the same overall width with 2 px ticks, 1 px apart.
+    const w = n > 30 ? 2 : 4, gap = n > 30 ? 1 : 2;
+    const span = this.props.span ?? '10 minutes';
+    const total = slots.reduce((a, b) => a + b, 0);
+    const ticks = slots.map((c, i) => {
+      const k = Math.min(c, 3);
+      const picked = i === pick;
+      const color = picked ? t.primary : (k === 0 ? t.border : (hot && i >= n - 2 ? t.primary : t.mutedFg));
+      return {
+        aria: c + (c === 1 ? ' step' : ' steps'),
+        hit: 'flex: none; display: inline-flex; align-items: flex-end; height: 16px; width: ' + (w + gap) + 'px; cursor: pointer;' + (picked ? ' background: ' + t.tone.agent.tint + '; border-radius: 2px;' : ''),
+        bar: 'display: block; width: ' + w + 'px; height: ' + (k === 0 ? 2 : 4 * (1 + k)) + 'px; border-radius: 1px; background: ' + color + ';'
+      };
+    });
+    // The tooltip stays inside the header: it starts near the slot but never past its left edge or beyond the label.
+    const tipLeft = Math.max(0, Math.min(pick * (w + gap) - 70, 30));
+    return {
+      ticks, label: this.props.label ?? 'Waiting 2 min 10 s',
+      aria: total + (total === 1 ? ' step' : ' steps') + ' in the last ' + span + ', newest on the right',
+      hasPick: pick >= 0, pickText: this.props.pickText ?? '',
+      s: {
+        wrap: 'width: 100%; display: flex; align-items: flex-end; gap: 8px; font-family: ' + t.sans + ';',
+        ticks: 'position: relative; flex: none; display: flex; align-items: flex-end; height: 16px;',
+        label: 'flex: 1; min-width: 0; font-size: 12px; line-height: 16px; color: ' + t.mutedFg + ';',
+        tip: 'position: absolute; left: ' + tipLeft + 'px; bottom: 22px; z-index: 5; padding: 3px 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; color: ' + t.fg + '; font-size: 12px; line-height: 18px; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,0.25);'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

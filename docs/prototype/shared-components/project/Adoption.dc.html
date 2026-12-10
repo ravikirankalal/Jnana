@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Adoption</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.title}}">Adoption: which screens move, in what order</div>
+  <div style="{{s.muted}}">After you approve, the shell owner builds the crates/ui components, then moves screens over in this order. Each step changes look only where today’s copies disagree.</div>
+  <div style="{{s.steps}}">
+    <sc-for list="{{steps}}" as="st" hint-placeholder-count="3">
+      <div style="{{s.step}}">
+        <div style="{{s.stepHead}}"><span style="{{s.num}}">{{st.n}}</span><span style="font-weight: 600">{{st.title}}</span></div>
+        <sc-for list="{{st.rows}}" as="r" hint-placeholder-count="4">
+          <div style="{{s.row}}"><span style="font-weight: 500">{{r.c}}</span><span style="{{s.sm}}">{{r.where}}</span></div>
+        </sc-for>
+      </div>
+    </sc-for>
+  </div>
+  <div style="{{s.later}}">
+    <div style="font-weight: 600">Later, not drawn yet (from the audit)</div>
+    <div style="{{s.sm}}">EnvTag (Text, Pill, Dot; Production red, Staging warning, Development and Local muted) · Pill and PillGroup (Uncommitted, Not connected with Try again, agent chip, inspector and prompt pills) · Strip (commit, lost, session, edit, agent, reconnect, apply, twin, found) · SectionHeader List variant · connection menu wording · DialogFooter · IconButton across the app (one close glyph) · toast text helper. Each comes here, marked for review, when the next task needs it.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const mk = (n, title, rows) => ({ n, title, rows: rows.map(([c, where]) => ({ c, where })) });
+    const steps = [
+      mk('1', 'Tone, everywhere', [
+        ['Tone', 'tokens.rs (warning_tint, primary_tint, danger_tint, agent_tint, agent_line) become Tone; AgentTone, palette Tone, prompt Tone, LabelTone, StatusTone, messages Tone and the inline maps map onto it; the 20+ hand-typed opacities (0.07 strips, 0.12 chips, 0.14, 0.16 edit strip …) take tint, faint or line.'],
+        ['Icon', 'Unchanged API; colour from Tone::fg. New AppIcon::You.']
+      ]),
+      mk('2', 'Shared pieces, first on the Agent page', [
+        ['FactList', 'Agent activity entries; then palette previews, history facts, terminal approval, merge sheet (one 90 px label column).'],
+        ['Disclosure', 'Every Agent activity entry’s Exact answer; reconnect’s raw answer moves into it.'],
+        ['EmptyState', 'Agent activity empty and filters; then query output, grid, palette, explorer, Activity, Connections page.']
+      ]),
+      mk('3', 'The Agent page’s log', [
+        ['StatusHeader, IconButton, StatusDot', 'workspace/agent_status_ui.rs header and Release.'],
+        ['SectionHeader, Tabs', 'The “Agent activity” heading and All · Needs you · Changes · Problems.'],
+        ['EventRow, RailHead, Divider', 'workspace/agent_ui.rs render_entry and its groups and breaks.'],
+        ['LinkButton, PointerRow, Stamp', 'The where line; the waiting-write card becomes a PointerRow (the one prompt stays in its tab); your standalone entries become Stamps.']
+      ])
+    ];
+    return {
+      steps,
+      s: {
+        root: 'width: 1440px; height: 760px; box-sizing: border-box; padding: 40px 48px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        title: 'font-size: 22px; line-height: 28px; font-weight: 600;',
+        muted: 'color: ' + t.mutedFg + ';', sm: 'font-size: 12px; line-height: 17px;',
+        steps: 'display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start;',
+        step: 'display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        stepHead: 'display: flex; align-items: center; gap: 10px;',
+        num: 'width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: ' + t.tone.agent.tint + '; color: ' + t.primary + '; font-size: 12px; font-weight: 600;',
+        row: 'display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid ' + t.border + ';',
+        later: 'display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border: 1px dashed ' + t.border + '; border-radius: 8px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

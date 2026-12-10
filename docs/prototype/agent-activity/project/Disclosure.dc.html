@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Disclosure</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <sc-if value="{{ownTrigger}}" hint-placeholder-val="{{ true }}"><button type="button" aria-expanded="{{expanded}}" style="{{s.toggle}}"><dc-import name="Icon" icon="{{chev}}" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>{{label}}</button></sc-if>
+  <sc-if value="{{open}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.box}}">
+      <sc-for list="{{lines}}" as="l" hint-placeholder-count="3">
+        <div style="{{s.line}}"><span style="{{s.key}}">{{l.key}}</span><span style="{{s.val}}">{{l.val}}</span></div>
+      </sc-for>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"Exact answer"},"open":{"editor":"boolean","default":true},"trigger":{"editor":"enum","options":["own","external"],"default":"own"},"lines":{"editor":"text","default":"\"step\":|6,; \"status\":|\"error\",; \"sqlstate\":|\"42703\""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":300,"height":90}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const open = this.props.open === true || this.props.open === 'true' || this.props.open === undefined;
+    const raw = this.props.lines ?? '"step":|6,; "status":|"error",; "sqlstate":|"42703"';
+    const lines = Array.isArray(raw) ? raw : String(raw).split(';').map(x => { const [key, val] = x.trim().split('|'); return { key, val: val ?? '' }; });
+    // trigger: "own" draws the link toggle; "external" when the toggle lives elsewhere (EventRow’s answer button).
+    const ownTrigger = (this.props.trigger ?? 'own') === 'own';
+    return {
+      theme, open, ownTrigger, expanded: open ? 'true' : 'false', chev: open ? 'chevronDown' : 'chevronRight', label: this.props.label ?? 'Exact answer', lines,
+      s: {
+        wrap: 'width: 100%; display: flex; flex-direction: column; gap: 2px;',
+        toggle: 'align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 4px 0 0; border: 0; background: transparent; color: ' + t.mutedFg + '; font: 400 12px ' + t.sans + '; cursor: pointer;',
+        box: 'padding: 6px 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; font-variant-ligatures: none;',
+        line: 'display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); column-gap: 8px;',
+        key: 'color: ' + t.mutedFg + '; white-space: nowrap;',
+        val: 'color: ' + t.fg + '; overflow-wrap: anywhere;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

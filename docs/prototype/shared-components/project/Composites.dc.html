@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Composites</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">EventRow</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · Icon + (mark) actor + text + answer button + time; then optional slots in a fixed order: place, sentence, quote, stamp, facts, pointer; the answer opens under them</div>
+    <div style="{{s.cap}}">Full, with a result, in a thread (no actor: the head names it)</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="success" tone="success" text="ran “Count today’s orders”" time="16:40:05" link-detail="· block 1" sentence="1 row: 142 orders so far today." facts="" hint-size="358px,90px"></dc-import></div>
+    <div style="{{s.cap}}">With your answer (Stamp)</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="success" tone="success" text="ran “Mark paid”" time="16:41:19" link-detail="· block 3" sentence="Updated 3 rows, not yet committed." stamp="You allowed it at 16:41:18, in Terminal 2." facts="" hint-size="358px,114px"></dc-import></div>
+    <div style="{{s.cap}}">Waiting for you (PointerRow): no quote, no answer button</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="ask" tone="warning" text="asks you a question" time="16:55:02" link="" sentence="" facts="" answer="" pointer="Waiting for you in Terminal 2" hint-size="358px,80px"></dc-import></div>
+    <div style="{{s.cap}}">Answered: the question quoted once, with your answer</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="ask" tone="success" text="asked you a question" time="16:55:02" link="" sentence="" quote="“Should I also archive orders older than two years?”" stamp="You answered at 16:55:31: “Only the shipped ones.”" facts="" answer="&quot;status&quot;:|&quot;answered&quot;" hint-size="358px,100px"></dc-import></div>
+  </div>
+  <div style="{{s.col}}">
+    <div style="{{s.cap}}">Variants</div>
+    <div style="{{s.panel}}">
+      <dc-import name="EventRow" theme="{{theme}}" variant="compact" quiet="{{yes}}" icon="power" tone="success" actor="You" actor-kind="you" text="turned agent mode on" time="16:39:02" answer="" hint-size="358px,28px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" variant="compact" quiet="{{yes}}" icon="plug" tone="success" mark="Claude Code" text="connected" time="16:39:02" answer="" hint-size="358px,28px"></dc-import>
+      <div style="{{s.varCap}}">compact + quiet: presence (one actor per line), catalog steps</div>
+      <dc-import name="RailHead" theme="{{theme}}" meta="steps 1–4 · 16:40" why="Why: “count today’s orders and mark the paid ones”" hint-size="358px,44px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" variant="compact" quiet="{{yes}}" actor="" icon="eye" tone="muted" text="› read Terminal 2 twice" time="16:40:30" answer="" hint-size="358px,28px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" rail-end="{{yes}}" icon="database" tone="success" actor="Jnana" actor-kind="jnana" text="committed “Mark paid”" time="16:41:20" link-detail="· block 4" sentence="Committed at once, because you always allow Claude Code’s commits on Shop." facts="Result=Committed automatically=success" answer="&quot;commit.status&quot;:|&quot;committed&quot;" hint-size="358px,110px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" mark="Codex" actor="Codex" icon="ban" tone="warning" text="was refused" time="16:44:10" link="" sentence="Claude Code holds Shop since 16:40, so nothing Codex asked ran here." facts="Result=Not run: connection busy=warning" answer="&quot;code&quot;:|&quot;connection_busy&quot;" hover="{{yes}}" hint-size="358px,100px"></dc-import>
+      <div style="{{s.varCap}}">rail: an agent’s thread, its mark on the line · Jnana keeps its name (another author) · the thread ends (rail_end) · outside it, another agent with its own mark (hovered: answer button shows)</div>
+    </div>
+  </div>
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">StatusHeader · RailHead</div><span style="{{s.badge}}">Changed, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · StatusHeader = heading + StatusDot or Spinner + title + sub (or a LinkButton when it leads somewhere) + action Button + StepRail + HoldLine + AllowChip · RailHead = AgentMark on the rail + meta + why</div>
+    <div style="{{s.panelFlush}}"><dc-import name="StatusHeader" theme="{{theme}}" working="{{yes}}" title="Claude Code is working" sub="Step 6 · Find late refunds" sub-link="{{no}}" action="Stop" hot="{{yes}}" slots="0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,2,1,2,2" rail-label="9 steps in 10 min" hint-size="370px,150px"></dc-import></div>
+    <div style="{{s.panelFlush}}"><dc-import name="StatusHeader" theme="{{theme}}" tone="muted" ring="{{yes}}" title="Claude Code is idle" sub="No step since 15:02 · 20 steps this session" sub-link="{{no}}" slots="0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0" rail-label="Quiet 6 min" hold="Holds Shop since 14:31" hold-sub="Nothing open yet" hint-size="370px,150px"></dc-import></div>
+    <div style="{{s.cap}}">Composed: a panel made only of these</div>
+    <div style="{{s.panelFlush}}">
+      <dc-import name="SectionHeader" theme="{{theme}}" label="Agent activity" hint-size="370px,28px"></dc-import>
+      <dc-import name="Tabs" theme="{{theme}}" items="All:12, Needs you:1:warning, Changes:2, Problems:2" value="All" hint-size="370px,31px"></dc-import>
+      <div style="padding: 6px 6px 8px">
+        <dc-import name="Divider" theme="{{theme}}" label="12 min later" hint-size="358px,16px"></dc-import>
+        <dc-import name="EmptyState" theme="{{theme}}" layout="inline" icon="inbox" title="No problems" body="Refusals and errors show here." hint-size="358px,44px"></dc-import>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"text","default":"dark"},"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    return {
+      theme, yes: true, no: false,
+      s: {
+        root: 'width: 1440px; height: 1060px; box-sizing: border-box; padding: 40px 48px; display: grid; grid-template-columns: 400px 400px 400px; gap: 40px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        col: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        head: 'display: flex; align-items: center; gap: 12px;', title: 'font-size: 22px; line-height: 28px; font-weight: 600; white-space: nowrap;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500; white-space: nowrap;',
+        code: 'font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        cap: 'margin-top: 6px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';',
+        varCap: 'margin: 2px 8px 8px; font-size: 11.5px; line-height: 16px; color: ' + t.mutedFg + ';',
+        panel: 'padding: 6px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        panelFlush: 'width: 372px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; overflow: hidden;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

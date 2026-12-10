@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Code counterparts</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; align-items: baseline; gap: 14px"><div style="{{s.title}}">Code: every component’s counterpart</div><div style="{{s.muted}}">Same names on the canvas and in code. “Kit as is” is used straight from gpui_kit; “crates/ui: to build” is a jnana_ui component the shell owner builds after you approve, with the builder shown.</div></div>
+  <div style="{{s.grid}}">
+    <sc-for list="{{cards}}" as="c" hint-placeholder-count="16">
+      <div style="{{s.card}}">
+        <div style="{{s.cardHead}}"><span style="font-weight: 600">{{c.name}}</span><span style="{{c.badge}}">{{c.status}}</span></div>
+        <div style="{{s.code}}">{{c.code}}</div>
+        <div style="{{s.note}}">{{c.note}}</div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const KIT = 'Kit as is', BUILD = 'crates/ui: to build';
+    const data = [
+      ['Tone', BUILD, 'pub enum Tone { Muted, Normal, Success, Warning, Danger, Info, Agent }\nimpl Tone {\n  pub fn fg(self, cx: &App) -> Hsla;\n  pub fn tint(self, cx: &App) -> Hsla;   // 16 % / 12 %\n  pub fn faint(self, cx: &App) -> Hsla;  // 8 % / 6 %\n  pub fn line(self, cx: &App) -> Hsla;   // 35 % / 30 %\n  pub fn icon(self) -> Option<AppIcon>;\n}', 'tokens.rs warning_tint, primary_tint, danger_tint, agent_tint, agent_line become Tone::…; the six tone enums map onto it.'],
+      ['Icon', KIT, 'Icon::new(AppIcon::Terminal)\n  .xsmall()\n  .text_color(Tone::Agent.fg(cx))', 'AppIcon names as today. New: AppIcon::You (Lucide User) for the Stamp.'],
+      ['StatusDot', BUILD, 'StatusDot::new(Tone::Warning)\n  .ring()            // not live: Idle, Left', 'RenderOnce, 8 px. StatusMark (ConnState) is rebuilt on it.'],
+      ['Tabs', KIT, 'TabBar::new("agent-filter").underline()\n  .selected_index(ix)\n  .child(Tab::new().label("Needs you")\n    .suffix(Label::new("1").text_xs()\n      .text_color(Tone::Warning.fg(cx))))', 'The count is a suffix; no count when zero.'],
+      ['SectionHeader', BUILD, 'SectionHeader::new("Agent activity")\n  .meta("since 16:39")      // optional\n  // Panel variant only for now', 'h_flex, text_sm semibold; meta text_xs muted on the right.'],
+      ['LinkButton', BUILD, 'LinkButton::new("where-6", AppIcon::Terminal, "Terminal 2")\n  .detail("· block 6")\n  .on_click(|_, w, cx| …)   // tab to front, block selected', 'Wraps Button::new(id).link().xsmall().icon(..); adds the muted detail and ›.'],
+      ['IconButton', BUILD, 'IconButton::new("release", AppIcon::Release,\n    "Release Shop from Claude Code")\n  .outline()               // or .ghost() (default)\n  .tone(Tone::Danger)', 'Wraps Button::ghost()/outline().icon().xsmall().tooltip(label). The label is a required argument.'],
+      ['FactList', BUILD, 'FactList::new()\n  .fact("Attempts", "2 of 3")\n  .fact_tone("Result", "Connected", Tone::Success)\n  .fact_mono("Session", "pid 41830")', 'Wraps DescriptionList::horizontal().label_width(px(90.)).bordered(false): the width rule lives in one place.'],
+      ['Disclosure', BUILD, 'Disclosure::new("answer-6", "Exact answer")\n  .open(open)\n  .lines(vec![("\\"status\\":", "\\"error\\",")])\n  .on_toggle(|open, w, cx| …)', 'Wraps Collapsible::new().open(open) with a Button::link().xsmall() toggle (AppIcon::Collapsed / Expanded).'],
+      ['EmptyState', BUILD, 'EmptyState::new(AppIcon::Agent, "Nothing yet")\n  .description("What Claude Code does …")\n  .action(Button::new("all").outline().small()\n    .label("Show all"))\n  .inline()                 // one section of a list', 'Center wraps Empty (EmptyHeader, EmptyMedia Icon variant, EmptyTitle, EmptyDescription, EmptyContent). Inline is an h_flex.'],
+      ['Stamp', BUILD, 'Stamp::new("You allowed it at 16:41:18, in Terminal 2.")', 'h_flex: 2 px foreground rule, background paper, AppIcon::You, text_xs. No kit equivalent.'],
+      ['PointerRow', BUILD, 'PointerRow::new("wait-7", "Waiting for you in Terminal 2")\n  .icon(AppIcon::Lasts)     // Clock; default\n  .tone(Tone::Warning)      // default\n  .on_click(|_, w, cx| …)   // tab to front, prompt focused', 'Full-width 26 px row on Tone::tint, text truncates, trailing ›. A kit Button sizes to its label and centres it.'],
+      ['Divider', KIT, 'Separator::horizontal().label("12 min later")', 'Label text_xs muted.'],
+      ['EventRow', BUILD, 'EventRow::new("step-6", AppIcon::Error, Tone::Danger,\n    "Claude Code", "ran “Find late refunds”")\n  .actor_tone(Tone::Agent)   // Jnana: Tone::Muted\n  .time("16:53:15")\n  .place(LinkButton::new(…))\n  .sentence("The server refused it: …")\n  .stamp(Stamp::new(…))\n  .facts(FactList::new().fact_tone(…))\n  .quote("“Should I also archive …?”")\n  .pointer(PointerRow::new(…))\n  .answer(lines)   // IconButton Braces before the time\n  .mark("Codex")    // outside a thread\n  .compact() .quiet() .rail() .rail_end() .selected(sel)', 'Composite: every slot optional; the order is fixed (place, sentence, quote, stamp, facts, pointer; the answer opens under them). In a thread pass no actor. Changed, waiting for review.'],
+      ['RailHead', BUILD, 'RailHead::new("Claude Code")\n  .meta("steps 5–7 · 16:53")\n  .why("find the refunds that are late")', 'Composite: AgentMark on the thread line, Tone::Agent tint line. Changed, waiting for review.'],
+      ['StatusHeader', BUILD, 'StatusHeader::new("Agent", "Shop")\n  .status(Tone::Warning, "Claude Code is waiting for you")\n  .sub_link(LinkButton::new(…, "Step 7 · a question in Terminal 2"))\n  .working()  .action(Button::new("stop")…)\n  .rail(StepRail::new(&slots).label(..))\n  .hold(HoldLine::new(..))  .allow(AllowChip::new(..))', 'Composite: Spinner or StatusDot, title, sub or link, one Button, StepRail, HoldLine, AllowChip. New pieces on the “Agent page pieces” board. Changed, waiting for review.']
+    ];
+    const cards = data.map(([name, status, code, note]) => ({
+      name, status, code, note,
+      badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; font-size: 11.5px; font-weight: 500; background: ' + (status === KIT ? t.tone.success.tint : t.tone.warning.tint) + '; color: ' + (status === KIT ? t.green : t.ochre) + ';'
+    }));
+    return {
+      cards,
+      s: {
+        root: 'width: 1440px; height: 1640px; box-sizing: border-box; padding: 40px 48px; display: flex; flex-direction: column; gap: 20px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        title: 'font-size: 22px; line-height: 28px; font-weight: 600; flex: none;',
+        muted: 'color: ' + t.mutedFg + '; font-size: 12.5px; line-height: 18px;',
+        grid: 'display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;',
+        card: 'display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; min-width: 0;',
+        cardHead: 'display: flex; align-items: center; justify-content: space-between; gap: 8px;',
+        code: 'white-space: pre-wrap; padding: 8px 10px; border-radius: 6px; background: ' + t.bg + '; border: 1px solid ' + t.border + '; font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; font-variant-ligatures: none; color: ' + t.fg + ';',
+        note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Coverage: every Agent page function today, and where it lives now</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.top}}">
+    <div style="{{s.h1}}">Coverage: every function of today’s Agent page, and where it lives in the new design</div>
+    <div style="{{s.muted}}">Read from the code, function by function (workspace/agent_ui.rs, agent_status_ui.rs, agent_status.rs, agent_steps.rs, agents/*.rs, ui/agent_status.rs, and the terminal, query and table agent strips). Kept: as today, on the board named. Redrawn: same function, new look or words. Moved: lives elsewhere, named; the ones marked “you decide” change what the page does.</div>
+    <div style="{{s.counts}}">
+      <span style="{{s.kept}}">{{n.keptL}}</span>
+      <span style="{{s.redrawn}}">{{n.redrawnL}}</span>
+      <span style="{{s.moved}}">{{n.movedL}}</span>
+      <span style="{{s.drop}}">{{n.dropL}}</span>
+      <span style="{{s.mutedSm}}">{{n.line}}</span>
+    </div>
+  </div>
+  <div style="{{s.cols}}">
+    <sc-for list="{{tables}}" as="tb" hint-placeholder-count="2">
+      <div style="{{s.table}}">
+        <div style="{{s.headRow}}"><span>#</span><span>Today (where in the code)</span><span>In the new design</span><span>Status</span></div>
+        <sc-for list="{{tb.rows}}" as="r" hint-placeholder-count="40">
+          <sc-if value="{{r.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}">{{r.group}}</div></sc-if>
+          <sc-if value="{{r.isRow}}" hint-placeholder-val="{{ true }}">
+            <div style="{{r.style}}"><span style="{{s.num}}">{{r.n}}</span><span>{{r.today}} <span style="{{s.code}}">{{r.src}}</span></span><span>{{r.now}}</span><span style="{{r.tag}}">{{r.status}}</span></div>
+          </sc-if>
+        </sc-for>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const K = 'Kept', RD = 'Redrawn', M = 'Moved', MD = 'Moved · you decide', D = 'Drop?';
+    const data = [
+      ['How the page opens'],
+      ['Rail “Agent” button: tooltip “Agent”, blue while an agent is connected, toggles the page', 'workspace.rs:2738', 'EntryPoints, row 1', K],
+      ['Opens by default in agent mode; remembers when you picked another view', 'workspace.rs:730', 'Unchanged (EntryPoints note)', K],
+      ['Only for the front connection in agent mode, else Database', 'workspace.rs:2763', 'Unchanged', K],
+      ['Terminal “Agent mode” switch: on opens the page; off cancels approvals and running statements', 'agent_ui.rs:40', 'EntryPoints; Spec (d): “You turned agent mode off”, “Claude Code stopped”', RD],
+      ['⌘R / F5 redraws the page', 'workspace.rs:1056', 'Unchanged', K],
+      ['Per connection; step numbers per connection; nothing saved', 'agent_steps.rs:110', 'Unchanged; the header names the connection', K],
+      ['Header: status'],
+      ['“Agent” and the connection’s name', 'agent_ui.rs:203', 'StatusHeader heading, every board', K],
+      ['Status row: mark, title, detail, both wrapping', 'agent_status_ui.rs:354', 'StatusHeader (Header board)', K],
+      ['Spinner while working; a dot or ring per state', 'agent_status_ui.rs:333', 'Header · Working (Spinner); other tiles (StatusDot)', K],
+      ['Working: “is working”, “Step N · what”, shown at least 1 s', 'agent_status.rs:155', 'Header · Working', K],
+      ['Active: “Last step 4 s ago · …” for 60 s', 'agent_status.rs:186', 'Header · Active', K],
+      ['Just connected: “It hasn’t done anything yet”', 'agent_status.rs:173', 'Header · Just connected; States · Empty', K],
+      ['Waiting for you / your OK / your Commit; “Waiting 1 min 10 s”', 'agent_status.rs:134', 'Session header; Header · Waiting for your OK, for your Commit', K],
+      ['Idle: “No step since 15:02 · 20 steps this session”, “Quiet 6 min”', 'agent_status.rs:199', 'Header · Idle', K],
+      ['Left: “left; it still holds Shop”, “Frees at 15:17 unless it comes back”, “Left 14:59”', 'agent_status.rs:121', 'Header · Left', K],
+      ['Released: “No agent holds Shop”, “You released it at 15:20…”', 'agent_status.rs:108', 'Header · Released', K],
+      ['“Show it” (waiting): selects the last step, brings its tab forward', 'agent_status_ui.rs:347', 'The waiting line is the link: “Step 7 · a question in Terminal 2 ›” (fix 8) · Session, Header', M],
+      ['“Stop” (working): cancels the running statement in every terminal on the connection', 'agent_status_ui.rs:339', 'Header · Working · Stop', K],
+      ['Step rail: 30 ticks × 10 s (5 min), height = steps (cap 3), newest right, 2 newest blue while busy; label beside', 'agent_status_ui.rs:371', 'StepRail: 30 × 20 s = 10 min (your call); hover names a slot, click selects its steps (proposed) · Session, States, Header', RD],
+      ['Rail accessible label computed but never attached', 'agent_status.rs:52', 'StepRail: “N steps in the last 10 minutes”, attached', RD],
+      ['1 s ticker: redraws the header, pushes the state chip to the strips', 'agent_status_ui.rs:167', 'Unchanged', K],
+      ['Header: hold and Release'],
+      ['Hold line “Holds Shop since 14:31” / “until 15:17” and what it holds', 'agent_status_ui.rs:401', 'HoldLine · Session; Header · Working (a transaction open), Left', K],
+      ['Release icon button, tooltip “Release Shop from Claude Code”', 'agent_status_ui.rs:405', 'HoldLine', K],
+      ['Release confirmation: title and the lines that apply', 'agent_status_ui.rs:428', 'ConfirmPopover · Header · Left', K],
+      ['Cancel holds focus; Esc or a click outside cancels', 'agent_status_ui.rs:224', 'ConfirmPopover (Cancel focused)', K],
+      ['“Release connection”: tells the agent, hands back terminals, logs it, saves the session', 'agent_status_ui.rs:242', 'ConfirmPopover; Spec (d) “You released Shop; Terminal 2 is yours”; Header · Released', K],
+      ['“N agent terminals are finished” + “Close finished agent terminals”', 'agent_ui.rs:180', 'StatusHeader finished row · Header · Left', K],
+      ['Header: Always allow'],
+      ['Chip “Always allowed: edits, commits” (hidden when none; never on Production)', 'agent_ui.rs:276', 'AllowChip · Session header', K],
+      ['Its menu: one checkable item per kind, verbs, since when / “asks each time”', 'agent_ui.rs:294', 'AllowChip menu · Header · Idle', K],
+      ['Menu “Preferences › Agents…”', 'agent_ui.rs:306', 'AllowChip menu', K],
+      ['“Revoke”: every Always allow of this agent here', 'agent_ui.rs:319', 'AllowChip · Revoke', K],
+      ['Log lines for your Always allow, Revoke and access changes', 'allow.rs:194, 238, 134', 'Out of the log: the chip shows the state, Preferences › Agents the history (open question 5)', MD],
+      ['Access level only on the terminal strip; no agent-mode control on the page', 'view.rs:1583', 'Unchanged', K]
+    ];
+    const data2 = [
+      ['The list'],
+      ['Section “Activity · by who ran it”', 'agent_ui.rs:243', '“Agent activity” + Tabs All · Needs you · Changes · Problems, with counts', RD],
+      ['Empty: “What {agent} does on this connection shows here…”', 'agent_ui.rs:263', 'EmptyState · States · Empty', K],
+      ['Who icons: You, agent, You assisted by agent, Jnana', 'agent_ui.rs:619', 'AgentMark per agent, Jnana’s mark, your Stamp; Legend', RD],
+      ['Title with a tag: dry run, explain, waiting, approved', 'agent_ui.rs:430', 'The verb says it (“dry-ran”, “explained”, “asks”); your OK is a Stamp', RD],
+      ['The SQL line', 'agent_ui.rs:430', 'In its block: “Terminal 2 · block 6 ›” goes there (rev 2: no SQL in entries)', M],
+      ['“Queries touched” sub-list', 'agent_ui.rs:430', 'FactList, one row per statement · Spec (c) run_file', RD],
+      ['Sub line “Step N · reason”', 'agent_ui.rs:430', 'Reason on the thread head (“Why: …”), step range in its meta; each number in the entry’s label and its exact answer', M],
+      ['Outcome word on the right (red for error, not sent)', 'agent_ui.rs:430', 'The icon’s tone and a “Result” fact', RD],
+      ['Outcome words: declined, refused, released, rolled back, turned on, not now, still open…', 'wait_tools, turn_on', 'Result facts and Stamps · Spec (a)–(d)', RD],
+      ['Click an entry: select it, bring its tab forward, scroll to its block', 'agent_ui.rs:136', 'Session: the error selected, its block shown in Terminal 2; the where-link does the same', K],
+      ['Hover background', 'agent_ui.rs:496', 'EventRow hover (it also shows the answer button)', RD],
+      ['Reconnect entry with the exact JSON the agent got', 'agent_ui.rs:479', 'Every entry: the answer button by the time opens it in place · Spec (c) reconnect', RD],
+      ['Your own runs in an agent’s terminal (unnumbered)', 'agent_ui.rs:71', 'The results’ Activity (⌘J) and the terminal itself (rev 2)', MD],
+      ['Legend: You, agent, You assisted, Jnana', 'agent_ui.rs:567', 'Legend: each agent’s mark, Your answer, Jnana', RD],
+      ['No copy actions, context menus or per-entry buttons', '—', 'Still none', K],
+      ['Keyboard: none on the list; Release’s Cancel takes focus', '—', 'Adds: the answer button in the tab order with its label; the rail is one stop (← →)', RD],
+      ['Follows the newest entry within 48 px of the bottom; keeps your place when scrolled up', 'agent_ui.rs:214', 'Unchanged', K],
+      ['Waits'],
+      ['Waiting-write card at the end of the list: heading, SQL, “Step N · Wants to …”', 'agent_ui.rs:329', 'Terminal 2’s approval card (same content); the log points there: “Allow or Don’t run in Terminal 2 ›” · Spec (b)', MD],
+      ['Card “Don’t run”', 'agent_ui.rs:357', 'The terminal’s approval card (Esc is Don’t run)', MD],
+      ['Card “Always allow {agent}’s {kind}” and its tooltip', 'agent_ui.rs:360', 'The terminal’s approval card', MD],
+      ['Card run button: Dry run / Allow / Run anyway', 'agent_ui.rs:341', 'The terminal’s approval card', MD],
+      ['Production: “Type its name in the terminal”, no Always allow', 'agent_ui.rs:351', 'Pointer “Type its name in Terminal 2 ›” and the sentence · Spec (b)', RD],
+      ['Open transactions: hold line, confirmation, “Commit or Roll back in X”', 'agent_status.rs:214', 'HoldLine; Header · Waiting for your Commit; Spec (a) held COMMIT', K],
+      ['Questions and asks answered only in the terminal', 'agent_ui.rs:159', 'Pointer only; the question quoted once you answered (fix 1)', K],
+      ['Turn-on request: “Waiting for you to turn on agent mode” → turned on / not now', 'turn_on.rs:376', 'Spec (b) turn-on ask, waiting and answered', RD],
+      ['Outside the page, linked to it'],
+      ['Status bar pill and Disconnect (doesn’t open the page)', 'workspace.rs:3182', 'Unchanged', K],
+      ['“Allow {name} to use Jnana?” dialog; attention (dock bounce, notify)', 'agents/mod.rs:1343', 'Unchanged', K],
+      ['State chip on the strips (“Working · step 21”, “Idle since 15:02”…)', 'ui/agent_status.rs:60', 'Unchanged; same words as the header', K],
+      ['Terminal strip text, not-connected ring, Stop statement, access, allow chips', 'view.rs:1578', 'Unchanged (Session, Terminal 2 strip)', K],
+      ['Strip ⋯ › “Show on the Agent page”, “Release connection…”', 'view.rs:1636', 'EntryPoints; Header · Left (the confirmation)', K],
+      ['“Step N” chips: block header, ask, question, approval card, query strip', 'view.rs:1258', 'EntryPoints (page opens with the step selected)', K],
+      ['Ask block (Don’t run, Run ↵), question block (Skip, Answer ↵), approval card, commit gate', 'view.rs:1416', 'Unchanged; the log’s pointers lead to them · Session question card', K],
+      ['Agent input line, released file strip, table agent note', 'view.rs:1351', 'Unchanged', K],
+      ['File reveal of the agent’s lines; a page click doesn’t re-reveal them', 'query agent_ui.rs:143', '“refunds.sql · lines 4–9 ›” reveals them · Spec (c)', RD]
+    ];
+    let num = 0;
+    const tag = (st) => {
+      const tone = st === K ? t.tone.success : st === RD ? t.tone.info : st === D ? t.tone.danger : t.tone.warning;
+      return 'justify-self: start; align-self: start; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 500; white-space: nowrap; color: ' + tone.fg + '; background: ' + tone.tint + ';';
+    };
+    const cols = 'grid-template-columns: 24px minmax(0, 1.1fr) minmax(0, 1fr) 118px;';
+    const n = { kept: 0, redrawn: 0, moved: 0, drop: 0 };
+    const mk = (list) => list.map((r) => {
+      if (r.length === 1) return { isGroup: true, isRow: false, group: r[0] };
+      num += 1;
+      const st = r[3];
+      if (st === K) n.kept++; else if (st === RD) n.redrawn++; else if (st === D) n.drop++; else n.moved++;
+      return { isGroup: false, isRow: true, n: String(num), today: r[0], src: r[1], now: r[2], status: st, tag: tag(st),
+        style: 'display: grid; ' + cols + ' column-gap: 12px; padding: 6px 12px; font-size: 12px; line-height: 17px; border-top: 1px solid ' + t.border + ';' + (num % 2 ? '' : ' background: ' + t.chrome + ';') };
+    });
+    const tables = [{ rows: mk(data) }, { rows: mk(data2) }];
+    const list2count = (tbs) => tbs.reduce((a, tb) => a + tb.rows.filter(r => r.status === MD).length, 0);
+    n.total = num; n.covered = n.kept + n.redrawn;
+    n.keptL = 'Kept ' + n.kept; n.redrawnL = 'Redrawn ' + n.redrawn; n.movedL = 'Moved ' + n.moved; n.dropL = 'Proposed to drop ' + n.drop;
+    n.line = n.total + ' functions (some rows group a few) · covered on the new boards ' + n.covered + ' · moved ' + n.moved + ', of them ' + list2count(tables) + ' for you to decide · nothing disappears without a row here';
+    const badge = (tone) => 'display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 600; color: ' + tone.fg + '; background: ' + tone.tint + ';';
+    return {
+      tables, n,
+      s: {
+        root: 'width: 1720px; height: 1960px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        top: 'display: flex; flex-direction: column; gap: 6px;',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + '; max-width: 1400px;',
+        mutedSm: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        counts: 'display: flex; align-items: center; gap: 10px; margin-top: 4px;',
+        count: 'display: inline-flex;',
+        kept: badge(t.tone.success), redrawn: badge(t.tone.info), moved: badge(t.tone.warning), drop: badge(t.tone.danger),
+        cols: 'display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start;',
+        table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
+        headRow: 'display: grid; ' + cols + ' column-gap: 12px; padding: 8px 12px; font-size: 11.5px; font-weight: 600; color: ' + t.mutedFg + ';',
+        group: 'padding: 10px 12px 4px; font-size: 12px; font-weight: 600; color: ' + t.fg + '; border-top: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+        num: 'color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
+        code: 'font-family: ' + t.mono + '; font-size: 10.5px; color: ' + t.mutedFg + '; font-variant-ligatures: none; white-space: nowrap;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
