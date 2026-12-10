@@ -164,9 +164,9 @@ pub struct ConnInfo {
     /// (`Discovery::reach`, phase 11f amendment): "Not answering", ochre.
     pub not_answering: bool,
     /// The same database and user saved again under another connection
-    /// (phase 15f), kept-both pairs included: its id and name, for the
-    /// "Merge with {other}…" row action.
-    pub twin: Option<(uuid::Uuid, SharedString)>,
+    /// (phase 15f), kept-both pairs included: each one's id and name, in the
+    /// row menu's order, for one "Merge with {other}…" row action each.
+    pub twins: Vec<(uuid::Uuid, SharedString)>,
 }
 
 impl ConnInfo {
@@ -509,7 +509,7 @@ mod tests {
             last_used: None,
             earlier: false,
             not_answering: false,
-            twin: None,
+            twins: Vec::new(),
         }
     }
 

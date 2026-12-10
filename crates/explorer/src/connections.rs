@@ -1203,8 +1203,9 @@ fn conn_menu(
 }
 
 /// The row menu's first lines for a connection saved twice (phase 15f,
-/// board 2a): "⧉ Same as {other}: same database and user", "Merge with
-/// {other}…" (kept-both pairs too: how the user changes their mind), then
+/// board 2a): "⧉ Same as {other}: same database and user" ("… and N more"
+/// when saved more than twice), one "Merge with {other}…" per twin
+/// (kept-both pairs too: how the user changes their mind), then
 /// "Undo merge" on the kept connection while the store still holds that
 /// Undo; a separator before the usual items. Nothing for other rows.
 fn twin_items(page: &gpui_kit::WeakEntity<ConnectionsPage>, id: Uuid, twins: &crate::twins::Twins, menu: PopupMenu) -> PopupMenu {
@@ -1245,8 +1246,11 @@ enum TwinEntry {
 /// Merge with…, Undo merge.
 fn twin_entries(twins: &crate::twins::Twins) -> Vec<TwinEntry> {
     let mut out = Vec::new();
-    if let Some(twin) = twins.menu_twin() {
-        out.push(TwinEntry::Note(format!("{} {}", crate::twins::TWIN_GLYPH, crate::twins::same_as(&twin.name))));
+    if let Some(note) = twins.note() {
+        out.push(TwinEntry::Note(format!("{} {note}", crate::twins::TWIN_GLYPH)));
+    }
+    // One "Merge with…" per twin: a connection saved three times has two.
+    for twin in twins.menu_twins() {
         out.push(TwinEntry::Merge { other: twin.id, label: crate::twins::merge_label(&twin.name) });
     }
     if twins.can_undo {
@@ -1348,6 +1352,20 @@ mod tests {
                 TwinEntry::Merge { other: ledger.id, label: "Merge with Ledger…".into() },
             ],
             "board 2a: note, Merge with…, then the separator and Connect…"
+        );
+    }
+
+    #[test]
+    fn three_copies_offer_a_merge_with_each_other_copy() {
+        let (a, b) = (twin("A", false, false), twin("B", false, false));
+        let twins = crate::twins::Twins { twins: vec![a.clone(), b.clone()], can_undo: false };
+        assert_eq!(
+            twin_entries(&twins),
+            vec![
+                TwinEntry::Note("⧉ Same as A and 1 more: same database and user".into()),
+                TwinEntry::Merge { other: a.id, label: "Merge with A…".into() },
+                TwinEntry::Merge { other: b.id, label: "Merge with B…".into() },
+            ]
         );
     }
 

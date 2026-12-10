@@ -49,10 +49,33 @@ impl Twins {
         self.twins.iter().find(|t| !t.kept_both && t.safety_differs)
     }
 
-    /// The twin the menu's note and "Merge with…" name: the marker's twin,
-    /// else the first twin or kept-both partner.
+    /// The twin the menu's note names first: the marker's twin, else the
+    /// first twin or kept-both partner.
     pub fn menu_twin(&self) -> Option<&Twin> {
-        self.marker().or(self.twins.first())
+        self.menu_twins().into_iter().next()
+    }
+
+    /// Every twin and kept-both partner, in the menu's order: the marker's
+    /// twin first, then the others as the store gives them. A connection
+    /// saved three times has two, each with its own "Merge with…".
+    pub fn menu_twins(&self) -> Vec<&Twin> {
+        let first = self.marker().map(|t| t.id);
+        first
+            .and_then(|id| self.twins.iter().find(|t| t.id == id))
+            .into_iter()
+            .chain(self.twins.iter().filter(|t| Some(t.id) != first))
+            .collect()
+    }
+
+    /// The menu's note after the glyph, naming the first twin and counting
+    /// the rest; `None` with no twin.
+    pub fn note(&self) -> Option<String> {
+        let twins = self.menu_twins();
+        let first = twins.first()?;
+        Some(match twins.len() {
+            1 => same_as(&first.name),
+            n => format!("Same as {} and {} more: same database and user", first.name, n - 1),
+        })
     }
 }
 
@@ -120,6 +143,23 @@ mod tests {
         let both = Twins { twins: vec![twin("A", true, true), twin("B", false, true)], can_undo: false };
         assert_eq!(both.marker().map(|t| t.name.as_ref()), Some("B"));
         assert_eq!(both.menu_twin().map(|t| t.name.as_ref()), Some("B"));
+    }
+
+    #[test]
+    fn three_copies_list_both_other_twins() {
+        let none = Twins::default();
+        assert_eq!(none.note(), None);
+        let one = Twins { twins: vec![twin("A", false, false)], can_undo: false };
+        assert_eq!(one.note().as_deref(), Some("Same as A: same database and user"));
+        // B differs in safety, so it is marked and named first.
+        let three = Twins { twins: vec![twin("A", false, false), twin("B", false, true)], can_undo: false };
+        let names: Vec<&str> = three.menu_twins().iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(names, vec!["B", "A"], "every twin, the marked one first");
+        assert_eq!(three.note().as_deref(), Some("Same as B and 1 more: same database and user"));
+        let four = Twins { twins: vec![twin("A", false, false), twin("B", false, false), twin("C", true, false)], can_undo: false };
+        let names: Vec<&str> = four.menu_twins().iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(names, vec!["A", "B", "C"], "oldest first, kept-both partners after");
+        assert_eq!(four.note().as_deref(), Some("Same as A and 2 more: same database and user"));
     }
 
     #[test]
