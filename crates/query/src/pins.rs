@@ -23,6 +23,46 @@ pub(crate) fn pin_key<'a>(connection: Option<Uuid>, sql: &str, engine: Engine, c
     }
 }
 
+/// `key` remembered on connection `from`, rewritten for `to` (phase 15g:
+/// duplicate connections merged). `None` for a key of another connection
+/// and for a column-set key, which names no connection.
+pub(crate) fn moved_key(key: &str, from: Uuid, to: Uuid) -> Option<String> {
+    let rest = key.strip_prefix("table:")?.strip_prefix(&from.to_string())?.strip_prefix(':')?;
+    Some(format!("table:{to}:{rest}"))
+}
+
+/// Phase 15g: the pins remembered on connection `from` (merged into `to`)
+/// are remembered on `to`. A table pinned on both keeps `to`'s pins; the
+/// others keep their place; pins of other connections and column-set pins
+/// are untouched. Saved at once. Returns how many keys moved.
+pub fn move_connection(from: Uuid, to: Uuid, cx: &mut App) -> usize {
+    if from == to {
+        return 0;
+    }
+    let this = remembered_pins(cx);
+    let moved = move_keys(&mut this.pins, from, to);
+    if moved > 0
+        && let Some(store) = &this.store
+    {
+        let _ = store.save_column_pins(&this.pins);
+    }
+    moved
+}
+
+/// [`move_connection`] on the remembered pins themselves.
+fn move_keys(pins: &mut ColumnPins, from: Uuid, to: Uuid) -> usize {
+    let keys: Vec<String> = pins.keys().map(str::to_string).collect();
+    let mut moved = 0;
+    for key in keys {
+        if let Some(new) = moved_key(&key, from, to) {
+            // The kept connection's own pins win; the dropped copy's go.
+            pins.rename(&key, &new);
+            moved += 1;
+        }
+    }
+    moved
+}
+
 /// FNV-1a over the sorted, de-duplicated column names: stable across runs
 /// and builds (unlike `std`'s hasher), and short whatever the column count.
 fn column_set_hash<'a>(columns: impl IntoIterator<Item = &'a str>) -> u64 {
@@ -162,6 +202,48 @@ mod tests {
         assert_eq!(pin_key(Some(id), "select id from orders", Engine::Postgres, ["id"]), key);
         // Another connection: another key.
         assert_ne!(pin_key(Some(Uuid::from_u128(1)), "select id from orders", Engine::Postgres, ["id"]), key);
+    }
+
+    #[test]
+    fn merging_connections_moves_their_table_pins_once() {
+        let (from, to, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut pins = ColumnPins::default();
+        pins.set(&format!("table:{from}:orders"), names(&["status"]));
+        pins.set(&format!("table:{from}:users"), names(&["email"]));
+        pins.set(&format!("table:{to}:users"), names(&["id"]));
+        pins.set(&format!("table:{other}:orders"), names(&["total"]));
+        pins.set("columns:00000000000000ff", names(&["a"]));
+        assert_eq!(move_keys(&mut pins, from, to), 2);
+        // Rewritten under the kept id.
+        assert_eq!(pins.get(&format!("table:{to}:orders")), ["status"]);
+        assert!(pins.get(&format!("table:{from}:orders")).is_empty());
+        // On both: the kept connection's stays, once.
+        assert_eq!(pins.get(&format!("table:{to}:users")), ["id"]);
+        assert!(pins.get(&format!("table:{from}:users")).is_empty());
+        assert_eq!(pins.len(), 4);
+        // Others untouched.
+        assert_eq!(pins.get(&format!("table:{other}:orders")), ["total"]);
+        assert_eq!(pins.get("columns:00000000000000ff"), ["a"]);
+        // Stable across a restart: the same key the next run computes.
+        assert_eq!(pin_key(Some(to), "select * from orders", Engine::Postgres, ["status"]), format!("table:{to}:orders"));
+        assert_eq!(moved_key("columns:00000000000000ff", from, to), None);
+        assert_eq!(moved_key(&format!("table:{other}:orders"), from, to), None);
+    }
+
+    /// What a result pinned on the dropped connection is pinned on the kept
+    /// one's next result of that table.
+    #[gpui_kit::test]
+    fn a_pin_follows_the_merge(cx: &mut gpui_kit::TestAppContext) {
+        let (from, to) = (Uuid::from_u128(0x15a), Uuid::from_u128(0x15b));
+        cx.update(|cx| {
+            let old = pin_key(Some(from), "SELECT * FROM orders", Engine::Postgres, ["id", "status"]);
+            remember(&old, &["id", "status"], names(&["status"]), cx);
+            assert_eq!(move_connection(from, to, cx), 1);
+            let new = pin_key(Some(to), "SELECT * FROM orders", Engine::Postgres, ["id", "status"]);
+            assert_eq!(remembered(&new, cx), ["status"]);
+            assert!(remembered(&old, cx).is_empty());
+            assert_eq!(resolve(&remembered(&new, cx), &["id", "status"]), [1]);
+        });
     }
 
     #[test]

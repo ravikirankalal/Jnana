@@ -15,7 +15,9 @@ mod grid;
 mod logic;
 mod messages;
 pub use messages::cancel_unavailable_copy;
-mod pins;
+/// Remembered column pins; the app calls [`pins::move_connection`] when it
+/// merges duplicate connections (phase 15g).
+pub mod pins;
 mod plan;
 mod statements;
 pub mod spot;

@@ -624,6 +624,9 @@ pub struct QueryTab {
     agent_chip: Option<jnana_ui::AgentChip>,
     /// The agent holds the tab's connection (the app says): ⋯ offers Release.
     agent_holds: bool,
+    /// A merge of duplicate connections (from, to) waiting for this tab's
+    /// run to end (phase 15g).
+    moving_to: Option<(Uuid, Uuid)>,
     /// After a release: "Claude Code released this file at 15:20. Its
     /// edits stay; undo them with ⌘Z." in place of the agent's strip.
     released: Option<String>,
@@ -823,6 +826,7 @@ impl QueryTab {
             agent_strip: None,
             agent_chip: None,
             agent_holds: false,
+            moving_to: None,
             released: None,
             lost_in_flight: None,
             lost_writes: None,
@@ -1036,6 +1040,61 @@ impl QueryTab {
         self.connection = connection;
         self.refresh_text_marks(cx);
         cx.notify();
+    }
+
+    /// Phase 15g: connection `from` was merged into `to`. A tab on `from`
+    /// moves to `to` keeping its text, cursor, results and file; a tab
+    /// that is running (or asking, or between the parts of a stopped file
+    /// run) stays on `from` until that ends, then moves. False for a tab
+    /// on another connection (or on none chosen).
+    pub fn move_connection(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.connection != Some(from) || from == to {
+            return false;
+        }
+        self.moving_to = Some((from, to));
+        self.move_when_idle(cx);
+        true
+    }
+
+    /// Phase 15g: the dropped connection's scratch tab, kept beside the
+    /// kept connection's own scratch: no longer a scratch tab (History
+    /// records its runs as a draft's), titled "Scratch (from {name})". Its
+    /// text, cursor and results stay. The app moves it into the strip.
+    pub fn keep_as_merged_scratch(&mut self, dropped_name: &str, cx: &mut Context<Self>) {
+        self.scratch = false;
+        self.set_custom_title(Some(SharedString::from(merged_scratch_title(dropped_name))), cx);
+    }
+
+    /// Whether a merge waits for this tab's run to end ([`Self::move_connection`]).
+    pub fn is_moving(&self) -> bool {
+        self.moving_to.is_some()
+    }
+
+    /// Moves the tab for a waiting merge once nothing of its run is left.
+    fn move_when_idle(&mut self, cx: &mut Context<Self>) {
+        if self.moving_to.is_none() {
+            return;
+        }
+        let tab = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            _ = tab.update(cx, |this, cx| {
+                if this.running.is_some() || this.confirming.is_some() || this.append_outputs {
+                    return;
+                }
+                let Some((from, to)) = this.moving_to.take() else { return };
+                if this.connection != Some(from) {
+                    return;
+                }
+                // Later pin changes on the results shown go to the kept one.
+                for output in &this.outputs {
+                    if let OutputBody::Rows(table) = &output.body {
+                        table.update(cx, |t, _| t.delegate_mut().move_pin_connection(from, to));
+                    }
+                }
+                this.set_connection(Some(to), cx);
+                cx.emit(QueryTabEvent::TitleChanged);
+            });
+        });
     }
 
     pub fn editor(&self) -> &Entity<EditorState> {
@@ -2385,6 +2444,9 @@ impl QueryTab {
         if self.confirm_stop.is_none() {
             self.tell_held_commit(cx);
         }
+        // A merge waited for this run (phase 15g): the tab moves once
+        // nothing of it runs any more.
+        self.move_when_idle(cx);
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);
         }
@@ -3716,6 +3778,11 @@ impl QueryTab {
             .children(pending_note)
             .into_any_element()
     }
+}
+
+/// The title of a merged-away connection's scratch tab (phase 15c/15g).
+fn merged_scratch_title(dropped_name: &str) -> String {
+    format!("Scratch (from {dropped_name})")
 }
 
 /// The output row's words while a run is on.

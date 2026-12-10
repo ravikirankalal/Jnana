@@ -1600,6 +1600,53 @@ mod confirmation_stop {
         assert!(tab.read_with(&vcx, |t, _| t.held_commit().is_none()));
     }
 
+    /// Phase 15g: merging duplicate connections moves the tab, keeping its
+    /// text, cursor and results; a tab in the middle of a run (here asking
+    /// its question) stays on the dropped connection until that ends.
+    #[gpui_kit::test]
+    fn a_merged_connections_tab_moves_and_keeps_what_it_shows(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _sent) = simulated_tab(cx);
+        let from = tab.read_with(&vcx, |t, cx| t.connection(cx)).expect("its connection");
+        let to = Uuid::from_u128(0x15);
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statements(1..=2, window, cx));
+        vcx.run_until_parked();
+        let shown = |tab: &Entity<QueryTab>, vcx: &mut VisualTestContext| {
+            tab.read_with(vcx, |t, cx| (t.sql(cx), t.editor().read(cx).cursor(), t.output_receipts(cx).0.len()))
+        };
+        let before = shown(&tab, &mut vcx);
+        assert_eq!(before.2, 2, "two results");
+        // Statement 3 asks: the merge waits.
+        tab.update_in(&mut vcx, |t, window, cx| t.run_statement_number(3, window, cx));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()));
+        assert!(tab.update(&mut vcx, |t, cx| t.move_connection(from, to, cx)));
+        vcx.run_until_parked();
+        assert!(tab.read_with(&vcx, |t, _| t.is_moving()));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(from), "stays while it asks");
+        click(&mut vcx, "cancel");
+        vcx.run_until_parked();
+        assert!(!tab.read_with(&vcx, |t, _| t.is_moving()));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.connection(cx)), Some(to), "moved once it ended");
+        let after = shown(&tab, &mut vcx);
+        assert_eq!((after.0, after.1), (before.0, before.1), "text and cursor kept");
+        assert_eq!(after.2, 2, "results kept");
+        // A tab on another connection isn't moved.
+        assert!(!tab.update(&mut vcx, |t, cx| t.move_connection(from, Uuid::from_u128(0x16), cx)));
+    }
+
+    /// Phase 15c/15g: the dropped connection's scratch tab is kept as a
+    /// draft beside the kept one's own scratch.
+    #[gpui_kit::test]
+    fn a_merged_away_scratch_becomes_a_titled_draft(cx: &mut TestAppContext) {
+        let (tab, mut vcx, _sent) = simulated_tab(cx);
+        tab.update(&mut vcx, |t, _| t.set_scratch(true));
+        let text = tab.read_with(&vcx, |t, cx| t.sql(cx));
+        tab.update(&mut vcx, |t, cx| t.keep_as_merged_scratch("shop (127.0.0.1)", cx));
+        assert!(!tab.read_with(&vcx, |t, _| t.is_scratch()));
+        assert_eq!(tab.read_with(&vcx, |t, _| t.custom_title().map(|s| s.to_string())).as_deref(), Some("Scratch (from shop (127.0.0.1))"));
+        assert_eq!(tab.read_with(&vcx, |t, cx| t.sql(cx)), text);
+    }
+
     #[gpui_kit::test]
     fn a_simulated_statement_with_an_answer_given_before_asks_nothing(cx: &mut TestAppContext) {
         let (tab, mut vcx, sent) = simulated_tab(cx);
