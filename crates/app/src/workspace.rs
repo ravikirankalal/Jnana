@@ -356,7 +356,12 @@ impl Workspace {
                 }
             }
             Intent::ShowHistory { connection, key, sql } => self.show_history(*connection, *key, sql.clone(), window, cx),
-            Intent::CompareConnections { a, b } => crate::merge::open_sheet(*a, *b, window, cx),
+            // The sheet reads the workspace (the copy's open tabs): opened
+            // after this update.
+            Intent::CompareConnections { a, b } => {
+                let (a, b) = (*a, *b);
+                window.defer(cx, move |window, cx| crate::merge::open_sheet(a, b, window, cx));
+            }
         }
     }
 
@@ -530,7 +535,10 @@ impl Workspace {
                 E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
                 E::Disconnect(id) => this.request_disconnect(*id, window, cx),
                 // Phase 15: Merge with {other}… and Undo merge on the row menu.
-                E::MergeWith { id, other } => crate::merge::open_sheet(*id, *other, window, cx),
+                E::MergeWith { id, other } => {
+                    let (a, b) = (*id, *other);
+                    window.defer(cx, move |window, cx| crate::merge::open_sheet(a, b, window, cx));
+                }
                 E::UndoMerge { kept } => {
                     ProfileStore::global(cx).update(cx, |s, cx| s.undo_merge_of(*kept, cx));
                 }

@@ -32,6 +32,19 @@ const GROUPS_FILE: &str = "groups.txt";
 mod merging;
 pub use merging::{OpenStateHook, PassOutcome};
 
+/// Whether the launch merge pass is off: only in test builds, with
+/// `JNANA_NO_LAUNCH_MERGE` (the UI tests' windows share one folder, and one
+/// test's copies aren't another's to merge). A shipped binary always runs it.
+#[cfg(any(test, feature = "test-support"))]
+fn skip_launch_merge() -> bool {
+    std::env::var_os("JNANA_NO_LAUNCH_MERGE").is_some()
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn skip_launch_merge() -> bool {
+    false
+}
+
 /// A group path as kept: segments trimmed, empty ones dropped, joined by
 /// '/' ("prod / finance" is "prod/finance"). None when nothing is left.
 pub fn normalize_group(path: &str) -> Option<String> {
@@ -589,7 +602,9 @@ impl ProfileStore {
         cx.notify();
         // Phase 15b: at launch, once the secrets are in (the password pick
         // needs them), the safe twins merge by themselves.
-        self.run_pass(cx);
+        if !skip_launch_merge() {
+            self.run_pass(cx);
+        }
     }
 
     /// Reads the saved list's secrets off the main thread ([`Self::loaded`]

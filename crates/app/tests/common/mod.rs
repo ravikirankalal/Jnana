@@ -53,6 +53,9 @@ fn fixture() -> &'static Fixture {
             std::env::set_var("JNANA_NO_SESSION", "1");
             // Never scan the test machine for databases on first launch.
             std::env::set_var("JNANA_NO_DISCOVERY", "1");
+            // Nor merge one test's saved copies at another's launch (the
+            // merge tests run the pass themselves).
+            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
         }
         let mut profile = ConnectionProfile::new(Engine::Postgres);
         profile.name = PROFILE_NAME.into();
@@ -95,6 +98,9 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
 /// The window as Jnana opens it: no connection tab, the start view.
 pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
     fixture();
+    // A boot that resets the shared layout waits while the layout-memory
+    // test owns `layout.json` (unless this is that test).
+    let _shared = (reset && !OWNS_LAYOUT.with(|o| o.get())).then(|| LAYOUT.read().unwrap_or_else(|e| e.into_inner()));
     cx.executor().allow_parking();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -127,6 +133,30 @@ pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
     let ui = Ui { window: window.into(), workspace };
     cx.run_until_parked();
     ui
+}
+
+/// The tests share one settings folder and run in parallel: a boot with
+/// `reset` writes the default layout to `layout.json`. The layout-memory
+/// test holds this exclusively so no boot overwrites what it checks.
+static LAYOUT: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+thread_local! {
+    static OWNS_LAYOUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Holds `layout.json` for this test until dropped.
+pub struct LayoutOwner(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>);
+
+impl Drop for LayoutOwner {
+    fn drop(&mut self) {
+        OWNS_LAYOUT.with(|o| o.set(false));
+    }
+}
+
+pub fn own_layout() -> LayoutOwner {
+    let guard = LAYOUT.write().unwrap_or_else(|e| e.into_inner());
+    OWNS_LAYOUT.with(|o| o.set(true));
+    LayoutOwner(guard)
 }
 
 pub fn boot(cx: &mut TestAppContext) -> Ui {

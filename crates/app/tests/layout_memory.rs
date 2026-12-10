@@ -1,7 +1,7 @@
 //! Layout memory: the dock side and the inspector, changed in one window, are
 //! saved to the layout store (`layout.json` in the settings directory) and
-//! restored by the next Workspace. A test binary of its own, so no other test
-//! writes the same settings directory meanwhile.
+//! restored by the next Workspace. It shares the suite's settings directory,
+//! so it holds `layout.json` (`own_layout`) while no other boot resets it.
 
 
 use crate::common::*;
@@ -11,6 +11,7 @@ use jnana_ui::{OutputDock, PaneLayout};
 
 #[gpui_kit::test]
 fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let _layout = own_layout();
     // The first run: dock the output panel right and open the inspector.
     let ui = boot_with(first, true);
     let bottom = ui.look(first, |w, _| w.find("panel-options").bounds());

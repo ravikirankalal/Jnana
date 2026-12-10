@@ -6,6 +6,8 @@
 //! Run: `cargo test -p jnana --test app merge::`.
 
 use crate::common::*;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use jnana_connections::ProfileStore;
 use jnana_connections::merge::{MergeChoice, MergePlan, PasswordPick};
@@ -66,6 +68,29 @@ fn saved(cx: &mut TestAppContext, id: Uuid) -> Option<jnana_db::ConnectionProfil
     cx.update(|cx| ProfileStore::global(cx).read(cx).profile(id).cloned())
 }
 
+/// Lets the sheet's slide and the toast's fade finish (animations run on
+/// the executor's clock), then draws a frame.
+fn settle(ui: &Ui, cx: &mut TestAppContext) {
+    ui.look(cx, |_, _| ());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+}
+
+fn sheet_open(ui: &Ui, cx: &mut TestAppContext) -> bool {
+    ui.look(cx, |w, cx| w.has_active_sheet(cx))
+}
+
+/// The two path radios (only elements with a role are observed, so the
+/// cards' radios stand for them; a click on one lands on its card's row).
+const MERGE_RADIO: (&str, usize) = ("merge-path-merge", 2);
+const KEEP_RADIO: (&str, usize) = ("merge-path-keep", 2);
+
+/// What the last frame drew of the sheet (for a failure message).
+fn sheet_drawn(ui: &Ui, cx: &mut TestAppContext) -> String {
+    ui.look(cx, |w, _| format!("merge radio: {:?}\nkeep radio: {:?}", w.find_all(MERGE_RADIO), w.find_all(KEEP_RADIO)))
+}
+
 /// Puts the fixture's connection back as it was and removes `twin`.
 fn clean_up(cx: &mut TestAppContext, twin: Uuid) {
     let kept = profile().clone();
@@ -83,17 +108,26 @@ fn the_sheet_closes_on_esc_with_nothing_changed_and_merges_on_enter(cx: &mut Tes
     let ui = boot(cx);
     let kept = profile().id;
     let twin = save_twin(cx, "Shop copy", |_| {});
+    // As saved now (opening it at boot stamped its last use).
+    let before = saved(cx, kept);
 
     ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
-    ui.look(cx, |w, _| assert!(shown(w, "merge-sheet"), "the sheet opens"));
+    settle(&ui, cx);
+    assert!(sheet_open(&ui, cx), "the sheet opens");
+    let drawn = sheet_drawn(&ui, cx);
+    ui.look(cx, |w, _| assert!(shown(w, MERGE_RADIO) && shown(w, KEEP_RADIO), "the sheet shows both paths: {drawn}"));
     ui.press(cx, "escape");
-    ui.look(cx, |w, _| assert!(!shown(w, "merge-sheet"), "Esc closes it"));
+    settle(&ui, cx);
+    assert!(!sheet_open(&ui, cx), "Esc closes it");
     assert!(saved(cx, twin).is_some(), "and nothing changed: both copies stay");
-    assert_eq!(saved(cx, kept).as_ref(), Some(profile()));
+    assert_eq!(saved(cx, kept), before, "the kept one is as it was");
 
     ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
+    settle(&ui, cx);
+    assert!(sheet_open(&ui, cx));
     ui.press(cx, "enter");
-    ui.look(cx, |w, _| assert!(!shown(w, "merge-sheet"), "↵ merges and closes"));
+    settle(&ui, cx);
+    assert!(!sheet_open(&ui, cx), "↵ merges and closes");
     assert!(saved(cx, twin).is_none(), "the copy is merged away");
     assert!(saved(cx, kept).is_some(), "into the older one");
     assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).resolve(twin)), kept);
@@ -110,9 +144,14 @@ fn keep_both_keeps_the_two_and_a_copy_that_becomes_production_asks_before_commit
     let twin = save_twin(cx, "Shop live", |p| p.environment = Some(jnana_db::Environment::Production));
 
     ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
-    ui.click(cx, ("merge-path-keep", 1usize));
+    settle(&ui, cx);
+    let drawn = sheet_drawn(&ui, cx);
+    ui.look(cx, |w, _| assert!(shown(w, KEEP_RADIO), "the Keep both card shows: {drawn}"));
+    ui.click(cx, KEEP_RADIO);
+    ui.look(cx, |w, _| assert!(w.find_all(KEEP_RADIO).iter().any(pressed), "Keep both is picked"));
     ui.click(cx, "merge-primary");
-    ui.look(cx, |w, _| assert!(!shown(w, "merge-sheet")));
+    settle(&ui, cx);
+    assert!(!sheet_open(&ui, cx));
 
     let (a, b) = (saved(cx, kept).expect("the fixture stays"), saved(cx, twin).expect("the copy stays"));
     assert_eq!(a.environment, Some(jnana_db::Environment::Production), "both take the environment the sheet picked");
@@ -132,11 +171,13 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
     // safety difference and says so in one toast.
     ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
     assert!(saved(cx, twin).is_none(), "merged");
+    settle(&ui, cx);
     ui.look(cx, |w, _| assert!(shown(w, "merge-undo"), "the toast offers Undo"));
 
     ui.click(cx, "merge-undo");
     assert!(saved(cx, twin).is_some(), "Undo brings the copy back");
     assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).resolve(twin)), twin);
+    settle(&ui, cx);
     ui.look(cx, |w, _| assert!(!shown(w, "merge-undo"), "and the toast goes"));
 
     clean_up(cx, twin);
@@ -154,8 +195,11 @@ fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut Tes
     ui.look(cx, |w, _| assert!(shown(w, "start-twin-notice"), "the start view says so"));
 
     ui.click(cx, "start-twin-compare");
-    ui.look(cx, |w, _| assert!(shown(w, "merge-sheet"), "Compare… opens the sheet"));
+    settle(&ui, cx);
+    assert!(sheet_open(&ui, cx), "Compare… opens the sheet");
     ui.press(cx, "escape");
+    settle(&ui, cx);
+    assert!(!sheet_open(&ui, cx));
 
     ui.click(cx, "start-twin-dismiss");
     ui.look(cx, |w, _| assert!(!shown(w, "start-twin-notice"), "× hides it"));
