@@ -174,7 +174,7 @@ fn a_stored_old_key_is_recomputed_on_load() {
     // since (E5).
     let id = uuid::Uuid::new_v4();
     let json = format!(
-        r#"{{"id": "{id}", "engine": "postgres", "host": "pg2.example.com", "port": 5432, "database": "Shop", "user": "App",
+        r#"{{"id": "{id}", "engine": "Postgres", "host": "pg2.example.com", "port": 5432, "database": "Shop", "user": "App",
             "origin": {{"key": "postgres://app@pg1.example.com:5432/shop", "imported_at": {{"secs_since_epoch": 0, "nanos_since_epoch": 0}}}}}}"#
     );
     let p: ConnectionProfile = serde_json::from_str(&json).unwrap();
