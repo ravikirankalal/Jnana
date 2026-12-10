@@ -17,6 +17,7 @@ mod query_row;
 mod renamed;
 pub mod sql_hl;
 mod suggest;
+pub mod system;
 mod tab_line;
 mod theme;
 pub mod status;
@@ -35,6 +36,7 @@ pub use icons::{AppIcon, engine_color, engine_icon, engine_mark, engine_mark_lab
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
+pub use system::Tone;
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;
 pub use suggest::{

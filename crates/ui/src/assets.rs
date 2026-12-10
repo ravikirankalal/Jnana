@@ -16,7 +16,9 @@ gpui_kit::assets::icon_assets!(
      Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code, NotebookPen, SquareTerminal, Layers, Lock, SquareArrowOutUpRight, Command, Clock, ListEnd, GitCommitHorizontal, Bot, FolderPlus, Plug, Shield,
      // The hold line's Release (canvas agent-status): not embedded by the
      // kit, so it drew an empty square (live retest 4).
-     Unplug]
+     Unplug,
+     // Agent activity (canvas "Jnana: shared components", 11 Dec 2026).
+     Link, MessageCircleQuestionMark, GitMerge, Ban, FlaskConical, LogOut]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
