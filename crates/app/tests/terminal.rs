@@ -781,12 +781,17 @@ fn esc_in_the_tab_body_declines_the_question(cx: &mut TestAppContext) {
     assert!(!drop_sent(&sent), "{:?}", sent.borrow());
 }
 
-/// Esc with focus outside the terminal (here: nothing focused, as after
-/// clicking another pane's blank area) leaves the question open.
+/// Esc with focus in another pane (the Connections page, as the palette's
+/// Show Connections page leaves it: it takes the keyboard) leaves the
+/// question open. (With nothing focused the window gives the keyboard back
+/// to the tab in front, and the rail's button doesn't move the keyboard,
+/// so neither is "elsewhere".)
 #[gpui_kit::test]
 fn esc_elsewhere_leaves_the_question_open(cx: &mut TestAppContext) {
     let (ui, tab, sent, _) = question_open(cx);
-    ui.act(cx, |window, cx| window.blur(cx));
+    ui.act(cx, |window, cx| window.dispatch_action(Box::new(jnana_ui::actions::ShowConnectionsView), cx));
+    let in_terminal = ui.look(cx, |window, cx| gpui_kit::Focusable::focus_handle(tab.read(cx), cx).contains_focused(window, cx));
+    assert!(!in_terminal, "the Connections page has the keyboard, not the terminal");
     ui.press(cx, "escape");
     cx.run_until_parked();
     assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_some(), "still asking");
@@ -797,9 +802,12 @@ fn esc_elsewhere_leaves_the_question_open(cx: &mut TestAppContext) {
 fn running_something_else_leaves_the_question_as_not_run(cx: &mut TestAppContext) {
     let (ui, tab, sent, block) = question_open(cx);
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
-    ui.type_text(cx, "select 9");
+    // With a terminator, so Enter runs it (no completion list to accept).
+    ui.type_text(cx, "select 9;");
     ui.press(cx, "enter");
     cx.run_until_parked();
+    let prompt = tab.read_with(cx, |t, cx| t.input(cx));
+    assert!(prompt.trim().is_empty(), "Enter ran what was typed (prompt left: {prompt:?}; running: {})", tab.read_with(cx, |t, _| t.is_running()));
     assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
     assert_eq!(tab.read_with(cx, |t, _| t.confirm_by(block)), Some(jnana_terminal::ConfirmBy::OtherRun));
     assert!(!drop_sent(&sent), "the DROP never ran: {:?}", sent.borrow());

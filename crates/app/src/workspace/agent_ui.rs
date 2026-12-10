@@ -5,6 +5,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -234,6 +235,7 @@ impl Workspace {
         }
         v_flex()
             .id("agent-page")
+            .test_support()
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
@@ -250,6 +252,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .id("agent-activity")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .px_1()

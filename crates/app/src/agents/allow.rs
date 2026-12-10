@@ -172,6 +172,17 @@ pub(super) fn take_notices(agent: &str, cx: &mut App) -> Vec<Value> {
 }
 
 /// What the agent is told: which kinds run without asking now.
+/// `agent`'s Always allow on `profile`, for list_connections (explore-pg
+/// trace: it had none): each kind on, with since.
+pub(super) fn always_allow_json(agent: &str, profile: &jnana_db::ConnectionProfile, cx: &App) -> Value {
+    let prefs = AppPrefs::global(cx).prefs();
+    let on: Vec<Value> = AllowKind::ALL
+        .into_iter()
+        .filter_map(|k| prefs.agents.allowed(agent, profile, k).map(|since| json!({ "kind": k.word(), "since": since })))
+        .collect();
+    json!(on)
+}
+
 fn allowed_now(agent: &str, connection: Uuid, cx: &App) -> Vec<&'static str> {
     let prefs = AppPrefs::global(cx).prefs();
     let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned() else { return Vec::new() };

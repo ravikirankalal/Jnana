@@ -349,6 +349,15 @@ pub fn ended_json(e: &Ended) -> Value {
     if let Some(why) = &e.why {
         v["why"] = json!(why);
         v["message"] = json!(format!("Jnana rolled back the open transaction by itself ({why}). Nothing in it is saved; run the writes again if they are still wanted."));
+    } else if e.ended_by == "user" {
+        // The user's own end says so too (explore-pg trace: no why).
+        let (why, message) = if e.status == "committed" {
+            ("the user committed it in Jnana (the Commit bar's Commit, or their own COMMIT)", "The user committed it: the writes are saved.")
+        } else {
+            ("the user rolled it back in Jnana (the Commit bar's Roll back, or their own ROLLBACK)", "The user rolled it back: nothing in it is saved. Don't run the writes again unless the user asks.")
+        };
+        v["why"] = json!(why);
+        v["message"] = json!(message);
     }
     v
 }
@@ -423,6 +432,52 @@ async fn watch_transaction(client: ClientId, key: SessionKey, txn: jnana_db::Txn
 
 /// `wait_transaction { file }`: the same wait on a file tab's session
 /// (its own transaction, as run_file left it). One step on the file.
+/// Why the open transaction on `key` holds nothing the user could save:
+/// it has no writes, or (PostgreSQL) an error aborted it. None while it
+/// holds writes (or ones Jnana couldn't count) that only the user ends.
+fn holds_nothing(key: SessionKey, cx: &App) -> Option<&'static str> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let t = registry.txn(key)?;
+    if t.aborted() {
+        Some("it is aborted by an error, so nothing in it can be saved any more")
+    } else if t.writes.is_empty() && !t.uncounted() {
+        Some("it holds no changes (0 writes)")
+    } else {
+        None
+    }
+}
+
+/// A transaction that holds nothing (explore-pg trace: the agent waited
+/// for the user's Commit on an aborted, 0-write transaction): never a wait
+/// on the user. With `rollback: true` Jnana rolls it back now, without a
+/// card, on a step of its own; otherwise the answer says the agent may.
+/// The answer, and the step's outcome.
+async fn end_empty(key: SessionKey, txn: jnana_db::TxnId, why: &str, rollback: bool, client: ClientId, cx: &mut AsyncApp) -> (Value, &'static str) {
+    if !rollback {
+        let mut v = still_open(Some(0), 0);
+        v["holds_nothing"] = json!(true);
+        v["why"] = json!(why);
+        v["waits_for_user"] = json!(false);
+        v["message"] = json!(format!("Not waiting for the user: {why}. Nothing is lost by ending it; ROLLBACK it yourself."));
+        v["hint"] = json!("Call wait_transaction again with rollback: true and Jnana rolls it back now (no card; Activity shows it), or send ROLLBACK in that session.");
+        v["next_args"] = json!({ "rollback": true });
+        return (v, "holds nothing to save");
+    }
+    cx.update(|cx| {
+        let txns = jnana_query::txn::Transactions::ensure(cx);
+        txns.update(cx, |t, cx| t.rollback(key, txn, cx));
+    });
+    let mut out = watch_transaction(client, key, txn, Duration::from_secs(5), cx).await;
+    let done = out["status"] != "still_open";
+    if done {
+        out["ended_by"] = json!("agent");
+        out["message"] = json!(format!("Rolled back at your request, without a card: {why}, so nothing was lost."));
+    } else {
+        out["message"] = json!("Jnana sent the ROLLBACK, but hasn't seen the transaction end within 5 s. Call wait_transaction again to learn how it ended.");
+    }
+    (out, if done { "rolled back (held nothing to save)" } else { "rollback sent, end not seen yet" })
+}
+
 async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wait: Duration, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = super::file_tools::readable_file(client, args, t, cx)?;
     // Its session now, else the one its last run used (a file tab may give
@@ -445,6 +500,22 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         return none_open(last, cx);
     };
     let title = cx.update(|cx| super::file_tools::name_of(&file, cx));
+    let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+        let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
+        let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
+        out["step"] = json!(step);
+        out["file"] = json!(id.as_u64());
+        if out["status"] == "still_open" {
+            out["next_args"]["file"] = json!(id.as_u64());
+        }
+        return Ok(out);
+    }
+    if rollback {
+        return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
+    }
     let (step, ix) = super::file_tools::begin_step(
         client,
         &file,
@@ -498,6 +569,18 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // call that ends still open says so on its own step.
     let connection = cx.update(|cx| tab.read(cx).connection());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
+    let rollback = args.get("rollback").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
+        let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
+        let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
+        let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
+        cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
+        out["step"] = json!(step);
+        return Ok(out);
+    }
+    if rollback {
+        return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
+    }
     let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits.
@@ -696,6 +779,7 @@ pub fn tool_list() -> Vec<Value> {
                 "terminal": terminal,
                 "file": { "description": "A file tab (its id, path or title, or handle like f7) whose transaction to wait for, instead of your terminal's." },
                 "wait_ms": { "type": "integer", "description": "How long to wait (default 600000, 10 minutes)." },
+                "rollback": { "type": "boolean", "description": "Only for a transaction that holds nothing to save (0 writes, or aborted by an error; the answer says holds_nothing): Jnana rolls it back now, without a card, and Activity shows it. Such a transaction is never waited on. Refused for one with writes: those are the user's to commit or roll back." },
                 "reason": { "type": "string", "description": "Why you wait, in one sentence; shown in Activity." },
                 "async": super::requests::async_schema(),
             }, "required": ["reason"] },
@@ -780,7 +864,11 @@ mod tests {
         let at = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 11, 22, 7).unwrap().with_timezone(&chrono::Local);
         let e = Ended { txn: jnana_db::TxnId::for_test(1), status: "committed", ended_by: "user", by: None, writes: Some(1), rows_changed: 3, at, why: None };
         let v = no_transaction(Some(e.clone()), 0, Some(since));
-        assert_eq!(v["last"], json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": "16:52:07 IST" }));
+        assert_eq!(
+            v["last"],
+            json!({ "status": "committed", "writes": 1, "rows_changed": 3, "ended_by": "user", "at": "16:52:07 IST",
+                "why": "the user committed it in Jnana (the Commit bar's Commit, or their own COMMIT)", "message": "The user committed it: the writes are saved." })
+        );
         assert!(v.get("saved_since_last").is_none());
         // Live retest 3: writes after it, with none open, were saved as
         // they ran; `last` doesn't read as the latest.

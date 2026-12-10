@@ -102,7 +102,12 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     // your terminal's session, which can't see the file's uncommitted rows:
     // refused while the file's transaction is open.
     let from_file = super::file_tools::file_statement(client, args, t, cx)?;
-    if let Some(txn) = from_file.as_ref().and_then(|f| f.txn.as_ref()) {
+    // One with no writes (BEGIN; SELECT …, or aborted by an error before
+    // any) hides no rows: the terminal's session sees what it would
+    // (explore-pg trace: refused with writes: 0, and the agent waited).
+    let file_txn = from_file.as_ref().and_then(|f| f.txn.clone());
+    let holds_writes = |t: &Value| t["writes"].as_u64().is_none_or(|n| n > 0);
+    if let Some(txn) = file_txn.as_ref().filter(|t| holds_writes(t)) {
         return Err(err(
             Code::TransactionOpen,
             "the file's session has a transaction open: export runs the query again in your terminal's session, which doesn't see its uncommitted rows, so the file would hold none of them",
@@ -149,7 +154,17 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
     let rows = std::fs::read_to_string(&path).ok().map(|text| data_rows(&text, tsv));
-    Ok(export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref()))
+    let mut out = export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref());
+    // The file's transaction (no writes) is still open: said, with how to
+    // end it.
+    if let Some(mut txn) = file_txn {
+        txn["message"] = json!(format!(
+            "The file's session still has a transaction open, with no writes{}: the export ran in your terminal's session, which sees the same rows. Nothing is lost by ending it: wait_transaction {{ file, rollback: true }}.",
+            if txn["aborted"] == json!(true) { " (aborted by an error)" } else { "" }
+        ));
+        out["file_transaction"] = txn;
+    }
+    Ok(out)
 }
 
 /// `export`'s answer in Jnana's words (never the server's "Query OK…"):

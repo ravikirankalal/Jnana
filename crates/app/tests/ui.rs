@@ -1383,7 +1383,8 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
     let at_bottom = |scroll: &gpui_kit::ScrollHandle| (-scroll.offset().y - scroll.max_offset().y).abs() < gpui_kit::px(1.);
 
     push(cx, 60, 0);
-    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "agent mode shows the Agent page"));
+    let view = ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "agent mode shows the Agent page (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
     ui.look(cx, |_, _| ());
     assert!(scroll.max_offset().y > gpui_kit::px(0.), "60 entries overflow the list");
     assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
@@ -1446,7 +1447,8 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
     cx.run_until_parked();
     let scroll = ui.workspace.read_with(cx, |ws, _| ws.agent_activity_scroll());
     let at_bottom = |scroll: &gpui_kit::ScrollHandle| (-scroll.offset().y - scroll.max_offset().y).abs() < gpui_kit::px(1.);
-    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "the Agent page shows beside the query tab"));
+    let view = ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "the Agent page shows beside the query tab (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
     ui.look(cx, |_, _| ());
     assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
 

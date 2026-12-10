@@ -224,6 +224,11 @@ fn list_connections(client: ClientId, cx: &mut App) -> Value {
             // 14i: who works on it now (one agent per connection).
             let holder = hub.holder(Some(client), p.id);
             row["held_by_you"] = json!(holder.as_ref().is_some_and(|(_, _, mine)| *mine));
+            // The user's Always allow for you here: kinds with since.
+            row["always_allow"] = match hub.client_name(client) {
+                Some(agent) => super::allow::always_allow_json(&agent.to_string(), &p, cx),
+                None => json!([]),
+            };
             row["busy_by"] = match holder {
                 Some((agent, since, false)) => busy_by_json(&agent, since, hub.holder_left(p.id)),
                 _ => Value::Null,
@@ -591,6 +596,9 @@ async fn wait_open(tab: &Entity<TerminalTab>, wait: Duration, cx: &mut AsyncApp)
 /// "call again" with nothing about the wait already done).
 fn said_wait(out: &mut Value, waited: Duration, tab: &Entity<TerminalTab>, cx: &App) {
     let ms = waited.as_millis() as u64;
+    // Always said, an open terminal's 0 too (explore-pg: the reused path
+    // had none).
+    out["waited_ms"] = json!(ms);
     if out.get("waiting_for") == Some(&json!("keychain")) {
         let name = ConnectionRegistry::global(cx).read(cx).profile(tab.read(cx).connection()).map(|p| p.display_name()).unwrap_or_default();
         out["waited_ms"] = json!(ms);
@@ -1148,6 +1156,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let mut on_card: Option<(Option<jnana_db::AllowKind>, Option<String>)> = None;
     // Ran without asking under Read and write access.
     let mut read_write = false;
+    // The card showed Jnana's question, and Run anyway answered it.
+    let mut question_on_card = false;
     let mut mark = jnana_terminal::RunMark {
         dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
         approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
@@ -1190,6 +1200,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 on_card = Some((kind, always_since));
                 if question_shown {
                     mark.confirmed = reasons.clone();
+                    question_on_card = true;
                 }
                 mark.approved = Some(how);
                 if commit {
@@ -1419,6 +1430,33 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if let Some((kind, always_since)) = &on_card {
         out["by"] = json!("user_on_card");
         out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
+        // What the card covered, each with its kind, and why there was a
+        // card when the input has no one kind (explore-pg trace: kind null,
+        // no card_covered).
+        {
+            let engine = cx.update(|cx| tab.read(cx).engine());
+            let covered: Vec<Value> = jnana_db::sql::split_statements(&sql, engine)
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::transaction_control(s, engine))
+                .map(|(i, s)| json!({ "statement": i + 1, "sql": s, "kind": jnana_db::AllowKind::of_script(s, engine).map(jnana_db::AllowKind::word) }))
+                .collect();
+            if kind.is_none() {
+                out["card_why"] = json!(if covered.iter().any(|c| c["kind"].is_null()) {
+                    "Some of it is no kind Always allow covers (procedural code, or a statement Jnana can't classify), so the user is always asked."
+                } else {
+                    "It mixes kinds of writes in one input (BEGIN … with edits and schema changes, say); Always allow covers one kind at a time, so the card asked."
+                });
+            }
+            out["card_covered"] = json!(covered);
+        }
+        // Jnana's question was on the card (explore-pg: a TRUNCATE said
+        // nothing of it): answered there, said like the bar's answers.
+        if question_on_card && out.get("confirmation").is_none_or(Value::is_null) {
+            let engine = cx.update(|cx| tab.read(cx).engine());
+            let asked = jnana_db::sql::split_statements(&sql, engine).into_iter().find(|s| !jnana_db::gate::is_plain_read(s, engine)).unwrap_or_default();
+            out["confirmation"] = json!({ "statement": asked, "answer": "run_anyway", "by": "card", "note": "Jnana's question was on the approval card; the user's Run anyway there answered it, so the terminal didn't ask again." });
+        }
         if let (Some(kind), Some(since)) = (kind, always_since) {
             out["always_allow"] = json!({
                 "on": true,
@@ -1529,7 +1567,9 @@ async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since:
     let (status, ended_by, said) = if asked {
         ("committed", "agent", format!("Your {commit} ran without asking: the user chose Always allow {agent}'s commits on this connection ({}). The terminal says \"Committed · Always allow for {agent}\".", since_word(since)))
     } else {
-        ("committed_automatically", "jnana", format!("Committed without asking: the user chose Always allow {agent}'s commits on this connection ({}). The terminal says \"Committed automatically\".", since_word(since)))
+        // Credited to Jnana (explore-pg trace: it quoted the COMMIT block's
+        // reason as if the agent had sent it).
+        ("committed_automatically", "jnana", format!("Jnana committed it, under Always allow commits for {agent} on this connection ({}): you didn't send a COMMIT, and the user wasn't asked. Your writes are saved.", since_word(since)))
     };
     let mut v = json!({
         "commit": {
@@ -1721,9 +1761,11 @@ pub(super) fn aborted_transaction(mut open: Value) -> Value {
     // when it held writes (or ones the parser couldn't count).
     let had_writes = open["writes"].as_u64().is_none_or(|n| n > 0);
     open["writes_lost"] = json!(had_writes);
-    open["message"] = json!(ABORTED);
-    // What ends it: ROLLBACK (COMMIT would roll it back too).
+    open["message"] = json!(format!("{ABORTED} Nothing more is lost by ending it, so don't wait for the user: ROLLBACK it yourself."));
+    // What ends it: ROLLBACK (COMMIT would roll it back too), the agent's
+    // own (explore-pg trace: it waited for the user's Commit instead).
     open["next"] = json!("ROLLBACK");
+    open["waits_for_user"] = json!(false);
     open
 }
 
@@ -1907,6 +1949,17 @@ fn needs_user(id: &str, asking: bool) -> Value {
         },
         "next": "wait { request } or check later; stop cancels it",
     })
+}
+
+/// Why a dry run counted no rows: the server gives no row count for
+/// TRUNCATE or for DDL (DROP, ALTER, CREATE); otherwise it wasn't reported.
+pub(super) fn not_counted_why(statements: &[String]) -> &'static str {
+    let verb = statements.iter().map(|s| jnana_db::sql::first_keyword(s)).find(|w| !matches!(w.as_str(), "BEGIN" | "ROLLBACK" | "SAVEPOINT" | "START" | ""));
+    match verb.as_deref() {
+        Some("TRUNCATE") => "TRUNCATE reports no row count: it empties the table without counting rows (run SELECT count(*) first to know how many)",
+        Some("DROP" | "ALTER" | "CREATE" | "RENAME" | "COMMENT" | "GRANT" | "REVOKE") => "a schema change (DDL) changes no rows the server counts",
+        _ => "the server reported no row count for it",
+    }
 }
 
 /// `names` apart by what ran (live MariaDB retest: `names` listed the name
@@ -2171,7 +2224,13 @@ pub(super) fn block_json(b: &Block) -> Value {
         // One word everywhere: agent, jnana or user (never the agent's
         // own name, which `by` and the session give).
         "named_by": b.name.as_ref().map(|n| named_by_word(&n.by)),
-        "by": run_by_word(b.by()),
+        // Jnana's automatic COMMIT runs in the agent's terminal but is
+        // Jnana's (explore-pg trace: it said agent).
+        "by": if b.sent_by().is_some() { "jnana" } else { run_by_word(b.by()) },
+        "sent_by": b.sent_by(),
+        // How its transaction ended, on every block of it (the write's
+        // too): "Saved · committed 17:44 · by …"; null while open.
+        "transaction_end": b.txn_line(),
         "input": b.input,
         "reason": b.agent.as_ref().map(|a| a.reason.clone()),
         "step": b.agent.as_ref().and_then(|a| a.step),
@@ -2192,6 +2251,10 @@ pub(super) fn block_json(b: &Block) -> Value {
     if b.agent.as_ref().is_some_and(|a| a.dry_run) {
         out["rows_would_change"] = out["rows_changed"].clone();
         out["rows_changed"] = json!(0);
+        // Not counted (TRUNCATE, DROP, other DDL): said why (explore-pg).
+        if out["rows_would_change"].is_null() {
+            out["rows_would_change_why"] = json!(not_counted_why(&b.statements));
+        }
     }
     // Canvas agent-allow: run without asking by the user's Always allow
     // (the write, or Jnana's question it went past), never silent.
@@ -2529,10 +2592,12 @@ mod tests {
             let t = aborted_transaction(open_transaction(1, false, 1, confirms));
             assert_eq!((t["open"].clone(), t["aborted"].clone()), (json!(true), json!(true)));
             let message = t["message"].as_str().unwrap();
-            assert_eq!(message, "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.");
+            assert!(message.starts_with("The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back."), "{message}");
+            assert!(message.contains("ROLLBACK it yourself"), "the agent ends it, never waits: {message}");
             assert!(!message.contains("commits or rolls back"), "{message}");
             assert_eq!((t["writes"].clone(), t["writes_lost"].clone()), (json!(1), json!(true)), "the counts stay, marked lost");
             assert_eq!(t["next"], "ROLLBACK", "not wait_transaction");
+            assert_eq!(t["waits_for_user"], false, "nothing for the user to save");
         }
         // A failed SELECT aborted it with nothing written: nothing lost.
         let empty = aborted_transaction(open_transaction(0, false, 0, true));
@@ -2599,7 +2664,8 @@ mod tests {
         for tool in ["run", "ask_to_run", "explain", "dry_run", "run_file"] {
             let t = list.iter().find(|t| t["name"] == tool).unwrap();
             assert!(t["inputSchema"]["properties"].get("name").is_some(), "{tool}");
-            assert!(!t["inputSchema"]["required"].as_array().unwrap().contains(&json!("name")), "{tool}");
+            // explain takes sql or file, so it requires nothing.
+            assert!(!t["inputSchema"]["required"].as_array().is_some_and(|r| r.contains(&json!("name"))), "{tool}");
         }
         for tool in ["batch", "open_file", "edit_file"] {
             let t = list.iter().find(|t| t["name"] == tool).unwrap();

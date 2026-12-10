@@ -923,6 +923,13 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         Some((AppPrefs::global(cx).prefs().agents.access_to(&profile), profile.engine))
     });
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    // The file session's open transaction before the run, for what a
+    // ROLLBACK in it undid (explore-pg trace: it said "0 rows changed").
+    let open_before = cx.update(|cx| {
+        let key = file.read(cx).session_key(cx)?;
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
+    });
     // The reasons of the question the card showed and the user answered
     // with Run anyway.
     let mut card_answered: Option<Vec<jnana_db::Reason>> = None;
@@ -951,7 +958,9 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             };
             // A statement no server can parse (`SELEC 1`) is no write to
             // ask about: the server's error comes back (live MariaDB retest).
-            let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::unparsable(s, engine);
+            // Nor is ROLLBACK / COMMIT (transaction control; COMMIT still
+            // waits under Confirm commits, by the tab's rules).
+            let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::unparsable(s, engine) && !super::approval::transaction_control(s, engine);
             // The question the tab would stop at, for the card to show.
             let chosen_owned: Vec<String> = chosen.iter().map(|s| (*s).clone()).collect();
             let early = file_first_confirm(&file, &chosen_owned, engine, cx);
@@ -1120,12 +1129,19 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // Confirm commits held the agent's COMMIT (never sent behind the
     // user's back): it and the statements after it are listed as not run.
     if let Some(h) = &all.held {
-        let mut not_run: Vec<String> = vec![h.sql.clone()];
-        not_run.extend(statements.iter().skip(h.statement + 1).take(h.rest).cloned());
+        let mut not_run: Vec<Value> = vec![json!({ "statement": h.statement + 1, "sql": h.sql, "why": "Confirm commits held this COMMIT for the user's Commit bar" })];
+        not_run.extend(
+            statements
+                .iter()
+                .enumerate()
+                .skip(h.statement + 1)
+                .take(h.rest)
+                .map(|(ix, s)| json!({ "statement": ix + 1, "sql": s, "why": "after the held COMMIT: the file run stopped there" })),
+        );
         if let Some(earlier) = out.get("not_run").and_then(Value::as_array) {
-            for s in earlier.iter().filter_map(Value::as_str) {
-                if !not_run.iter().any(|n| n == s) {
-                    not_run.push(s.to_string());
+            for e in earlier {
+                if !not_run.iter().any(|n| n["sql"] == e["sql"]) {
+                    not_run.push(e.clone());
                 }
             }
         }
@@ -1145,14 +1161,31 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             "kind": kind.word(),
             "since": since,
             "message": format!("Its writes ran without the approval card: the user chose Always allow your {} on this connection ({}). Jnana's own questions still ask unless the user's switches cover them.", kind.word(), super::tools::since_word(since)),
+            // What it covered, as a card would have (explore-pg trace).
+            "covered": covered,
         });
+        out["kind"] = json!(kind.word());
+    }
+    // Every kind the writes are, not null while card_covered has kinds
+    // (explore-pg trace).
+    let kinds: Vec<Value> = {
+        let mut k: Vec<Value> = covered.iter().map(|c| c["kind"].clone()).filter(|k| !k.is_null()).collect();
+        k.dedup();
+        k
+    };
+    if !kinds.is_empty() {
+        out["kinds"] = json!(kinds);
+        // Said, not left out (explore-pg trace): files have no dry run.
+        out["dry_run"] = json!({ "status": "not_possible", "why": "files can't be dry-run yet", "message": "Jnana didn't dry-run these writes: files can't be dry-run yet, so the user approved them on the card (or their Always allow covered them) instead." });
     }
     // Shown on the card and approved there (live Oracle retest: run_file
     // never said so), with the statements the one card covered.
     if let Some((kind, always_since)) = &on_card {
         out["by"] = json!("user_on_card");
         out["approved_on_card"] = json!(true);
-        out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
+        // The card's kind, else the first write's (never null while
+        // card_covered names kinds).
+        out["kind"] = kind.map(|k| json!(k.word())).or_else(|| covered.iter().map(|c| c["kind"].clone()).find(|k| !k.is_null())).unwrap_or(Value::Null);
         out["card_covered"] = json!(covered);
         if let (Some(kind), Some(since)) = (kind, always_since) {
             out["always_allow"] = json!({
@@ -1194,6 +1227,19 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             ss.iter().any(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| jnana_db::safety::is_write(q, engine)))
         });
         super::tools::say_autocommit(&mut out, wrote, engine);
+        // A ROLLBACK that ran says what it undid, not its "0 rows".
+        if let Some((writes, rows)) = open_before
+            && let Some(ss) = out["statements"].as_array_mut()
+        {
+            for s in ss.iter_mut().filter(|s| s["status"] == "done" && s["sql"].as_str().is_some_and(|q| q.trim_start().to_ascii_uppercase().starts_with("ROLLBACK") && !q.to_ascii_uppercase().contains(" TO "))) {
+                s["rolled_back"] = json!({ "writes": writes, "rows_changed": rows });
+                s["note"] = json!(match writes {
+                    Some(0) => "Rolled back the open transaction: it held no writes, so nothing was undone.".to_string(),
+                    Some(n) => format!("Rolled back {n} write{} ({} changed): none of it is saved.", if n == 1 { "" } else { "s" }, jnana_terminal::write_report::rows_word(rows)),
+                    None => "Rolled back the open transaction and the writes Jnana couldn't count in it: none of it is saved.".to_string(),
+                });
+            }
+        }
     }
     finish(&file, ix, Some(outcome), cx);
     calm_strip(client, &file, step, cx);
@@ -1357,6 +1403,25 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             started = true;
             begun = Instant::now();
             continue;
+        }
+        // The question opened and was answered between two looks (QA run:
+        // a Cancel that quick was lost, the answer said no question). The
+        // tab clears its answer when a run of its own starts, so one here
+        // is this run's.
+        if asked.is_none() && confirm.is_some() {
+            match cx.update(|cx| file.read(cx).confirm_answer()) {
+                Some(jnana_query::ConfirmAnswer::Cancelled) => {
+                    asked = Some(Asked::Declined);
+                    break false;
+                }
+                Some(jnana_query::ConfirmAnswer::RunAnyway) => {
+                    asked = Some(Asked::Confirmed);
+                    started = true;
+                    begun = Instant::now();
+                    continue;
+                }
+                _ => {}
+            }
         }
         if !running && (started || begun.elapsed() > Duration::from_secs(2)) {
             break false;
@@ -1534,10 +1599,29 @@ fn file_confirm_outcome(out: &mut Value, k: usize, sql: &str, asked: Option<Aske
         // An earlier statement stopped the file: it was never asked.
         (None, false) => "not_reached",
     };
+    // Each not_run with why (explore-pg trace: bare strings, though the
+    // description promises why).
+    let after = match asked {
+        Some(Asked::OnCard | Asked::AlwaysAllowed | Asked::Confirmed) | None if k_ran => "after the statement Jnana asks about: the file run stops there, so it didn't run (call run_file again with statement: N)",
+        None => "an earlier statement stopped the file run before it",
+        _ => "after the statement Jnana asked about: a question stops the file run, whatever the answer",
+    };
+    let mut not_run: Vec<Value> = not_run.drain(..).map(|s| json!({ "sql": s, "why": after })).collect();
     if !k_ran && !matches!(asked, Some(Asked::Confirmed | Asked::OnCard | Asked::AlwaysAllowed)) {
-        not_run.insert(0, sql.to_string());
+        let why = match asked {
+            Some(Asked::Declined) => "Jnana asked the user about it and they cancelled",
+            Some(Asked::Unanswered) => "Jnana's question on it is still open",
+            _ => "an earlier statement stopped the file run before it",
+        };
+        not_run.insert(0, json!({ "statement": k, "sql": sql, "why": why }));
     }
-    out["confirmation"] = json!({ "statement": k, "sql": sql, "answer": answer });
+    let by = match asked {
+        Some(Asked::Confirmed | Asked::Declined | Asked::Unanswered) => json!("dialog"),
+        Some(Asked::OnCard) => json!("card"),
+        Some(Asked::AlwaysAllowed) => json!("always_allow"),
+        None => Value::Null,
+    };
+    out["confirmation"] = json!({ "statement": k, "sql": sql, "answer": answer, "by": by });
     if asked.is_none() && k_ran {
         out["confirmation"]["note"] = json!("Jnana expected to ask the user about this statement, but the file tab ran it without a question.");
     }
@@ -1579,6 +1663,12 @@ fn file_transaction(txn: Option<Value>, file: u64) -> Value {
     txn["file"] = json!(file);
     if txn["next"] == json!("wait_transaction") {
         txn["next_args"] = json!({ "file": file });
+    }
+    // Nothing to save in it (0 writes, or aborted): the agent ends it, in
+    // the file's own session, with wait_transaction's rollback (no card).
+    if txn["next"] == json!("ROLLBACK") {
+        txn["how"] = json!("wait_transaction with rollback: true rolls back the file's transaction now, without a card.");
+        txn["next_args"] = json!({ "tool": "wait_transaction", "file": file, "rollback": true });
     }
     txn
 }
@@ -1894,7 +1984,7 @@ mod tests {
         assert_eq!(out["error"]["sqlstate"], "42601");
         assert!(!out["error"]["message"].as_str().unwrap().contains("POSITION"));
         // POSITION 1 is the first character; the file line is past the name.
-        assert_eq!(out["error"]["position"], json!({ "line": 1, "column": 1, "file_line": 2 }));
+        assert_eq!(out["error"]["position"], json!({ "line": 1, "column": 1, "exact": true, "file_line": 2 }));
         assert_eq!(out["statements"][0]["name"], "Typo");
         assert_eq!(out["names"], json!(["Typo"]));
     }
@@ -1930,7 +2020,7 @@ mod tests {
         assert_eq!(out["statements"][0]["result"], rows);
         assert_eq!(out["statements"][1]["error"]["sqlstate"], "42703");
         // 7 characters before "nope": column 8, on the file's line 2.
-        assert_eq!(out["statements"][1]["error"]["position"], json!({ "line": 1, "column": 8, "file_line": 2 }));
+        assert_eq!(out["statements"][1]["error"]["position"], json!({ "line": 1, "column": 8, "exact": true, "file_line": 2 }));
         assert_eq!(out["statements"][2]["error"]["sqlstate"], "42601", "the second error too");
         assert_eq!(out["error"]["sqlstate"], "42703", "the first error on the answer");
         assert_eq!(out["failed"], 2);
@@ -2004,15 +2094,21 @@ mod tests {
     /// not_run; Run anyway leaves only the rest.
     #[test]
     fn a_declined_file_statement_and_the_rest_are_not_run() {
+        // not_run's SQL, each with a why.
+        let sqls = |out: &serde_json::Value| -> Vec<String> {
+            let items = out["not_run"].as_array().unwrap();
+            assert!(items.iter().all(|i| i["why"].is_string()), "each says why: {items:?}");
+            items.iter().map(|i| i["sql"].as_str().unwrap().to_string()).collect()
+        };
         let mut out = json!({ "status": "ok" });
         super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Declined), false, vec!["SELECT 2".into()]);
         assert_eq!(out["status"], "declined");
-        assert_eq!(out["not_run"], json!(["DROP TABLE x", "SELECT 2"]));
-        assert_eq!(out["confirmation"], json!({ "statement": 2, "sql": "DROP TABLE x", "answer": "esc" }));
+        assert_eq!(sqls(&out), ["DROP TABLE x", "SELECT 2"]);
+        assert_eq!(out["confirmation"], json!({ "statement": 2, "sql": "DROP TABLE x", "answer": "esc", "by": "dialog" }));
         let mut out = json!({ "status": "ok" });
         super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Confirmed), true, vec!["SELECT 2".into()]);
         assert_eq!((out["status"].as_str(), out["confirmed"].as_bool()), (Some("ok"), Some(true)));
-        assert_eq!(out["not_run"], json!(["SELECT 2"]));
+        assert_eq!(sqls(&out), ["SELECT 2"]);
         let mut out = json!({});
         super::file_confirm_outcome(&mut out, 2, "DROP TABLE x", Some(super::Asked::Unanswered), false, vec![]);
         assert_eq!(out["status"], "no_answer");
@@ -2021,7 +2117,7 @@ mod tests {
         let mut out = json!({});
         super::file_confirm_outcome(&mut out, 2, "DELETE FROM q", None, true, vec!["SELECT 3".into()]);
         assert_eq!(out["confirmation"]["answer"], "not_asked");
-        assert_eq!(out["not_run"], json!(["SELECT 3"]));
+        assert_eq!(sqls(&out), ["SELECT 3"]);
     }
 
     #[test]
@@ -2178,8 +2274,10 @@ mod tests {
                 assert!(sent[0].0.contains("SELECT 2") && !sent[0].0.contains("UPDATE"), "1-2 in one go: {sent:?}");
                 assert_eq!((sent[1].1, sent[1].2), (Some(2), false), "then statement 3 alone");
             }
-            // The window is blocked for agents while it asks.
-            vcx.update(|_, cx| assert!(super::super::super::prompts::request_waits("r1", cx), "the request waits on the user"));
+            // The window is blocked for agents while it asks (from run_file's
+            // next look, every 100 ms).
+            pump(&mut vcx, |vcx| vcx.update(|_, cx| super::super::super::prompts::request_waits("r1", cx)));
+            assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "still asking while the request waits");
             click(&mut vcx, "ok");
             pump(&mut vcx, |vcx| !tab.read_with(vcx, |t, _| t.is_running()) && sent.borrow().len() == 3);
             pump(&mut vcx, |vcx| vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)));
@@ -2222,7 +2320,9 @@ mod tests {
             let mut out = serde_json::json!({});
             super::super::file_confirm_outcome(&mut out, 3, "UPDATE orders SET status = 'x'", all.asked, true, vec!["SELECT 4".into(), "SELECT 5".into()]);
             assert_eq!(out["confirmation"]["answer"], "approved_on_card");
-            assert_eq!(out["not_run"], serde_json::json!(["SELECT 4", "SELECT 5"]));
+            let not_run: Vec<&str> = out["not_run"].as_array().unwrap().iter().map(|i| i["sql"].as_str().unwrap()).collect();
+            assert_eq!(not_run, ["SELECT 4", "SELECT 5"]);
+            assert_eq!(out["confirmation"]["by"], "card");
         }
     }
 }

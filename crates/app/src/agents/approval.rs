@@ -179,6 +179,25 @@ pub(super) fn unparsable(stmt: &str, engine: jnana_db::Engine) -> bool {
     !first.is_empty() && !KNOWN_VERBS.contains(&first.as_str())
 }
 
+/// Transaction control (ROLLBACK, COMMIT, SAVEPOINT, BEGIN / START
+/// TRANSACTION on its own): no write, so no write card (explore-pg trace:
+/// the agent's ROLLBACK got one, kind null, "0 rows changed"). COMMIT
+/// still waits under Confirm commits, by the tab's own rules. On Oracle
+/// BEGIN opens a PL/SQL block, never this.
+pub(super) fn transaction_control(stmt: &str, engine: jnana_db::Engine) -> bool {
+    let words: Vec<String> = jnana_db::sql::split_statements(stmt, engine)
+        .first()
+        .map(|s| s.trim().trim_end_matches([';', '/']).split_whitespace().map(str::to_ascii_uppercase).collect())
+        .unwrap_or_default();
+    match words.first().map(String::as_str) {
+        Some("ROLLBACK" | "COMMIT" | "SAVEPOINT" | "RELEASE" | "ABORT") => true,
+        Some("END") => words.len() == 1 || matches!(words[1].as_str(), "WORK" | "TRANSACTION"),
+        Some("BEGIN") => engine != jnana_db::Engine::Oracle && (words.len() == 1 || matches!(words[1].as_str(), "WORK" | "TRANSACTION")),
+        Some("START") => words.get(1).is_some_and(|w| w == "TRANSACTION"),
+        _ => false,
+    }
+}
+
 /// What the agent asked for, for a card that ended without running it:
 /// the write, its kind, and its dry run when there was one.
 struct Asked<'a> {
@@ -283,7 +302,7 @@ pub(super) async fn approve(
     if forced.is_none() && procedural_reason(sql, engine).is_none() {
         let statements = jnana_db::sql::split_statements(sql, engine);
         let writes: Vec<&String> = statements.iter().filter(|s| jnana_db::safety::is_write(s, engine)).collect();
-        if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine)) {
+        if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)) {
             return Ok(Approval::NotNeeded);
         }
     }
@@ -589,7 +608,11 @@ async fn dry_run_at(
                 }
                 _ => FailedAt::default(),
             };
-            let summary = dry_summary(out["step"].as_u64(), Some(id), &dry);
+            let mut summary = dry_summary(out["step"].as_u64(), Some(id), &dry);
+            // Not counted (TRUNCATE, DDL): said why (explore-pg trace).
+            if summary["status"] == "rolled_back" && summary["rows_would_change"].is_null() {
+                summary["rows_would_change_why"] = json!(super::tools::not_counted_why(&[body.to_string()]));
+            }
             (dry, at, summary)
         }),
         None => (DryRun::Failed("The dry run didn't finish.".into()), FailedAt::default(), Value::Null),
