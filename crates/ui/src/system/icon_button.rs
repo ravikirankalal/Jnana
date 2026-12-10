@@ -33,13 +33,21 @@ pub struct IconButton {
     pressed: bool,
     expanded: Option<bool>,
     on_click: Option<OnClick>,
+    focus: Option<gpui_kit::FocusHandle>,
 }
 
 impl IconButton {
     /// A command inside an entry or a line of text. `label` names what it
     /// does ("Exact answer"): the tooltip and what a screen reader says.
     pub fn new(id: impl Into<SharedString>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, label: label.into(), role: Role::Inline, tone: Tone::Normal, pressed: false, expanded: None, on_click: None }
+        Self { id: id.into(), icon, label: label.into(), role: Role::Inline, tone: Tone::Normal, pressed: false, expanded: None, on_click: None, focus: None }
+    }
+
+    /// A composite that shows the button only on hover or focus (EventRow)
+    /// tracks its focus.
+    pub(crate) fn track_focus(mut self, focus: &gpui_kit::FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
     }
 
     /// A page or header command that stands on its own ("Release Shop from
@@ -94,7 +102,9 @@ impl RenderOnce for IconButton {
             Role::Inline => button.ghost().xsmall(),
             Role::Header => button.outline().small(),
         };
-        button.when_some(self.expanded, |b, open| b.aria_expanded(open)).when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
+        button
+            .when_some(self.focus, |b, focus| b.track_focus(&focus))
+            .when_some(self.expanded, |b, open| b.aria_expanded(open)).when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))
     }
 }
 

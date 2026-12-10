@@ -29,6 +29,15 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("HoldLine::new", &["release"]),
     ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
     ("Legend::new", &[]),
+    (
+        "EventRow::new",
+        &[
+            "actor_tone", "time", "place", "sentence", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
+            "rail_end", "selected", "on_click",
+        ],
+    ),
+    ("RailHead::new", &["meta", "why"]),
+    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];

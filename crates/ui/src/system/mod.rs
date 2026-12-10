@@ -21,15 +21,18 @@ mod confirm_popover;
 mod disclosure;
 mod divider;
 mod empty_state;
+mod event_row;
 mod fact_list;
 mod hold_line;
 mod icon_button;
 mod legend;
 mod link_button;
 mod pointer_row;
+mod rail_head;
 mod section_header;
 mod stamp;
 mod status_dot;
+mod status_header;
 mod step_rail;
 mod tone;
 
@@ -46,13 +49,16 @@ pub use legend::Legend;
 pub use step_rail::{RAIL_SLOTS, SLOT_SECS, StepRail};
 pub use divider::divider;
 pub use empty_state::EmptyState;
+pub use event_row::EventRow;
 pub use fact_list::FactList;
 pub use icon_button::IconButton;
 pub use link_button::LinkButton;
 pub use pointer_row::PointerRow;
+pub use rail_head::RailHead;
 pub use section_header::SectionHeader;
 pub use stamp::Stamp;
 pub use status_dot::StatusDot;
+pub use status_header::StatusHeader;
 pub use tone::Tone;
 
 /// A click handler as the components keep it.
@@ -132,5 +138,15 @@ pub(crate) mod harness {
     pub(crate) fn labels(window: &Window) -> Vec<String> {
         use gpui_kit::test::TestQueryExt as _;
         window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
+    }
+
+    /// Whether the element `id` is drawn left of the words `text`, on the
+    /// same line (labels are listed by their top edge, so a smaller one
+    /// centred beside bigger words comes after them).
+    pub(crate) fn left_of(window: &Window, id: &str, text: &str) -> bool {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        let words = window.find_all_by_role(gpui_kit::Role::Label).into_iter().find(|e| e.value() == Some(text)).unwrap_or_else(|| panic!("no words {text}")).bounds();
+        let it = window.find(gpui_kit::SharedString::from(id.to_string())).bounds();
+        it.origin.x < words.origin.x && it.origin.y < words.origin.y + words.size.height && words.origin.y < it.origin.y + it.size.height
     }
 }
