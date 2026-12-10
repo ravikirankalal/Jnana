@@ -233,9 +233,11 @@ pub struct Workspace {
     /// Canvas agent-status: the connection whose Release confirmation is
     /// open, the 1 s status tick and what it last drew.
     release_confirm: Option<Uuid>,
-    /// The step rail's picked slot (canvas Header: a click or ← → picks
-    /// one; the log selects its steps).
-    agent_rail_pick: Option<(Uuid, usize)>,
+    /// The steps of the step rail's picked slot (canvas Header: a click or
+    /// ← → picks one; the log selects its steps), by entry index.
+    agent_rail_pick: Option<(Uuid, Vec<usize>)>,
+    /// A rail pick waits to bring its first step into view.
+    agent_scroll_to_pick: std::cell::Cell<bool>,
     /// The log's tab in front and the exact answers open.
     agent_log: agent_ui::LogState,
     agent_ticker: Option<gpui_kit::Task<()>>,
@@ -571,6 +573,7 @@ impl Workspace {
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
             agent_rail_pick: None,
+            agent_scroll_to_pick: Default::default(),
             agent_log: Default::default(),
             agent_ticker: None,
             agent_tick: Default::default(),

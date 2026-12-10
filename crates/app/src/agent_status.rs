@@ -87,6 +87,13 @@ pub fn rail(step_times: &[DateTime<Local>], now: DateTime<Local>) -> [u8; RAIL_S
     slots
 }
 
+/// The rail's slot that `at` falls in, seen at `now` (as [`rail`] counts
+/// it); `None` before the rail.
+pub fn slot_of(now: DateTime<Local>, at: DateTime<Local>) -> Option<usize> {
+    let back = (now.signed_duration_since(at).num_seconds().max(0) / SLOT_SECS) as usize;
+    (back < RAIL_SLOTS).then(|| RAIL_SLOTS - 1 - back)
+}
+
 fn steps_words(n: usize) -> (String, String) {
     match n {
         0 => (format!("No steps in {RAIL_MINUTES} min"), format!("No steps in the last {RAIL_MINUTES} minutes")),
@@ -346,6 +353,19 @@ mod tests {
         let f = facts(AgentState::Idle, &[ago(30), ago(10)]);
         let s = status(&f, &HoldFacts { held: true, left: None }, "Shop", now);
         assert_eq!((s.rail_label.as_str(), s.rail_aria.as_str()), ("2 steps in 10 min", "2 steps in 10 minutes"));
+    }
+
+    #[test]
+    fn each_step_falls_in_one_slot_as_the_rail_counts_it() {
+        let now = at(15, 0, 0);
+        let ago = |s: i64| now - chrono::Duration::seconds(s);
+        let slots = rail(&[ago(25), ago(35)], now);
+        let picked = RAIL_SLOTS - 2;
+        assert_eq!(slots[picked], 2);
+        assert_eq!((slot_of(now, ago(25)), slot_of(now, ago(35)), slot_of(now, ago(5))), (Some(picked), Some(picked), Some(RAIL_SLOTS - 1)));
+        assert_eq!(slot_of(now, ago(11 * 60)), None, "off the rail");
+        let later = now + chrono::Duration::seconds(45);
+        assert_eq!(slot_of(later, ago(25)), Some(picked - 2), "the rail moves left as time goes");
     }
 
     #[test]

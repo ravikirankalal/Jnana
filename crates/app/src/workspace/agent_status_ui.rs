@@ -14,7 +14,7 @@ use jnana_ui::{AgentTone, AllowChip, AppIcon, AppPrefs, ConfirmPopover, HoldLine
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
-use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, rail, status, write_verbs};
+use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, rail, slot_of, status, write_verbs};
 use crate::agent_steps::AgentSteps;
 use crate::agents::release::{Hold, Released};
 
@@ -207,7 +207,7 @@ impl Workspace {
     /// The strip's ⋯ › Release connection… (terminal or query tab): the
     /// Agent page with its confirmation open. Release never happens
     /// without it.
-    pub(super) fn request_release(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn request_release(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if crate::agents::hold_of(connection, cx).is_none() {
             return;
         }
@@ -355,14 +355,17 @@ impl Workspace {
             }))),
             None => header.sub(st.detail.clone()),
         };
-        let picked = self.agent_rail_pick.filter(|(c, _)| *c == connection).map(|(_, slot)| slot);
+        // The picked slot, where its newest step is now (the rail moves).
+        let now = chrono::Local::now();
+        let picked = self.agent_rail_pick.as_ref().filter(|(c, _)| *c == connection).and_then(|(_, ixs)| {
+            let steps = AgentSteps::try_global(cx)?;
+            let newest = ixs.iter().filter_map(|ix| steps.read(cx).entry_time(connection, *ix)).max()?;
+            slot_of(now, newest)
+        });
         let hot = matches!(st.tone, Some(AgentTone::Working | AgentTone::Active));
         let me = cx.entity().downgrade();
-        header = header.rail(StepRail::new("agent-rail", &view.rail, chrono::Local::now()).label(st.rail_label.clone()).hot(hot).picked(picked).on_pick(move |slot, _, cx| {
-            _ = me.update(cx, |this, cx| {
-                this.agent_rail_pick = Some((connection, slot));
-                cx.notify();
-            });
+        header = header.rail(StepRail::new("agent-rail", &view.rail, now).label(st.rail_label.clone()).hot(hot).picked(picked).on_pick(move |slot, _, cx| {
+            _ = me.update(cx, |this, cx| this.pick_rail_slot(connection, slot, cx));
         }));
         if let Some(hold) = view.hold {
             header = header.hold(self.hold_line(connection, &name, hold, cx));
@@ -383,6 +386,39 @@ impl Workspace {
             );
         }
         header.into_any_element()
+    }
+
+    /// A slot of the step rail picked (a click, ← →): the log selects the
+    /// agent's steps in those 20 s and brings the first into view.
+    pub fn pick_rail_slot(&mut self, connection: Uuid, slot: usize, cx: &mut Context<Self>) {
+        let now = chrono::Local::now();
+        let steps = AgentSteps::global(cx);
+        let ixs: Vec<usize> = {
+            let record = steps.read(cx);
+            record
+                .entries(connection)
+                .iter()
+                .enumerate()
+                .filter(|(ix, e)| e.step.is_some() && record.entry_time(connection, *ix).and_then(|t| slot_of(now, t)) == Some(slot))
+                .map(|(ix, _)| ix)
+                .collect()
+        };
+        if ixs.is_empty() {
+            return;
+        }
+        steps.update(cx, |s, cx| {
+            s.selected = None;
+            cx.notify();
+        });
+        self.agent_rail_pick = Some((connection, ixs));
+        self.agent_log.filter = crate::agent_log::Filter::All;
+        self.agent_scroll_to_pick.set(true);
+        cx.notify();
+    }
+
+    /// The steps the rail picked on `connection`.
+    pub fn rail_picked(&self, connection: Uuid) -> Vec<usize> {
+        self.agent_rail_pick.as_ref().filter(|(c, _)| *c == connection).map(|(_, ixs)| ixs.clone()).unwrap_or_default()
     }
 
     /// "Holds Shop since 16:40", what it covers, and Release with its

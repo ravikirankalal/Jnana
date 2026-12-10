@@ -1,7 +1,7 @@
 //! EventRow: one entry of the agent's log (canvas component EventRow).
 //! Every slot is optional and their order is fixed: under the head (icon,
 //! who, what, the answer button, the time) come the place, the sentence,
-//! the quote, the stamp, the facts and the pointer; the exact answer opens
+//! its own reason (muted, when not its thread's), the quote, the stamp, the facts and the pointer; the exact answer opens
 //! under them.
 //!
 //! - Inside a thread (`rail`) the head names no actor: the thread's head
@@ -37,6 +37,7 @@ pub struct EventRow {
     time: Option<SharedString>,
     place: Option<LinkButton>,
     sentence: Option<SharedString>,
+    why: Option<SharedString>,
     quote: Option<SharedString>,
     stamp: Option<Stamp>,
     facts: Option<FactList>,
@@ -66,6 +67,7 @@ impl EventRow {
             time: None,
             place: None,
             sentence: None,
+            why: None,
             quote: None,
             stamp: None,
             facts: None,
@@ -103,6 +105,13 @@ impl EventRow {
     /// What happened, in one or two sentences.
     pub fn sentence(mut self, sentence: impl Into<SharedString>) -> Self {
         self.sentence = Some(sentence.into()).filter(|s: &SharedString| !s.is_empty());
+        self
+    }
+
+    /// The step's own reason, when it isn't its thread's ("Why: “…”"):
+    /// a muted line under the sentence.
+    pub fn why(mut self, why: impl Into<SharedString>) -> Self {
+        self.why = Some(why.into()).filter(|s: &SharedString| !s.is_empty());
         self
     }
 
@@ -270,6 +279,7 @@ impl RenderOnce for EventRow {
                 .pl(rems(BODY_INDENT))
                 .children(self.place)
                 .children(self.sentence.map(|s| words(s).text_xs().text_color(theme.foreground)))
+                .children(self.why.map(|w| words(w).text_xs().text_color(theme.muted_foreground)))
                 .children(self.quote.map(|q| words(q).pl_2().border_l_2().border_color(theme.border).text_xs().text_color(theme.foreground)))
                 .children(self.stamp)
                 .children(self.facts)
@@ -316,6 +326,7 @@ mod tests {
             .time("16:53:15")
             .place(LinkButton::new("step-6-where", AppIcon::Terminal, "Terminal 2").detail("· block 6"))
             .sentence("The server refused it: column “refund_at” does not exist. Nothing changed.")
+            .why("Why: “find the late ones”")
             .facts(FactList::new().fact_tone("Result", "Error 42703", Tone::Danger))
             .answer([("\"status\":", "\"error\","), ("\"sqlstate\":", "\"42703\"")])
             .answer_open(open)
@@ -336,7 +347,8 @@ mod tests {
             let at = |s: &str| labels.iter().position(|l| l == s).unwrap_or_else(|| panic!("{s} in {labels:?}"));
             assert!(at("ran “Find late refunds”") < at("Terminal 2"), "head before place");
             assert!(at("Terminal 2") < at("The server refused it: column “refund_at” does not exist. Nothing changed."), "place before sentence");
-            assert!(at("The server refused it: column “refund_at” does not exist. Nothing changed.") < at("Error 42703"), "sentence before facts");
+            assert!(at("The server refused it: column “refund_at” does not exist. Nothing changed.") < at("Why: “find the late ones”"), "sentence before its reason");
+            assert!(at("Why: “find the late ones”") < at("Error 42703"), "its reason before the facts");
             let button = window.find("step-6-answer");
             assert_eq!((button.label(), button.expanded()), (Some("Exact answer"), Some(false)));
             assert!(window.try_find("step-6-answer-lines").is_none(), "closed by default");

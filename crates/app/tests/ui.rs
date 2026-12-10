@@ -1480,6 +1480,77 @@ fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "agent-entry-1-answer-lines"), "the answer the agent got shows under its entry"));
 }
 
+/// The Agent page's header (canvas Header): while the agent waits, its
+/// line is a link that brings the terminal forward; Stop shows only while
+/// it works; a rail slot picked selects its steps in the log; and Release
+/// opened from elsewhere (the strip's "Release connection…") puts the
+/// focus on Cancel, so Return never releases.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentState, AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    ui.press(cx, "secondary-t");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), None, "a query tab in front of it");
+    let weak = terminal.downgrade();
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            let entry = Entry {
+                step: Some(1),
+                by: jnana_terminal::RunBy::Agent,
+                title: "Mark paid".into(),
+                reason: "mark the paid ones".into(),
+                tab: Some(weak),
+                block: None,
+                file: None,
+                outcome: None,
+                name: None,
+                sql: None,
+                tag: None,
+                queries: Vec::new(),
+            };
+            s.push(id, entry, cx);
+            s.set_state(id, AgentState::WaitingOk("Mark paid, in Terminal".into()), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Waiting: the line is the link; no Stop.
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-waits-in"), "the waiting line links to where it waits");
+        assert!(!shown(w, "agent-stop-all"), "Stop only while it works");
+    });
+    ui.click(cx, "agent-waits-in");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminal.clone()), "the link brings its terminal forward");
+
+    // Working: Stop shows.
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_state(id, AgentState::Working("Running a statement".into()), cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "agent-stop-all"), "Stop while it works"));
+
+    // The rail: the newest slot holds the step; picking it selects it.
+    let last = jnana::agent_status::RAIL_SLOTS - 1;
+    ui.act(cx, |w, cx| w.within("agent-rail").click(("tick", last), cx));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.rail_picked(id)), [0], "the slot's step is picked");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "and selected in the log"));
+
+    // Release from elsewhere: Cancel has the focus.
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
+    cx.run_until_parked();
+    let ws = ui.workspace.clone();
+    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.request_release(id, window, cx)));
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-release-cancel"), "the confirmation is open");
+        assert_eq!(w.find("agent-release-cancel").focused(), Some(true), "Cancel has the focus");
+    });
+}
+
 /// With a query tab in front, a file run grows its one Activity entry in
 /// place (its statements, then its outcome): the list still follows while
 /// the user is at the bottom, and keeps their place when scrolled up.

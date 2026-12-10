@@ -78,6 +78,14 @@ impl ConfirmPopover {
 impl RenderOnce for ConfirmPopover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let cancel_focus: FocusHandle = window.use_keyed_state(ConfirmPopover::part(&self.id, "cancel-focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        // Opened from elsewhere (the strip's "Release connection…"), not by
+        // its trigger: Cancel takes the focus all the same, once it shows.
+        let was_open = window.use_keyed_state(ConfirmPopover::part(&self.id, "was-open"), cx, |_, _| false);
+        if self.open && !*was_open.read(cx) && !cancel_focus.is_focused(window) {
+            let focus = cancel_focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+        was_open.update(cx, |was, _| *was = self.open);
         let (cancel_id, confirm_id) = (ConfirmPopover::part(&self.id, "cancel"), ConfirmPopover::part(&self.id, "confirm"));
         let title = self.title;
         let lines = Rc::new(self.lines);

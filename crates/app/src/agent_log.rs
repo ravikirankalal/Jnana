@@ -299,8 +299,9 @@ pub enum Item {
     /// "12 min later".
     Break(String),
     /// Entry `ix` of the record; on its thread's line (`rail`), the last
-    /// of it (`end`).
-    Entry { ix: usize, rail: bool, end: bool },
+    /// of it (`end`); its own reason when it isn't the thread's (`why`,
+    /// "Why: “…”").
+    Entry { ix: usize, rail: bool, end: bool, why: Option<String> },
 }
 
 /// "12 min later", "1 h later", "2 h 5 min later".
@@ -328,17 +329,21 @@ impl Thread<'_> {
             (Some(a), _) => format!("step {a} · {at}"),
             _ => at,
         };
-        let why = if self.why.is_empty() { String::new() } else { format!("Why: “{}”", self.why) };
-        out.push(Item::Head { actor: self.agent, meta, why });
+        let why_words = |why: &str| format!("Why: “{why}”");
+        let head_why = if self.why.is_empty() { String::new() } else { why_words(&self.why) };
+        out.push(Item::Head { actor: self.agent, meta, why: head_why });
         let n = self.lines.len();
-        out.extend(self.lines.iter().enumerate().map(|(i, l)| Item::Entry { ix: l.ix, rail: true, end: i + 1 == n }));
+        let own = |l: &Line| (!l.reason.is_empty() && l.reason != self.why).then(|| why_words(&l.reason));
+        out.extend(self.lines.iter().enumerate().map(|(i, l)| Item::Entry { ix: l.ix, rail: true, end: i + 1 == n, why: own(l) }));
     }
 }
 
 /// The log under `filter`: each agent's steps on its thread (a new
-/// thread when another agent or another reason comes, or after a break),
-/// Jnana's lines for the agent on its thread, everything else on its own;
-/// a break after 10 quiet minutes.
+/// thread only when another actor comes, you or another agent, or after a
+/// break; agents send a reason with every call, so a new reason is not a
+/// new thread: the head says the first, a step with another says its
+/// own), Jnana's lines for the agent on its thread, everything else on
+/// its own; a break after 10 quiet minutes.
 pub fn layout(lines: &[Line], filter: Filter) -> Vec<Item> {
     let mut out = Vec::new();
     let mut thread: Option<Thread> = None;
@@ -356,7 +361,7 @@ pub fn layout(lines: &[Line], filter: Filter) -> Vec<Item> {
         prev = Some(l.at);
         match (&l.who, l.step) {
             (Who::Agent(name), Some(_)) => {
-                let same = thread.as_ref().is_some_and(|t| t.agent == *name && (t.why.is_empty() || l.reason.is_empty() || t.why == l.reason));
+                let same = thread.as_ref().is_some_and(|t| t.agent == *name);
                 if !same {
                     if let Some(t) = thread.take() {
                         t.flush(&mut out);
@@ -379,7 +384,7 @@ pub fn layout(lines: &[Line], filter: Filter) -> Vec<Item> {
                 if let Some(t) = thread.take() {
                     t.flush(&mut out);
                 }
-                out.push(Item::Entry { ix: l.ix, rail: false, end: false });
+                out.push(Item::Entry { ix: l.ix, rail: false, end: false, why: None });
             }
         }
     }
@@ -476,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn steps_thread_per_agent_and_reason_with_a_break_after_ten_quiet_minutes() {
+    fn steps_thread_per_agent_with_a_break_after_ten_quiet_minutes() {
         let mut busy = facts(Who::Agent("Codex".into()), None, "Was refused");
         busy.outcome = "refused".into();
         let lines = vec![
@@ -489,7 +494,7 @@ mod tests {
         ];
         let items = layout(&lines, Filter::All);
         let head = |actor: &str, meta: &str, why: &str| Item::Head { actor: actor.into(), meta: meta.into(), why: why.into() };
-        let e = |ix, rail, end| Item::Entry { ix, rail, end };
+        let e = |ix, rail, end| Item::Entry { ix, rail, end, why: None };
         assert_eq!(
             items,
             [
@@ -506,8 +511,30 @@ mod tests {
         );
         assert_eq!(counts(&lines), [6, 0, 1, 1], "the refusal is a problem; Jnana's commit a change");
         assert_eq!(layout(&lines, Filter::Problems), [e(3, false, false)]);
-        let other = vec![step(0, 1, "a", at(9, 0, 0)), step(1, 2, "b", at(9, 0, 5))];
-        assert_eq!(layout(&other, Filter::All).iter().filter(|i| matches!(i, Item::Head { .. })).count(), 2, "another reason, another thread");
+    }
+
+    #[test]
+    fn a_session_with_a_new_reason_on_every_call_is_one_thread() {
+        let lines = vec![
+            step(0, 1, "count today’s orders", at(9, 0, 0)),
+            step(1, 2, "check which are paid", at(9, 0, 5)),
+            step(2, 3, "", at(9, 0, 9)),
+            step(3, 4, "count today’s orders", at(9, 0, 12)),
+            step(4, 5, "mark the paid ones", at(9, 0, 20)),
+        ];
+        let why = |s: &str| Some(format!("Why: “{s}”"));
+        assert_eq!(
+            layout(&lines, Filter::All),
+            [
+                Item::Head { actor: "Claude Code".into(), meta: "steps 1–5 · 09:00".into(), why: "Why: “count today’s orders”".into() },
+                Item::Entry { ix: 0, rail: true, end: false, why: None },
+                Item::Entry { ix: 1, rail: true, end: false, why: why("check which are paid") },
+                Item::Entry { ix: 2, rail: true, end: false, why: None },
+                Item::Entry { ix: 3, rail: true, end: false, why: None },
+                Item::Entry { ix: 4, rail: true, end: true, why: why("mark the paid ones") },
+            ],
+            "one head with the first reason; a step with another says its own"
+        );
     }
 
     #[test]

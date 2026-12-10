@@ -146,6 +146,7 @@ impl Workspace {
     fn select_agent_entry(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let steps = AgentSteps::global(cx);
         let entry = steps.read(cx).entries(connection).get(ix).cloned();
+        self.agent_rail_pick = None;
         steps.update(cx, |s, cx| {
             s.selected = Some((connection, ix));
             cx.notify();
@@ -305,15 +306,22 @@ impl Workspace {
                 Tab::new().label(f.label()).when(n > 0, |t| t.suffix(Label::new(n.to_string()).text_xs().text_color(tone)))
             }));
 
+        // A rail pick: its steps are selected, the first brought into view.
+        let picked = self.rail_picked(connection);
+        if self.agent_scroll_to_pick.take()
+            && let Some(row) = items.iter().position(|i| matches!(i, Item::Entry { ix, .. } if picked.contains(ix)))
+        {
+            scroll.scroll_to_item(row);
+        }
         let rows: Vec<AnyElement> = items
             .into_iter()
             .filter_map(|item| match item {
                 Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(actor).meta(meta).why(why)).into_any_element()),
                 Item::Break(text) => Some(div().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
-                Item::Entry { ix, rail, end } => {
+                Item::Entry { ix, rail, end, why } => {
                     let line = lines.iter().find(|l| l.ix == ix)?;
                     let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();
-                    Some(self.render_line(connection, line, rail, end, selected == Some(ix), on_pointer, cx))
+                    Some(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx))
                 }
             })
             .collect();
@@ -374,8 +382,17 @@ impl Workspace {
     /// happened, the user's part, the facts, where it waits, and its exact
     /// answer behind `{ }`. A click selects it (its tab forward, its block
     /// shown); the place does the same; a pointer brings up where it waits.
-    #[allow(clippy::too_many_arguments)]
-    fn render_line(&self, connection: Uuid, line: &Line, rail: bool, end: bool, selected: bool, waiting_tab: Option<Entity<TerminalTab>>, cx: &mut Context<Self>) -> AnyElement {
+    /// `(rail, end, why)`: on its thread's line, the last of it, its own
+    /// reason when not the thread's.
+    fn render_line(
+        &self,
+        connection: Uuid,
+        line: &Line,
+        (rail, end, why): (bool, bool, Option<String>),
+        selected: bool,
+        waiting_tab: Option<Entity<TerminalTab>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let v = &line.view;
@@ -396,6 +413,9 @@ impl Workspace {
         }
         if let Some(s) = &v.sentence {
             row = row.sentence(s.clone());
+        }
+        if let Some(why) = why {
+            row = row.why(why);
         }
         if let Some(s) = &v.stamp {
             row = row.stamp(Stamp::new(s.clone()));
