@@ -74,13 +74,16 @@ pub struct ScanOptions {
     pub project_dirs: Vec<PathBuf>,
     /// Keys the user forgot: never found again.
     pub forgotten: HashSet<String>,
+    /// A `DBeaverData` folder to read instead of DBeaver's usual places
+    /// (the automation runs' `JNANA_DBEAVER_DATA`). `None` by default.
+    pub dbeaver_data: Option<PathBuf>,
 }
 
 impl ScanOptions {
     /// Everything on, in `home`, with the usual project folders.
     pub fn new(home: PathBuf) -> Self {
         let project_dirs = default_project_dirs(&home);
-        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new() }
+        Self { home, shell_history: true, project_dirs, forgotten: HashSet::new(), dbeaver_data: None }
     }
 
     /// [`ScanOptions::new`] for the user's home folder.

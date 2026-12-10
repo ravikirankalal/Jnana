@@ -366,6 +366,15 @@ fn reads_dbeaver_through_the_importer() {
     assert_eq!(read.hits[0].source.label, "DBeaver");
     assert!(read.note.unwrap().contains("1 for other databases"));
     assert_eq!(gui::dbeaver(&Home::new("none").0).note.as_deref(), Some("Not installed"));
+    // A chosen DBeaverData folder is the only place read.
+    let chosen = Home::new("dbeaver-chosen");
+    chosen.write("DBeaverData/workspace6/General/.dbeaver/data-sources.json", r#"{"connections": {"m": {"provider": "mysql", "driver": "mysql8", "name": "chosen-one",
+        "configuration": {"host": "db2", "port": "3306", "database": "shop", "user": "me"}}}}"#);
+    let only = gui::dbeaver_places(&home.0, Some(&chosen.0.join("DBeaverData")));
+    assert_eq!(only.len(), 1);
+    let read = gui::dbeaver_in(&only);
+    assert_eq!(read.hits.iter().map(|h| h.profile.name.as_str()).collect::<Vec<_>>(), ["chosen-one"]);
+    assert!(ScanOptions::new(home.0.clone()).dbeaver_data.is_none());
 }
 
 #[test]

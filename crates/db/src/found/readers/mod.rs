@@ -67,10 +67,10 @@ fn no_paths(_: &ScanOptions) -> Vec<PathBuf> {
 }
 
 fn dbeaver(o: &ScanOptions) -> Read {
-    gui::dbeaver(&o.home)
+    gui::dbeaver_in(&gui::dbeaver_places(&o.home, o.dbeaver_data.as_deref()))
 }
 fn dbeaver_paths(o: &ScanOptions) -> Vec<PathBuf> {
-    gui::dbeaver_places(&o.home).into_iter().map(|p| p.path).collect()
+    gui::dbeaver_places(&o.home, o.dbeaver_data.as_deref()).into_iter().map(|p| p.path).collect()
 }
 fn jetbrains(o: &ScanOptions) -> Read {
     gui::jetbrains(&o.home, &o.project_dirs)

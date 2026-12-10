@@ -34,14 +34,25 @@ pub(crate) fn engine_named(s: &str) -> Option<Engine> {
 // DBeaver
 // ---------------------------------------------------------------------------
 
-pub(crate) fn dbeaver_places(home: &Path) -> Vec<dbeaver::Place> {
-    dbeaver::locate::places(home, Some(&data_dir(home)))
+/// Where DBeaver keeps its data: `chosen` alone when given
+/// ([`super::super::ScanOptions::dbeaver_data`]), else the platform's places.
+pub(crate) fn dbeaver_places(home: &Path, chosen: Option<&Path>) -> Vec<dbeaver::Place> {
+    match chosen {
+        Some(path) => vec![dbeaver::Place { path: path.to_path_buf(), label: "Chosen folder" }],
+        None => dbeaver::locate::places(home, Some(&data_dir(home))),
+    }
 }
 
 /// DBeaver's connections through `import::dbeaver`, with their scripts
 /// counted and passwords filled where DBeaver could give them.
+#[cfg(test)]
 pub(crate) fn dbeaver(home: &Path) -> Read {
-    let (ws, _) = dbeaver::locate::find(&dbeaver_places(home));
+    dbeaver_in(&dbeaver_places(home, None))
+}
+
+/// [`dbeaver`] from the given places.
+pub(crate) fn dbeaver_in(places: &[dbeaver::Place]) -> Read {
+    let (ws, _) = dbeaver::locate::find(places);
     let Some(ws) = ws else { return Read::note("Not installed") };
     let found = dbeaver::read(&ws);
     let mut hits = Vec::new();
