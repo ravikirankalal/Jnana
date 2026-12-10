@@ -47,18 +47,9 @@ pub fn owned_kind(agent: Option<&str>, kind: AllowKind) -> String {
 /// The Activity line for a choice of the user's.
 fn activity(connection: Uuid, title: String, cx: &mut App) {
     let entry = Entry {
-        step: None,
         by: RunBy::You,
         title,
-        reason: String::new(),
-        tab: None,
-        block: None,
-        file: None,
-        outcome: None,
-        name: None,
-        sql: None,
-        tag: None,
-        queries: Vec::new(),
+        ..Entry::default()
     };
     AgentSteps::global(cx).update(cx, |s, cx| {
         s.push(connection, entry, cx);

@@ -11,6 +11,8 @@
 //! - The answer button `{ }` is always in the tab order, labelled "Exact
 //!   answer"; it shows on hover, on selection, on keyboard focus, and while
 //!   open.
+//! - The entry's accessible label is who and what, led by its step number
+//!   when it has one ("Step 6: ran “Find late refunds”").
 
 use std::rc::Rc;
 
@@ -51,6 +53,7 @@ pub struct EventRow {
     rail: bool,
     rail_end: bool,
     selected: bool,
+    step: Option<u32>,
     on_click: Option<OnClick>,
 }
 
@@ -81,7 +84,26 @@ impl EventRow {
             rail: false,
             rail_end: false,
             selected: false,
+            step: None,
             on_click: None,
+        }
+    }
+
+    /// The agent's step number: not drawn (the thread's head gives the
+    /// range), but the entry's accessible label starts with it ("Step 6:
+    /// ran “Find late refunds”").
+    pub fn step(mut self, step: u32) -> Self {
+        self.step = Some(step);
+        self
+    }
+
+    /// The entry's accessible label: its step, who and what.
+    fn spoken(&self) -> SharedString {
+        let who = if self.actor.is_empty() { self.mark.clone().unwrap_or_default() } else { self.actor.clone() };
+        let what = if who.is_empty() { self.text.to_string() } else { format!("{who} {}", self.text) };
+        match self.step {
+            Some(n) => format!("Step {n}: {what}").into(),
+            None => what.into(),
         }
     }
 
@@ -218,6 +240,7 @@ const RAIL_INSET: f32 = 0.8667;
 impl RenderOnce for EventRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let spoken = self.spoken();
         let has_answer = self.has_answer();
         let answer_id = EventRow::answer_id(&self.id);
         let answer_focus: FocusHandle = window.use_keyed_state(SharedString::from(format!("{}-focus", self.id)), cx, |_, cx| cx.focus_handle()).read(cx).clone();
@@ -293,6 +316,7 @@ impl RenderOnce for EventRow {
         let on_click = self.on_click;
         v_flex()
             .id(self.id.clone())
+            .aria_label(spoken)
             .aria_selected(selected)
             .test_support()
             .group(group)
@@ -330,6 +354,7 @@ mod tests {
             .facts(FactList::new().fact_tone("Result", "Error 42703", Tone::Danger))
             .answer([("\"status\":", "\"error\","), ("\"sqlstate\":", "\"42703\"")])
             .answer_open(open)
+            .step(6)
             .rail()
     }
 
@@ -349,6 +374,7 @@ mod tests {
             assert!(at("Terminal 2") < at("The server refused it: column “refund_at” does not exist. Nothing changed."), "place before sentence");
             assert!(at("The server refused it: column “refund_at” does not exist. Nothing changed.") < at("Why: “find the late ones”"), "sentence before its reason");
             assert!(at("Why: “find the late ones”") < at("Error 42703"), "its reason before the facts");
+            assert_eq!(window.find("step-6").label(), Some("Step 6: ran “Find late refunds”"), "its number in its label");
             let button = window.find("step-6-answer");
             assert_eq!((button.label(), button.expanded()), (Some("Exact answer"), Some(false)));
             assert!(window.try_find("step-6-answer-lines").is_none(), "closed by default");
@@ -390,6 +416,7 @@ mod tests {
             assert!(labels.starts_with(&["Codex".into(), "was refused".into()]), "{labels:?}");
             assert!(harness::left_of(window, "agent-mark-Codex", "Codex"), "the mark leads");
             assert_eq!(window.find("busy").selected(), Some(true));
+            assert_eq!(window.find("busy").label(), Some("Codex was refused"), "no step: who and what");
         });
     }
 }

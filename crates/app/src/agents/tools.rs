@@ -50,6 +50,14 @@ pub(super) type Res = Result<Value, AgentError>;
 /// answer says so in `connection_merged`. It isn't an error and carries no
 /// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let mark = super::record::mark(cx);
+    let result = run_marked(client, tool, args, t, cx).await;
+    // The log shows what the agent was told (canvas agent activity).
+    super::record::after_call(client, tool, args, &result, mark, t, cx).await;
+    result
+}
+
+async fn run_marked(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let result = match cx.update(|cx| merged_connection_arg(args, cx)) {
         None => run_tool(client, tool, args, t, cx).await,
         Some((was, now, name)) => {
@@ -1743,7 +1751,40 @@ async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since:
         },
     });
     v["transaction"] = txn.unwrap_or_else(|| json!({ "open": false, "ended": "committed", "ended_by": ended_by, "by": "always_allow" }));
+    if committed && !asked {
+        cx.update(|cx| note_jnana_commit(tab, connection, agent, step, &v, cx));
+    }
     v
+}
+
+/// Jnana's automatic COMMIT, on the agent's thread in the log (canvas
+/// agent activity, Spec (a)): what it committed, why it didn't ask, and
+/// what the agent was told.
+fn note_jnana_commit(tab: &Entity<TerminalTab>, connection: Uuid, agent: &str, step: Option<u32>, answer: &Value, cx: &mut App) {
+    let steps = crate::agent_steps::AgentSteps::global(cx);
+    let name = step.and_then(|n| {
+        let s = steps.read(cx);
+        s.step_entry(connection, n).and_then(|ix| s.entries(connection).get(ix)).and_then(|e| e.name.clone())
+    });
+    let conn = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+    let block = tab.read(cx).blocks().last().map(|b| b.id);
+    let entry = crate::agent_steps::Entry {
+        by: jnana_terminal::RunBy::Jnana,
+        title: name.map_or_else(|| "Committed the open transaction".to_string(), |n| format!("Committed “{n}”")),
+        tab: Some(tab.downgrade()),
+        block,
+        outcome: Some("committed automatically".into()),
+        ..Default::default()
+    };
+    let told = crate::agent_steps::Told {
+        sub: format!("Committed at once, because you always allow {agent}’s commits on {conn}."),
+        answer: answer["commit"].to_string(),
+        at: chrono::Local::now(),
+        failed: false,
+    };
+    steps.update(cx, |s, cx| {
+        s.push_told(connection, entry, told, cx);
+    });
 }
 
 /// The gate's first question about the agent's `sql` in terminal `tab`

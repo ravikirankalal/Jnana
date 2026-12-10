@@ -29,6 +29,7 @@ mod result_tools;
 mod table_tools;
 mod peer;
 mod prompts;
+mod record;
 pub mod reconnect;
 pub(crate) mod release;
 mod resume;
@@ -608,6 +609,11 @@ impl Hub {
                 file.update(cx, |f, cx| f.set_agent_strip(None, cx));
             }
         }
+        // "Claude Code left (its session ended)" where it was working,
+        // unless another client of that name still is.
+        if !self.clients.iter().any(|c| c.name == client.name) {
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(&client.name, cx));
+        }
         self.resumed.remove(&id);
         self.sessions.detach(id, chrono::Utc::now());
         sessions::save(&self.sessions);
@@ -1108,35 +1114,32 @@ pub fn holder(connection: uuid::Uuid, cx: &App) -> Option<(String, chrono::DateT
 }
 
 /// 14i: may `client` work on `connection`? A refusal (`connection_busy`)
-/// leaves the "busy" line in that connection's Activity (canvas Busy):
-/// "Codex was refused: Claude Code is working on Local Postgres since 16:52".
+/// leaves the refused agent's line in that connection's log (canvas agent
+/// activity, Spec (d)): "Codex was refused · Claude Code holds Local
+/// Postgres since 16:52, so nothing Codex asked ran here · Not run:
+/// connection busy", with the refusal it got.
 pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App) -> Result<(), AgentError> {
     let hub = Hub::global(cx);
     let refused = hub.read(cx).check_hold(client, connection, cx);
-    if refused.is_err() {
+    if let Err(e) = &refused {
         let who = hub.read(cx).client_name(client).unwrap_or_default();
         let holder = hub.read(cx).holder(Some(client), connection);
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         if let Some((by, since, _)) = holder {
             let left = hub.read(cx).holder_left(connection);
-            let title = busy_line(&who, &by, &conn, since, left);
-            let steps = crate::agent_steps::AgentSteps::global(cx);
-            steps.update(cx, |s, cx| {
-                let entry = crate::agent_steps::Entry {
-                    step: None,
-                    by: jnana_terminal::RunBy::Agent,
-                    title,
-                    reason: String::new(),
-                    tab: None,
-                    block: None,
-                    file: None,
-                    outcome: Some("refused".into()),
-                    name: None,
-                    sql: None,
-                    tag: None,
-                    queries: Vec::new(),
-                };
-                s.push(connection, entry, cx);
+            // Its own line, by the refused agent (never the holder's), with
+            // what it was told: nothing it asked ran here.
+            let sentence = busy_line(&who, &by, &conn, since, left);
+            let entry = crate::agent_steps::Entry {
+                by: jnana_terminal::RunBy::Agent,
+                actor: Some(who.clone()),
+                title: "Was refused".into(),
+                outcome: Some("not run: connection busy".into()),
+                ..Default::default()
+            };
+            let told = crate::agent_steps::Told { sub: sentence, answer: e.to_json().to_string(), at: chrono::Local::now(), failed: false };
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| {
+                s.push_told(connection, entry, told, cx);
             });
         }
     }
@@ -1160,8 +1163,9 @@ pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>,
     Ok(())
 }
 
-/// The Activity line of a refused agent, the time local (IST here).
-/// `left`: when a holder that left did, and when its hold frees.
+/// What a refused agent's line says (canvas agent activity, Spec (d)), the
+/// time local (IST here). `left`: when a holder that left did, and when
+/// its hold frees.
 fn busy_line(
     who: &str,
     holder: &str,
@@ -1170,11 +1174,15 @@ fn busy_line(
     left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
 ) -> String {
     if let Some((at, frees)) = left {
-        return format!("{who} was refused {connection}: held by a {holder} session that left at {} (frees {})", sessions::ist(at), sessions::ist(frees));
+        return format!(
+            "A {holder} session that left at {} still holds {connection} (it frees at {}), so nothing {who} asked ran here.",
+            sessions::ist(at),
+            sessions::ist(frees)
+        );
     }
     let at = sessions::ist(since);
     let at = at.trim_end_matches(" IST");
-    format!("{who} was refused: {holder} is working on {connection} since {at}")
+    format!("{holder} holds {connection} since {at}, so nothing {who} asked ran here.")
 }
 
 /// Release on terminal `tab`'s strip: the session no longer has it.
@@ -1533,12 +1541,12 @@ mod tests {
     #[test]
     fn a_refused_agent_leaves_the_busy_line() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-12-08T11:22:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Codex was refused: Claude Code is working on Local Postgres since 16:52");
+        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Claude Code holds Local Postgres since 16:52, so nothing Codex asked ran here.");
         // A holder that left: when it left and when it frees.
         let left = Some((since + chrono::Duration::minutes(1), since + chrono::Duration::minutes(16)));
         assert_eq!(
             super::busy_line("Claude Code", "Claude Code", "Local Oracle", since, left),
-            "Claude Code was refused Local Oracle: held by a Claude Code session that left at 16:53 IST (frees 17:08 IST)"
+            "A Claude Code session that left at 16:53 IST still holds Local Oracle (it frees at 17:08 IST), so nothing Claude Code asked ran here."
         );
     }
 }

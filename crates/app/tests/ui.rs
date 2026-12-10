@@ -1359,14 +1359,8 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
                         by: jnana_terminal::RunBy::Agent,
                         title: format!("select {i}"),
                         reason: format!("Step {i}"),
-                        tab: None,
-                        block: None,
-                        file: None,
                         outcome: Some("done".into()),
-                        name: None,
-                        sql: None,
-                        tag: None,
-                        queries: Vec::new(),
+                        ..Entry::default()
                     };
                     s.push(id, entry, cx);
                 }
@@ -1418,14 +1412,10 @@ fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
         by: jnana_terminal::RunBy::Agent,
         title: title.into(),
         reason: reason.into(),
-        tab: None,
-        block: None,
-        file: None,
         outcome: outcome.map(str::to_string),
         name: name.map(str::to_string),
-        sql: None,
         tag: tag.map(str::to_string),
-        queries: Vec::new(),
+        ..Entry::default()
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
@@ -1506,13 +1496,7 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
                 title: "Mark paid".into(),
                 reason: "mark the paid ones".into(),
                 tab: Some(weak),
-                block: None,
-                file: None,
-                outcome: None,
-                name: None,
-                sql: None,
-                tag: None,
-                queries: Vec::new(),
+                ..Entry::default()
             };
             s.push(id, entry, cx);
             s.set_state(id, AgentState::WaitingOk("Mark paid, in Terminal".into()), cx);
@@ -1532,6 +1516,14 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_state(id, AgentState::Working("Running a statement".into()), cx)));
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(shown(w, "agent-stop-all"), "Stop while it works"));
+    // Stop reaches the cancel: the statement running in its terminal (a
+    // simulated session that never answers) stops.
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_| None))));
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    assert!(terminal.read_with(cx, |t, _| t.is_running()), "a statement runs in its terminal");
+    ui.click(cx, "agent-stop-all");
+    assert!(!terminal.read_with(cx, |t, _| t.is_running()), "Stop cancelled it");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").label(), Some("Step 1: mark paid"), "its step number in its label"));
 
     // The rail: the newest slot holds the step; picking it selects it.
     let last = jnana::agent_status::RAIL_SLOTS - 1;
@@ -1567,14 +1559,8 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
         by: jnana_terminal::RunBy::Agent,
         title: format!("Ran file {i}"),
         reason: format!("Step {i}"),
-        tab: None,
-        block: None,
         file,
-        outcome: None,
-        name: None,
-        sql: None,
-        tag: None,
-        queries: Vec::new(),
+        ..Entry::default()
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));

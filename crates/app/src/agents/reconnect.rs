@@ -864,20 +864,7 @@ fn record(agent: &str, connection: Uuid, tab: Option<&Entity<TerminalTab>>, titl
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             let step = (!by_user).then(|| s.next_step(connection));
-            let entry = Entry {
-                step,
-                by: if by_user { RunBy::You } else { RunBy::Agent },
-                title,
-                reason: why,
-                tab,
-                block: None,
-                file: None,
-                outcome: None,
-                name: None,
-                sql: None,
-                tag: None,
-                queries: Vec::new(),
-            };
+            let entry = Entry { step, by: if by_user { RunBy::You } else { RunBy::Agent }, actor: (!by_user).then(|| agent.clone()), title, reason: why, tab, ..Entry::default() };
             let told = Told { sub, answer: sent.to_string(), at: chrono::Local::now(), failed };
             s.push_told(connection, entry, told, cx);
         })

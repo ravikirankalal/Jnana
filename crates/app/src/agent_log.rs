@@ -50,6 +50,8 @@ pub struct Facts {
     pub place: Option<Place>,
     /// The statements a step on a file touched: (name, SQL).
     pub queries: Vec<(String, String)>,
+    /// How many times in a row (folded reads).
+    pub repeat: u32,
     /// What the agent was told: the line under it, the exact answer (JSON
     /// text), and whether it failed.
     pub told: Option<(String, String, bool)>,
@@ -104,13 +106,30 @@ pub struct Line {
     pub step: Option<u32>,
     pub reason: String,
     pub at: DateTime<Local>,
+    /// Agent mode on or off, an agent connected, stopped or left: always
+    /// on its own, never in a thread.
+    pub presence: bool,
     pub view: View,
 }
 
 impl Line {
     pub fn new(ix: usize, at: DateTime<Local>, facts: Facts) -> Self {
         let view = view(&facts);
-        Line { ix, who: facts.who, step: facts.step, reason: facts.reason, at, view }
+        let presence = facts.tag.as_deref() == Some(PRESENCE);
+        Line { ix, who: facts.who, step: facts.step, reason: facts.reason, at, presence, view }
+    }
+}
+
+/// The tags of presence lines and folded reads (as `agent_steps` records
+/// them).
+pub use crate::agent_steps::{PRESENCE, READ};
+
+/// "", " twice", " 3 times".
+fn times(n: u32) -> String {
+    match n {
+        0 | 1 => String::new(),
+        2 => " twice".into(),
+        n => format!(" {n} times"),
     }
 }
 
@@ -146,13 +165,24 @@ pub fn view(f: &Facts) -> View {
     let outcome = f.outcome.trim().to_lowercase();
     let tag = f.tag.as_deref().unwrap_or_default();
     let waiting = tag == "waiting";
+    let presence = tag == PRESENCE;
+    let read = tag == READ;
+    // Refused, or never sent: what didn't run says so ("Not run: read
+    // only"), never a result.
+    let not_run = outcome.starts_with("not run");
     let failed = matches!(outcome.as_str(), "error" | "not sent") || f.told.as_ref().is_some_and(|t| t.2);
     let text = match &f.name {
+        Some(name) if not_run => format!("was refused “{name}”"),
         Some(name) => match tag {
             "dry run" => format!("dry-ran “{name}”"),
             "explain" => format!("explained “{name}”"),
             "waiting" => format!("asks you to run “{name}”"),
             _ => format!("ran “{name}”"),
+        },
+        None if read => format!("read{}{}", f.place.as_ref().map(|p| format!(" {}", p.label)).unwrap_or_default(), times(f.repeat)),
+        None if not_run && f.title == "Was refused" => match &f.place {
+            Some(p) => format!("was refused in {}", p.label),
+            None => "was refused".into(),
         },
         // A run with no name (from before names): its SQL is in its block,
         // where the place leads.
@@ -171,12 +201,26 @@ pub fn view(f: &Facts) -> View {
         (AppIcon::Ask, Tone::Warning)
     } else if failed {
         (AppIcon::Error, Tone::Danger)
+    } else if not_run {
+        (AppIcon::Refused, Tone::Warning)
+    } else if read {
+        (AppIcon::Watch, Tone::Muted)
+    } else if presence {
+        match text.as_str() {
+            "turned agent mode on" | "connected" => (if text == "connected" { AppIcon::Connections } else { AppIcon::Power }, Tone::Success),
+            "turned agent mode off" => (AppIcon::Power, Tone::Muted),
+            "stopped" => (AppIcon::Stop, Tone::Muted),
+            _ => (AppIcon::Left, Tone::Muted),
+        }
+    } else if outcome.starts_with("rolled back") {
+        (AppIcon::RolledBack, Tone::Warning)
     } else {
         match outcome.as_str() {
+            "merged" => (AppIcon::Merged, Tone::Muted),
+            "committed automatically" => (AppIcon::Database, Tone::Success),
             "refused" => (AppIcon::Refused, Tone::Warning),
             "declined" | "not now" => (AppIcon::Refused, Tone::Muted),
             "stopped" | "cancelled" => (AppIcon::Stop, Tone::Muted),
-            "rolled back" => (AppIcon::RolledBack, Tone::Warning),
             "released" => (AppIcon::Release, Tone::Muted),
             "turned on" => (AppIcon::Power, Tone::Success),
             "running" => (AppIcon::Run, Tone::Agent),
@@ -198,15 +242,21 @@ pub fn view(f: &Facts) -> View {
         (_, "declined") => Some("You chose Don’t run.".to_string()),
         (_, "not now") => Some("You chose Not now.".to_string()),
         (_, "turned on") => Some("You turned agent mode on.".to_string()),
+        // Presence that wasn't the user's doing says why ("At once, because
+        // you always allow …").
+        _ if presence && !f.reason.is_empty() => Some(f.reason.clone()),
         _ => None,
     };
     let mut facts: Vec<Fact> = f.queries.iter().map(|(label, sql)| Fact { label: label.clone(), value: one_line(sql), tone: Tone::Normal, mono: true }).collect();
-    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "declined" | "not now") || waiting;
-    if !quiet_outcome {
+    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "not now" | "merged") || waiting;
+    if outcome == "declined" {
+        facts.push(Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false });
+    } else if !quiet_outcome {
         let tone = match outcome.as_str() {
             "error" | "not sent" => Tone::Danger,
-            "refused" | "rolled back" | "still open" => Tone::Warning,
-            "committed" | "connected" => Tone::Success,
+            "refused" | "still open" => Tone::Warning,
+            o if o.starts_with("not run") || o.starts_with("rolled back") => Tone::Warning,
+            "committed" | "committed automatically" | "connected" => Tone::Success,
             _ => Tone::Normal,
         };
         facts.push(Fact { label: "Result".into(), value: capital(&f.outcome), tone, mono: false });
@@ -216,13 +266,14 @@ pub fn view(f: &Facts) -> View {
         (None, Some(at)) => format!("Waiting for you in {at}"),
         (_, None) => "Waiting for you".to_string(),
     });
-    let compact = matches!(f.who, Who::You) && outcome == "released";
+    let compact = (matches!(f.who, Who::You) && outcome == "released") || read || (presence && stamp.is_none());
     let kind = if pointer.is_some() {
         Kind::Waiting
-    } else if failed || outcome == "refused" {
+    } else if failed || not_run || outcome == "refused" {
         Kind::Problem
     } else if (f.writes && !matches!(tag, "dry run" | "explain") && !matches!(outcome.as_str(), "declined" | "not now" | "stopped"))
-        || outcome == "rolled back"
+        || outcome.starts_with("rolled back")
+        || outcome == "committed automatically"
         || ["Edited", "Saved", "Committed"].iter().any(|w| f.title.starts_with(w))
     {
         Kind::Change
@@ -333,7 +384,7 @@ impl Thread<'_> {
         let head_why = if self.why.is_empty() { String::new() } else { why_words(&self.why) };
         out.push(Item::Head { actor: self.agent, meta, why: head_why });
         let n = self.lines.len();
-        let own = |l: &Line| (!l.reason.is_empty() && l.reason != self.why).then(|| why_words(&l.reason));
+        let own = |l: &Line| (l.step.is_some() && !l.reason.is_empty() && l.reason != self.why).then(|| why_words(&l.reason));
         out.extend(self.lines.iter().enumerate().map(|(i, l)| Item::Entry { ix: l.ix, rail: true, end: i + 1 == n, why: own(l) }));
     }
 }
@@ -342,8 +393,9 @@ impl Thread<'_> {
 /// thread only when another actor comes, you or another agent, or after a
 /// break; agents send a reason with every call, so a new reason is not a
 /// new thread: the head says the first, a step with another says its
-/// own), Jnana's lines for the agent on its thread, everything else on
-/// its own; a break after 10 quiet minutes.
+/// own), Jnana's lines for the agent and the agent's own lines that aren't
+/// steps (its refusals, its reads) on its thread, presence and everything
+/// else on its own; a break after 10 quiet minutes.
 pub fn layout(lines: &[Line], filter: Filter) -> Vec<Item> {
     let mut out = Vec::new();
     let mut thread: Option<Thread> = None;
@@ -359,7 +411,21 @@ pub fn layout(lines: &[Line], filter: Filter) -> Vec<Item> {
             }
         }
         prev = Some(l.at);
+        let threads_agent = thread.as_ref().map(|t| t.agent.clone());
         match (&l.who, l.step) {
+            _ if l.presence => {
+                if let Some(t) = thread.take() {
+                    t.flush(&mut out);
+                }
+                out.push(Item::Entry { ix: l.ix, rail: false, end: false, why: None });
+            }
+            // Not a step (a refusal, its reads) of the thread's agent: on
+            // its thread.
+            (Who::Agent(name), None) if threads_agent.as_ref() == Some(name) => {
+                if let Some(t) = thread.as_mut() {
+                    t.lines.push(l);
+                }
+            }
             (Who::Agent(name), Some(_)) => {
                 let same = thread.as_ref().is_some_and(|t| t.agent == *name);
                 if !same {
@@ -415,9 +481,105 @@ mod tests {
             writes: false,
             place: None,
             queries: Vec::new(),
+            repeat: 0,
             told: None,
             waiting_in: None,
         }
+    }
+
+    fn t2() -> Option<Place> {
+        Some(Place { icon: AppIcon::Terminal, label: "Terminal 2".into(), detail: None })
+    }
+
+    /// CLAUDE.md: what didn't run is listed as not run, never as a result.
+    #[test]
+    fn what_did_not_run_says_not_run() {
+        let mut f = facts(cc(), None, "Was refused");
+        f.outcome = "not run: read only".into();
+        f.place = t2();
+        f.told = Some(("Shop is Read only for agents, so it wasn’t sent.".into(), r#"{"code":"read_only"}"#.into(), false));
+        let v = view(&f);
+        assert_eq!((v.icon, v.tone, v.text.as_str(), v.kind), (AppIcon::Refused, Tone::Warning, "was refused in Terminal 2", Kind::Problem));
+        assert_eq!(v.facts, [Fact { label: "Result".into(), value: "Not run: read only".into(), tone: Tone::Warning, mono: false }]);
+        assert_eq!(v.sentence.as_deref(), Some("Shop is Read only for agents, so it wasn’t sent."));
+        let mut f = facts(cc(), Some(9), "update orders set void = true");
+        f.name = Some("Void order 4".into());
+        f.outcome = "not run: transaction open".into();
+        assert_eq!(view(&f).text, "was refused “Void order 4”", "a step that didn't run isn't “ran”");
+        let mut f = facts(cc(), Some(3), "Asked you to run “Drop the archive”");
+        f.outcome = "declined".into();
+        assert_eq!(view(&f).facts[0].value, "Not run: you declined");
+    }
+
+    #[test]
+    fn reads_presence_and_jnana_lines() {
+        let mut read = facts(cc(), None, "Read");
+        read.tag = Some(READ.into());
+        read.repeat = 2;
+        read.place = t2();
+        let v = view(&read);
+        assert_eq!((v.text.as_str(), v.icon, v.compact, v.kind), ("read Terminal 2 twice", AppIcon::Watch, true, Kind::Plain));
+        let mut on = facts(Who::You, None, "You turned agent mode on");
+        on.tag = Some(PRESENCE.into());
+        let v = view(&on);
+        assert_eq!((v.text.as_str(), v.icon, v.tone, v.compact), ("turned agent mode on", AppIcon::Power, Tone::Success, true));
+        let mut by_jnana = facts(Who::Jnana, None, "Turned agent mode on");
+        by_jnana.tag = Some(PRESENCE.into());
+        by_jnana.reason = "At once, because you always allow Claude Code on Shop.".into();
+        let v = view(&by_jnana);
+        assert_eq!((v.compact, v.stamp.as_deref()), (false, Some("At once, because you always allow Claude Code on Shop.")));
+        let mut left = facts(cc(), None, "Claude Code left (its session ended)");
+        left.tag = Some(PRESENCE.into());
+        assert_eq!((view(&left).text.as_str(), view(&left).icon), ("left (its session ended)", AppIcon::Left));
+        let mut commit = facts(Who::Jnana, None, "Committed “Mark paid”");
+        commit.outcome = "committed automatically".into();
+        let v = view(&commit);
+        assert_eq!((v.icon, v.tone, v.kind, v.facts[0].value.as_str()), (AppIcon::Database, Tone::Success, Kind::Change, "Committed automatically"));
+        let mut back = facts(Who::Jnana, None, "Rolled back the open transaction");
+        back.outcome = "rolled back automatically".into();
+        let v = view(&back);
+        assert_eq!((v.icon, v.kind, v.facts[0].value.as_str()), (AppIcon::RolledBack, Kind::Change, "Rolled back automatically"));
+        let mut merged = facts(Who::Jnana, None, "The copy it asked for is now Shop");
+        merged.outcome = "merged".into();
+        let v = view(&merged);
+        assert_eq!((v.icon, v.text.as_str(), v.facts.len()), (AppIcon::Merged, "the copy it asked for is now Shop", 0));
+    }
+
+    /// Presence stands alone; the thread's agent's refusals and reads stay
+    /// on its thread, another agent's refusal doesn't.
+    #[test]
+    fn presence_stands_alone_and_the_agents_other_lines_join_its_thread() {
+        let presence = |ix, who: Who, title: &str, when| {
+            let mut f = facts(who, None, title);
+            f.tag = Some(PRESENCE.into());
+            Line::new(ix, when, f)
+        };
+        let mut read = facts(cc(), None, "Read");
+        read.tag = Some(READ.into());
+        let mut busy = facts(Who::Agent("Codex".into()), None, "Was refused");
+        busy.outcome = "not run: connection busy".into();
+        let lines = vec![
+            presence(0, Who::You, "You turned agent mode on", at(9, 0, 0)),
+            presence(1, cc(), "Claude Code connected", at(9, 0, 0)),
+            step(2, 1, "count", at(9, 0, 1)),
+            Line::new(3, at(9, 0, 2), read),
+            Line::new(4, at(9, 0, 3), busy),
+            step(5, 2, "count", at(9, 0, 4)),
+        ];
+        let e = |ix, rail, end| Item::Entry { ix, rail, end, why: None };
+        assert_eq!(
+            layout(&lines, Filter::All),
+            [
+                e(0, false, false),
+                e(1, false, false),
+                Item::Head { actor: "Claude Code".into(), meta: "step 1 · 09:00".into(), why: "Why: “count”".into() },
+                e(2, true, false),
+                e(3, true, true),
+                e(4, false, false),
+                Item::Head { actor: "Claude Code".into(), meta: "step 2 · 09:00".into(), why: "Why: “count”".into() },
+                e(5, true, true),
+            ]
+        );
     }
 
     fn cc() -> Who {

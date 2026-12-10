@@ -298,18 +298,11 @@ impl Workspace {
             sub.push_str("; the transaction is still open");
         }
         let entry = crate::agent_steps::Entry {
-            step: None,
             by: jnana_terminal::RunBy::You,
             title: format!("You released {name} from {}", hold.agent),
             reason: sub,
-            tab: None,
-            block: None,
-            file: None,
             outcome: Some("released".into()),
-            name: None,
-            sql: None,
-            tag: None,
-            queries: Vec::new(),
+            ..Default::default()
         };
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.push(connection, entry, cx);

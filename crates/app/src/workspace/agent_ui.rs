@@ -47,6 +47,10 @@ impl Workspace {
 
     /// The header switch of a terminal on `connection`.
     pub(super) fn set_agent_mode(&mut self, connection: Uuid, on: bool, cx: &mut Context<Self>) {
+        if on != AgentMode::is_on(connection, cx) {
+            let title = format!("You turned agent mode {}", if on { "on" } else { "off" });
+            AgentSteps::global(cx).update(cx, |s, cx| s.push(connection, Entry::presence(RunBy::You, None, title, ""), cx));
+        }
         if on {
             AgentMode::set(connection, true, cx);
         } else {
@@ -73,30 +77,12 @@ impl Workspace {
                 }
             });
         }
+        // "Claude Code stopped", after "You turned agent mode off".
         let steps = AgentSteps::global(cx);
-        steps.update(cx, |s, cx| s.end(connection, cx));
-    }
-
-    /// A run started in a terminal an agent works in: the user's own runs
-    /// are listed in Activity too, unnumbered (decision 3).
-    pub(super) fn note_user_run(&mut self, tab: &Entity<TerminalTab>, cx: &mut Context<Self>) {
-        let t = tab.read(cx);
-        if t.agent().is_none() {
-            return;
-        }
-        let connection = t.connection();
-        let Some(block) = t.blocks().last() else { return };
-        let by = block.by();
-        if by != RunBy::You {
-            return;
-        }
-        let (id, title) = (block.id, block.input.clone());
-        let steps = AgentSteps::global(cx);
-        if steps.read(cx).has_block(connection, tab, id) {
-            return;
-        }
-        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
-        steps.update(cx, |s, cx| s.push(connection, entry, cx));
+        steps.update(cx, |s, cx| {
+            s.stopped(connection, cx);
+            s.end(connection, cx);
+        });
     }
 
     /// The tab an agent acts in comes to the front, every time: an agent
@@ -198,7 +184,7 @@ impl Workspace {
                     _ => None,
                 };
                 let who = match e.by {
-                    RunBy::Agent | RunBy::Assisted => Who::Agent(agent.to_string()),
+                    RunBy::Agent | RunBy::Assisted => Who::Agent(e.actor.clone().unwrap_or_else(|| agent.to_string())),
                     RunBy::You => Who::You,
                     RunBy::Jnana => Who::Jnana,
                 };
@@ -215,6 +201,7 @@ impl Workspace {
                     writes,
                     place,
                     queries: e.queries.clone(),
+                    repeat: e.repeat,
                     told,
                     waiting_in: tab_title.or_else(|| file.as_ref().map(|f| file_label(f, cx))),
                 };
@@ -248,7 +235,7 @@ impl Workspace {
                 compact: false,
                 kind: Kind::Waiting,
             };
-            Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at: chrono::Local::now(), view }, tab))
+            Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at: chrono::Local::now(), presence: false, view }, tab))
         })
     }
 
@@ -325,7 +312,9 @@ impl Workspace {
                 }
             })
             .collect();
-        let empty = (lines.is_empty()).then(|| {
+        // Only presence so far (mode on, it connected): those lines, then
+        // what will show here.
+        let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
             EmptyState::new(AppIcon::Agent, "Nothing yet").description(format!("What {agent} does on {name} shows here, step by step, with its reasons and where it happened."))
         });
         let none_here = (empty.is_none() && rows.is_empty()).then(|| {
@@ -403,6 +392,9 @@ impl Workspace {
             (Who::You, false) => ("You".to_string(), Tone::Normal, None),
         };
         let mut row = EventRow::new(id.clone(), v.icon, v.tone, actor, v.text.clone()).actor_tone(actor_tone).time(line.at.format("%H:%M:%S").to_string());
+        if let Some(step) = line.step {
+            row = row.step(step);
+        }
         if let Some(agent) = mark {
             row = row.mark(agent);
         }

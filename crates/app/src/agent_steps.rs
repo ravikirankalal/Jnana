@@ -32,11 +32,17 @@ pub enum AgentState {
 }
 
 /// One line of Activity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
-    /// The agent's step number; `None` for the user's own runs.
+    /// The agent's step number; `None` for what isn't one of its steps (a
+    /// refusal, a read, presence, Jnana's and the user's lines).
     pub step: Option<u32>,
     pub by: RunBy,
+    /// The agent it is by, when an agent's: another agent than the
+    /// connection's can be refused there (`connection_busy`).
+    pub actor: Option<String>,
+    /// How many times it happened in a row (reads fold into one line).
+    pub repeat: u32,
     /// What happened: the statement, or the action ("Opened Terminal 2").
     pub title: String,
     /// The agent's reason.
@@ -52,19 +58,40 @@ pub struct Entry {
     /// takes its query's name as header, with the SQL under it.
     pub name: Option<String>,
     pub sql: Option<String>,
-    /// A word after the name: "dry run", "explain", "waiting", "approved".
+    /// A word after the name: "dry run", "explain", "waiting", "approved";
+    /// [`PRESENCE`] and [`READ`] mark those lines.
     pub tag: Option<String>,
     /// A step on a file or tab keeps its action as header and lists the
     /// queries it touched: (name, or "Query N", and SQL).
     pub queries: Vec<(String, String)>,
 }
 
+/// The tag of a presence line: agent mode on or off, an agent connected,
+/// stopped or left.
+pub const PRESENCE: &str = "presence";
+/// The tag of an agent's reads of one place, folded into one line.
+pub const READ: &str = "read";
+
+impl Entry {
+    /// A presence line by `by` (and `actor`, an agent's): `title` names
+    /// the actor first ("You turned agent mode on", "Claude Code left");
+    /// `stamp` says why, when it isn't the user's doing.
+    pub fn presence(by: RunBy, actor: Option<&str>, title: String, stamp: &str) -> Entry {
+        Entry { by, actor: actor.map(str::to_string), title, reason: stamp.to_string(), tag: Some(PRESENCE.into()), ..Entry::default() }
+    }
+}
+
 #[derive(Default)]
 struct Connection {
     agent: String,
+    /// Its agent is here: it connected and hasn't stopped, left or been
+    /// released (a presence line marks each change).
+    present: bool,
     entries: Vec<Entry>,
     /// When each entry was added (the log's times and its breaks).
     times: Vec<DateTime<Local>>,
+    /// Each entry's place in the order of every push (see [`AgentSteps::since`]).
+    seqs: Vec<u64>,
     last_step: u32,
     state: AgentState,
     /// Canvas agent-status: when each of the agent's steps began, for the
@@ -115,6 +142,8 @@ pub struct AgentSteps {
     by_connection: HashMap<Uuid, Connection>,
     /// The entry the user selected on the Agent page.
     pub selected: Option<(Uuid, usize)>,
+    /// Entries pushed so far, on every connection.
+    pushed: u64,
 }
 
 struct GlobalSteps(Entity<AgentSteps>);
@@ -157,7 +186,10 @@ impl AgentSteps {
 
     /// Adds an entry; returns its index.
     pub fn push(&mut self, connection: Uuid, entry: Entry, cx: &mut Context<Self>) -> usize {
+        self.pushed += 1;
+        let seq = self.pushed;
         let c = self.conn(connection);
+        c.seqs.push(seq);
         let now = Local::now();
         // An agent's step: the rail and "Last step" count it, and a
         // connection it works on again is no longer "released".
@@ -184,19 +216,95 @@ impl AgentSteps {
         self.by_connection.get(&connection).and_then(|c| c.told.get(&ix))
     }
 
+    /// Entry `ix` carries what the agent was told (its latest answer).
+    pub fn set_told(&mut self, connection: Uuid, ix: usize, told: Told, cx: &mut Context<Self>) {
+        self.conn(connection).told.insert(ix, told);
+        cx.notify();
+    }
+
+    /// Where the order of pushes is now: [`Self::since`] lists what came
+    /// after it.
+    pub fn mark(&self) -> u64 {
+        self.pushed
+    }
+
+    /// The entries pushed after `mark`, on every connection, in order.
+    pub fn since(&self, mark: u64) -> Vec<(Uuid, usize)> {
+        let mut out: Vec<(u64, Uuid, usize)> = self
+            .by_connection
+            .iter()
+            .flat_map(|(id, c)| c.seqs.iter().enumerate().filter(|(_, s)| **s > mark).map(move |(ix, s)| (*s, *id, ix)))
+            .collect();
+        out.sort_unstable_by_key(|(s, _, _)| *s);
+        out.into_iter().map(|(_, id, ix)| (id, ix)).collect()
+    }
+
+    /// The connection's agent starts to work there: "Claude Code connected",
+    /// once until it stops, leaves or is released.
+    pub fn arrive(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let c = self.conn(connection);
+        if c.present || c.agent.is_empty() {
+            return;
+        }
+        c.present = true;
+        let agent = c.agent.clone();
+        self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} connected"), ""), cx);
+    }
+
+    /// Agent mode went off: the agent there "stopped", when it was there.
+    pub fn stopped(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let c = self.conn(connection);
+        if !std::mem::take(&mut c.present) {
+            return;
+        }
+        let agent = c.agent.clone();
+        self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} stopped"), ""), cx);
+    }
+
+    /// Agent `agent`'s client went away: "left (its session ended)" where
+    /// it was.
+    pub fn left(&mut self, agent: &str, cx: &mut Context<Self>) {
+        let here: Vec<Uuid> = self.by_connection.iter().filter(|(_, c)| c.present && c.agent == agent).map(|(id, _)| *id).collect();
+        for connection in here {
+            self.conn(connection).present = false;
+            self.push(connection, Entry::presence(RunBy::Agent, Some(agent), format!("{agent} left (its session ended)"), ""), cx);
+        }
+    }
+
+    /// The agent read `tab` or `file`: one line per run of reads of one
+    /// place ("read Terminal 2 twice"), a new one after anything else.
+    pub fn read(&mut self, connection: Uuid, actor: &str, tab: Option<&Entity<TerminalTab>>, file: Option<&Entity<jnana_query::QueryTab>>, cx: &mut Context<Self>) {
+        let same = |e: &Entry| {
+            e.tag.as_deref() == Some(READ)
+                && e.actor.as_deref() == Some(actor)
+                && e.tab.as_ref().map(|w| w.entity_id()) == tab.map(Entity::entity_id)
+                && e.file.as_ref().map(|w| w.entity_id()) == file.map(Entity::entity_id)
+        };
+        let c = self.conn(connection);
+        if let Some(last) = c.entries.last_mut().filter(|e| same(&**e)) {
+            last.repeat += 1;
+            cx.notify();
+            return;
+        }
+        let entry = Entry {
+            by: RunBy::Agent,
+            actor: Some(actor.to_string()),
+            repeat: 1,
+            title: "Read".into(),
+            tag: Some(READ.into()),
+            tab: tab.map(Entity::downgrade),
+            file: file.map(Entity::downgrade),
+            ..Entry::default()
+        };
+        self.push(connection, entry, cx);
+    }
+
     /// Updates entry `ix` (an ask that was run gets its block).
     pub fn update(&mut self, connection: Uuid, ix: usize, f: impl FnOnce(&mut Entry), cx: &mut Context<Self>) {
         if let Some(e) = self.conn(connection).entries.get_mut(ix) {
             f(e);
             cx.notify();
         }
-    }
-
-    /// Whether a user's run (tab, block) is already listed.
-    pub fn has_block(&self, connection: Uuid, tab: &Entity<TerminalTab>, block: u64) -> bool {
-        self.by_connection.get(&connection).is_some_and(|c| {
-            c.entries.iter().any(|e| e.block == Some(block) && e.tab.as_ref().is_some_and(|t| t.entity_id() == tab.entity_id()))
-        })
     }
 
     pub fn entries(&self, connection: Uuid) -> &[Entry] {
@@ -261,6 +369,7 @@ impl AgentSteps {
     pub fn set_released(&mut self, connection: Uuid, agent: &str, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         c.released = Some((Local::now(), agent.to_string()));
+        c.present = false;
         c.state = AgentState::Idle;
         c.waiting_since = None;
         c.working = None;
@@ -314,7 +423,7 @@ mod tests {
             s.set_agent(c, "Claude Code", cx);
             s.set_released(c, "Claude Code", cx);
             let n = s.next_step(c);
-            let entry = Entry { step: Some(n), by: RunBy::Agent, title: "Ran statement 2 of retest.sql".into(), reason: String::new(), tab: None, block: None, file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
+            let entry = Entry { step: Some(n), by: RunBy::Agent, title: "Ran statement 2 of retest.sql".into(), ..Entry::default() };
             s.push(c, entry, cx);
             s.set_state(c, AgentState::Working("Running a statement".into()), cx);
             s.set_state(c, AgentState::Idle, cx);
@@ -325,6 +434,40 @@ mod tests {
             assert_eq!(f.step_times.len(), 1);
             s.set_state(c, AgentState::WaitingCommit("Terminal 1".into()), cx);
             assert!(s.facts(c).waiting_since.is_some());
+        });
+    }
+
+    /// Presence: "connected" once until it stops or leaves; reads of one
+    /// place fold until something else comes; `since` lists what a call
+    /// added, in order, across connections.
+    #[gpui_kit::test]
+    fn presence_reads_and_what_a_call_added(cx: &mut gpui_kit::TestAppContext) {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let steps = cx.update(AgentSteps::global);
+        steps.update(cx, |s, cx| {
+            s.set_agent(a, "Claude Code", cx);
+            s.arrive(a, cx);
+            s.arrive(a, cx);
+            assert_eq!(s.entries(a).len(), 1, "connected once");
+            assert_eq!(s.entries(a)[0].title, "Claude Code connected");
+            let mark = s.mark();
+            s.read(a, "Claude Code", None, None, cx);
+            s.read(a, "Claude Code", None, None, cx);
+            assert_eq!((s.entries(a).len(), s.entries(a)[1].repeat), (2, 2), "two reads, one line");
+            s.push(b, Entry { title: "Ran".into(), ..Entry::default() }, cx);
+            s.read(a, "Claude Code", None, None, cx);
+            assert_eq!(s.since(mark), [(a, 1), (b, 0)], "a fold adds nothing");
+            s.push(a, Entry { step: Some(1), title: "Ran".into(), ..Entry::default() }, cx);
+            s.read(a, "Claude Code", None, None, cx);
+            assert_eq!(s.entries(a).len(), 4, "a read after a step is a new line");
+            s.left("Claude Code", cx);
+            s.stopped(a, cx);
+            let titles: Vec<&str> = s.entries(a).iter().map(|e| e.title.as_str()).collect();
+            assert_eq!(titles.last(), Some(&"Claude Code left (its session ended)"), "left once; nothing to stop after");
+            s.arrive(a, cx);
+            s.stopped(a, cx);
+            let titles: Vec<&str> = s.entries(a).iter().rev().take(2).map(|e| e.title.as_str()).collect();
+            assert_eq!(titles, ["Claude Code stopped", "Claude Code connected"]);
         });
     }
 

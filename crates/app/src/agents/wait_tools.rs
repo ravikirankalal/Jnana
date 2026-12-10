@@ -256,9 +256,10 @@ fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &st
     })
 }
 
-/// A rollback Jnana did on session `key`: an Activity line on its
-/// connection ("Rolled back automatically · the connection's session ended
-/// · 1 row change undone · 15:58") and, when the session was an agent's
+/// A rollback Jnana did on session `key`: Jnana's line in its connection's
+/// log ("rolled back the open transaction · In Terminal 2, the
+/// connection's session ended: 1 row change undone · Rolled back
+/// automatically", with what the agent is told) and, when the session was an agent's
 /// terminal or file, its `transaction_lost` for the agent's next answer.
 fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &mut App) {
     let at = chrono::Local::now().format("%H:%M").to_string();
@@ -283,28 +284,26 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
     }
     let limit = ConnectionRegistry::global(cx).read(cx).profile(key.connection).and_then(|p| p.auto_rollback);
     let why = rollback_why_with(cause, limit);
+    let lost = lost_json(&where_, handle, &why, e, &at);
     if let Some(connection) = connection {
+        // Jnana's, on the agent's thread (canvas agent activity, Spec (a)):
+        // what it undid and why, and what the agent is told.
         let steps = AgentSteps::global(cx);
         let entry = crate::agent_steps::Entry {
-            step: None,
             by: RunBy::Jnana,
-            title: "Rolled back automatically".into(),
-            reason: format!("{} · {} · {} · {at}", where_, why, undone_words(e.writes, e.rows_changed)),
+            title: "Rolled back the open transaction".into(),
             tab: terminal.as_ref().map(Entity::downgrade),
-            block: None,
             file: file.as_ref().map(Entity::downgrade),
-            outcome: Some("rolled back".into()),
-            name: None,
-            sql: None,
-            tag: None,
-            queries: Vec::new(),
+            outcome: Some("rolled back automatically".into()),
+            ..Default::default()
         };
+        let sentence = format!("In {where_}, {why}: {}.", undone_words(e.writes, e.rows_changed));
+        let told = crate::agent_steps::Told { sub: sentence, answer: lost.to_string(), at: chrono::Local::now(), failed: false };
         steps.update(cx, |s, cx| {
-            s.push(connection, entry, cx);
+            s.push_told(connection, entry, told, cx);
         });
     }
     if let Some(token) = token {
-        let lost = lost_json(&where_, handle, &why, e, &at);
         cx.default_global::<LostTxns>().0.entry(token).or_default().push(lost);
     }
 }

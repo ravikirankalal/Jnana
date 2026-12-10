@@ -202,8 +202,9 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
         let steps = AgentSteps::global(cx);
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
+            s.arrive(connection, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
+            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)

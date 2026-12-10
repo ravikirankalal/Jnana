@@ -33,7 +33,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "EventRow::new",
         &[
             "actor_tone", "time", "place", "sentence", "why", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
-            "rail_end", "selected", "on_click",
+            "rail_end", "selected", "step", "on_click",
         ],
     ),
     ("RailHead::new", &["meta", "why"]),
