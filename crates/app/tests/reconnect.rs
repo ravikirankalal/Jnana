@@ -100,6 +100,12 @@ fn a_refused_password_is_not_tried_again_until_the_user_changes_it(cx: &mut Test
     assert_eq!((v["status"].as_str(), v["by"].as_str(), v["attempts"].as_u64()), (Some("stopped"), Some("user"), Some(1)), "{v}");
     assert_eq!(v["note"], "The user stopped your reconnect. Nothing ran.");
     assert_eq!(cx.update(|cx| status_line(cx)), None, "off the status bar");
+    let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    assert!(matches!(status, ConnStatus::Failed(_)), "nothing opened behind the user's back: {status:?}");
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+    assert!(matches!(status, ConnStatus::Failed(_)), "nor later: {status:?}");
     let (head, _) = last_told(cx, id);
     assert_eq!(head, "You stopped Claude Code’s reconnect");
     forget(cx, id);

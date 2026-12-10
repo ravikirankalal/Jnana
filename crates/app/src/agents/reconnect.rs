@@ -88,13 +88,52 @@ pub fn status_line(cx: &App) -> Option<String> {
 /// Stop, on the terminal's strip or prompt: ends that terminal's attempts
 /// at once. Whether one was running.
 pub fn stop_terminal(tab: &Entity<TerminalTab>, cx: &mut App) -> bool {
-    stop(Key::Terminal(tab.entity_id()), cx)
+    let key = Key::Terminal(tab.entity_id());
+    let agent = cx.try_global::<Reconnects>().and_then(|r| r.live.iter().find(|l| l.key == key)).map(|l| l.agent.clone());
+    let stopped = stop(key, cx);
+    // Nothing opens behind the user's back: an open in flight is dropped
+    // on the click itself.
+    if let Some(agent) = agent {
+        cancel_terminal_open(tab, &agent, cx);
+    }
+    stopped
+}
+
+/// The muted line when an attempt's open landed after Stop.
+pub fn landed_line(agent: &str) -> String {
+    format!("{agent}’s last attempt connected after you stopped it; closed.")
+}
+
+/// After Stop: the terminal's open in flight is cancelled, or the session
+/// it opened after Stop is closed (with [`landed_line`]).
+fn cancel_terminal_open(tab: &Entity<TerminalTab>, agent: &str, cx: &mut App) -> jnana_terminal::CancelOpen {
+    let line = landed_line(agent);
+    tab.update(cx, |t, cx| t.cancel_agent_open(line, cx))
+}
+
+/// After Stop on a connection: its connect in flight is dropped, or the
+/// connection it opened after Stop is closed. Whether it had opened.
+fn cancel_connection_open(id: Uuid, cx: &mut App) -> bool {
+    ConnectionRegistry::global(cx).update(cx, |r, cx| {
+        if r.cancel_connect(id, cx) {
+            return false;
+        }
+        let landed = r.status(id) == ConnStatus::Connected;
+        if landed {
+            r.disconnect(id, cx);
+        }
+        landed
+    })
 }
 
 /// Ends the attempts on `key` at once; the agent is told `stopped`.
 pub fn stop(key: Key, cx: &mut App) -> bool {
     let Some(live) = cx.try_global::<Reconnects>().and_then(|r| r.live.iter().find(|l| l.key == key)) else { return false };
     live.stop.set(true);
+    // A connect in flight is dropped at once.
+    if let Key::Connection(id) = key {
+        cancel_connection_open(id, cx);
+    }
     true
 }
 
@@ -365,7 +404,10 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                 cx.update(|cx| {
                     tab.update(cx, |t, cx| {
                         t.update_status_line(line, format!("{agent} reconnecting, attempt {n} of {ATTEMPTS} · {} · stopped by you", clock_s(started)), StatusTone::Muted, cx);
-                    })
+                    });
+                    // The click already cancelled it; an open that landed
+                    // since is closed here.
+                    cancel_terminal_open(tab, agent, cx);
                 });
                 break Outcome::Stopped { attempts: n };
             }
@@ -463,7 +505,10 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         cx.update(|cx| set_attempt(key, n, cx));
         let task = cx.spawn(async move |cx| connection_attempt(id, cx).await);
         match race_stop(task, &stop, cx).await {
-            None => break Outcome::Stopped { attempts: n },
+            None => {
+                cx.update(|cx| cancel_connection_open(id, cx));
+                break Outcome::Stopped { attempts: n };
+            }
             Some(Ok(pid)) => break Outcome::Connected { pid, attempts: n },
             Some(Err(e)) => match kind_of(&e) {
                 "password_refused" => break Outcome::PasswordRefused { refused_at: SystemTime::now() },
@@ -722,6 +767,11 @@ mod tests {
         let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
         assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · nothing ran"), "{sub}");
+    }
+
+    #[test]
+    fn an_attempt_that_lands_after_stop_says_it_was_closed() {
+        assert_eq!(landed_line("Claude Code"), "Claude Code’s last attempt connected after you stopped it; closed.");
     }
 
     #[test]

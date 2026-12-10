@@ -208,6 +208,9 @@ pub struct ConnectionRegistry {
     /// When each connection last failed to connect (an agent's reconnect
     /// reads it as `refused_at` for a refused password).
     failed_at: HashMap<Uuid, std::time::SystemTime>,
+    /// Each connect's failure from before it, so a cancelled connect puts
+    /// it back ([`Self::cancel_connect`]).
+    before_connect: HashMap<Uuid, String>,
     _profiles: gpui_kit::Subscription,
 }
 
@@ -244,6 +247,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             keychain_waits: Default::default(),
             pending_schema: HashMap::new(),
             failed_at: HashMap::new(),
+            before_connect: HashMap::new(),
             _profiles: cx.subscribe(&profiles, ConnectionRegistry::on_profiles),
         }
     });
@@ -386,6 +390,42 @@ impl ConnectionRegistry {
             vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: jnana_db::SessionId::FIRST, info: ServerInfo::default() }],
             true,
         );
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// Stop on an agent's reconnect (canvas terminal-offline): a connect
+    /// still in flight is dropped (nothing opens behind the user's back)
+    /// and the connection is as it was before it: its earlier failure, or
+    /// idle. Whether one was in flight.
+    pub fn cancel_connect(&mut self, id: Uuid, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.sessions.get(&id), Some(Session::Connecting)) {
+            return false;
+        }
+        self.tasks.remove(&id);
+        self.keychain_waits.remove(&id);
+        match self.before_connect.remove(&id) {
+            Some(e) => {
+                self.sessions.insert(id, Session::Failed(e));
+            }
+            None => {
+                self.sessions.remove(&id);
+            }
+        }
+        cx.emit(RegistryEvent::StatusChanged(id));
+        cx.notify();
+        true
+    }
+
+    /// For headless tests: `id` is connecting (a connect in flight that
+    /// never answers by itself).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn connecting_for_test(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(Session::Failed(e)) = self.sessions.get(&id) {
+            let e = e.clone();
+            self.before_connect.insert(id, e);
+        }
+        self.sessions.insert(id, Session::Connecting);
         cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
     }
@@ -658,6 +698,16 @@ impl ConnectionRegistry {
         #[cfg(any(test, feature = "test-support"))]
         if matches!(self.sessions.get(&id), Some(Session::Simulated)) {
             return;
+        }
+        // Its failure before this connect, for `cancel_connect`.
+        match self.sessions.get(&id) {
+            Some(Session::Failed(e)) => {
+                let e = e.clone();
+                self.before_connect.insert(id, e);
+            }
+            _ => {
+                self.before_connect.remove(&id);
+            }
         }
         self.sessions.insert(id, Session::Connecting);
         let (log, history) = {
@@ -1121,6 +1171,33 @@ mod tests {
             assert_eq!(c.status(id), ConnStatus::Idle);
             assert!(c.snapshot(SessionKey::first(id)).is_none() && !c.is_lost(id));
         });
+    }
+
+    /// Stop on an agent's reconnect: the connect in flight goes, and the
+    /// connection is as it was before it (canvas terminal-offline).
+    #[gpui_kit::test]
+    fn a_cancelled_connect_puts_the_earlier_failure_back(cx: &mut TestAppContext) {
+        let (entity, id, _) = setup(cx);
+        let at = std::time::SystemTime::now();
+        cx.update(|cx| {
+            entity.update(cx, |c, cx| {
+                assert!(!c.cancel_connect(id, cx), "nothing in flight");
+                c.fail_for_test(id, "Connection refused", at, cx);
+                c.connecting_for_test(id, cx);
+            })
+        });
+        cx.update(|cx| assert_eq!(entity.read(cx).status(id), ConnStatus::Connecting));
+        assert!(cx.update(|cx| entity.update(cx, |c, cx| c.cancel_connect(id, cx))));
+        cx.update(|cx| {
+            let c = entity.read(cx);
+            assert_eq!(c.status(id), ConnStatus::Failed("Connection refused".into()));
+            assert_eq!(c.failed_at(id), Some(at), "the same failure, not a new one");
+        });
+        // Never failed before: back to idle.
+        let other = Uuid::new_v4();
+        cx.update(|cx| entity.update(cx, |c, cx| c.connecting_for_test(other, cx)));
+        assert!(cx.update(|cx| entity.update(cx, |c, cx| c.cancel_connect(other, cx))));
+        cx.update(|cx| assert_eq!(entity.read(cx).status(other), ConnStatus::Idle));
     }
 
     #[gpui_kit::test]

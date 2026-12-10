@@ -19,7 +19,7 @@ mod dry_undo;
 mod last_agent;
 mod naming;
 mod offline;
-pub use offline::{AgentReconnect, Offline, StatusTone};
+pub use offline::{AgentReconnect, CancelOpen, Offline, StatusTone};
 mod suggest_ui;
 mod suggest_view;
 mod question;

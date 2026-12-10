@@ -105,6 +105,12 @@ pub(crate) struct OfflineState {
     note: Option<String>,
     /// The saved password changed since the last refusal (the app says so).
     password_changed: bool,
+    /// The agent's attempt in flight: what to go back to on Stop.
+    attempt: Option<Attempt>,
+    /// Stopped: a connect elsewhere doesn't reopen the terminal by itself
+    /// until the user acts (Try again, Enter password…, focus) or a new
+    /// attempt.
+    stopped: bool,
     /// The placeholder the prompt shows now.
     placeholder: Option<&'static str>,
     /// What the strip says for the agent instead of its usual copy
@@ -129,7 +135,28 @@ impl OfflineState {
     pub(super) fn retrying_from_focus(&mut self) {
         self.retrying = true;
         self.note = None;
+        self.stopped = false;
     }
+}
+
+/// An agent's reconnect attempt in flight.
+#[derive(Debug, Clone)]
+struct Attempt {
+    /// The failure before it, verbatim.
+    previous: String,
+    /// This attempt started the registry's connect (it was failed or idle).
+    started_connect: bool,
+}
+
+/// What [`TerminalTab::cancel_agent_open`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOpen {
+    /// No attempt was in flight.
+    Nothing,
+    /// The open (and the connect it started) was cancelled.
+    Cancelled,
+    /// It had already opened: closed at once.
+    Closed,
 }
 
 /// What the prompt line is.
@@ -258,6 +285,7 @@ impl TerminalTab {
         }
         self.offline.retrying = true;
         self.offline.note = None;
+        self.offline.stopped = false;
         self.ensure_open(cx);
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
@@ -273,6 +301,10 @@ impl TerminalTab {
     /// while this terminal's open had failed: open it again, saying so.
     pub(super) fn connection_back(&mut self, cx: &mut Context<Self>) {
         let Link::Failed(_) = &self.link else { return };
+        // After a Stop it waits for the user (or a new attempt).
+        if self.offline.stopped {
+            return;
+        }
         if self.offline.failure.as_ref().is_some_and(|f| f.kind == Offline::PasswordRefused && !f.past) {
             let at = chrono::Local::now().format("%H:%M").to_string();
             self.offline.push_line(format!("Reconnecting with the new password… {at}"), StatusTone::Normal);
@@ -291,11 +323,18 @@ impl TerminalTab {
         if let Some(pid) = self.session().map(|s| s.server_info().session_id) {
             return Task::ready(Ok(pid));
         }
+        // What Stop goes back to: the failure before, and whether this
+        // attempt starts the registry's connect.
+        let previous = self.offline_error(cx).or_else(|| self.offline.failure.as_ref().filter(|f| !f.past).map(|f| f.text.clone()));
+        let before = ConnectionRegistry::global(cx).read(cx).status(self.connection);
         if matches!(self.link, Link::Failed(_)) {
             self.link = Link::Closed;
         }
         self.offline.note = None;
+        self.offline.stopped = false;
         self.ensure_open(cx);
+        let started_connect = !matches!(before, ConnStatus::Connecting | ConnStatus::Connected) && matches!(self.link, Link::Waiting);
+        self.offline.attempt = previous.map(|previous| Attempt { previous, started_connect });
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -323,9 +362,53 @@ impl TerminalTab {
         })
     }
 
+    /// Stop on an agent's reconnect: an open still in flight must not leave
+    /// the terminal connected. Opening: the open is dropped. Waiting on the
+    /// connect this attempt started: that connect is cancelled too (a
+    /// connect already running before it is left alone). Opened after Stop:
+    /// closed at once, and `landed_line` says so. Each goes back to the
+    /// failure before the attempt; a connect elsewhere then doesn't reopen
+    /// the terminal until the user acts.
+    pub fn cancel_agent_open(&mut self, landed_line: String, cx: &mut Context<Self>) -> CancelOpen {
+        let Some(attempt) = self.offline.attempt.take() else { return CancelOpen::Nothing };
+        let done = match &self.link {
+            Link::Opening(_) => CancelOpen::Cancelled,
+            Link::Waiting => {
+                if attempt.started_connect {
+                    let id = self.connection;
+                    ConnectionRegistry::global(cx).update(cx, |r, cx| r.cancel_connect(id, cx));
+                }
+                CancelOpen::Cancelled
+            }
+            Link::Open { .. } => {
+                self.offline.push_line(landed_line, StatusTone::Muted);
+                self.console.txn_ended();
+                CancelOpen::Closed
+            }
+            Link::Closed | Link::Failed(_) => {
+                self.offline.stopped = true;
+                return CancelOpen::Nothing;
+            }
+        };
+        // Dropping the open task (or the session) cancels (or closes) it.
+        self.link = Link::Failed(attempt.previous.clone());
+        if let Some(f) = self.offline.failure.as_mut() {
+            f.past = false;
+        }
+        self.offline.retrying = false;
+        self.offline.stopped = true;
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        done
+    }
+
     /// An agent's reconnect: while Some, the prompt and the strip show its
     /// attempt with Stop (board f1); None goes back to the usual prompt.
     pub fn set_agent_reconnect(&mut self, state: Option<AgentReconnect>, cx: &mut Context<Self>) {
+        // Its attempts are over: a later Stop has nothing to cancel.
+        if state.is_none() {
+            self.offline.attempt = None;
+        }
         self.offline.agent = state;
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
@@ -524,7 +607,12 @@ impl TerminalTab {
                             .outline()
                             .xsmall()
                             .label("Enter password…")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::EnterPassword { connection }))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The user acts: once the password works,
+                                // the terminal reopens by itself.
+                                this.offline.stopped = false;
+                                cx.emit(TerminalEvent::EnterPassword { connection });
+                            })),
                     )
                 } else {
                     p

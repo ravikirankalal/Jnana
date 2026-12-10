@@ -33,7 +33,7 @@ pub use search::HistorySearch;
 /// Test support: what a chosen whole query shows at the prompt.
 #[cfg(any(test, feature = "test-support"))]
 pub use tab::ReplaceShown;
-pub use tab::{AgentReconnect, Offline, StatusTone};
+pub use tab::{AgentReconnect, CancelOpen, Offline, StatusTone};
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};
 pub use agent_text::AgentOutput;
