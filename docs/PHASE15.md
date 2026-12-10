@@ -293,7 +293,7 @@ Unit and headless tests are written with the code and run together in the QA pha
 
 ## Status
 
-Built on branch `phase15/connection-dedupe` (10 Dec 2026; code committed through 273e517). The canvas (version 6) and the decisions above were given on 9 Dec. Unit and headless tests are written with the code and not yet run; they run together with the live tests in QA.
+Built on branch `phase15/connection-dedupe` (10 Dec 2026; code committed through fead970). The canvas (version 6) and the decisions above were given on 9 Dec. Unit and headless tests were written with the code; four QA rounds have run since and their fixes are in (see QA rounds). The per-part rows below say "tests written, not run" as the owners first reported them; a last full pass is still to do.
 
 No open questions. The design agent updates the canvas's entry-points board to match decisions 7 to 9: the Preferences "Ask again" row goes, and the "To confirm" tags on the paste and first-run rows are settled.
 
@@ -308,8 +308,28 @@ No open questions. The design agent updates the canvas's entry-points board to m
 | 15e | shell-owner | Built; tests written, not run | 273e517 |
 | 15f | explorer-owner | Built; tests written, not run | 273e517 |
 | 15g | query-owner | Built; tests written, not run | 8f371e3, cd51a87 |
-| Docs | docs | Done (10 Dec): AGENTS.md, HLD.html (D18, D17, safety model, persistence) | |
-| QA | qa | Not started | |
+| 15h (added) | shell-owner, terminal | Done (10 Dec): the terminal's not-connected states and the agent's `reconnect` (see below) | fead970 (the first version, 63f2efc, is replaced) |
+| Docs | docs | Done (10 Dec): AGENTS.md (`connection_merged`, Reconnecting), HLD.html (D18, D17, D12, safety model, persistence) | d5f6710, then this update |
+| QA | qa | Four rounds run and fixed (10 Dec, below); a last full pass is pending | see below |
+
+### 15h: the terminal not connected, and the agent reconnects (added 10 Dec)
+
+Not in the original plan. The canvas "terminal not connected" (`docs/prototype/terminal-offline/`) was approved by the project owner on 10 Dec, with the instruction that Claude Code should be able to reconnect by itself. Code: `crates/terminal/src/tab/offline.rs`, `crates/app/src/agents/reconnect.rs`, `run` in `agents/tools.rs`. The behaviour is in HLD D12 ("When it isn't connected", "Agents reconnect in plain sight") and AGENTS.md ("Reconnecting").
+
+- **The terminal.** A terminal whose own connection isn't open shows a muted "Not connected" prompt with the one or two actions that fix it. States, in the sidebar's words: Password refused (Enter password… and Try again), Not answering (Try again), Couldn't connect, and Waiting for Connect (Production; not a failure). Focus retries only when the server wasn't answering; ↵ keeps the SQL and says why; a failure stays above as muted history, then a green "Connected" line.
+- **The agent.** `reconnect { why, terminal?, connection? }` and `run` first: 3 attempts per call, 2 s then 5 s apart, then `retry_after` +30 s. A refused password is never retried until the saved password changed; the agent never sees or enters one. Strip with Stop, pill "Reconnecting… N of 3 · Claude Code", a line per attempt, the status bar, and an Activity entry with the exact answer.
+- **Replaces** the first version, a "Not connected · Reconnect" prompt (63f2efc).
+
+### QA rounds (10 Dec)
+
+From the commit messages; the docs agent did not run the tests. Each round was fixed by the owners and rechecked.
+
+1. **First QA** (4f6598f, 8f168a3, 266aa8a, 85008e1, 95913d8, e4cc161): Compare… and Merge with… open the sheet after the Workspace update (no re-entrancy panic); Undo works after the kept connection is used (and says when it can't), and records kept both; the dropped copy's remembered tabs come back; Save anyway keeps apart from every twin; the toast names each copy and sits clear of the header; the Start view shows the twin note and environment; a profile is "named" only with a non-empty name, and an empty name, group, colour or password never wins a merge; passwords entered in the prompt or Edit are kept (keychain box ticked by default), delete and merge forget the dropped id's keychain entries and Undo restores them; keychain writes re-read the vault so an older copy (the `--mcp` relay) can't erase a newer password.
+2. **Recheck** (b4a0ce3): every answer for a merged-away id carries `connection_merged`, refusals too, and holds follow merges; the merge toast goes when its merge is undone; a failed terminal answers "not connected"; `JNANA_DBEAVER_DATA` for automation builds.
+3. **15f, D to G** (2780708): the row menu and ⌘K list every twin ("Same as A and N more"), with one Merge with… per twin.
+4. **Final** (f748209, 63f2efc): unique import row ids, Scan again honours `JNANA_NO_DISCOVERY` and the DBeaver fixture, the first answer through a moved handle carries `connection_merged`, merge sheet copy and the Stricter tag, the Duplicate footer.
+
+Also fixed along the way: flaky highlighter tests (373da10, 64f2477, ab3c670) and test isolation (e7148b0, 4ba3594, fdba543).
 
 ### Built differently from the plan
 
