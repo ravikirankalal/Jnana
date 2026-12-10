@@ -123,6 +123,10 @@ pub struct Hub {
     /// released or left terminal still says who opened it (live retest 5:
     /// Release rewrote opened_by to "the user").
     opened_by_agent: std::collections::HashMap<u64, String>,
+    /// QA D-A2: merges that moved a session's hold (and its tabs) since its
+    /// last answer, by session token: (merged-away id, kept id). The next
+    /// answer to that session says so, whatever handle it used.
+    merged_since: std::collections::HashMap<String, Vec<(uuid::Uuid, uuid::Uuid)>>,
 }
 
 struct GlobalHub(Entity<Hub>);
@@ -141,10 +145,21 @@ impl Hub {
     fn follow_merges(&mut self, cx: &mut Context<Self>) {
         let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) else { return };
         let links = profiles.read(cx).links().clone();
-        if self.sessions.resolve_connections(|id| links.resolve(id)) {
+        let moved = self.sessions.resolve_connections(|id| links.resolve(id));
+        if !moved.is_empty() {
+            for (token, was, now) in moved {
+                self.merged_since.entry(token).or_default().push((was, now));
+            }
             sessions::save(&self.sessions);
             cx.notify();
         }
+    }
+
+    /// QA D-A2: the merges `client`'s session hasn't been told of yet,
+    /// taken (each is told once).
+    pub(crate) fn take_merged_since(&mut self, client: ClientId) -> Vec<(uuid::Uuid, uuid::Uuid)> {
+        let Some(token) = self.session_token(client) else { return Vec::new() };
+        self.merged_since.remove(&token).unwrap_or_default()
     }
 
     pub fn client_name(&self, id: ClientId) -> Option<String> {
@@ -1047,9 +1062,21 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     };
     hub.update(cx, |h, _| {
         let now = chrono::Utc::now();
-        let token = h.sessions.issue(name, "/test", 9_000, now);
+        let token = h.sessions.issue(name, "/test", TEST_CLIENT, now);
         h.sessions.hold(&token, connection, now);
     });
+}
+
+/// The client id [`hold_for_test`]'s session is held by.
+const TEST_CLIENT: ClientId = 9_000;
+
+/// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent
+/// gets next for a call that ran to `result` with no connection argument
+/// (a terminal handle), as [`tools::run`] marks it.
+#[doc(hidden)]
+pub fn next_answer_for_test(result: Result<Value, AgentError>, cx: &mut App) -> Result<Value, AgentError> {
+    let since = Hub::try_global(cx).map(|h| h.update(cx, |h, _| h.take_merged_since(TEST_CLIENT))).unwrap_or_default();
+    tools::merged_since_note(result, &since, cx)
 }
 
 /// For the headless tests (QA D-A): the answer a tool call with `args`

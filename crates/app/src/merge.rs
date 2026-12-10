@@ -142,6 +142,20 @@ impl SheetModel {
         }
     }
 
+    /// Which choice the "Stricter" tag goes on: none when the two copies'
+    /// safety is the same (QA 5).
+    pub fn stricter_tag(&self) -> Option<SafetyPick> {
+        // TLS is told by which copy it comes from: compare the modes instead.
+        let plain = |p: &ConnectionProfile| {
+            let s = self.safety_of(p);
+            (s.read_only, s.confirm_commits, s.access)
+        };
+        if plain(&self.kept) == plain(&self.dropped) && !jnana_db::found::tls_differs(&self.kept, &self.dropped) {
+            return None;
+        }
+        Some(self.stricter_side().unwrap_or(SafetyPick::Stricter))
+    }
+
     /// The question above decides the environment; the choices compare the
     /// rest.
     fn without_env(&self, mut s: Safety) -> Safety {
@@ -231,7 +245,10 @@ impl SheetModel {
         let open = what_is_open(self.dropped_tabs, self.dropped_terminals);
         if let Some(open) = open {
             let ro = if self.turns_read_only() { " and become read only" } else { "" };
-            lines.push(format!("{other}’s {open} move to {kept}{ro}."));
+            // QA 5: "its terminal moves", "2 open tabs move".
+            let one = self.dropped_tabs + self.dropped_terminals == 1;
+            let verb = if one { "moves" } else { "move" };
+            lines.push(format!("{other}’s {open} {verb} to {kept}{ro}."));
         }
         lines.push("Its history, scripts and pinned columns come along.".into());
         if self.asks_password() {
@@ -620,7 +637,7 @@ impl MergeSheet {
         let strict = m.stricter_side();
         let choice = |ix: usize, pick: SafetyPick, lead: String, text: String, cx: &mut Context<Self>| {
             let on = m.each.is_none() && m.safety == pick;
-            let tagged = strict == Some(pick) || (strict.is_none() && pick == SafetyPick::Stricter);
+            let tagged = m.stricter_tag() == Some(pick);
             h_flex()
                 .id(("merge-safety", ix))
                 .gap_2()
@@ -953,6 +970,17 @@ mod tests {
         assert!(m.chosen_safety().read_only);
         assert!(m.turns_read_only());
         assert_eq!(m.merge_lines()[0], "Ledger dev’s 2 open tabs and its terminal move to Ledger and become read only.");
+        assert_eq!(m.stricter_tag(), Some(SafetyPick::Kept));
+    }
+
+    /// QA 5: one terminal "moves"; the same safety on both has no tag.
+    #[test]
+    fn one_terminal_moves_and_equal_safety_has_no_stricter_tag() {
+        let mut m = model(profile("Shop"), profile("Shop D copy"));
+        m.dropped_tabs = 0;
+        m.dropped_terminals = 1;
+        assert_eq!(m.merge_lines()[0], "Shop D copy’s terminal moves to Shop.");
+        assert_eq!(m.stricter_tag(), None);
     }
 
     #[test]

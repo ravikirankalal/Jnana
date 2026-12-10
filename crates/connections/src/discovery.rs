@@ -327,7 +327,9 @@ impl Discovery {
 
     /// Starts a new run over every place. Nothing while one runs.
     pub fn scan_again(&mut self, cx: &mut Context<Self>) {
-        if self.progress.running {
+        // QA 2: JNANA_NO_DISCOVERY means never read this computer, Scan
+        // again included (the Start view says it is off).
+        if self.progress.running || scanning_off() {
             return;
         }
         let launch = self.checked_at.is_none();
@@ -782,6 +784,8 @@ impl Discovery {
         if !self.project_folders {
             opts.project_dirs.clear();
         }
+        // QA 2: a DBeaver fixture for QA replaces the usual DBeaver place.
+        opts.dbeaver_data = dbeaver_fixture();
         opts
     }
 
@@ -911,6 +915,23 @@ fn load_state(dir: &std::path::Path) -> State {
     state
 }
 
+/// Whether discovery is switched off for this run (`JNANA_NO_DISCOVERY`,
+/// set by tests and QA): no scan at launch, and Scan again does nothing.
+pub fn scanning_off() -> bool {
+    std::env::var_os("JNANA_NO_DISCOVERY").is_some()
+}
+
+/// QA hook (debug builds driven by automation only): with
+/// `JNANA_AUTOMATION=1`, `JNANA_DBEAVER_DATA` names a `DBeaverData` folder
+/// (a test fixture) that the scan and Import from DBeaver read instead of
+/// the usual places. Release builds never read it.
+pub fn dbeaver_fixture() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) || std::env::var_os("JNANA_AUTOMATION").is_none_or(|v| v != "1") {
+        return None;
+    }
+    std::env::var_os("JNANA_DBEAVER_DATA").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+}
+
 fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
     found::places(opts)
 }
@@ -960,6 +981,18 @@ mod tests {
             scripts: 0,
             history: 0,
         }
+    }
+
+    /// QA 2: with JNANA_NO_DISCOVERY, Scan again reads nothing.
+    #[gpui_kit::test]
+    fn scan_again_does_nothing_when_discovery_is_off(cx: &mut TestAppContext) {
+        // Safety: tests here never read it concurrently except to skip scans.
+        unsafe { std::env::set_var("JNANA_NO_DISCOVERY", "1") };
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        assert!(scanning_off());
+        discovery.update(cx, |d, cx| d.scan_again(cx));
+        assert!(!discovery.read_with(cx, |d, _| d.progress.running), "no scan started");
     }
 
     /// Phase 15e: a found copy of the user's own connection adds its place

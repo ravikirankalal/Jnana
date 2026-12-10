@@ -219,6 +219,13 @@ fn an_agent_holding_the_dropped_copy_follows_the_merge(cx: &mut TestAppContext) 
     assert_eq!(cx.update(|cx| ProfileStore::global(cx).read(cx).resolve(twin)), kept, "merged");
     assert_eq!(cx.update(|cx| jnana::agents::holder(kept, cx)).map(|(n, _)| n).as_deref(), Some("Claude Code"), "the hold moved");
 
+    // QA D-A2: the next answer through a terminal handle (no connection
+    // argument) says so, once.
+    let first = cx.update(|cx| jnana::agents::next_answer_for_test(Ok(serde_json::json!({ "handle": "t1" })), cx)).expect("an answer");
+    assert_eq!(first["connection_merged"]["was"], serde_json::json!(twin.to_string()), "{first}");
+    let second = cx.update(|cx| jnana::agents::next_answer_for_test(Ok(serde_json::json!({ "handle": "t1" })), cx)).expect("an answer");
+    assert!(second.get("connection_merged").is_none(), "told once: {second}");
+
     let args = serde_json::json!({ "connection": twin.to_string() });
     let ok = cx.update(|cx| jnana::agents::answer_for_test(&args, Ok(serde_json::json!({ "ok": true })), cx)).expect("an answer");
     assert_eq!(ok["connection_merged"]["now"], serde_json::json!(kept.to_string()));
@@ -310,7 +317,13 @@ fn the_launch_pass_toast_names_the_merge_and_its_undo_splits_it_back(cx: &mut Te
     // QA D2: "Undo keeps both": the next pass leaves the two apart.
     assert!(cx.update(|cx| ProfileStore::global(cx).read(cx).kept_both_with(kept)).contains(&twin));
     ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
-    assert!(saved(cx, twin).is_some(), "not merged again");
+    // The pair only: copies other tests saved to the shared store may merge
+    // with either of them meanwhile.
+    let (a, b) = cx.update(|cx| {
+        let s = ProfileStore::global(cx).read(cx);
+        (s.resolve(twin), s.resolve(kept))
+    });
+    assert!(a != kept && b != twin, "the pair isn't merged again");
 
     clean_up(cx, twin);
 }

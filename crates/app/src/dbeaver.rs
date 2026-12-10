@@ -167,10 +167,7 @@ pub fn usual_places() -> Vec<dbeaver::Place> {
 /// (a test fixture) that the import reads instead of the usual places, so
 /// QA needs no native folder picker. Release builds never read it.
 fn fixture_place() -> Option<dbeaver::Place> {
-    if !cfg!(debug_assertions) || std::env::var_os("JNANA_AUTOMATION").is_none_or(|v| v != "1") {
-        return None;
-    }
-    let path = std::env::var_os("JNANA_DBEAVER_DATA").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())?;
+    let path = jnana_connections::discovery::dbeaver_fixture()?;
     Some(dbeaver::Place { path, label: "Test fixture (JNANA_DBEAVER_DATA)" })
 }
 

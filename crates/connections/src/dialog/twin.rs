@@ -29,7 +29,7 @@ pub(crate) struct TwinLine {
 }
 
 /// Copy for each dialog, from the approved canvas (Dialog.dc.html).
-pub(crate) const DUPLICATE_DETAIL: &str = "Change the environment, safety or user to make it a variant; Jnana won’t offer to merge the two.";
+pub(crate) const DUPLICATE_DETAIL: &str = "Change the environment, safety or user to make it a variant; Jnana won’t merge them by itself.";
 pub(crate) const ORACLE_CASE: &str = "(Oracle users ignore case)";
 
 /// The saved connection the form matches by `same_target`, and the line to
@@ -95,6 +95,14 @@ pub(crate) fn all_twins(kind: TwinKind, form: &ConnectionProfile, saved: &[Conne
 mod tests {
     use super::*;
     use jnana_db::Engine;
+
+    /// QA 6 (decision 9): kept-both pairs still offer Merge with…, so the
+    /// footer promises only that Jnana won't merge them by itself.
+    #[test]
+    fn the_duplicate_footer_promises_no_automatic_merge_only() {
+        assert!(DUPLICATE_DETAIL.ends_with("Jnana won’t merge them by itself."));
+        assert!(!DUPLICATE_DETAIL.contains("offer"));
+    }
 
     /// QA D-F: Duplicate… numbers the copy when "X copy" exists.
     #[test]

@@ -427,6 +427,27 @@ fn env_color(env: Environment, theme: &Theme) -> Hsla {
     }
 }
 
+/// Step 2's order: folders as DBeaver lists them (connections outside one
+/// last), then by name ignoring case (QA 4, canvas order).
+fn sort_rows(plan: &mut [&PlanRow]) {
+    let folder = |r: &PlanRow| (r.imported.folder.is_none(), r.imported.folder.as_deref().map(str::to_lowercase));
+    plan.sort_by(|a, b| {
+        folder(a).cmp(&folder(b)).then_with(|| a.imported.profile.display_name().to_lowercase().cmp(&b.imported.profile.display_name().to_lowercase()))
+    });
+}
+
+/// The ochre line of a found connection already saved with other safety:
+/// it names the saved one, unless that has the row's own name (QA 4).
+fn safety_line(saved: &jnana_db::ConnectionProfile, row_name: &str) -> String {
+    let name = saved.display_name();
+    let env = saved.environment.map(|e| format!(", which is {}", e.label())).unwrap_or_default();
+    if name == row_name {
+        format!("Already in Jnana with other safety{env}. Its script goes to the saved one; compare the two after import.")
+    } else {
+        format!("Same database and user as {name}{env}. Its script goes to {name}; compare the two after import.")
+    }
+}
+
 fn table(id: &'static str, theme: &Theme) -> gpui_kit::Stateful<gpui_kit::Div> {
     v_flex().id(id).rounded(theme.radius_lg).border_1().border_color(theme.border)
 }
@@ -650,8 +671,9 @@ impl ImportDialog {
         let mut folder: Option<Option<String>> = None;
         let mut plan: Vec<&PlanRow> = self.plan.iter().collect();
         // Folders first, as DBeaver lists them; connections outside one last.
-        plan.sort_by(|a, b| (a.imported.folder.is_none(), &a.imported.folder).cmp(&(b.imported.folder.is_none(), &b.imported.folder)));
-        for row in plan {
+        // QA 4: by name, ignoring case, within each folder (canvas order).
+        sort_rows(&mut plan);
+        for (ix, row) in plan.into_iter().enumerate() {
             if folder.as_ref() != Some(&row.imported.folder) {
                 folder = Some(row.imported.folder.clone());
                 if let Some(name) = &row.imported.folder {
@@ -691,8 +713,7 @@ impl ImportDialog {
             let comes = if let Some(s) = &saved {
                 let name = s.display_name();
                 if warn {
-                    let env = s.environment.map(|e| format!(", which is {}", e.label())).unwrap_or_default();
-                    format!("Same database and user as {name}{env}. Its script goes to {name}; compare the two after import.")
+                    safety_line(s, &p.display_name())
                 } else {
                     format!("Already in Jnana as {name}: adds {}", plural(row.scripts, "script"))
                 }
@@ -706,10 +727,13 @@ impl ImportDialog {
             let quiet = existing && !ticked;
             rows.push(
                 body_row(&theme)
-                    .id(ElementId::Name(format!("import-row-{}", row.key).into()))
+                    // QA 1: ids by position: two DBeaver connections can
+                    // share a key, and a duplicate id aborts the
+                    // accessibility tree.
+                    .id(("import-row", ix))
                     .when(quiet, |r| r.text_color(theme.muted_foreground))
                     .child(
-                        Checkbox::new(ElementId::Name(format!("import-tick-{}", row.key).into()))
+                        Checkbox::new(("import-tick", ix))
                             .checked(ticked)
                             .accessibility_label(p.display_name())
                             .on_click(cx.listener(move |this, on: &bool, _, cx| {
@@ -758,11 +782,11 @@ impl ImportDialog {
                             .child(div().truncate().child(words)),
                     )
                     .child(
+                        // QA 4: wraps rather than cutting "adds 2 scripts".
                         div()
-                            .id(ElementId::Name(format!("import-comes-{}", row.key).into()))
+                            .id(("import-comes", ix))
                             .flex_1()
                             .min_w_0()
-                            .when(!warn, |d| d.truncate())
                             .text_xs()
                             .text_color(if warn { theme.warning } else { theme.muted_foreground })
                             .child(comes),
@@ -770,11 +794,11 @@ impl ImportDialog {
                     .into_any_element(),
             );
         }
-        for u in &found.unsupported {
+        for (ix, u) in found.unsupported.iter().enumerate() {
             rows.push(
                 body_row(&theme)
                     .text_color(theme.muted_foreground)
-                    .child(Checkbox::new(ElementId::Name(format!("import-unsupported-{}", u.name).into())).disabled(true))
+                    .child(Checkbox::new(("import-unsupported", ix)).disabled(true))
                     .child(
                         h_flex()
                             .w(rems(10.5))
@@ -943,7 +967,8 @@ impl ImportDialog {
                             .map(|(i, line)| div().id(ElementId::Name(format!("import-undo-left-{i}").into())).text_sm().text_color(theme.warning).child(line.clone())),
                     ),
             )
-            .child(table("import-done", &theme).children(rows))
+            // Not "import-done": that is the Done button's id (QA 1).
+            .child(table("import-done-list", &theme).children(rows))
             .into_any_element()
     }
 
@@ -1131,5 +1156,48 @@ mod twin_tests {
         saved.environment = Some(Environment::Production);
         assert!(copy_differs(&saved, &copy, Environment::Development));
         assert!(!copy_differs(&saved, &copy, Environment::Production));
+    }
+
+    /// QA 4: rows by name ignoring case within a folder; loose ones last.
+    #[test]
+    fn rows_sort_by_name_ignoring_case() {
+        let row = |name: &str, folder: Option<&str>| {
+            let mut profile = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+            profile.name = name.into();
+            PlanRow {
+                imported: dbeaver::Imported {
+                    project: "General".into(),
+                    dbeaver_id: name.into(),
+                    folder: folder.map(str::to_string),
+                    description: String::new(),
+                    profile,
+                    open_in: None,
+                    brings: Vec::new(),
+                    needs_you: Vec::new(),
+                },
+                key: name.into(),
+                existing: None,
+                scripts: 0,
+                statements: 0,
+                environment: Environment::Development,
+            }
+        };
+        let rows = [row("shop", None), row("Ledger", Some("Prod")), row("analytics", Some("Prod")), row("Billing", None)];
+        let mut plan: Vec<&PlanRow> = rows.iter().collect();
+        sort_rows(&mut plan);
+        let names: Vec<&str> = plan.iter().map(|r| r.imported.profile.name.as_str()).collect();
+        assert_eq!(names, ["analytics", "Ledger", "Billing", "shop"]);
+    }
+
+    /// QA 4: the ochre line names the saved twin, never the row itself.
+    #[test]
+    fn the_safety_line_doesnt_name_the_row_itself() {
+        let mut saved = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        saved.name = "Ledger".into();
+        saved.environment = Some(Environment::Production);
+        let own = safety_line(&saved, "Ledger");
+        assert!(!own.contains("as Ledger") && own.starts_with("Already in Jnana with other safety, which is Production."), "{own}");
+        let other = safety_line(&saved, "ledger-prod");
+        assert!(other.starts_with("Same database and user as Ledger, which is Production."), "{other}");
     }
 }

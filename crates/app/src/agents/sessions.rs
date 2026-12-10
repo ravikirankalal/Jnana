@@ -315,13 +315,16 @@ impl Sessions {
     /// Phase 15c (decision 10): holds on a merged-away connection move to
     /// the one it was merged into (`resolve`), once per session. Returns
     /// whether anything changed.
-    pub fn resolve_connections(&mut self, resolve: impl Fn(Uuid) -> Uuid) -> bool {
-        let mut changed = false;
+    pub fn resolve_connections(&mut self, resolve: impl Fn(Uuid) -> Uuid) -> Vec<(String, Uuid, Uuid)> {
+        // (session token, the merged-away id, the kept id) of each move.
+        let mut moved = Vec::new();
         for s in &mut self.list {
             let mut holds: Vec<(Uuid, DateTime<Utc>)> = Vec::with_capacity(s.holds.len());
             for (c, since) in std::mem::take(&mut s.holds) {
                 let now = resolve(c);
-                changed |= now != c;
+                if now != c {
+                    moved.push((s.token.clone(), c, now));
+                }
                 match holds.iter_mut().find(|(o, _)| *o == now) {
                     // The earlier hold's time stays.
                     Some((_, at)) => *at = (*at).min(since),
@@ -330,7 +333,7 @@ impl Sessions {
             }
             s.holds = holds;
         }
-        changed
+        moved
     }
 
     /// `sessions.json`'s form.
@@ -430,9 +433,9 @@ mod tests {
                       { "connection": kept.to_string(), "since": at.to_rfc3339() }],
         }]});
         let mut s = Sessions::from_json(&v);
-        assert!(s.resolve_connections(|id| if id == dropped { kept } else { id }));
+        assert_eq!(s.resolve_connections(|id| if id == dropped { kept } else { id }), vec![("s1".to_string(), dropped, kept)]);
         assert_eq!(s.all()[0].holds.iter().map(|(c, _)| *c).collect::<Vec<_>>(), vec![kept]);
-        assert!(!s.resolve_connections(|id| id), "nothing left to move");
+        assert!(s.resolve_connections(|id| id).is_empty(), "nothing left to move");
     }
 
     const CLAUDE: &str = "Claude Code";

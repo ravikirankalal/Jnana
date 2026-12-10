@@ -485,10 +485,13 @@ impl StartView {
                     .flex_none()
                     .gap_2()
                     .when_some(scan.filter(|_| !progress.running), |row, scan| {
+                        let off = crate::discovery::scanning_off();
                         row.child(
                             Button::new("start-scan-again")
                                 .outline()
                                 .label("Scan again")
+                                .disabled(off)
+                                .when(off, |b| b.tooltip("Looking for databases is off for this run (JNANA_NO_DISCOVERY)."))
                                 .on_click(move |_, _, cx| scan.update(cx, |d, cx| d.scan_again(cx))),
                         )
                     })

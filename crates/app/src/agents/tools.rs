@@ -50,12 +50,35 @@ pub(super) type Res = Result<Value, AgentError>;
 /// answer says so in `connection_merged`. It isn't an error and carries no
 /// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let Some((was, now, name)) = cx.update(|cx| merged_connection_arg(args, cx)) else {
-        return run_tool(client, tool, args, t, cx).await;
+    let result = match cx.update(|cx| merged_connection_arg(args, cx)) {
+        None => run_tool(client, tool, args, t, cx).await,
+        Some((was, now, name)) => {
+            let mut args = args.clone();
+            args["connection"] = json!(now.to_string());
+            let result = run_tool(client, tool, &args, t, cx).await;
+            mark_merged(result, was, now, &name)
+        }
     };
-    let mut args = args.clone();
-    args["connection"] = json!(now.to_string());
-    let result = run_tool(client, tool, &args, t, cx).await;
+    // QA D-A2: a merge that moved this session's hold (and its terminals)
+    // is told on its next answer, even one through a terminal handle.
+    let since = cx.update(|cx| Hub::try_global(cx).map(|h| h.update(cx, |h, _| h.take_merged_since(client))).unwrap_or_default());
+    cx.update(|cx| merged_since_note(result, &since, cx))
+}
+
+/// `result` with `connection_merged` for the first of `since` it doesn't
+/// carry yet (a call naming the old id already has it).
+pub(super) fn merged_since_note(result: Res, since: &[(Uuid, Uuid)], cx: &App) -> Res {
+    let carried = |r: &Res| match r {
+        Ok(v) => v.get("connection_merged").is_some(),
+        Err(e) => e.extra.as_ref().is_some_and(|x| x.get("connection_merged").is_some()),
+    };
+    let Some(&(was, now)) = since.first() else { return result };
+    if carried(&result) {
+        return result;
+    }
+    let name = jnana_connections::ProfileStore::try_global(cx)
+        .and_then(|s| s.read(cx).profile(now).map(agent_name))
+        .unwrap_or_else(|| now.to_string());
     mark_merged(result, was, now, &name)
 }
 
