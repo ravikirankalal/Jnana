@@ -1543,6 +1543,41 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
     });
 }
 
+/// Entry points (canvas agent activity, EntryPoints): "Show agent
+/// activity" brings the Agent page back from another view, only while the
+/// connection in front is in agent mode; a block's label opens the page
+/// with its step selected and its exact answer open.
+#[gpui_kit::test]
+fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry, Told};
+    use jnana::workspace::{ShellCommand, SidebarView};
+    let ui = boot(cx);
+    let id = profile().id;
+    let run = |ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::ShowAgentActivity, window, cx)));
+    ui.press(cx, "secondary-shift-d");
+    run(&ui, cx);
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database, "not in agent mode: nothing to show");
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(id, "Claude Code", cx);
+            let told = Told { sub: String::new(), answer: r#"{"status":"done"}"#.into(), at: chrono::Local::now(), failed: false };
+            s.push_told(id, Entry { step: Some(1), by: jnana_terminal::RunBy::Agent, title: "Opened Terminal 2".into(), ..Entry::default() }, told, cx);
+        });
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    ui.press(cx, "secondary-shift-d");
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database);
+    run(&ui, cx);
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent, "the command brings the page back");
+    ui.press(cx, "secondary-shift-d");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.show_agent_step_answer(id, 1, window, cx)));
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-entry-0").selected(), Some(true), "its step selected");
+        assert!(shown(w, "agent-entry-0-answer-lines"), "its exact answer open");
+    });
+}
+
 /// With a query tab in front, a file run grows its one Activity entry in
 /// place (its statements, then its outcome): the list still follows while
 /// the user is at the bottom, and keeps their place when scrolled up.

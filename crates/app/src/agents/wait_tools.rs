@@ -746,7 +746,20 @@ async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         match found {
             // A run that answered timed_out is read again: never a stale
             // copy of a run stopped or ended since.
-            Found::Done(answer) => return answer.map(|a| cx.update(|cx| super::tools::refreshed(client, a, cx))),
+            Found::Done(answer) => {
+                // It names the step it belongs to (connection and step),
+                // as the Agent page shows it.
+                return answer.map(|a| {
+                    cx.update(|cx| {
+                        let mut a = super::tools::refreshed(client, a, cx);
+                        if let (Some((connection, step)), Some(o)) = (super::record::step_of_request(&id, cx), a.as_object_mut()) {
+                            o.entry("step").or_insert(json!(step));
+                            o.entry("connection").or_insert(json!(connection.to_string()));
+                        }
+                        a
+                    })
+                });
+            }
             Found::Pending if begun.elapsed() > wait => {
                 return Ok(json!({ "request": id, "status": "pending", "hint": "still waiting for the user; call wait again" }));
             }

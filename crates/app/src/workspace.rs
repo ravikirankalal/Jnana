@@ -51,7 +51,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
+    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -111,6 +111,9 @@ pub enum ShellCommand {
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
+    /// Shows the Agent page of the connection in front, while it is in
+    /// agent mode (the palette's "Show agent activity"); nothing otherwise.
+    ShowAgentActivity,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
     /// Asks for folders of .sql files to add to the connection in front, in
@@ -1280,6 +1283,11 @@ impl Workspace {
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
             ShellCommand::ShowScriptsView => self.show_sidebar_view(SidebarView::Scripts, cx),
+            ShellCommand::ShowAgentActivity => {
+                if self.agent_activity_available(cx) {
+                    self.show_sidebar_view(SidebarView::Agent, cx);
+                }
+            }
             ShellCommand::AddFolder => {
                 self.show_sidebar_view(SidebarView::Scripts, cx);
                 self.scripts_view.update(cx, |view, cx| view.add_folder(window, cx));
@@ -3568,6 +3576,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowScriptsView, window, cx| {
                 this.run_command(ShellCommand::ShowScriptsView, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowAgentActivity, window, cx| {
+                this.run_command(ShellCommand::ShowAgentActivity, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshSidebar, window, cx| {
                 this.run_command(ShellCommand::RefreshSidebar, window, cx)

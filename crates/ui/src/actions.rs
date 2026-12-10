@@ -65,6 +65,10 @@ actions!(
         ShowDatabaseView,
         /// Show the sidebar's Scripts view (⌘⇧E).
         ShowScriptsView,
+        /// Show the Agent page of the connection in front, while it is in
+        /// agent mode (the palette's "Show agent activity"; no key: ⌘J is
+        /// a query tab's Activity).
+        ShowAgentActivity,
         /// Refresh the sidebar's active view (⌘R, F5).
         RefreshSidebar,
         /// Find in the result grid (⌘F while the grid has focus).

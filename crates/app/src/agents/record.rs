@@ -2,7 +2,10 @@
 //! (canvas "Jnana: agent activity", Spec (a)–(d)). CLAUDE.md: the agent is
 //! told exactly what happened, and the log shows that same answer.
 //!
-//! - Each step the call began carries the exact answer the agent got.
+//! - Each step the call began carries the exact answer the agent got. A
+//!   request's step (14b, `async: true`) carries the answer it got at
+//!   once, then what `wait` collected; the `wait` answer names its step
+//!   (`connection`, `step`).
 //! - A step that didn't run says why ("Not run: read only"), never a
 //!   result; a refusal that began no step is its own line.
 //! - Reads of one place fold into one line until something else comes.
@@ -32,7 +35,18 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
         Err(e) => e.to_json(),
     };
     let code = result.as_ref().err().map(|e| e.code);
-    let added = cx.update(|cx| tell_steps(&agent, mark, &answer, code, cx));
+    let call = Call {
+        // The call is a request's own run (14b): the agent hears its
+        // answer only through `wait`.
+        inner: args.get("_request").and_then(Value::as_str).map(str::to_string),
+        // The call answered with a request to collect (async: true, or a
+        // run still waiting for the user).
+        asked: result.as_ref().ok().filter(|_| !matches!(tool, "wait" | "requests")).and_then(|v| v.get("request")).and_then(Value::as_str).map(str::to_string),
+    };
+    let added = cx.update(|cx| tell_steps(&agent, mark, &answer, code, &call, cx));
+    if tool == "wait" {
+        cx.update(|cx| collected(args, &answer, cx));
+    }
     if !added && let Some(code) = code.filter(|c| refusal_line(*c)) {
         refused(client, &agent, args, &answer, code, t, cx).await;
     }
@@ -60,16 +74,64 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
     cx.update(|cx| note_merged(&agent, &answer, cx));
 }
 
-/// The steps `agent` began since `mark` carry `answer`; one that didn't
-/// run (`code` and no block) says so. Whether the call added any line
-/// of the agent's.
-fn tell_steps(agent: &str, mark: u64, answer: &Value, code: Option<Code>, cx: &mut App) -> bool {
+/// How a call relates to requests (14b).
+struct Call {
+    /// It is request `inner`'s own run.
+    inner: Option<String>,
+    /// It answered with request `asked` to collect.
+    asked: Option<String>,
+}
+
+/// Each request's steps, and the answer the agent got at once for a
+/// request whose step hadn't begun yet. A request's steps carry the
+/// latest answer the agent got about them: the request at once, then
+/// what `wait` collected.
+#[derive(Default)]
+struct RequestSteps {
+    steps: std::collections::HashMap<String, Vec<(Uuid, usize)>>,
+    first: std::collections::HashMap<String, Value>,
+}
+impl Global for RequestSteps {}
+
+/// The steps `agent` began since `mark` carry the answer it got: this
+/// call's, or for a request's own run the one its request got at once
+/// (the agent hears the run's own answer only through `wait`). One that
+/// didn't run (`code` and no block) says so. Whether the call added any
+/// line of the agent's.
+fn tell_steps(agent: &str, mark: u64, answer: &Value, code: Option<Code>, call: &Call, cx: &mut App) -> bool {
     let Some(steps) = AgentSteps::try_global(cx) else { return false };
+    let mine: Vec<(Uuid, usize)> = {
+        let s = steps.read(cx);
+        s.since(mark).into_iter().filter(|(c, ix)| s.entries(*c).get(*ix).is_some_and(|e| e.actor.as_deref() == Some(agent) && e.step.is_some())).collect()
+    };
+    let added = !mine.is_empty() || {
+        let s = steps.read(cx);
+        s.since(mark).into_iter().any(|(c, ix)| s.entries(c).get(ix).is_some_and(|e| e.actor.as_deref() == Some(agent)))
+    };
+    let requests = cx.default_global::<RequestSteps>();
+    let told = match (&call.inner, &call.asked) {
+        (Some(id), _) => {
+            requests.steps.entry(id.clone()).or_default().extend(mine.iter().copied());
+            requests.first.get(id).cloned()
+        }
+        (None, Some(id)) => {
+            if mine.is_empty() {
+                requests.first.insert(id.clone(), answer.clone());
+            } else {
+                requests.steps.entry(id.clone()).or_default().extend(mine.iter().copied());
+            }
+            Some(answer.clone())
+        }
+        (None, None) => Some(answer.clone()),
+    };
     steps.update(cx, |s, cx| {
-        let mine: Vec<(Uuid, usize)> = s.since(mark).into_iter().filter(|(c, ix)| s.entries(*c).get(*ix).is_some_and(|e| e.actor.as_deref() == Some(agent))).collect();
         for &(connection, ix) in &mine {
             let Some(e) = s.entries(connection).get(ix) else { continue };
-            if e.step.is_none() || s.told(connection, ix).is_some() {
+            // A step that already carries what it was told (a reconnect)
+            // is its own; a request's run settles its step's outcome.
+            if let Some(had) = s.told(connection, ix)
+                && (call.inner.is_none() || told.as_ref().map(Value::to_string).as_ref() != Some(&had.answer))
+            {
                 continue;
             }
             // Its own outcome, or its block's, says what happened; else
@@ -77,10 +139,38 @@ fn tell_steps(agent: &str, mark: u64, answer: &Value, code: Option<Code>, cx: &m
             if let Some(outcome) = code.filter(|_| e.outcome.is_none() && e.block.is_none()).map(outcome_of) {
                 s.update(connection, ix, |e| e.outcome = Some(outcome), cx);
             }
+            if let Some(told) = told.as_ref().filter(|_| s.told(connection, ix).is_none()) {
+                s.set_told(connection, ix, Told { sub: String::new(), answer: told.to_string(), at: chrono::Local::now(), failed: false }, cx);
+            }
+        }
+    });
+    added
+}
+
+/// `wait { request }` collected a request's answer: its steps carry it
+/// (a `pending` answer changes nothing).
+fn collected(args: &Value, answer: &Value, cx: &mut App) {
+    let Some(id) = args.get("request").and_then(Value::as_str) else { return };
+    if answer.get("status").and_then(Value::as_str) == Some("pending") {
+        return;
+    }
+    let requests = cx.default_global::<RequestSteps>();
+    requests.first.remove(id);
+    let Some(steps) = requests.steps.remove(id) else { return };
+    let Some(record) = AgentSteps::try_global(cx) else { return };
+    record.update(cx, |s, cx| {
+        for (connection, ix) in steps {
             s.set_told(connection, ix, Told { sub: String::new(), answer: answer.to_string(), at: chrono::Local::now(), failed: false }, cx);
         }
-        !mine.is_empty()
-    })
+    });
+}
+
+/// The step request `id` began, as the agent names it: its connection and
+/// step number (the `wait` answer carries them).
+pub(super) fn step_of_request(id: &str, cx: &App) -> Option<(Uuid, u32)> {
+    let (connection, ix) = *cx.try_global::<RequestSteps>()?.steps.get(id)?.first()?;
+    let step = AgentSteps::try_global(cx)?.read(cx).entries(connection).get(ix)?.step?;
+    Some((connection, step))
 }
 
 /// What a refused call's step shows as its result.
@@ -193,5 +283,32 @@ mod tests {
             assert!(o.starts_with("not run: ") || matches!(o.as_str(), "error" | "not sent" | "timed out" | "declined"), "{code}: {o}");
         }
         assert_eq!(outcome_of(Code::ReadOnly), "not run: read only");
+    }
+
+    /// An async step keeps the answer the agent got at once, then what
+    /// `wait` collected, never the run's answer before the agent heard it.
+    #[gpui_kit::test]
+    fn a_request_s_step_keeps_each_answer_the_agent_got(cx: &mut gpui_kit::TestAppContext) {
+        use serde_json::json;
+        let c = Uuid::new_v4();
+        cx.update(|cx| {
+            let steps = AgentSteps::global(cx);
+            let told = |cx: &App| steps.read(cx).told(c, 0).map(|t| t.answer.clone());
+            let mark = steps.read(cx).mark();
+            let pending = json!({ "request": "r1", "status": "pending" });
+            assert!(!tell_steps("Claude Code", mark, &pending, None, &Call { inner: None, asked: Some("r1".into()) }, cx), "no step yet");
+            // Its run begins the step and ends; the agent hasn't heard.
+            let mark = steps.read(cx).mark();
+            steps.update(cx, |s, cx| {
+                s.push(c, Entry { step: Some(1), actor: Some("Claude Code".into()), title: "Asked you a question".into(), ..Entry::default() }, cx);
+            });
+            assert!(tell_steps("Claude Code", mark, &json!({ "answer": "yes" }), None, &Call { inner: Some("r1".into()), asked: None }, cx));
+            assert_eq!(told(cx), Some(pending.to_string()), "what it got at once");
+            assert_eq!(step_of_request("r1", cx), Some((c, 1)), "wait names the step");
+            collected(&json!({ "request": "r1" }), &json!({ "request": "r1", "status": "pending" }), cx);
+            assert_eq!(told(cx), Some(pending.to_string()), "still pending: unchanged");
+            collected(&json!({ "request": "r1" }), &json!({ "answer": "yes", "step": 1 }), cx);
+            assert_eq!(told(cx), Some(json!({ "answer": "yes", "step": 1 }).to_string()), "then what wait collected");
+        });
     }
 }

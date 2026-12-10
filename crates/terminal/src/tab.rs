@@ -83,6 +83,9 @@ pub enum TerminalEvent {
     OpenTerminalPreferences,
     /// A block's Step chip: show that step of the agent (phase 9).
     ShowStep(u32),
+    /// The agent's label on a block of step N: the Agent page with that
+    /// step selected and its exact answer open (canvas agent activity).
+    ShowStepAnswer(u32),
     /// The header's Agent mode switch was flipped (phase 9).
     SetAgentMode(bool),
     /// The user released the agent on the strip (14i, 14l): the terminal

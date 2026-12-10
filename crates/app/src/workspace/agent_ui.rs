@@ -128,6 +128,22 @@ impl Workspace {
         self.select_agent_entry(connection, ix, window, cx);
     }
 
+    /// A block's label in a terminal ("Claude Code · Find late refunds ·
+    /// step 6", canvas agent activity, EntryPoints): the Agent page with
+    /// that step selected and its exact answer open.
+    pub fn show_agent_step_answer(&mut self, connection: Uuid, step: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = AgentSteps::global(cx).read(cx).step_entry(connection, step) else { return };
+        self.agent_log.filter = Filter::All;
+        self.agent_log.answers_open.insert((connection, ix));
+        self.show_agent_step(connection, step, window, cx);
+    }
+
+    /// Whether "Show agent activity" has a page to show: the connection in
+    /// front is in agent mode (the palette offers the command only then).
+    pub fn agent_activity_available(&self, cx: &App) -> bool {
+        self.conns.active_id().is_some_and(|c| AgentMode::is_on(c, cx))
+    }
+
     /// Selecting an entry brings up its tab and scrolls to its block.
     fn select_agent_entry(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let steps = AgentSteps::global(cx);
