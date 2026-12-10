@@ -176,22 +176,28 @@ thread_local! {
     static HIGHLIGHTER: RefCell<Option<SyntaxHighlighter>> = const { RefCell::new(None) };
 }
 
-/// `sql` styled by `resolver`, with the shared highlighter.
+/// `sql` styled by `resolver`, with the shared highlighter, exactly as a new
+/// highlighter would style it.
 ///
 /// `update(None, ..)` on a highlighter that parsed other text reads the
-/// change as the new text inserted before the old: the old tree's nodes all
-/// move to after the new text, so nothing inside it can be reused and the
-/// new text is lexed from scratch. Only at its very end could an old node be
-/// taken over; that would make the tree longer than the text, so such a tree
-/// is thrown away with its highlighter and the text parsed by a new one.
+/// change as the new text inserted before the old, and parses against the
+/// old tree. That old tree changes how the new text parses even when none
+/// of its nodes is taken over: after a similar query, `c` in `c.country`
+/// came out as a table name (flake of 10 Dec; the test thread had
+/// highlighted another test's query first). So the highlighter first goes
+/// back to the empty text, the tree a new highlighter starts from, and only
+/// then parses `sql`. A tree that still doesn't fit its text is thrown away
+/// with its highlighter, and the text parsed by a new one.
 pub fn highlight_with(sql: &str, resolver: &dyn HighlightStyleResolver) -> Spans<Tok> {
     let rope = Rope::from(sql);
     HIGHLIGHTER.with(|cell| {
         let mut cell = cell.borrow_mut();
         let highlighter = cell.get_or_insert_with(|| SyntaxHighlighter::new("sql"));
+        highlighter.update(None, &Rope::new(), None);
+        let emptied = highlighter.tree().is_none_or(|t| t.root_node().end_byte() == 0);
         highlighter.update(None, &rope, None);
-        let stale = highlighter.tree().is_some_and(|t| t.root_node().end_byte() > sql.len());
-        if stale {
+        let fits = highlighter.tree().is_some_and(|t| t.root_node().end_byte() <= sql.len());
+        if !emptied || !fits {
             let mut fresh = SyntaxHighlighter::new("sql");
             fresh.update(None, &rope, None);
             *highlighter = fresh;
@@ -545,6 +551,30 @@ mod tests {
         ];
         for sql in texts {
             assert_eq!(highlight_with(sql, &*theme), fresh(sql), "{sql:?}");
+        }
+    }
+
+    /// The flake of 10 Dec (test-app 08:00Z): the shared highlighter is
+    /// per thread, and a test thread can follow another test whose last
+    /// query was much like this one. Each pair here is (the text before,
+    /// the text checked); the text checked must come out as a new
+    /// highlighter would style it, whatever came before.
+    #[test]
+    fn what_was_highlighted_before_never_changes_the_next_text() {
+        let theme = HighlightTheme::default_light();
+        let fresh = |sql: &str| {
+            let mut h = SyntaxHighlighter::new("sql");
+            h.update(None, &Rope::from(sql), None);
+            tokens(sql, h.styles(&(0..sql.len()), &*theme))
+        };
+        let report = |i: usize| {
+            format!("-- report {i}\nselect c.country, sum(o.total) as revenue_{i}\n  from orders o\n  join customers c on c.id = o.customer_id\n where o.total > {i}\n group by c.country;")
+        };
+        let checked = "-- Revenue\nselect c.country, sum(o.total) from orders o join customers c on c.id = o.customer_id;";
+        let befores = [report(199), report(0), "select 1".to_string(), checked.to_string(), "o.customer_id;".to_string()];
+        for before in &befores {
+            highlight_with(before, &*theme);
+            assert_eq!(highlight_with(checked, &*theme), fresh(checked), "after {before:?}");
         }
     }
 
