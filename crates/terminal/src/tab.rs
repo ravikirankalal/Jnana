@@ -260,6 +260,11 @@ impl ConfirmBy {
     }
 }
 
+/// The tab's one line after a merge moved it to the kept copy (15c).
+fn moved_connection_text(kept: &str) -> String {
+    format!("Now on {kept}: the two saved copies were merged.")
+}
+
 /// "2 statements after it not run.", under a block stopped at a question.
 fn not_run_line(n: usize) -> String {
     format!("{n} {} after it not run.", if n == 1 { "statement" } else { "statements" })
@@ -503,6 +508,33 @@ impl TerminalTab {
 
     pub fn connection(&self) -> Uuid {
         self.connection
+    }
+
+    /// Phase 15c: two saved copies of a connection were merged, and this
+    /// tab's (`from`, the dropped copy) now belongs to `to`. Its blocks,
+    /// input and history stay. Its own session was the dropped copy's (the
+    /// registry closes it with the profile), so the next command opens one
+    /// on `to`, as after a lost connection, and the tab says so once. The
+    /// merge waits for a running statement or an open transaction, so
+    /// neither is here. False when the tab isn't on `from`.
+    pub fn move_connection(&mut self, from: Uuid, to: Uuid, cx: &mut Context<Self>) -> bool {
+        if self.connection != from {
+            return false;
+        }
+        if from == to {
+            return true;
+        }
+        self.connection = to;
+        // Dropping the old session (or a pending open on the dropped copy).
+        self.link = Link::Closed;
+        self.console.txn_ended();
+        let text = moved_connection_text(&self.connection_name(cx));
+        let after = self.blocks.last().map(|b| b.id);
+        self.collab.answers.push((after, approval::AnswerLine { text, declined: false }));
+        self.save(cx);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+        true
     }
 
     pub fn engine(&self) -> Engine {
@@ -3022,6 +3054,11 @@ mod tests {
         assert_eq!(not_run_line(1), "1 statement after it not run.");
         assert_eq!(not_run_line(3), "3 statements after it not run.");
         assert_ne!(ConfirmAnswer::RunAnyway, ConfirmAnswer::Esc);
+    }
+
+    #[test]
+    fn a_merged_tab_says_once_where_it_now_is() {
+        assert_eq!(moved_connection_text("Local Postgres"), "Now on Local Postgres: the two saved copies were merged.");
     }
 
     /// MariaDB retest: the block says how its question was answered, so a
