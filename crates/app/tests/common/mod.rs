@@ -120,6 +120,15 @@ pub fn boot_bare(cx: &mut TestAppContext, reset: bool) -> Ui {
             // Scratch files too: every test opens the same connection, and
             // its scratch file would carry one test's text into the next.
             jnana::scratch::set_dir(config_dir().join(format!("scratch-{}", uuid::Uuid::new_v4())), cx);
+            // The fixture's connection as seeded: a test that changed it
+            // (made it Production, read only, merged into it) saved that to
+            // the shared store, and the next boot would load it so.
+            let seeded = profile().clone();
+            jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| {
+                if s.profile(seeded.id) != Some(&seeded) {
+                    s.save(seeded, cx);
+                }
+            });
         }
     });
     let (window, workspace) = cx.update(|cx| {

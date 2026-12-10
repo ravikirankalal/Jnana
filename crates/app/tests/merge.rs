@@ -270,9 +270,11 @@ fn a_path_radio_takes_a_keyboard_press(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn keep_both_keeps_the_two_and_a_copy_that_becomes_production_asks_before_commits(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    let kept = profile().id;
-    assert!(!matches!(profile().environment, Some(jnana_db::Environment::Production)), "the fixture isn't Production");
-    let twin = save_twin(cx, "Shop live", |p| p.environment = Some(jnana_db::Environment::Production));
+    // A pair of its own, not the fixture: Keep both makes the kept copy
+    // Production, and the store is shared with tests running meanwhile
+    // (they'd see the fixture as Production).
+    let (kept, twin) = own_pair(cx, "Shop base", |p| p.environment = Some(jnana_db::Environment::Production));
+    assert!(!matches!(saved(cx, kept).and_then(|p| p.environment), Some(jnana_db::Environment::Production)), "the base isn't Production");
 
     ui.act(cx, move |window, cx| jnana::merge::open_sheet(kept, twin, window, cx));
     settle(&ui, cx);
@@ -290,7 +292,34 @@ fn keep_both_keeps_the_two_and_a_copy_that_becomes_production_asks_before_commit
     assert!(a.confirm_commits, "the copy that became Production asks before commits");
     assert!(cx.update(|cx| ProfileStore::global(cx).read(cx).kept_both_with(kept)).contains(&twin), "the pair is kept both");
 
-    clean_up(cx, twin);
+    cx.update(|cx| {
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.forget_kept_both(kept, twin, cx);
+            s.delete(twin, cx);
+            s.delete(kept, cx);
+        })
+    });
+}
+
+/// Two saved copies of a target no other test uses (the fixture's server,
+/// a database of their own): the base, then its twin changed by `edit`.
+fn own_pair(cx: &mut TestAppContext, name: &str, edit: impl FnOnce(&mut jnana_db::ConnectionProfile)) -> (Uuid, Uuid) {
+    let mut base = profile().clone();
+    base.id = Uuid::new_v4();
+    base.name = name.into();
+    base.database = format!("merge_{}", base.id.simple());
+    let mut twin = base.clone();
+    twin.id = Uuid::new_v4();
+    twin.name = format!("{name} twin");
+    edit(&mut twin);
+    let (a, b) = (base.id, twin.id);
+    cx.update(|cx| {
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.save(base, cx);
+            s.save(twin, cx);
+        })
+    });
+    (a, b)
 }
 
 #[gpui_kit::test]
