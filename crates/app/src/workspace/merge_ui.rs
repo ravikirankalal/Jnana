@@ -21,6 +21,8 @@ pub(crate) struct MovedOpen {
     terminals: Vec<Entity<jnana_terminal::TerminalTab>>,
     histories: Vec<Entity<jnana_history::HistoryTab>>,
     folders: Vec<PathBuf>,
+    /// The pins that moved (Undo puts back only those).
+    pins: jnana_query::pins::PinsMove,
     /// Whether the merged-away copy had a connection tab.
     had_tab: bool,
 }
@@ -36,6 +38,9 @@ impl Workspace {
     pub(super) fn on_merged(&mut self, kept: Uuid, dropped: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let store = ProfileStore::global(cx);
         let dropped_name = store.read(cx).undo_for(kept).map(|u| u.dropped.display_name()).unwrap_or_default();
+        // The merged-away copy's tabs land on a read-only connection they
+        // weren't on: each says so once.
+        let turns_read_only = store.read(cx).profile(kept).is_some_and(|p| p.read_only) && store.read(cx).undo_for(kept).is_some_and(|u| !u.dropped.read_only);
         // Query, file and table tabs, in place.
         let merged = self.conns.merge_into(dropped, kept);
         let had_tab = merged.is_some();
@@ -57,6 +62,11 @@ impl Workspace {
             }
             None => None,
         };
+        if turns_read_only {
+            for tab in queries.iter().chain(scratch.iter()) {
+                tab.update(cx, |t, cx| t.note_read_only_after_merge(cx));
+            }
+        }
         // Terminals and history tabs: the same entities, under the kept id.
         let mut terminals = Vec::new();
         for (connection, tab) in self.terminals.iter_mut() {
@@ -79,7 +89,7 @@ impl Workspace {
             }
         }
         // Pins, script folders, and what a closed tab remembered.
-        jnana_query::pins::move_connection(dropped, kept, cx);
+        let pins = jnana_query::pins::move_connection(dropped, kept, cx);
         let folders = jnana_scripts::Scripts::try_global(cx)
             .map(|s| s.update(cx, |s, cx| s.merge_folders(dropped, kept, cx)))
             .unwrap_or_default();
@@ -95,7 +105,7 @@ impl Workspace {
         if had_tab && was_open && !matches!(registry.read(cx).status(kept), ConnStatus::Connected | ConnStatus::Connecting) {
             registry.update(cx, |r, cx| r.connect(kept, cx));
         }
-        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, histories, folders, had_tab });
+        self.merged_open.insert(dropped, MovedOpen { kept, queries, scratch, terminals, histories, folders, pins, had_tab });
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);
@@ -147,6 +157,7 @@ impl Workspace {
         if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
             scripts.update(cx, |s, cx| s.unmerge_folders(kept, &moved.folders, cx));
         }
+        jnana_query::pins::undo_move(&moved.pins, cx);
         self.sync_scratch_titles(cx);
         self.sync_open_tables(cx);
         self.persist_session(cx);

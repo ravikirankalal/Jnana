@@ -60,13 +60,29 @@ pub fn remember(record: ImportRecord, cx: &mut App) -> usize {
 
 /// Undo import: removes the profiles, copied files and imported statements
 /// of import `ix` (once).
-pub fn undo(ix: usize, cx: &mut App) {
-    let Some(record) = cx.try_global::<Undo>().and_then(|u| u.records.get(ix).cloned()) else { return };
+///
+/// Phase 15e: the import ends with the automatic merge pass, so an imported
+/// profile may already be merged into another. Its merge is undone first
+/// (the copy comes back as it was, then goes); when that merge can't be
+/// undone (the kept connection changed since), the copy stays merged and
+/// the returned lines say so, one per copy ("X stays merged into Y").
+pub fn undo(ix: usize, cx: &mut App) -> Vec<String> {
+    let Some(record) = cx.try_global::<Undo>().and_then(|u| u.records.get(ix).cloned()) else { return Vec::new() };
     cx.default_global::<Undo>().records[ix] = ImportRecord::default();
     let store = ProfileStore::global(cx);
+    let stayed = unmerge_imported(&store, &record.profiles, cx);
     for id in &record.profiles {
+        if stayed.iter().any(|(gone, _)| gone == id) {
+            continue;
+        }
         store.update(cx, |s, cx| s.take_back(*id, cx));
     }
+    let lines: Vec<String> = stayed.iter().map(|(_, line)| line.clone()).collect();
+    // The statements of a copy that stays merged went to the kept one.
+    let record = ImportRecord {
+        connections: record.connections.iter().map(|id| store.read(cx).resolve(*id)).collect(),
+        ..record
+    };
     let history = StatementLog::global(cx).read(cx).history();
     let files = record.files.clone();
     let roots = record.roots.clone();
@@ -93,6 +109,37 @@ pub fn undo(ix: usize, cx: &mut App) {
     if let Some(scripts) = jnana_scripts::Scripts::try_global(cx) {
         for id in &record.connections {
             scripts.update(cx, |s, cx| s.refresh(*id, cx));
+        }
+    }
+    lines
+}
+
+/// Undoes the merges that swallowed imported profiles, newest first, until
+/// every imported id is back or its merge can't be undone. Returns the ids
+/// that stay merged, each with the line Undo import shows.
+fn unmerge_imported(store: &gpui_kit::Entity<ProfileStore>, ids: &[Uuid], cx: &mut App) -> Vec<(Uuid, String)> {
+    loop {
+        let gone: Vec<(Uuid, Uuid)> = ids
+            .iter()
+            .map(|id| (*id, store.read(cx).resolve(*id)))
+            .filter(|(id, kept)| id != kept && store.read(cx).profile(*id).is_none())
+            .collect();
+        if gone.is_empty() {
+            return Vec::new();
+        }
+        // Undo only a merge whose newest record is this copy's.
+        let next = gone.iter().find(|(id, kept)| store.read(cx).undo_for(*kept).is_some_and(|u| u.dropped_id() == *id));
+        let undone = next.is_some_and(|(_, kept)| store.update(cx, |s, cx| s.undo_merge_of(*kept, cx)));
+        if !undone {
+            return gone
+                .into_iter()
+                .map(|(id, kept)| {
+                    let s = store.read(cx);
+                    let name = s.undo_for(kept).filter(|u| u.dropped_id() == id).map(|u| u.dropped.display_name()).unwrap_or_else(|| "An imported connection".into());
+                    let into = s.profile(kept).map(|p| p.display_name()).unwrap_or_else(|| "a connection that is gone".into());
+                    (id, format!("{name} stays merged into {into}: that merge can’t be undone any more, so Undo import left it."))
+                })
+                .collect();
         }
     }
 }

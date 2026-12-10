@@ -816,6 +816,13 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                 open.held_by.insert(*connection, s.name.clone());
             }
         }
+        // An agent's run waiting for the user's answer there (an approval
+        // card, Run anyway, a file's dialog): the merge waits.
+        for id in prompts::waiting_connections(cx) {
+            if !open.agent_request.contains(&id) {
+                open.agent_request.push(id);
+            }
+        }
     })));
     if let Some(profiles) = jnana_connections::ProfileStore::try_global(cx) {
         hub.update(cx, |h, cx| h.follow_merges(cx));

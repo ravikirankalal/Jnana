@@ -91,6 +91,8 @@ pub struct ImportDialog {
     imported: Vec<Imported>,
     undo: Option<usize>,
     undone: bool,
+    /// Copies the merge pass took that Undo import couldn't take back.
+    undo_left: Vec<String>,
     workspace: Option<WeakEntity<Workspace>>,
     _task: Option<Task<()>>,
 }
@@ -128,6 +130,7 @@ impl ImportDialog {
             imported: Vec::new(),
             undo: None,
             undone: false,
+            undo_left: Vec::new(),
             workspace,
             _task: None,
         };
@@ -372,7 +375,7 @@ impl ImportDialog {
 
     fn undo_import(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.undo.take() {
-            crate::dbeaver::undo(ix, cx);
+            self.undo_left = crate::dbeaver::undo(ix, cx);
             if let Some(d) = Discovery::try_global(cx) {
                 d.update(cx, |d, cx| d.set_dbeaver_unread(true, cx));
             }
@@ -932,7 +935,13 @@ impl ImportDialog {
                         "The connections, their copied scripts and their statements are gone again."
                     } else {
                         "Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."
-                    })),
+                    }))
+                    .children(
+                        self.undo_left
+                            .iter()
+                            .enumerate()
+                            .map(|(i, line)| div().id(ElementId::Name(format!("import-undo-left-{i}").into())).text_sm().text_color(theme.warning).child(line.clone())),
+                    ),
             )
             .child(table("import-done", &theme).children(rows))
             .into_any_element()
@@ -1012,7 +1021,9 @@ impl ImportDialog {
                 );
             }
             Page::Importing | Page::Done => {
-                note = if self.undone {
+                note = if self.undone && !self.undo_left.is_empty() {
+                    div().child("Undone, except the merged copies listed above.").into_any_element()
+                } else if self.undone {
                     div().child("Undone: the connections, copied scripts and their statements are gone.").into_any_element()
                 } else {
                     h_flex()
