@@ -1,0 +1,39 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-09T14:00:00Z"},
+  "title": "Jnana: duplicate connections",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 800, "title": "1. After an automatic merge (case b under the proposed default): the toast with Undo"},
+    "Notice.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 800, "title": "2a. Twin marker ⧉ on both rows, its hover, and the Start view line, light"},
+    "Merge.dc.html": {"x": 0, "y": 1220, "w": 1280, "h": 800, "title": "2b. The sheet, case (c): environment first, then Merge into one connection, light"},
+    "MergeDark.dc.html": {"x": 1360, "y": 1220, "w": 1280, "h": 800, "title": "2b. Merge into one connection, dark"},
+    "Keep.dc.html": {"x": 0, "y": 2440, "w": 1280, "h": 800, "title": "2c. The same sheet with Keep both as variants picked, light"},
+    "KeepDark.dc.html": {"x": 1360, "y": 2440, "w": 1280, "h": 800, "title": "2c. Keep both as variants, dark"},
+    "NoticeDark.dc.html": {"x": 0, "y": 3660, "w": 1280, "h": 800, "title": "2a. The marker and Ledger dev’s row menu, dark"},
+    "Import.dc.html": {"x": 1360, "y": 3660, "w": 1280, "h": 800, "title": "4. Import result lines: Start view after a scan, DBeaver import step 2"},
+    "DialogNew.dc.html": {"x": 0, "y": 4880, "w": 1280, "h": 800, "title": "3. New connection: “Already saved as Local Oracle”"},
+    "DialogDup.dc.html": {"x": 1360, "y": 4880, "w": 1280, "h": 800, "title": "3b. Duplicate…: the nudge toward a real variant"},
+    "EntryPoints.dc.html": {"x": 0, "y": 6100, "w": 1280, "h": 800, "title": "5. Entry points"},
+    "Window.dc.html": {"x": 0, "y": 7320, "w": 1280, "h": 800, "title": "Component: window (theme, scene, path, pop)"},
+    "Dialog.dc.html": {"x": 1360, "y": 7320, "w": 1280, "h": 800, "title": "Component: connection dialog (variant)"},
+    "Mark.dc.html": {"x": 2720, "y": 7320, "w": 40, "h": 40, "title": "Component: engine mark"}
+  },
+  "order": ["Main.dc.html", "Notice.dc.html", "Merge.dc.html", "MergeDark.dc.html", "Keep.dc.html", "KeepDark.dc.html", "NoticeDark.dc.html", "Import.dc.html", "DialogNew.dc.html", "DialogDup.dc.html", "EntryPoints.dc.html", "Window.dc.html", "Dialog.dc.html", "Mark.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "where", "rules", "plan", "bold"],
+  "notes": {
+    "t1": {"kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "Duplicate connections: merge the safe ones, ask about the rest"},
+    "t2": {"kind": "title1", "x": 0, "y": 920, "w": 240, "maxW": 2640, "text": "Case (c): settle the environment, then merge or keep both"},
+    "t3": {"kind": "title1", "x": 0, "y": 2140, "w": 240, "maxW": 2640, "text": "Keep both as variants"},
+    "t4": {"kind": "title1", "x": 0, "y": 3360, "w": 240, "maxW": 2640, "text": "Dark marker, and what scans and imports say"},
+    "t5": {"kind": "title1", "x": 0, "y": 4580, "w": 240, "maxW": 2640, "text": "Catching it before it is saved"},
+    "t6": {"kind": "title1", "x": 0, "y": 5800, "w": 240, "maxW": 2640, "text": "Entry points"},
+    "t7": {"kind": "title1", "x": 0, "y": 7020, "w": 240, "maxW": 2640, "text": "Components"},
+    "where": {"x": 2720, "y": 0, "w": 560, "fill": "gray", "text": "Where duplicates come from today (read from the code)\n\n1. Discovery already checks. Discovery::import matches a candidate against saved profiles by found::key: engine, host, port, database and user, with localhost, 127.0.0.1, ::1, 0.0.0.0 and host.docker.internal as one host, and SSH tunnels and TNS aliases handled. A profile you made is left alone; a found one gets the new place added.\n2. Import from DBeaver already checks too (dbeaver::plan): a saved one shows “Already in Jnana: adds N scripts”, unticked.\n3. New connection and Edit connection don't check at all. Case (b) comes from here: the found APP@localhost/FREEPDB1 first, then Local Oracle typed by hand.\n4. Duplicate… copies everything as “X copy”. Saved without changes, that's case (a).\n5. A found profile is matched by origin.key, fixed when it was imported. Edit its host or user and later scans compare against the old key."},
+    "rules": {"x": 2720, "y": 760, "w": 560, "fill": "gray", "text": "Defaults\n\n1. Same target = found::key, but case is ignored only for Oracle users. MySQL and Postgres users and databases compare exactly. Hosts always ignore case; a proxy user A[B] differs from A.\n2. An environment difference counts for safety only when one side is Production. Otherwise the named copy's environment wins, so case (b) auto-merges as Local (board 1).\n3. One database has one environment. Merge or keep both, the sheet makes the two labels agree first.\n4. Safety (read only, Confirm commits, agent access) may differ on purpose: Keep both as variants keeps each copy's own.\n5. Never auto-merge while both copies are open or a transaction is going; wait for the next launch.\n6. Nothing silent: the sheet says which tabs move and turn read only, and which password stays.\n7. A TLS difference counts as a safety difference: the sheet asks, never an automatic merge.\n8. A copy kept as a Production variant gets “ask before commits” switched on.\n9. A new name is suggested only when the old one contradicts the environment (Ledger dev on Production) or the two names are equal.\n10. The password picker shows only when both passwords work; otherwise the working one is kept and the sheet says so.\n11. New connection: Open Local Oracle is the primary button, Save anyway the secondary one.\n12. Undo after a merge lasts until you quit Jnana, like Undo import.\n13. An agent holding the dropped id gets the kept connection, with a note saying which one it became."},
+    "plan": {"x": 2720, "y": 1640, "w": 560, "fill": "gray", "text": "Plan (frontend-design)\n\nColour: Jnana tokens only. The accent is used for the twin marker ⧉, the chosen option and the “Stricter” tag. Environment words keep their colours; ochre is the one warning.\nType: Inter 13 for copy, 14 for the sheet's question and its tabs; JetBrains Mono for targets.\nLayout: no card in the Connections list, just a marker on each twin row, with the explanation on hover and in the row menu. The Start view keeps its one line. The sheet reads top to bottom: what is the same, before → after tabs, the one question (environment), then two equal paths as radio cards. Only the picked path opens.\nCopy: sentences, not middle-dot strings. Buttons name the result: Merge into Ledger, Keep both as variants. Undo is mentioned only in the toast after a merge."},
+    "bold": {"x": 2720, "y": 2400, "w": 560, "fill": "blue", "text": "The one bold element: before → after, as real tabs\n\nThe sheet shows the two title-bar tabs as they are now and, under them, what you'll get: one Ledger tab (Merge) or two Production tabs, Ledger and Ledger admin (Keep both). They're 40 px tall, larger than in the title bar, with the environment's top line. They change with every choice.\n\nEverything else stays quiet."}
+  },
+  "designSystems": []
+}

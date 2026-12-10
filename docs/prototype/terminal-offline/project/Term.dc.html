@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal, not connected</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.title}}">
+    <span style="{{s.dots}}"><span style="{{s.dotR}}"></span><span style="{{s.dotY}}"></span><span style="{{s.dotG}}"></span></span>
+    <sc-for list="{{conns}}" as="c" hint-placeholder-count="2">
+      <span style="{{c.style}}"><span style="{{c.glyph}}">◉</span>{{c.name}}<sc-if value="{{c.mark}}" hint-placeholder-val="{{ false }}"><span style="{{c.markStyle}}">{{c.mark}}</span></sc-if></span>
+    </sc-for>
+    <span style="flex: 1"></span>
+  </div>
+  <div style="flex: 1; min-height: 0; display: flex">
+    <nav aria-label="Rail" style="{{s.rail}}">
+      <span style="{{s.railOn}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"></path><path d="M9 8V2"></path><path d="M15 8V2"></path><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path></svg></span>
+      <span style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5V19A9 3 0 0 0 21 19V5"></path><path d="M3 12A9 3 0 0 0 21 12"></path></svg></span>
+      <span style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"></path><path d="M14 2v4a2 2 0 0 0 2 2h4"></path></svg></span>
+      <span style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2"></path><path d="M20 14h2"></path><path d="M15 13v2"></path><path d="M9 13v2"></path></svg></span>
+    </nav>
+    <main style="flex: 1; min-width: 0; display: flex; flex-direction: column; background: {{t.bg}}">
+      <div style="{{s.tabs}}">
+        <sc-for list="{{tabs}}" as="b" hint-placeholder-count="2"><span style="{{b.style}}">{{b.text}}</span></sc-for>
+        <span style="flex: 1"></span>
+      </div>
+      <div style="{{s.head}}">
+        <span style="{{head.dot}}"></span><span style="{{head.wordStyle}}">{{head.word}}</span>
+        <sc-for list="{{head.items}}" as="h" hint-placeholder-count="1"><span style="white-space: nowrap">{{h}}</span></sc-for>
+        <span style="flex: 1"></span>
+        <sc-if value="{{head.connect}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.btnPrimarySm}}">Connect</button></sc-if>
+        <sc-if value="{{head.agent}}" hint-placeholder-val="{{ false }}"><span style="{{s.agentMode}}">Agent mode<span style="{{s.switchOn}}"><span style="{{s.knob}}"></span></span></span></sc-if>
+      </div>
+      <sc-if value="{{strip}}" hint-placeholder-val="{{ false }}">
+        <div style="{{s.strip}}"><sc-if value="{{strip.spin}}" hint-placeholder-val="{{ false }}"><span style="{{strip.spinStyle}}"></span></sc-if><span style="{{strip.whoStyle}}">{{strip.who}}</span><span style="flex: 1; min-width: 0">{{strip.text}}</span><sc-if value="{{strip.btn}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.btnOutlineSm}}">{{strip.btn}}</button></sc-if></div>
+      </sc-if>
+      <div style="{{s.transcript}}">
+        <sc-for list="{{lines}}" as="l" hint-placeholder-count="6"><div style="{{l.style}}">{{l.text}}</div></sc-for>
+        <sc-if value="{{block}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.block}}">
+            <div style="display: flex; gap: 8px; align-items: baseline"><span style="{{block.byStyle}}">{{block.by}}</span><span style="{{s.muted}}">{{block.name}}</span><span style="flex: 1"></span><span style="{{block.outStyle}}">{{block.out}}</span></div>
+            <div style="{{s.sql}}">{{block.sql}}</div>
+            <div style="{{s.muted}}">{{block.told}}</div>
+          </div>
+        </sc-if>
+        <div style="{{s.promptRow}}">
+          <sc-if value="{{live}}" hint-placeholder-val="{{ false }}">
+            <span style="display: inline-flex; gap: 1px"><sc-for list="{{live.pills}}" as="p" hint-placeholder-count="2"><span style="{{p.style}}">{{p.text}}</span></sc-for></span>
+            <span style="{{live.caret}}">❯</span>
+          </sc-if>
+          <sc-if value="{{off}}" hint-placeholder-val="{{ true }}">
+            <sc-if value="{{off.tag}}" hint-placeholder-val="{{ false }}"><span style="{{off.tagStyle}}">{{off.tag}}</span></sc-if>
+            <span style="{{off.pill}}"><sc-if value="{{off.spin}}" hint-placeholder-val="{{ false }}"><span style="{{off.spinStyle}}"></span></sc-if><span style="{{off.labelStyle}}">{{off.label}}</span><sc-for list="{{off.btns}}" as="x" hint-placeholder-count="2"><button type="button" style="{{x.style}}">{{x.label}}</button></sc-for></span>
+            <span style="{{off.caret}}">❯</span>
+          </sc-if>
+          <span style="{{s.cursor}}"></span><span style="{{s.placeholder}}">{{placeholder}}</span>
+        </div>
+      </div>
+      <div style="{{s.status}}">
+        <sc-if value="{{bar.err}}" hint-placeholder-val="{{ false }}"><span style="{{bar.errStyle}}">{{bar.err}}</span></sc-if>
+        <span style="flex: 1"></span>
+        <sc-if value="{{bar.pill}}" hint-placeholder-val="{{ false }}"><span style="{{s.pill}}"><span style="{{bar.pillDot}}"></span>{{bar.pill}}</span></sc-if>
+        <span>Limit 10,000 rows</span>
+      </div>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"scene":{"editor":"enum","options":["refused","unreachable","reconnecting","back","production","agent","agentRetry","agentBack"],"default":"refused"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const scene = this.props.scene ?? 'refused';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', popover: '#1E2128',
+      primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)',
+      green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72', redTint: 'rgba(240,124,114,0.10)', ochreTint: 'rgba(224,174,92,0.14)', faint: '#3A3F4A'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', popover: '#FBFBF9',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)',
+      green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F', redTint: 'rgba(179,54,47,0.08)', ochreTint: 'rgba(143,90,13,0.12)', faint: '#DADAD2'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const prod = scene === 'production', agent = scene === 'agent';
+    const retry = scene === 'agentRetry', aback = scene === 'agentBack';
+    const held = agent || retry || aback;
+    const name = prod ? 'Orders prod' : 'Shop Bad';
+    const host = prod ? 'orders.internal:5432' : 'localhost:5432';
+
+    // Title bar: connection tabs. The failed one carries its state mark.
+    const ctab = (n, on, mark, markColor) => ({ name: n, mark, style: 'display: inline-flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; font-size: 13px; border-left: 1px solid ' + t.border + '; ' + (on ? 'background: ' + t.bg + '; color: ' + t.fg + '; box-shadow: inset 0 -2px 0 ' + t.primary + ';' : 'color: ' + t.mutedFg + ';'), glyph: 'font-size: 11px; color: ' + t.mutedFg + ';', markStyle: 'font-size: 11px; font-weight: 600; color: ' + (markColor || t.mutedFg) + ';' });
+    const mark = { refused: ['✕', t.red], unreachable: ['○', t.ochre], reconnecting: ['◌', t.ochre], agent: ['✕', t.red], agentRetry: ['◌', t.ochre] }[scene];
+    const conns = [ctab('Shop D', false, '', ''), ctab(name, true, mark ? mark[0] : '', mark ? mark[1] : t.red)];
+
+    const tabs = [
+      { text: (prod ? 'Orders prod' : 'Shop Bad') + ' scratch', style: 'display: inline-flex; align-items: center; padding: 0 16px; font-size: 13px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';' },
+      { text: held ? 'Claude Code · Terminal' : 'Terminal 1', style: 'display: inline-flex; align-items: center; padding: 0 16px; font-size: 13px; font-weight: 500; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; box-shadow: inset 0 -2px 0 ' + t.primary + ';' }
+    ];
+
+    // Header: the sidebar's own words (Password refused, Not answering).
+    const dot = (c, ring) => 'flex: none; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; ' + (ring ? 'border: 1px solid ' + c + ';' : 'background: ' + c + ';');
+    const H = {
+      refused: [t.red, 'Password refused', false], agent: [t.red, 'Password refused', false],
+      agentRetry: [t.ochre, 'Connecting…', false], agentBack: [t.green, 'Connected', false],
+      unreachable: [t.ochre, 'Not answering', false], reconnecting: [t.ochre, 'Connecting…', false],
+      back: [t.green, 'Connected', false], production: [t.mutedFg, 'Waiting for Connect', true]
+    }[scene];
+    const head = { dot: dot(H[0], H[2]), word: H[1], wordStyle: 'color: ' + (scene === 'back' || aback || prod || scene === 'reconnecting' || retry ? t.fg : H[0]) + '; font-weight: 500;', items: scene === 'back' || aback ? [host, 'pid 41822, own connection'] : [host], connect: prod, agent: held };
+
+    const whoStyle = 'flex: none; font-weight: 500; color: ' + t.primary + ';';
+    const strip = agent ? { who: 'Claude Code', whoStyle, spin: false, btn: '', text: 'asked to reconnect: not run. The password was refused and hasn’t changed since; Enter password… is yours.' }
+      : retry ? { who: 'Claude Code is reconnecting…', whoStyle, spin: true, spinStyle: 'flex: none; width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.primary + '; border-right-color: transparent;', btn: 'Stop', text: 'Attempt 2 of 3. Shop Bad wasn’t answering. Why: “check the orders count again after the restart”.' }
+      : aback ? { who: 'Claude Code', whoStyle, spin: false, btn: '', text: 'reconnected this terminal at 16:45 and is working in it.' } : null;
+
+    // Opening lines, in the transcript's font. Only the failure line takes
+    // the state's colour; the server's own line stays muted.
+    const L = (text, c) => ({ text, style: 'white-space: pre-wrap; color: ' + (c || t.mutedFg) + ';' });
+    const first = L(prod ? 'PostgreSQL on orders.internal:5432 · database orders as app' : 'PostgreSQL on localhost:5432 · database shop as postgres', t.fg);
+    const help = L('Type \\? for commands, \\h for SQL help, \\q to close this tab.');
+    const keys = L('↵ runs a complete statement · ⌃R history · ⌘↑↓ blocks · ⌘C copy · ⌘L clear');
+    const sqlOnly = L('SQL only: it never starts programs.');
+    const refusedLines = (c1) => [
+      L('Couldn’t open its connection: Rejected for user postgres. Check the password.', c1),
+      L('FATAL 28P01: password authentication failed for user "postgres"')
+    ];
+    let lines;
+    const unreach = (c1) => [L('Couldn’t open its connection: Not answering. Connection refused, tried 16:42.', c1), L('error connecting to server: Connection refused (os error 61)')];
+    if (scene === 'refused') lines = [first, ...refusedLines(t.red), sqlOnly, help, keys];
+    else if (agent) lines = [first, ...refusedLines(t.red), sqlOnly, help, keys, L('Claude Code asked to reconnect 16:43 · not run: the password was refused and hasn’t changed since.', t.fg)];
+    else if (retry) lines = [first, ...unreach(t.ochre), sqlOnly, help, keys, L('Claude Code reconnecting, attempt 1 of 3 · 16:45:02 · Connection refused', t.mutedFg), L('Claude Code reconnecting, attempt 2 of 3 · 16:45:04 (after 2 s)…', t.fg)];
+    else if (aback) lines = [first, ...unreach(t.mutedFg), sqlOnly, help, keys, L('Claude Code reconnecting, attempt 1 of 3 · 16:45:02 · Connection refused'), L('Reconnected by Claude Code 16:45:09 · own connection, pid 41822.', t.green)];
+    else if (scene === 'unreachable') lines = [first, L('Couldn’t open its connection: Not answering. Connection refused, tried 16:42.', t.ochre), L('error connecting to server: Connection refused (os error 61)'), L('Start the server, then Reconnect.'), sqlOnly, help, keys];
+    else if (scene === 'reconnecting') lines = [first, ...refusedLines(t.red), sqlOnly, help, keys, L('Reconnecting with the new password… 16:44', t.fg)];
+    else if (scene === 'back') lines = [first, ...refusedLines(t.mutedFg), sqlOnly, help, keys, L('Connected 16:44 · own connection, pid 41822.', t.green)];
+    else lines = [first, L('Its own connection opens when you choose Connect. Production: nothing runs until then.'), sqlOnly, help, keys];
+
+    const block = agent ? {
+      by: 'Claude Code', byStyle: 'font-family: ' + sans + '; font-size: 12px; font-weight: 600; color: ' + t.primary + ';',
+      name: 'Count today’s orders', out: 'Not run · not connected', outStyle: 'font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      sql: 'SELECT count(*) FROM orders WHERE created_at >= current_date;',
+      told: 'Claude Code was told: not run; the terminal’s connection isn’t open (password refused). Its reconnect waits until the saved password changes; Enter password… or Reconnect is yours.'
+    } : null;
+
+    // The prompt: the bold idea is that the recovery lives where you type.
+    const xs = 'height: 18px; padding: 0 7px; border-radius: 4px; font: 500 11.5px ' + sans + '; white-space: nowrap; box-sizing: border-box;';
+    const ghost = (label) => ({ label, style: xs + ' border: 1px solid transparent; background: transparent; color: ' + t.fg + '; text-decoration: underline; text-decoration-color: ' + t.faint + '; text-underline-offset: 2px;' });
+    const outline = (label) => ({ label, style: xs + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';' });
+    const primary = (label) => ({ label, style: xs + ' border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';' });
+    const pillBase = 'display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 3px 0 8px; border-radius: 5px; box-sizing: border-box; font: 400 12px ' + sans + '; white-space: nowrap;';
+    const offCaret = 'font-size: 13px; color: ' + t.faint + ';';
+    let off = null, live = null, placeholder = '';
+    if (scene === 'refused' || agent) {
+      off = { pill: pillBase + ' background: ' + t.muted + '; color: ' + t.mutedFg + ';', label: 'Not connected', labelStyle: '', spin: false, spinStyle: '', btns: [outline('Enter password…'), ghost('Reconnect')], caret: offCaret };
+      placeholder = 'Enter the password, or Reconnect, to run SQL';
+    } else if (scene === 'unreachable') {
+      off = { pill: pillBase + ' background: ' + t.muted + '; color: ' + t.mutedFg + ';', label: 'Not connected', labelStyle: '', spin: false, spinStyle: '', btns: [ghost('Reconnect')], caret: offCaret };
+      placeholder = 'Reconnect to run SQL';
+    } else if (retry) {
+      off = { pill: pillBase + ' background: ' + t.ochreTint + '; color: ' + t.ochre + ';', label: 'Reconnecting… 2 of 3 · Claude Code', labelStyle: 'font-weight: 500;', spin: true, spinStyle: 'width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.ochre + '; border-right-color: transparent;', btns: [ghost('Stop')], caret: offCaret };
+      placeholder = 'Stop ends its attempts; then Reconnect is yours';
+    } else if (scene === 'reconnecting') {
+      off = { pill: pillBase + ' padding-right: 8px; background: ' + t.ochreTint + '; color: ' + t.ochre + ';', label: 'Reconnecting…', labelStyle: 'font-weight: 500;', spin: true, spinStyle: 'width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.ochre + '; border-right-color: transparent;', btns: [], caret: offCaret };
+      placeholder = 'Opening Shop Bad…';
+    } else if (prod) {
+      // Not a failure: the Production tag in its own tone, the words, and the
+      // header's existing Connect; no second button, no error colour.
+      off = { pill: pillBase + ' padding-right: 8px; background: ' + t.muted + '; color: ' + t.mutedFg + ';', label: 'Waiting for Connect', labelStyle: '', spin: false, spinStyle: '', btns: [], caret: offCaret, tag: 'Production', tagStyle: 'display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 5px; font: 500 12px ' + sans + '; color: ' + t.red + '; background: ' + t.redTint + ';' };
+      placeholder = 'Choose Connect to open its own connection';
+    } else {
+      const p = (text, fg, bg) => ({ text, style: 'display: inline-flex; align-items: center; height: 22px; padding: 0 8px; font: 400 12.5px ' + mono + '; color: ' + fg + '; background: ' + bg + ';' });
+      const a = p('pg', t.primary, t.sel), b = p('postgres@shop', t.fg, t.muted);
+      a.style += ' border-radius: 5px 0 0 5px;'; b.style += ' border-radius: 0 5px 5px 0;';
+      live = { pills: [a, b], caret: 'font-size: 13px; font-weight: 600; color: ' + t.primary + ';' };
+      placeholder = 'Type SQL, or \\? for commands';
+    }
+
+    const bar = {
+      refused: { err: '✕  Couldn’t connect to Shop Bad: Rejected for user postgres. Check the password.', c: t.red },
+      agent: { err: '✕  Couldn’t connect to Shop Bad: Rejected for user postgres. Check the password.', c: t.red },
+      unreachable: { err: '○  Shop Bad is not answering: Connection refused, tried 16:42.', c: t.ochre },
+      reconnecting: { err: 'Connecting to Shop Bad…', c: t.ochre },
+      agentRetry: { err: 'Claude Code is reconnecting Shop Bad’s terminal · attempt 2 of 3', c: t.ochre }
+    }[scene] || { err: '', c: t.mutedFg };
+    bar.errStyle = 'color: ' + bar.c + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;';
+    bar.pill = held ? 'Claude Code · holds Shop Bad' : '';
+    bar.pillDot = dot(t.green, false);
+
+    const s = {
+      root: 'width: 1280px; height: 800px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      title: 'flex: none; display: flex; align-items: stretch; height: 40px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      dots: 'display: flex; align-items: center; gap: 8px; padding: 0 16px; width: 92px; box-sizing: border-box;',
+      dotR: 'width: 12px; height: 12px; border-radius: 50%; background: #E5615A;', dotY: 'width: 12px; height: 12px; border-radius: 50%; background: #E9B93F;', dotG: 'width: 12px; height: 12px; border-radius: 50%; background: #5FB650;',
+      rail: 'flex: none; width: 48px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 10px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + '; color: ' + t.mutedFg + '; font-size: 15px;',
+      railOn: 'width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: ' + t.sel + '; color: ' + t.primary + ';',
+      railOff: 'width: 32px; height: 32px; display: flex; align-items: center; justify-content: center;',
+      tabs: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      head: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      strip: 'flex: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 16px; background: ' + t.agentTint + '; border-bottom: 1px solid ' + t.border + '; font-size: 13px;',
+      agentMode: 'display: inline-flex; align-items: center; gap: 6px; color: ' + t.fg + ';',
+      switchOn: 'display: inline-flex; align-items: center; justify-content: flex-end; width: 28px; height: 16px; padding: 2px; box-sizing: border-box; border-radius: 8px; background: ' + t.primary + ';',
+      knob: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.onPrimary + ';',
+      btnOutlineSm: 'flex: none; height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12px ' + sans + ';',
+      btnPrimarySm:'height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + '; font: 500 12px ' + sans + ';',
+      transcript: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 0; padding: 12px 16px 12px 46px; font-family: ' + mono + '; font-size: 13px; line-height: 22px;',
+      block: 'display: flex; flex-direction: column; gap: 2px; margin: 12px 0 4px -14px; padding: 8px 12px; border-left: 2px solid ' + t.primary + '; background: ' + t.agentTint + '; border-radius: 0 6px 6px 0;',
+      sql: 'color: ' + t.fg + '; white-space: pre-wrap;',
+      muted: 'font-family: ' + sans + '; font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+      promptRow: 'display: flex; align-items: center; gap: 8px; margin-top: 10px; min-height: 22px;',
+      cursor: 'flex: none; width: 1.5px; height: 16px; background: ' + t.faint + ';',
+      placeholder: 'color: ' + t.mutedFg + '; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      status: 'flex: none; display: flex; align-items: center; gap: 16px; height: 30px; padding: 0 16px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      pill: 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; color: ' + t.fg + '; white-space: nowrap;'
+    };
+    if (scene === 'back' || aback) s.cursor = 'flex: none; width: 1.5px; height: 16px; background: ' + t.primary + ';';
+    return { t, s, conns, tabs, head, strip, lines, block, off, live, placeholder, bar };
+  }
+}
+</script>
+</body>
+</html>

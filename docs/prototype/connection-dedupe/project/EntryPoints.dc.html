@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dedupe entry points</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 26px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Where duplicate connections are caught, merged and undone</h1>
+  <div style="color: #5B616C; margin-top: 4px">No new shortcut, so nothing clashes. The sheet takes Esc (close, same as Cancel) and ↵ (Merge) like other Jnana sheets and dialogs.</div>
+  <table style="margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 12px; line-height: 16px">
+    <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500; width: 400px">Where</th><th scope="col" style="padding: 0 12px 5px 0; font-weight: 500">What it opens</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 84px">Status</th></tr></thead>
+    <tbody><sc-for list="{{rows}}" as="r" hint-placeholder-count="13"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 6px 12px 6px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 6px 12px 6px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+  </table>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const base = 'padding: 6px 0; vertical-align: top; ';
+  const st = s => base + (s === 'New' ? 'color: #2D56C8; font-weight: 500;' : s === 'Changes' ? 'color: #8F5A0D; font-weight: 500;' : s === 'To confirm' ? 'color: #B3362F; font-weight: 500;' : 'color: #5B616C;');
+  const row = (a, b, s) => ({ a, b, s, st: st(s) });
+  const rows = [
+    row('Launch, after a scan, after an import', 'Automatic merge of safe twins (no Production on one side only), then the toast “Merged a second copy of Local Oracle”, naming what was dropped, with Undo. Never while both copies are open', 'New'),
+    row('Toast › Undo', 'Splits them back: both profiles, their history, scripts, pins and tabs as before', 'New'),
+    row('Kept connection’s row menu › Undo merge', 'The same Undo after the toast is gone, until you quit Jnana (like Undo import)', 'New'),
+    row('Connections page › ⧉ on both twin rows', 'Hover: “Same as Ledger dev: same database and user”. The row menu starts with the same line and Merge with Ledger…', 'New'),
+    row('Start view › “Same database saved twice” line › Compare…', 'The sheet. × hides the line until the next launch; twin rows also say “⧉ Same as Ledger dev”', 'New'),
+    row('Connections page row menu, Start view row actions, ⌘K › a connection › Merge with Ledger dev…', 'The merge sheet. Shown only on a connection that has a twin, kept-both pairs included', 'New'),
+    row('New connection (⌘N, title bar +, Start view, ⌘K)', 'When host, port, database and user match a saved one: footer line “Already saved as Local Oracle.”, Open Local Oracle (primary), Save anyway', 'New'),
+    row('Edit connection… changing host, database or user onto another saved one', 'The same footer line, naming the other: “Same database and user as Ledger dev.” with Open it and Save anyway', 'New'),
+    row('Duplicate… (tab menu, Connections page, Start view, ⌘K)', 'Footer nudge “Same database and user as Ledger.” Saving remembers the pair as kept both, so it never shows the notice', 'Changes'),
+    row('Start view › paste a connection string', 'If it matches a saved one, that row is selected instead of a new draft', 'New'),
+    row('Start view › Scan again, first run', 'Count reads “3 found · 1 already saved”; a found copy of a saved one adds its place (“also in SQL Developer”), no new row. The first-run pass merges like launch', 'Changes'),
+    row('Import from DBeaver › step 2', 'Header “4 connections · 2 already saved”; saved ones unticked, scripts still come. A saved one with different safety says so in ochre', 'Changes'),
+    row('Agents (MCP list_connections)', 'Lists one connection after a merge; an agent holding the dropped id is told which one it became', 'To confirm')
+  ];
+  return { rows };
+}
+}
+</script>
+</body>
+</html>
