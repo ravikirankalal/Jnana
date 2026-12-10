@@ -612,7 +612,19 @@ impl Store {
     /// into the one keychain item (written only when something changed) and
     /// the file gets them empty; if the keychain refuses, they stay in the
     /// file. "Ask each time" profiles store no password at all.
+    ///
+    /// An empty password or SSH secret in `profiles` keeps the saved one: a
+    /// list read before a password was saved (another process, a merge) must
+    /// never erase it. Only "ask each time" removes a saved password here;
+    /// anything else the user removed goes through
+    /// [`Store::save_profiles_clearing`].
     pub fn save_profiles(&self, profiles: &[ConnectionProfile]) -> Result<()> {
+        self.save_profiles_clearing(profiles, &[])
+    }
+
+    /// [`Store::save_profiles`], also removing the saved secrets the user
+    /// removed: an emptied password, a removed SSH hop or tunnel.
+    pub fn save_profiles_clearing(&self, profiles: &[ConnectionProfile], cleared: &[SecretClear]) -> Result<()> {
         let mut stored: Vec<ConnectionProfile> = profiles.to_vec();
         for p in &mut stored {
             if p.password_source == PasswordSource::AskEachTime {
@@ -623,14 +635,25 @@ impl Store {
             return write_json(&self.dir, CONNECTIONS_FILE, &stored);
         }
         let in_keychain = self.vault.update(|map| {
+            for clear in cleared {
+                match clear {
+                    SecretClear::Password(id) => {
+                        map.remove(&id.to_string());
+                    }
+                    SecretClear::Ssh(id, hop) => {
+                        map.remove(&ssh_key(*id, hop));
+                    }
+                    SecretClear::AllSsh(id) => {
+                        let prefix = format!("{id}/ssh/");
+                        map.retain(|k, _| !k.starts_with(&prefix));
+                    }
+                }
+            }
             for p in &mut stored {
                 let id = p.id.to_string();
-                // Secrets of this profile that are no longer used are dropped.
-                let prefix = format!("{id}/ssh/");
-                map.retain(|k, _| !k.starts_with(&prefix));
-                if p.password.is_empty() {
+                if p.password_source == PasswordSource::AskEachTime {
                     map.remove(&id);
-                } else {
+                } else if !p.password.is_empty() {
                     map.insert(id, p.password.clone());
                 }
                 let pid = p.id;
@@ -931,6 +954,18 @@ impl FavoriteTables {
     }
 }
 
+/// A saved secret the user removed, for [`Store::save_profiles_clearing`]
+/// (a plain save never removes one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretClear {
+    /// The user emptied the profile's password.
+    Password(uuid::Uuid),
+    /// The SSH secret of one hop, by [`crate::SshHop::label`].
+    Ssh(uuid::Uuid, String),
+    /// Every SSH secret of the profile (its tunnel was removed).
+    AllSsh(uuid::Uuid),
+}
+
 fn ssh_key(id: uuid::Uuid, hop: &str) -> String {
     format!("{id}/ssh/{hop}")
 }
@@ -1157,6 +1192,12 @@ pub mod vault {
         }
 
         /// `change` returns whether to write.
+        ///
+        /// Another process (a second window, the `--mcp` relay) may have
+        /// written the item since this one read it, so a write re-reads the
+        /// item and applies only what `change` changed against this cache:
+        /// writing the whole cached copy back would erase that process's
+        /// newer passwords.
         fn write_with(&self, change: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> bool {
             self.load();
             let mut state = self.state.lock();
@@ -1165,17 +1206,42 @@ pub mod vault {
             if !change(&mut next) {
                 return true;
             }
-            let json = match serde_json::to_string(&Contents { version: 1, secrets: next.clone() }) {
+            let mut latest = match self.store.get(VAULT_ACCOUNT) {
+                Ok(Some(json)) => match serde_json::from_str::<Contents>(&json) {
+                    Ok(c) => c.secrets,
+                    // An item we cannot read is never overwritten.
+                    Err(_) => return false,
+                },
+                Ok(None) => BTreeMap::new(),
+                Err(_) => return false,
+            };
+            apply_delta(&mut latest, secrets, &next);
+            let json = match serde_json::to_string(&Contents { version: 1, secrets: latest.clone() }) {
                 Ok(j) => j,
                 Err(_) => return false,
             };
             match self.store.set(VAULT_ACCOUNT, &json) {
                 Ok(()) => {
-                    *secrets = next;
+                    *secrets = latest;
                     *migrate = false;
                     true
                 }
                 Err(_) => false,
+            }
+        }
+    }
+
+    /// Applies to `latest` what changed from `before` to `after`: the keys
+    /// added, changed or removed. Keys `after` left alone keep `latest`'s value.
+    pub(super) fn apply_delta(latest: &mut BTreeMap<String, String>, before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) {
+        for (k, v) in after {
+            if before.get(k) != Some(v) {
+                latest.insert(k.clone(), v.clone());
+            }
+        }
+        for k in before.keys() {
+            if !after.contains_key(k) {
+                latest.remove(k);
             }
         }
     }
@@ -1705,7 +1771,9 @@ mod tests {
         let store = keychain_store(&dir, &kc);
         let loaded = store.load_profiles().unwrap();
         assert_eq!(loaded.iter().map(|p| p.password.as_str()).collect::<Vec<_>>(), ["pw0", "pw1", "pw2"]);
-        assert_eq!(kc.reads(), 1 + 3);
+        // The vault, the three old items, and the vault again just before
+        // writing it (another process may have written it meanwhile).
+        assert_eq!(kc.reads(), 1 + 3 + 1);
         let items = kc.items.lock().clone();
         assert_eq!(items.len(), 1, "old items deleted, only the vault is left: {:?}", items.keys());
         assert!(items.contains_key(vault::VAULT_ACCOUNT));
@@ -1716,7 +1784,7 @@ mod tests {
             store.upsert_profile(loaded[0].clone()).unwrap();
         }
         assert_eq!(store.password(loaded[1].id).as_deref(), Some("pw1"));
-        assert_eq!(kc.reads(), 4, "no further keychain reads");
+        assert_eq!(kc.reads(), 5, "no further keychain reads");
 
         // The next start (an update) reads exactly one item.
         let kc_reads = kc.reads();
@@ -1767,6 +1835,77 @@ mod tests {
         store.delete_profile(p.id).unwrap();
         let vault = kc.items.lock().get(vault::VAULT_ACCOUNT).cloned().unwrap();
         assert!(!vault.contains("sshpw") && !vault.contains(&p.id.to_string()), "{vault}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_password_in_memory_keeps_the_saved_one() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain::default());
+        let store = keychain_store(&dir, &kc);
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "dbpw".into();
+        let mut ssh = crate::SshTunnel::new("bastion", "deploy");
+        ssh.auth = crate::SshAuth::Password;
+        ssh.secret = "sshpw".into();
+        p.ssh = Some(ssh);
+        store.upsert_profile(p.clone()).unwrap();
+        let hop = p.ssh.as_mut().unwrap().secrets_mut().pop().unwrap().0;
+
+        // A list without the secrets (read elsewhere, or a merge) keeps them.
+        let mut bare = p.clone();
+        bare.password.clear();
+        bare.ssh.as_mut().unwrap().secret.clear();
+        store.save_profiles(std::slice::from_ref(&bare)).unwrap();
+        assert_eq!(store.password(p.id).as_deref(), Some("dbpw"));
+        assert_eq!(store.load_profiles().unwrap()[0].ssh.as_ref().unwrap().secret, "sshpw");
+
+        // The user cleared them: they go.
+        store.save_profiles_clearing(std::slice::from_ref(&bare), &[SecretClear::Password(p.id), SecretClear::Ssh(p.id, hop)]).unwrap();
+        assert_eq!(store.password(p.id), None);
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!((loaded[0].password.as_str(), loaded[0].ssh.as_ref().unwrap().secret.as_str()), ("", ""));
+
+        // A removed tunnel takes its secrets with it.
+        store.upsert_profile(p.clone()).unwrap();
+        let mut no_tunnel = p.clone();
+        no_tunnel.ssh = None;
+        store.save_profiles_clearing(std::slice::from_ref(&no_tunnel), &[SecretClear::AllSsh(p.id)]).unwrap();
+        let item = kc.items.lock().get(vault::VAULT_ACCOUNT).cloned().unwrap();
+        assert!(!item.contains("sshpw") && item.contains("dbpw"), "{item}");
+
+        // Ask each time removes the saved password on a plain save.
+        let mut ask = p.clone();
+        ask.ssh = None;
+        ask.password_source = PasswordSource::AskEachTime;
+        store.save_profiles(std::slice::from_ref(&ask)).unwrap();
+        assert_eq!(store.password(p.id), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stale_process_never_erases_a_newer_password() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain::default());
+        let mut a = ConnectionProfile::new(Engine::Postgres);
+        a.name = "a".into();
+        let mut b = ConnectionProfile::new(Engine::MySql);
+        b.name = "b".into();
+        write_json(&dir, CONNECTIONS_FILE, &[a.clone(), b.clone()]).unwrap();
+        // Two processes, each with its own cached copy of the item.
+        let first = keychain_store(&dir, &kc);
+        let second = keychain_store(&dir, &kc);
+        let stale = first.load_profiles().unwrap();
+        second.load_profiles().unwrap();
+        b.password = "b-pw".into();
+        second.upsert_profile(b.clone()).unwrap();
+        // The first saves a's password from its older list.
+        let mut list = stale.clone();
+        list[0].password = "a-pw".into();
+        first.save_profiles(&list).unwrap();
+        let fresh = keychain_store(&dir, &kc);
+        assert_eq!(fresh.password(a.id).as_deref(), Some("a-pw"));
+        assert_eq!(fresh.password(b.id).as_deref(), Some("b-pw"), "the other process's password survives");
         fs::remove_dir_all(&dir).unwrap();
     }
 

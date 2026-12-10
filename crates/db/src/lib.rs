@@ -56,7 +56,7 @@ pub use profile::{
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };
 pub use store::{
-    ColumnPins, ConnectionLinks, FavoriteTable, FavoriteTables, HintKey, HintUses, MovedFavorites, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    ColumnPins, ConnectionLinks, FavoriteTable, FavoriteTables, HintKey, HintUses, MovedFavorites, NamePrefs, PasswordStorage, Preferences, RecentHost, RecentHosts, SecretClear, SidebarGroup,
     SuggestPrefs,
     SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
