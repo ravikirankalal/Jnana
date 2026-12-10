@@ -1,0 +1,176 @@
+# Phase 16: code mode
+
+Today an agent works Jnana through 39 MCP tools, one round trip each, and every answer passes through its context even when it needs one number from it. Code mode gives the agent one tool, `codemode`. The agent writes a short JavaScript function against a `jnana.*` API that has the same tools. Jnana runs it in a sandbox inside the app and sends back only what the function returns.
+
+The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
+
+Status: **design** (10 Dec 2026). The decisions below are the project owner's. The canvas comes next; nothing is built yet.
+
+## The rule this phase must keep
+
+CLAUDE.md's transparent agency. The JavaScript is the agent's own working and stays inside Jnana. What the code *does* is shown like any other agent action:
+
+- Every statement the code sends is a normal agent block in the agent's terminal, with its SQL and its reason, on the strip, the Agent page and Activity.
+- The gates don't change: agent mode, the access level (Production: no access), dry runs, Run it or Don't run, the typed name, Always allow, the Commit bar.
+- While a code run is alive the user sees it, even between steps and even when the agent itself is not calling (decision 6).
+- Stop ends the whole run. The agent is told which steps ran and which did **not run**. It never gets `completed` for a run the user stopped, or one that is still waiting for the user.
+
+## Decisions (the project owner's answers, 10 Dec)
+
+| # | Decision |
+|---|---|
+| 1 | Jnana builds code mode in, with Cloudflare's contract. MCP stays the way in: `codemode` is a tool of `jnana --mcp`. Clients that wrap Jnana with Cloudflare's own library keep working through the plain tools. |
+| 2 | JavaScript, run by QuickJS embedded in the app (`rquickjs`). `codemode.describe` gives TypeScript declarations; the code runs as plain JavaScript. |
+| 3 | A paused run stays alive in the app (no replay). The agent picks it up again with `wait`. |
+| 4 | Saved code (Cloudflare's "snippets") exists. Agents save and run it. It is never shown in the UI: no list, no sidebar, no ⌘K, nothing next to the `.sql` scripts. |
+| 5 | Preferences › Agents gets one quiet line to remove what agents saved: "Agents saved 4 pieces of code for reuse · Clear". |
+| 6 | The JavaScript is never shown to the user. A code run is shown as a state: the agent's status, the strip, the Agent page and the step rail show it clearly while it lives. |
+| 7 | Code mode is on whenever agents are on. No separate switch. |
+| 8 | Code mode only: the agent is offered `codemode` and a few direct tools, not all 39 (see Tools offered). |
+
+## What the agent sees
+
+### Tools offered
+
+`tools/list` holds:
+
+| Tool | Why it stays direct |
+|---|---|
+| `codemode` | The way to do everything else |
+| `list_connections` | The first call of nearly every session; cheaper direct |
+| `describe` | One object's columns; cheaper direct |
+| `wait` | Picks up a paused code run (and the async requests it had before) |
+| `stop` | Ends a code run, or what the terminal runs |
+| `resume` | Takes an earlier agent session back after a restart |
+
+Every other tool is a function of `jnana` inside code. Open question O1: whether Preferences keeps a way back to all tools for clients that write code badly.
+
+### `codemode`
+
+```
+codemode({ code: string, reason: string, terminal?: "t1", wait_s?: 120 })
+```
+
+- `code` is an async arrow function: `async () => { … return value; }`.
+- `reason` is required, as on `run`. It is shown on the strip, the Agent page and Activity, and every step of the run carries it (a step's own `reason` is shown after it).
+- `terminal` is the run's home terminal, where its state shows. Left out, the agent's terminal in front is used; with none open, the first call that needs one opens it as `open_terminal` would.
+- `wait_s` is how long the call waits before answering `paused` (default 120 s). The run goes on after that.
+
+The tool's description says, in a few lines: write an async arrow function; the globals are `jnana` and `codemode`; find functions with `codemode.search`, read their types with `codemode.describe`; every SQL statement is shown to the user and goes through their approvals; no network, files or timers.
+
+### Inside the sandbox
+
+```ts
+declare const jnana: {
+  run(a: { terminal: string; sql: string; reason: string; wait_s?: number }): Promise<RunAnswer>;
+  search_objects(a: {...}): Promise<...>;
+  // one function per tool, same name, same arguments, same answer as the MCP tool
+};
+declare const codemode: {
+  search(query: string): Promise<{ results: { path: string; summary: string }[] }>;
+  describe(path: string): Promise<string>;        // TypeScript declarations
+  save(name: string, a: { description: string }): Promise<void>; // saves this run's code
+  run(name: string, input?: unknown): Promise<unknown>;          // runs saved code
+  list(): Promise<{ name: string; description: string; saved_by: string }[]>;
+};
+console.log(...)                                   // comes back as logs
+```
+
+- Functions keep the MCP tool names (`jnana.search_columns`), arguments and answers, so `docs/AGENTS.md` stays the one reference. The `.d.ts` is generated from the tools' JSON schemas.
+- Not available in code: `codemode` itself (no nesting), `wait` and `requests` (code simply awaits), `resume`.
+- A tool's error answer becomes a thrown `JnanaError` with the usual `code`, `message` and `hint`. A refused or declined write throws too, so code can catch it or let it end the run.
+- `ask_user` and `ask_to_run` work in code and pause it until the user answers.
+
+### Answers
+
+```
+{ status: "completed", run: "c3", result, logs?, steps }
+{ status: "paused",    run: "c3", pending: [{ step, tool, waits_for: "approval"|"question"|"commit", request }], steps }
+{ status: "error",     run: "c3", error, logs?, steps, not_run }
+{ status: "stopped",   run: "c3", by: "user"|"agent"|"limit", logs?, steps, not_run }
+```
+
+- `steps` counts what happened: `{ done, refused, declined, failed }`, and lists each step that did not end `done` with its tool, block and error. It is never silent about a step.
+- `not_run` says plainly what did not happen: the step that was waiting when the run ended ("Run it card for UPDATE orders… was cancelled, nothing ran") and that the code after it did not run.
+- `result` is cut over 100 KB with a note saying so, as long output is today.
+- A transaction the run left open is in `transaction`, as on `run` (`next: "wait_transaction"`). Ending the run never commits or rolls back by itself.
+
+### Paused runs (decision 3)
+
+- When a step needs the user (an approval card, `ask_user`, a Commit) the code waits inside the app. If the call's `wait_s` passes first, the agent gets `paused`; the run stays alive.
+- `wait({ run: "c3" })` waits again and answers like `codemode`.
+- A run lasts as long as the agent's session. If the agent leaves and its hold frees, is released, or Jnana quits, the run ends `stopped` and the step that waited is cancelled (its card closes, "Cancelled: the agent's code run ended"). The agent learns it on `resume` or its next call.
+- One run at a time per agent session. A second `codemode` while one is alive answers `busy` with the hint "wait for run c3, or stop it".
+
+### Limits
+
+| Limit | Value | When reached |
+|---|---|---|
+| Code time | 30 s of JavaScript running, not counting waits for the database or the user | `stopped`, `by: "limit"` |
+| Whole run | 30 min while the agent is present | `stopped`, `by: "limit"` |
+| Memory | 64 MB | `error` |
+| Steps | 200 calls of `jnana.*` | `stopped`, `by: "limit"`; the hint suggests splitting the work |
+| Network, files, processes, timers | none: QuickJS has no such API and Jnana adds none | — |
+
+## What the user sees (decision 6)
+
+A code run is never shown as code. It is shown as what it is to the user: the agent working in one go, with every statement visible.
+
+- **Status.** The agent status (14r) gains **Running code**. It holds for the whole run, between steps too, even while the agent itself is not calling (paused). Waiting for you still takes priority while a card or question of the run is open, and reads "Waiting for you · code run". The chip shows the steps so far: "Running code · 7 steps".
+- **Strip.** The agent's strip reads "Running code: <reason>" with the step count and how long it has run. Its Stop says **Stop code run**.
+- **Step rail (the live graph).** A code run draws as one band across the slots it covers, from start to end. Its steps are ticks on the band. Slots where it waited for the user take the waiting colour. A paused run's band keeps growing while it lives, so a quiet run never looks idle.
+- **Agent page.** The header shows the run's state and reason. Its steps are grouped under the reason, in order, each a normal step row linking to its block. Stop code run sits on the group.
+- **Terminal.** Steps are ordinary agent blocks. Each one's agent line ends "· code run c3, step 4".
+- **Activity.** Rows of one run are grouped under the reason, with a count and the outcome (Completed, Stopped by you, Stopped at a limit, Error).
+- **Stop.** One confirmation-free click, as today. The statement that is running is cancelled, a waiting card closes, and the group says "Stopped by you · 7 done, the rest not run".
+- **Preferences › Agents.** "Agents saved 4 pieces of code for reuse · Clear" (decision 5). Shown only when there is any. Clear asks once, then deletes all of it.
+
+Nothing else is added: no code view, no Scripts entry, no ⌘K command, no shortcut.
+
+## Saved code (decision 4)
+
+- Stored in `<config dir>/agent-code/` as one JSON file per name: `{ name, description, code, saved_by, saved_at, uses }`. Never under a script folder.
+- `codemode.save` saves the code of the run that calls it. A save is a step like any other: the agent's terminal shows "Saved code 'Table sizes' for reuse".
+- `codemode.run(name, input)` runs saved code inside the current run. Its steps show like the run's own. Saved code passes the same gates; it has no standing of its own.
+- Any agent can use any saved code. `saved_by` is the client's name.
+
+## How it works
+
+```
+agent ──MCP── jnana --mcp ──agent.sock── Jnana
+                                          └─ code run (QuickJS, its own thread)
+                                               └─ jnana.* ──> the same tool dispatcher as MCP calls
+```
+
+- The sandbox runs on its own thread with QuickJS's memory limit and interrupt handler. The interrupt is how Stop and the code-time limit end JavaScript that loops.
+- `jnana.*` functions are host functions returning promises. Each call goes to the existing dispatcher with the agent's session, the reason, and the run and step ids, so every gate, block and Activity row is exactly the one a direct call makes.
+- A run is an entry in the agent session (`code_runs`), with its id, home terminal, reason, state (running, waiting, ended), steps and timestamps. The status, the strip, the rail and Activity read it.
+
+## Parts and owners
+
+| Part | Owner | What |
+|---|---|---|
+| 16a | shell-owner | Sandbox: `rquickjs` in `crates/app` (agents/code/), limits, interrupt, the bridge from `jnana.*` to the dispatcher, the `.d.ts` and `codemode.search`/`describe` from the tool schemas |
+| 16b | shell-owner | The `codemode` tool, `wait` on runs, the answers, paused runs and the session's `code_runs`, the tools offered (decision 8), saved code and its store |
+| 16c | shell-owner | Running code status, strip, Agent page group, Stop code run, Preferences line |
+| 16d | terminal-owner | The step's agent line "· code run c3, step 4"; Stop on a run cancels the running statement and closes the waiting card |
+| 16e | query-owner | Activity grouping by run, and the step rail's run band |
+| 16f | db-owner | Activity log fields `code_run` and `step` (schema bump) |
+
+Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` features, pinned.
+
+## Entry points
+
+Code mode has no entry point of its own for the user. The canvas board lists where its state shows: the status bar pill, the strip, the Agent page, the step rail, the terminal's agent lines, Activity, and Preferences › Agents. Every one of them exists today; only the Preferences line is new.
+
+## Tests
+
+- Sandbox: no network, files or timers; memory and code-time limits; the interrupt stops a busy loop.
+- Every `jnana.*` call makes the same block, gate and Activity row as the direct tool (one test per gate).
+- Answers: a refused step, a declined card, a stop while waiting, a run that leaves a transaction open, `paused` then `wait`, a run ended by Release.
+- The live suite runs one code run per engine with a write behind Run it.
+
+## Open questions
+
+- O1: Keep a way back to all 39 tools in Preferences, for clients that write code badly?
+- O2: The 30 s of code time and the 200 steps: right, or should they be settings?
