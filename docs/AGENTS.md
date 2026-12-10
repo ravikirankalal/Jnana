@@ -241,7 +241,8 @@ When something only the user can do blocks a call, the tool answers instead of h
 The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal` takes `wait_ms` to block for that time instead (default 0).
 
 **Async requests.** The tools that can wait on the user (`ask_user`, `ask_to_run`, `run`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
-- `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once.
+- `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once. When it returns the request's final answer, it also carries `step` and `connection` (the connection id) of the step the request began, unless the tool's own answer already has them.
+- The immediate answer (`{request, status: "pending"}`) can't name the step, because the run hasn't begun one yet. The Agent page keeps both answers on the step, in order: the pending one first, then the one `wait` collected.
 - `requests {}` lists the open ones, with the tool and since when (IST).
 - Requests belong to the agent session, not the socket: they survive a dropped connection for the grace, and `resume` lists them. They go when the session expires, and are not saved across a Jnana restart.
 
