@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, Agents, Code runs</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; display: flex; overflow: hidden; background: #17191E; color: #E4E2DC; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px">
+  <nav aria-label="Preferences" style="flex: none; width: 200px; box-sizing: border-box; padding: 12px 8px; background: #1B1E24; border-right: 1px solid #2C3039; display: flex; flex-direction: column; gap: 2px">
+    <div style="padding: 0 8px 8px; font-weight: 600">Preferences</div>
+    <sc-for list="{{nav}}" as="n" hint-placeholder-count="9"><button type="button" style="{{n.style}}">{{n.label}}</button></sc-for>
+  </nav>
+  <main style="position: relative; flex: 1; min-width: 0; box-sizing: border-box; padding: 20px 28px; display: flex; flex-direction: column; gap: 18px">
+    <div>
+      <div style="font-size: 15px; font-weight: 600">Agents</div>
+      <div style="color: #9AA0AB">MCP clients such as Claude Code working in Jnana, in plain sight.</div>
+    </div>
+    <section aria-label="Existing settings" style="display: flex; flex-direction: column; border: 1px solid #2C3039; border-radius: 8px">
+      <sc-for list="{{existing}}" as="e" hint-placeholder-count="4">
+        <div style="{{e.style}}">
+          <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{e.label}}</div><div style="font-size: 12px; color: #9AA0AB">{{e.note}}</div></div>
+          <sc-if value="{{e.sw}}" hint-placeholder-val="{{ true }}"><span role="switch" aria-checked="true" aria-label="{{e.label}}" style="display: inline-flex; justify-content: flex-end; width: 28px; height: 16px; padding: 2px; box-sizing: border-box; border-radius: 8px; background: #7D9BF0"><span style="width: 12px; height: 12px; border-radius: 50%; background: #10131A"></span></span></sc-if>
+          <sc-if value="{{e.num}}" hint-placeholder-val="{{ false }}"><span style="display: inline-flex; align-items: center; justify-content: flex-end; width: 56px; height: 26px; padding: 0 8px; box-sizing: border-box; border: 1px solid #2C3039; border-radius: 6px; background: #17191E; font-variant-numeric: tabular-nums">{{e.num}}</span></sc-if>
+        </div>
+      </sc-for>
+    </section>
+    <section aria-label="Code runs" style="display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: baseline; gap: 10px"><span style="font-weight: 600">Code runs</span><span style="color: #9AA0AB">Limits for each code run an agent starts. A run keeps the values it started with.</span></div>
+      <div role="table" aria-label="Code run limits" style="display: flex; flex-direction: column; border: 1px solid #2C3039; border-radius: 8px">
+        <sc-for list="{{limits}}" as="l" hint-placeholder-count="4">
+          <div role="row" style="{{l.style}}">
+            <div style="flex: 1; min-width: 0"><label for="{{l.id}}" style="font-weight: 500">{{l.label}}</label><div style="font-size: 12px; color: #9AA0AB">{{l.note}}</div></div>
+            <span style="display: inline-flex; align-items: center; gap: 8px">
+              <input id="{{l.id}}" type="text" inputmode="numeric" value="{{l.value}}" style="{{l.input}}">
+              <span style="width: 38px; color: #9AA0AB">{{l.unit}}</span>
+            </span>
+            <button type="button" style="{{l.reset}}">Reset to default</button>
+          </div>
+        </sc-for>
+      </div>
+      <div style="font-size: 12px; color: #9AA0AB">Memory applies to the next run. Code run c4, running now, keeps 64 MB.</div>
+    </section>
+    <div style="display: flex; align-items: center; gap: 8px; padding: 2px 0">
+      <span>Agents saved 4 pieces of code for reuse</span><span style="color: #9AA0AB">·</span>
+      <button type="button" aria-haspopup="dialog" aria-expanded="true" style="height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid #2C3039; background: #262A32; color: #E4E2DC; font: 500 12px Inter, sans-serif">Clear</button>
+    </div>
+    <div role="dialog" aria-label="Clear saved code" style="position: absolute; left: 230px; top: 640px; width: 440px; display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 10px; border: 1px solid #2C3039; background: #1E2128; box-shadow: 0 8px 24px rgba(0,0,0,0.45)">
+      <div style="font-weight: 600">Clear the code agents saved?</div>
+      <div style="font-size: 12.5px; line-height: 18px; color: #E4E2DC">Deletes all 4 pieces. Agents can’t run them again until they save them again. Activity keeps its records of past runs.</div>
+      <div style="display: flex; gap: 8px; justify-content: flex-end; padding-top: 4px">
+        <button type="button" style="height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #2C3039; background: #17191E; color: #E4E2DC; font: 500 12.5px Inter, sans-serif; outline: 2px solid #7D9BF0; outline-offset: 1px">Cancel</button>
+        <button type="button" style="height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid #F07C72; background: #F07C72; color: #10131A; font: 500 12.5px Inter, sans-serif">Clear</button>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const navs = ['General', 'Editor', 'Results', 'History', 'Terminal', 'Agents', 'Scripts', 'Keyboard shortcuts', 'About'];
+  const nav = navs.map((label) => ({ label, style: 'text-align: left; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; font: 400 13px Inter, sans-serif; ' + (label === 'Agents' ? 'background: rgba(125,155,240,0.16); color: #E4E2DC; font-weight: 500;' : 'background: transparent; color: #9AA0AB;') }));
+  const row = 'display: flex; align-items: center; gap: 16px; padding: 8px 12px;';
+  const sep = ' border-top: 1px solid #2C3039;';
+  const existing = [
+    { label: 'Let agents connect', note: 'Agents on connections, within each connection’s access.', sw: true, num: '' },
+    { label: 'Bring Jnana to the front', note: 'When an agent asks you to run something or asks a question.', sw: true, num: '' },
+    { label: 'One agent per connection', note: 'While one agent works on a connection, others are refused.', sw: true, num: '' },
+    { label: 'Terminals per agent per connection', note: '', sw: false, num: '2' }
+  ].map((e, i) => ({ ...e, style: row + (i ? sep : '') }));
+  const input = (changed) => 'width: 72px; height: 26px; padding: 0 8px; box-sizing: border-box; border: 1px solid ' + (changed ? '#7D9BF0' : '#2C3039') + '; border-radius: 6px; background: #17191E; color: #E4E2DC; font: 400 13px Inter, sans-serif; text-align: right;';
+  const reset = (on) => 'flex: none; height: 24px; padding: 0 8px; border-radius: 6px; font: 500 12px Inter, sans-serif; ' + (on ? 'border: 1px solid #2C3039; background: #17191E; color: #E4E2DC;' : 'border: 1px solid #2C3039; background: transparent; color: #9AA0AB; opacity: 0.5;');
+  const limits = [
+    { id: 'lim-time', label: 'Code time', note: 'JavaScript running, not counting waits for the database or for you. Default 30 s.', value: '30', unit: 's', changed: false },
+    { id: 'lim-run', label: 'Whole run', note: 'From start to end, not counting time waiting for you. Default 30 min.', value: '30', unit: 'min', changed: false },
+    { id: 'lim-mem', label: 'Memory', note: 'A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB.', value: '96', unit: 'MB', changed: true },
+    { id: 'lim-steps', label: 'Steps', note: 'Calls to Jnana in one run. Over it, the agent is told to split the work. Default 200.', value: '200', unit: 'steps', changed: false }
+  ].map((l, i) => ({ ...l, style: row + (i ? sep : ''), input: input(l.changed), reset: reset(l.changed) }));
+  return { nav, existing, limits };
+}
+}
+</script>
+</body>
+</html>

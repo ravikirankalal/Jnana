@@ -1,0 +1,43 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-10T20:00:00Z" },
+  "title": "Jnana phase 16: code mode",
+  "launch": { "view": "canvas" },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": { "x": 0, "y": 0, "w": 1280, "h": 800, "title": "Running code: code run c4 at step 6, 15:12:21 — terminal, strip, Agent page, status bar (dark)" },
+    "Rail.dc.html": { "x": 1360, "y": 0, "w": 1280, "h": 800, "title": "The step rail: a code run is one band, steps are ticks on it, waits in ochre (dark)" },
+    "Waiting.dc.html": { "x": 0, "y": 1120, "w": 1280, "h": 800, "title": "Waiting for you · code run: step 8, the UPDATE behind Allow, 15:13:53 (dark)" },
+    "Stopped.dc.html": { "x": 1360, "y": 1120, "w": 1280, "h": 800, "title": "Stopped by you at 15:14:05: the card cancelled, 7 done, the rest not run (dark)" },
+    "Released.dc.html": { "x": 0, "y": 2240, "w": 1280, "h": 800, "title": "Ended by Release at 15:12:05: step 5 cancelled mid-statement, 4 done (dark)" },
+    "Left.dc.html": { "x": 1360, "y": 2240, "w": 1280, "h": 800, "title": "Ended because Claude Code left and its hold freed at 15:28:40 (dark)" },
+    "AgentPage.dc.html": { "x": 0, "y": 3360, "w": 1280, "h": 800, "title": "Running code, the same moment as Main, in light" },
+    "Activity.dc.html": { "x": 1360, "y": 3360, "w": 1280, "h": 800, "title": "Activity tab: code run c4 opened, counted in steps, the UPDATE marked Not run, what the agent is told (dark)" },
+    "ActivityEnds.dc.html": { "x": 0, "y": 4480, "w": 1280, "h": 1000, "title": "Activity: code run c2 stopped at the Steps limit, code run c1 ended in an error (dark)" },
+    "Prefs.dc.html": { "x": 1360, "y": 4480, "w": 1280, "h": 800, "title": "Preferences › Agents: Code runs limits and the saved-code line with its Clear confirmation (dark)" },
+    "States.dc.html": { "x": 0, "y": 5800, "w": 1280, "h": 880, "title": "States: code run c4's moments and endings beside the 14r states (dark)" },
+    "EntryPoints.dc.html": { "x": 1360, "y": 5800, "w": 1280, "h": 800, "title": "Every place a code run shows, ends or is controlled (light)" },
+    "Scene.dc.html": { "x": 0, "y": 7000, "w": 1280, "h": 800, "title": "Component: Agent page with the agent's terminal (scene and theme props)" },
+    "ActivityPanel.dc.html": { "x": 1360, "y": 7000, "w": 1280, "h": 800, "title": "Component: the Activity tab with a code run opened (case prop)" }
+  },
+  "order": ["Main.dc.html", "Rail.dc.html", "Waiting.dc.html", "Stopped.dc.html", "Released.dc.html", "Left.dc.html", "AgentPage.dc.html", "Activity.dc.html", "ActivityEnds.dc.html", "Prefs.dc.html", "States.dc.html", "EntryPoints.dc.html", "Scene.dc.html", "ActivityPanel.dc.html"],
+  "noteOrder": ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "p1", "p2", "p3", "p4", "p5", "p6", "plan", "open"],
+  "notes": {
+    "t1": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 2640, "text": "A code run is a state, not code" },
+    "t2": { "kind": "title1", "x": 0, "y": 820, "w": 240, "maxW": 2640, "text": "Waiting for you, and Stop" },
+    "t3": { "kind": "title1", "x": 0, "y": 1940, "w": 240, "maxW": 2640, "text": "The two other ways a run ends: Release, and the hold freeing" },
+    "t4": { "kind": "title1", "x": 0, "y": 3060, "w": 240, "maxW": 2640, "text": "Light, and where the run is told" },
+    "t5": { "kind": "title1", "x": 0, "y": 4180, "w": 240, "maxW": 2640, "text": "Runs that ended on their own, and the limits" },
+    "t6": { "kind": "title1", "x": 0, "y": 5500, "w": 240, "maxW": 2640, "text": "The state vocabulary and entry points" },
+    "t7": { "kind": "title1", "x": 0, "y": 6700, "w": 240, "maxW": 2640, "text": "Components" },
+    "p1": { "x": 2720, "y": 0, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: step numbers.\n\nA run's steps keep both numbers: “Step 263 · code run c4, step 6”. The session's numbering never skips (c4 is Steps 258–265), and the run's own number says where it is in the run. The Agent page group sub reads “Steps 258–263”." },
+    "p2": { "x": 2720, "y": 1120, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: waiting and the Whole run limit.\n\nTime spent waiting for you doesn't count toward Whole run (Preferences says “not counting time waiting for you”). The elapsed time shown stays wall time: “8 steps · 2 min 28 s”, and Activity notes “1 min 42 s of it waiting for you”." },
+    "p3": { "x": 2720, "y": 1500, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: after Stop.\n\nThe header shows Active for the usual 60 s, with “You stopped code run c4 at 15:14:05 · 7 steps ran” instead of “Last step … ago”, then Idle." },
+    "p4": { "x": 2720, "y": 2240, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: a statement running when the run ends.\n\nThe terminal's existing cancelled-statement wording, then why: “Cancelled. · code run stopped”. Drawn on Released (step 5); Stop mid-statement reads the same." },
+    "p5": { "x": 2720, "y": 4480, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: changing a limit mid-run.\n\nThe muted note “Memory applies to the next run. Code run c4, running now, keeps 64 MB.” shows only while a run is alive, and goes when it ends." },
+    "p6": { "x": 2720, "y": 3360, "w": 440, "fill": "orange", "text": "Proposed, not yet decided: counts.\n\nSteps are counted everywhere, Activity included (“code run c4 · 8 steps”), never statements. The UPDATE that never ran stays in the run as a row marked “Not run · its card was cancelled”, in plain text, not ochre (ochre means waiting)." },
+    "plan": { "x": 3240, "y": 0, "w": 560, "fill": "gray", "text": "Phase 16, code mode — not yet approved (10 Dec 2026). Second pass.\n\nOne story, one run. Every board shows code run c4, “Expire stale pending orders that were never paid”, on shop-dev, started 15:11:25: Main and Rail at 15:12:21 (step 6), Waiting at 15:13:53 (step 8 behind Allow), Stopped at 15:14:05. Released and Left are the two other endings of the same run. Activity shows c4 with the earlier runs c3 (completed), c2 (Steps limit) and c1 (memory error).\n\nDecisions as drawn (PHASE16.md): the agent's JavaScript is never shown, and saved code is never listed; a code run is shown as a state. Every statement the code sends is an ordinary agent block with its SQL and reason, through the same gates (Allow, Run it, the typed name, Commit). Running code holds for the whole run, between steps and while the agent itself is not calling. Waiting for you wins while a card of the run is open. Stop code run is one click. The only new settings are in Preferences › Agents.\n\nDesign plan.\nColour: Jnana's tokens only. Running code takes the primary blue, waiting ochre, ended runs muted, an error red. No new colour.\nType: Inter 13/20 body, 12 secondary; JetBrains Mono only for SQL and what the agent was told.\nLayout: the 14r Agent page beside the agent's terminal; the Activity tab of the output dock as the app has it (Time, Origin, Connection, Statement, Duration, Result) with a detail pane.\nThe bold idea: a run is a span, so it is drawn as one band on the step rail, growing while it lives; the same band, small, is the Running code mark.\nRestraint: no code icon, no code view, no new shortcut or menu. Second pass removed the decorative chips from the Rail's actual-size panel and the ochre from non-warnings." },
+    "open": { "x": 3240, "y": 2240, "w": 560, "fill": "green", "text": "Still open (not drawn, or drawn one way without a decision)\n\n1. A run that leaves a transaction open (PHASE16: the answer carries it, nothing commits or rolls back by itself). Not drawn: how the strip and the Commit card read after the run has ended.\n2. The agent leaves while its run is still running code (not waiting). Does the code keep sending steps until the hold frees, or pause at its next step? Left is drawn with the run already waiting.\n3. Jnana quits mid-run: the run ends stopped; what Activity shows on the next launch is not drawn.\n4. The memory ceiling ends a run as Error (PHASE16's table), though Memory sits beside the limits in Preferences. Drawn “Error · Memory, 64 MB” in red; confirm it isn't “Stopped at a limit”.\n5. Long runs in Activity: c2's 200 steps are drawn collapsed to the last five with “Show 195 more”. Confirm the fold.\n6. Light theme is drawn for the running moment only; the other boards are dark." }
+  },
+  "designSystems": []
+}
