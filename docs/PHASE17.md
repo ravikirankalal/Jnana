@@ -241,15 +241,15 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 
 | Part | Owner | What |
 |---|---|---|
-| 16a | shell-owner | Sandbox: `rquickjs` in `crates/app` (agents/code/), limits, interrupt, the bridge from `jnana.*` to the dispatcher, the `.d.ts` and `codemode.search`/`describe` from the tool schemas |
-| 16b | shell-owner | The `codemode` tool, `wait` on runs, the answers, paused runs and the session's `code_runs`, the tools offered (decision 8), saved code and its store |
-| 16c | shell-owner | Running code status, strip, Agent page group, Stop code run, Preferences line |
-| 16d | terminal-owner | The step's agent line "· code run c3, step 4"; Stop on a run cancels the running statement and closes the waiting card |
-| 16e | query-owner | Activity grouping by run, and the step rail's run band |
-| 16f | db-owner | Activity and history fields `code_run`, `code_step`, `code_sha`, `code_saved` (schema bump); the run records and their pruning with Activity's retention; the limits in the agent prefs |
-| 16g | shell-owner | Agent names: `register`, `needs_name`, `name_taken`, the name in the bridge hello, the folder from the peer, the session's name, purpose and folder, `renamed` in the next answer, the name shown everywhere, AgentDetails and Rename…, the first-connection dialog with the name |
-| 16h | db-owner | `agent_name` on Activity and history rows (with 16f's schema bump) |
-| 16i | terminal-owner + query-owner | The terminal block's agent label, cards and the results' Activity rows show the name and open AgentDetails |
+| 17a | shell-owner | Sandbox: `rquickjs` in `crates/app` (agents/code/), limits, interrupt, the bridge from `jnana.*` to the dispatcher, the `.d.ts` and `codemode.search`/`describe` from the tool schemas |
+| 17b | shell-owner | The `codemode` tool, `wait` on runs, the answers, paused runs and the session's `code_runs`, the tools offered (decision 8), saved code and its store |
+| 17c | shell-owner | Running code status, strip, Agent page group, Stop code run, Preferences line |
+| 17d | terminal-owner | The step's agent line "· code run c3, step 4"; Stop on a run cancels the running statement and closes the waiting card |
+| 17e | query-owner | Activity grouping by run, and the step rail's run band |
+| 17f | db-owner | Activity and history fields `code_run`, `code_step`, `code_sha`, `code_saved` (schema bump); the run records and their pruning with Activity's retention; the limits in the agent prefs |
+| 17g | shell-owner | Agent names: `register`, `needs_name`, `name_taken`, the name in the bridge hello, the folder from the peer, the session's name, purpose and folder, `renamed` in the next answer, the name shown everywhere, AgentDetails and Rename…, the first-connection dialog with the name |
+| 17h | db-owner | `agent_name` on Activity and history rows (with 17f's schema bump) |
+| 17i | terminal-owner + query-owner | The terminal block's agent label, cards and the results' Activity rows show the name and open AgentDetails |
 
 Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` features, pinned.
 
@@ -293,4 +293,4 @@ None for the design. O1 (a way back to all the tools) was answered no, and O2 (l
 
 - **One agent at a time differs from today (shell-owner).** Decision 29 says only one agent connects at a time and one per connection. Today (14i, `docs/AGENTS.md` "One agent per connection", PHASE14 decision 7) Jnana allows several agent sessions at once (two Claude Code sessions are two agents) and only refuses a second one on a held connection with `connection_busy`; Preferences › Agents › "One agent per connection" (`AgentPrefs.one_per_connection`, on by default) can turn even that off. To follow decision 29, shell-owner refuses a second agent session while one is connected (with an answer that says who is connected and since when) and drops or locks the preference; db-owner keeps or retires the field. No new UI is drawn for it.
 - **Shared components.** The additions above (AgentDetails included, board "AgentDetails" at the end of the Design system page) are drawn on the shared-components canvas, which its owner session republishes.
-- **AGENTS.md.** When 16g is built: `register` in the tools, `needs_name` and `name_taken` in the error codes, `name` in the hello and in `resume`'s answer.
+- **AGENTS.md.** When 17g is built: `register` in the tools, `needs_name` and `name_taken` in the error codes, `name` in the hello and in `resume`'s answer.
