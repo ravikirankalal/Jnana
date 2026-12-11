@@ -171,6 +171,16 @@ impl Workspace {
         }));
     }
 
+    /// For the headless tests: the Agent page header's status on
+    /// `connection` as drawn: its title, its tone, whether its dot is a
+    /// ring, and the strips' state chip.
+    #[doc(hidden)]
+    pub fn agent_status_for_test(&self, connection: Uuid, cx: &App) -> (String, Option<AgentTone>, bool, Option<String>) {
+        let st = self.agent_view(connection, cx).status;
+        let (_, ring) = status_tone(st.tone);
+        (st.title, st.tone, ring, st.chip.map(|c| c.text.to_string()))
+    }
+
     /// Redraws, and pushes the strips' chips, only where a status changed.
     fn tick_agent_status(&mut self, cx: &mut Context<Self>) {
         let Some(steps) = AgentSteps::try_global(cx) else { return };

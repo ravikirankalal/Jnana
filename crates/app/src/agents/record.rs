@@ -163,7 +163,7 @@ pub(super) fn claim_file(args: &Value, file: &gpui_kit::Entity<jnana_query::Quer
 
 /// Session `token` was answered request `id` to collect: the request's steps
 /// carry that answer, and one its run begins later will.
-fn answered_at_once(token: &str, id: &str, answer: &Value, cx: &mut App) {
+pub(super) fn answered_at_once(token: &str, id: &str, answer: &Value, cx: &mut App) {
     cx.default_global::<AtOnce>().0.insert(id.to_string(), (token.to_string(), answer.clone()));
     let Some(steps) = AgentSteps::try_global(cx) else { return };
     steps.update(cx, |s, cx| {

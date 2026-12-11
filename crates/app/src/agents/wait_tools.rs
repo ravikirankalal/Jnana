@@ -739,7 +739,7 @@ pub(super) fn start_request(client: ClientId, tool: &str, args: &Value, t: &Targ
 
 /// `wait { request, wait_ms? }`: the request's normal answer, or
 /// `{ status: "pending" }` after `wait_ms`.
-async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+pub(super) async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let id = str_arg(args, "request").ok_or_else(|| bad_args("request", "\"request\" is required: the id a tool gave with async: true"))?.to_string();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(REQUEST_WAIT_MS));
     let begun = Instant::now();

@@ -331,7 +331,8 @@ impl Workspace {
                 // Its place in the log keeps it apart from the agent's other
                 // heads (QA: two heads of one agent shared an id).
                 Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
-                Item::Break(text) => Some(div().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
+                // Named for a screen reader ("12 min later"), as it reads.
+                Item::Break(text) => Some(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
                 Item::Entry { ix, rail, end, why } => {
                     let line = lines.iter().find(|l| l.ix == ix)?;
                     let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();

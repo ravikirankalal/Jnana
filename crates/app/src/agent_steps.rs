@@ -329,6 +329,16 @@ impl AgentSteps {
         self.by_connection.get(&connection).and_then(|c| c.times.get(ix).copied())
     }
 
+    /// For the headless tests: entry `ix` was added at `at` (the log's
+    /// times and its 10-minute breaks).
+    #[doc(hidden)]
+    pub fn set_time_for_test(&mut self, connection: Uuid, ix: usize, at: DateTime<Local>, cx: &mut Context<Self>) {
+        if let Some(t) = self.conn(connection).times.get_mut(ix) {
+            *t = at;
+            cx.notify();
+        }
+    }
+
     /// The entry of step `step`.
     pub fn step_entry(&self, connection: Uuid, step: u32) -> Option<usize> {
         self.entries(connection).iter().position(|e| e.step == Some(step))

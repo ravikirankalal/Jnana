@@ -1784,7 +1784,7 @@ async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since:
 /// Jnana's automatic COMMIT, on the agent's thread in the log (canvas
 /// agent activity, Spec (a)): what it committed, why it didn't ask, and
 /// what the agent was told.
-fn note_jnana_commit(tab: &Entity<TerminalTab>, connection: Uuid, agent: &str, step: Option<u32>, answer: &Value, cx: &mut App) {
+pub(super) fn note_jnana_commit(tab: &Entity<TerminalTab>, connection: Uuid, agent: &str, step: Option<u32>, answer: &Value, cx: &mut App) {
     let steps = crate::agent_steps::AgentSteps::global(cx);
     let name = step.and_then(|n| {
         let s = steps.read(cx);

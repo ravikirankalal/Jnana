@@ -597,6 +597,12 @@ impl Hub {
         let Some(at) = self.clients.iter().position(|c| c.id == id) else { return };
         let client = self.clients.remove(at);
         let _ = client.stream.shutdown(std::net::Shutdown::Both);
+        self.client_left(id, &client.name, cx);
+    }
+
+    /// Client `id` (agent `name`) is gone, its socket closed: what its
+    /// leaving does to its tabs, the log and its session.
+    fn client_left(&mut self, id: ClientId, name: &str, cx: &mut Context<Self>) {
         if let Some(live) = self.live_of(id) {
             let (terminals, files): (Vec<_>, Vec<_>) =
                 (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
@@ -612,8 +618,8 @@ impl Hub {
         }
         // "Claude Code left (its session ended)" where it was working,
         // unless another client of that name still is.
-        if !self.clients.iter().any(|c| c.name == client.name) {
-            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(&client.name, cx));
+        if !self.clients.iter().any(|c| c.name == name) {
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, cx));
         }
         self.resumed.remove(&id);
         // The answers kept for its uncollected requests go with it.
@@ -1082,6 +1088,94 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
 
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
+
+/// For the headless tests (QA round 2): terminal `tab` becomes the own
+/// terminal of [`hold_for_test`]'s agent, as `open_terminal` makes it (its
+/// session's, with the agent's name on it).
+#[doc(hidden)]
+pub fn give_terminal_for_test(tab: &Entity<TerminalTab>, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let Some((name, token)) = hub.read(cx).sessions.of_client(TEST_CLIENT).map(|s| (s.name.clone(), s.token.clone())) else { return };
+    let agent = jnana_db::AgentSession { name: name.as_str().into(), read_only: false, ask_writes: false, environment: String::new() };
+    tab.update(cx, |t, cx| t.set_agent(agent, cx));
+    hub.update(cx, |h, cx| h.add_terminal(TEST_CLIENT, tab, cx));
+    tab.update(cx, |t, cx| t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx));
+}
+
+/// For the headless tests (QA round 2): [`hold_for_test`]'s agent's client
+/// goes, as when its socket closes: what Jnana does then (its terminals
+/// say it left, the log says "left", the session waits for the grace).
+#[doc(hidden)]
+pub fn leave_for_test(cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| {
+        let name = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
+        h.client_left(TEST_CLIENT, &name, cx);
+    });
+}
+
+/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
+/// asks `question` in its terminal `tab` with `async: true`, as `ask_user`
+/// does: the request opens and its at-once answer (`pending`) is noted,
+/// then the request's run begins the question's step. The request id and
+/// the step's index in the log.
+#[doc(hidden)]
+pub async fn ask_async_for_test(tab: &Entity<TerminalTab>, question: &str, cx: &mut gpui_kit::AsyncApp) -> (String, usize) {
+    let (token, id) = cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, _| {
+            let token = h.session_token(TEST_CLIENT).unwrap_or_default();
+            let id = h.requests.open(&token, "ask_user", chrono::Utc::now());
+            (token, id)
+        })
+    });
+    let pending = json!({ "request": id, "status": "pending" });
+    cx.update(|cx| record::answered_at_once(&token, &id, &pending, cx));
+    let (title, connection) = cx.update(|cx| (tab.read(cx).title().to_string(), tab.read(cx).connection()));
+    let waiting = crate::agent_steps::AgentState::Waiting(format!("It asked you a question in {title}"));
+    let (_, ix) = collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, &format!("Asked: {question}"), "", waiting, cx);
+    record::claim_tab(&json!({ "_request": id }), tab, ix, cx);
+    cx.update(|cx| {
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx));
+    });
+    (id, ix)
+}
+
+/// For the headless tests (QA round 2, item 6): the user answers the
+/// question of [`ask_async_for_test`] with `answer`; its run ends as
+/// `ask_user`'s does (the step answered, the agent idle) and the request
+/// is done, for `wait` to collect.
+#[doc(hidden)]
+pub fn answer_async_for_test(id: &str, connection: uuid::Uuid, ix: usize, answer: &str, cx: &mut App) {
+    let steps = crate::agent_steps::AgentSteps::global(cx);
+    let step = steps.read(cx).entries(connection).get(ix).and_then(|e| e.step);
+    steps.update(cx, |s, cx| {
+        s.update(connection, ix, |e| e.outcome = Some("answered".into()), cx);
+        s.set_state(connection, crate::agent_steps::AgentState::Idle, cx);
+    });
+    let result = json!({ "step": step, "status": "answered", "answer": answer });
+    Hub::global(cx).update(cx, |h, _| h.requests.finish(id, Ok(result)));
+}
+
+/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
+/// calls `wait` on request `id` (no waiting): its answer, or its error as
+/// the agent gets it.
+#[doc(hidden)]
+pub async fn wait_for_test(id: &str, cx: &mut gpui_kit::AsyncApp) -> Value {
+    match wait_tools::wait(TEST_CLIENT, &json!({ "request": id, "wait_ms": 0 }), cx).await {
+        Ok(v) => v,
+        Err(e) => e.to_json(),
+    }
+}
+
+/// For the headless tests (QA round 2, item 5): Jnana commits by itself
+/// after step `step` of the agent in its terminal `tab` (Always allow
+/// commits), answering `answer`: Jnana's line on the agent's thread.
+#[doc(hidden)]
+pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer: &Value, cx: &mut App) {
+    let connection = tab.read(cx).connection();
+    let agent = tab.read(cx).agent_name().unwrap_or("Agent").to_string();
+    tools::note_jnana_commit(tab, connection, &agent, step, answer, cx);
+}
 
 /// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent
 /// gets next for a call that ran to `result` with no connection argument
