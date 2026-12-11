@@ -49,11 +49,8 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
         let token = cx.update(|cx| Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client))).unwrap_or_default();
         cx.update(|cx| answered_at_once(&token, id, &answer, cx));
     }
-    if tool == "wait"
-        && let Some(id) = args.get("request").and_then(Value::as_str)
-    {
-        cx.update(|cx| collect(id, &answer, cx));
-    }
+    // What `wait` collects, it records itself (`wait_tools::wait`): a wait
+    // that fails (an unknown or already collected request) changes nothing.
     if !added && let Some(code) = code.filter(|c| refusal_line(*c)) {
         refused(client, &agent, args, &answer, code, t, cx).await;
     }

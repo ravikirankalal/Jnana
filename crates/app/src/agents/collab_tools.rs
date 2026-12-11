@@ -764,6 +764,8 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         _ => {
             let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
+            // The log: "asks you a question" while it waits (QA D11).
+            cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx)));
             let replaced = cx
                 .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
                 .map_err(window_gone)?

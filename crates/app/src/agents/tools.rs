@@ -1381,7 +1381,29 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
                 }
             }
-            super::approval::Approval::Stopped(reply) => return Ok(reply),
+            super::approval::Approval::Stopped(mut reply) => {
+                // Asked on the card and not run (Don't run, or no answer):
+                // a step of its own, so the log keeps what was asked and
+                // what the user chose (QA D8: the entry vanished).
+                let outcome = match reply["status"].as_str() {
+                    Some("declined") => Some("declined"),
+                    Some("no_answer") => Some("not run: no answer"),
+                    _ => None,
+                };
+                if let Some(outcome) = outcome {
+                    let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, str_arg(args, "_title").unwrap_or(&sql), &reason, crate::agent_steps::AgentState::Idle, cx);
+                    super::record::claim_tab(args, &tab, entry, cx);
+                    let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
+                    super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), Some(crate::agent_log::ASKED), cx);
+                    cx.update(|cx| {
+                        let connection = tab.read(cx).connection();
+                        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx));
+                    });
+                    // Its own step: the dry run's stays under dry_run.
+                    reply["step"] = json!(step);
+                }
+                return Ok(reply);
+            }
         }
     }
     let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };

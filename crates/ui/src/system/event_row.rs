@@ -320,7 +320,10 @@ impl RenderOnce for EventRow {
             .aria_selected(selected)
             .test_support()
             .group(group)
-            .w_full()
+            // On a thread's line it is inset: full width plus the inset ran
+            // past the panel's edge, clipping the time and links (QA D2).
+            // It stretches to what is left instead.
+            .when(!rail, |d| d.w_full())
             .min_w_0()
             .gap_0p5()
             .map(|d| if self.compact { d.py_1() } else { d.py_1p5() })

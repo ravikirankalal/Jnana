@@ -116,17 +116,16 @@ impl Workspace {
         let mut facts = AgentSteps::try_global(cx).map(|s| s.read(cx).facts(connection)).unwrap_or_default();
         let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let hold = crate::agents::hold_of(connection, cx);
-        if facts.agent.is_empty()
-            && let Some(h) = &hold
-        {
-            facts.agent = h.agent.clone();
+        if facts.agent.is_empty() {
+            facts.agent = connected_agent(connection, cx).unwrap_or_default();
         }
         // A question of the agent's is open in its terminal: waiting.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
         let st = status(&facts, &facts_hold, &name, now);
         let hold_view = hold.map(|h| {
-            let terminals: Vec<String> = h.terminals.iter().map(|t| t.read(cx).title().to_string()).collect();
+            // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
+            let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
             let files: Vec<String> = h.files.iter().map(|f| file_name(f, cx)).collect();
             let txn = open_txn(&h, cx);
             let sub = match &h.left {
@@ -136,7 +135,9 @@ impl Workspace {
             let mut confirm = Vec::new();
             let yours = yours_words(&terminals, &files);
             if !yours.is_empty() {
-                confirm.push((format!("Its {yours} become yours. Nothing in them is closed."), true));
+                let one = terminals.len() + files.len() == 1;
+                let (verb, them) = if one { ("becomes", "it") } else { ("become", "them") };
+                confirm.push((format!("Its {yours} {verb} yours. Nothing in {them} is closed."), true));
             }
             if let Some((at, _, _)) = &txn {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
@@ -477,6 +478,23 @@ impl Workspace {
 
 /// The status's tone in the design system's terms, and whether its dot is
 /// a ring (present, not active): canvas Header.
+/// The agent on `connection` by name, when one is known: the one that
+/// worked there, else the one holding it, else the only agent connected to
+/// Jnana (it connected and hasn't called here yet). `None`: no agent yet.
+pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
+    if let Some(name) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).agent(connection).map(str::to_string)) {
+        return Some(name);
+    }
+    if let Some(h) = crate::agents::hold_of(connection, cx) {
+        return Some(h.agent);
+    }
+    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected()).unwrap_or_default();
+    match names.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 fn status_tone(tone: Option<AgentTone>) -> (Tone, bool) {
     match tone {
         Some(AgentTone::Working) => (Tone::Agent, false),

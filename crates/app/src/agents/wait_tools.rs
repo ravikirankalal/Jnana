@@ -755,7 +755,7 @@ async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
             Found::Done(answer) => {
                 // It names the step it belongs to (connection and step),
                 // as the Agent page shows it.
-                return answer.map(|a| {
+                let answer = answer.map(|a| {
                     cx.update(|cx| {
                         let mut a = super::tools::refreshed(client, a, cx);
                         if let (Some((connection, step)), Some(o)) = (super::record::step_of_request(&id, cx), a.as_object_mut()) {
@@ -765,6 +765,15 @@ async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
                         a
                     })
                 });
+                // Its steps carry the answer collected here, and only here:
+                // a wait that finds nothing (already collected, unknown)
+                // never replaces it (QA D9).
+                let told = match &answer {
+                    Ok(v) => v.clone(),
+                    Err(e) => e.to_json(),
+                };
+                cx.update(|cx| super::record::collect(&id, &told, cx));
+                return answer;
             }
             Found::Pending if begun.elapsed() > wait => {
                 return Ok(json!({ "request": id, "status": "pending", "hint": "still waiting for the user; call wait again" }));

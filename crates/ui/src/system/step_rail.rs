@@ -182,7 +182,12 @@ impl RenderOnce for StepRail {
                     })
                     .children(ticks),
             )
-            .children(self.label.map(|l| words(l).id(SharedString::from(format!("{}-label", self.id))).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground)))
+            // One line, always: beside the rail when it fits, else under
+            // it, cut with an ellipsis only when even that is too narrow
+            // (QA D1: it wrapped one character wide at 247 pt).
+            .flex_wrap()
+            .gap_y_1()
+            .children(self.label.map(|l| words(l).id(SharedString::from(format!("{}-label", self.id))).flex_grow_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground)))
     }
 }
 

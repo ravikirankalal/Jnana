@@ -1509,12 +1509,64 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
         assert!(labels.iter().filter(|l| *l == "CC").count() >= 2, "a mark on each head of Claude Code: {labels:?}");
-        assert!(labels.iter().filter(|l| *l == "You allowed it.").count() >= 2, "the same stamp on two steps: {labels:?}");
+        assert!(labels.iter().filter(|l| l.starts_with("You allowed it")).count() >= 2, "the same stamp on two steps: {labels:?}");
         // Drawn, whether or not scrolled into view (the log follows its end).
         for ix in 0..6 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }
         assert!(w.try_find("agent-entry-1-mark").is_some() && w.try_find("agent-entry-3-mark").is_some(), "each refusal leads with its own mark");
+    });
+}
+
+/// QA crashes 4 and 5 (same duplicate id as 1–3, the same two heads of one
+/// agent): (4) the user's "Always allow Claude Code's edits" on the card is
+/// a line of theirs between the agent's thread and its approved run, with
+/// an async ask still waiting; (5) presence lines (mode on, it connected)
+/// then its thread, the user's line, its thread again. Each draws, a head
+/// per thread.
+#[gpui_kit::test]
+fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let step = |step: u32, title: &str, tag: Option<&str>, outcome: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        actor: Some("Claude Code".into()),
+        title: title.into(),
+        reason: "test the approval".into(),
+        name: Some("Touch three".into()),
+        tag: tag.map(str::to_string),
+        outcome: outcome.map(str::to_string),
+        ..Entry::default()
+    };
+    let yours = |title: &str| Entry { by: jnana_terminal::RunBy::You, title: title.into(), ..Entry::default() };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            // 5: presence first.
+            s.push(id, Entry::presence(jnana_terminal::RunBy::You, None, "You turned agent mode on".into(), ""), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code connected".into(), ""), cx);
+            s.push(id, step(1, "select count(*) from orders", None, Some("1 row")), cx);
+            s.push(id, step(2, "update orders set status = status", Some("dry run"), Some("UPDATE 3")), cx);
+            // 4: the user's Always allow, then the approved run and a
+            // question that still waits.
+            s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
+            s.push(id, step(3, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
+            s.push(id, Entry { tag: Some(jnana::agent_log::QUESTION.into()), name: None, outcome: None, ..step(4, "Asked: Keep going?", None, None) }, cx);
+            s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
+            s.push(id, step(5, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
+        });
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        assert!(labels.iter().filter(|l| *l == "CC").count() >= 3, "a head per thread of Claude Code: {labels:?}");
+        assert!(labels.iter().any(|l| l == "asks you a question"), "the waiting question: {labels:?}");
+        for ix in 0..9 {
+            assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
+        }
     });
 }
 

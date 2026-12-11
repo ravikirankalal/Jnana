@@ -56,7 +56,11 @@ impl RenderOnce for LinkButton {
             .xsmall()
             .icon(Icon::new(self.icon).text_color(link))
             .accessibility_label(spoken)
-            .child(words(self.label).text_xs().text_color(link))
+            // Too long for its place: one line, cut with an ellipsis, never
+            // clipped mid-word (QA D2: the header's waiting link).
+            .max_w_full()
+            .min_w_0()
+            .child(words(self.label).min_w_0().truncate().text_xs().text_color(link))
             .children(self.detail.map(|d| words(d).text_xs().text_color(muted)))
             .child(words("›").text_xs().text_color(link))
             .when_some(self.on_click, |b, f| b.on_click(move |e, w, cx| f(e, w, cx)))

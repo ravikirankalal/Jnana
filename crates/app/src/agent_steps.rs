@@ -133,6 +133,8 @@ pub struct StatusFacts {
     pub state: AgentState,
     /// Its last step: number, title, when.
     pub last_step: Option<(u32, String, DateTime<Local>)>,
+    /// Its last step's query name ("Slow count"), when it has one.
+    pub last_name: Option<String>,
     pub step_times: Vec<DateTime<Local>>,
     pub working: Option<(DateTime<Local>, String)>,
     pub waiting_since: Option<DateTime<Local>>,
@@ -363,6 +365,7 @@ impl AgentSteps {
             agent: c.agent.clone(),
             state: c.state.clone(),
             last_step: last_step.zip(c.step_times.last().copied()).map(|((n, title), at)| (n, title, at)),
+            last_name: c.entries.iter().rev().find(|e| e.step.is_some()).and_then(|e| e.name.clone()),
             step_times: c.step_times.clone(),
             working: c.working.clone(),
             waiting_since: c.waiting_since,

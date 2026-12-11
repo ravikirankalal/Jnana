@@ -193,7 +193,10 @@ impl Workspace {
                     "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "COMMIT"
                 );
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
-                let tab_title = tab.as_ref().map(|t| t.read(cx).title().to_string());
+                // "Terminal 2", not "Claude Code · Terminal 2": the agent
+                // leads the line already.
+                let actor = e.actor.as_deref().unwrap_or(agent);
+                let tab_title = tab.as_ref().map(|t| agent_log::tab_label(t.read(cx).title().as_ref(), actor));
                 let place = match (&file, &tab_title) {
                     (Some(file), _) => Some(Place { icon: AppIcon::Query, label: file_label(file, cx), detail: None }),
                     (None, Some(title)) => Some(Place { icon: AppIcon::Terminal, label: title.clone(), detail: block.as_ref().map(|(at, _)| format!("· block {}", at + 1)) }),
@@ -220,6 +223,7 @@ impl Workspace {
                     repeat: e.repeat,
                     told,
                     waiting_in: tab_title.or_else(|| file.as_ref().map(|f| file_label(f, cx))),
+                    clock: at.format("%H:%M:%S").to_string(),
                 };
                 Line::new(ix, at, facts)
             })
@@ -232,7 +236,7 @@ impl Workspace {
     fn waiting_write_line(&self, connection: Uuid, agent: &str, ix: usize, cx: &App) -> Option<(Line, Entity<TerminalTab>)> {
         self.terminals_of(connection).into_iter().find_map(|tab| {
             let w = tab.read(cx).approval_summary()?;
-            let title = tab.read(cx).title().to_string();
+            let title = agent_log::tab_label(tab.read(cx).title().as_ref(), agent);
             let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
             let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
             let text = if dry { format!("asks to dry-run {verb}") } else { format!("wants to {verb}") };
@@ -244,6 +248,7 @@ impl Workspace {
                 text,
                 place: None,
                 sentence: Some(sentence).filter(|s| !s.trim().is_empty()),
+                quote: None,
                 stamp: None,
                 facts: Vec::new(),
                 pointer: Some(pointer),
@@ -251,7 +256,9 @@ impl Workspace {
                 compact: false,
                 kind: Kind::Waiting,
             };
-            Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at: chrono::Local::now(), presence: false, view }, tab))
+            // When it began to wait (the card came), not now (QA D6).
+            let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
+            Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at, presence: false, view }, tab))
         })
     }
 
@@ -261,16 +268,15 @@ impl Workspace {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
         // What the page shows, read once: the listeners below need `cx`.
-        let (agent_name, selected, entries) = {
+        let (selected, entries) = {
             let record = steps.read(cx);
-            (
-                record.agent(connection).map(str::to_string),
-                record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix),
-                record.entries(connection).to_vec(),
-            )
+            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
         };
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
-        let agent = agent_name.unwrap_or_else(|| "Agent".to_string());
+        // The agent by its name once one is known (QA D3: "What Agent
+        // does…" before and after Claude Code connected).
+        let agent_name = super::agent_status_ui::connected_agent(connection, cx);
+        let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
         // Canvas Header: the status follows the session (Working at least
         // 1 s, Active 60 s after a step, Waiting, Idle, Left), with the step
         // rail, the hold line (Release, confirmed), the Always allowed chip
@@ -334,7 +340,8 @@ impl Workspace {
         // Only presence so far (mode on, it connected): those lines, then
         // what will show here.
         let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
-            EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What {agent} does on {name} shows here, step by step, with its reasons and where it happened."))
+            let who = agent_name.clone().unwrap_or_else(|| "an agent".to_string());
+            EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What {who} does on {name} shows here, step by step, with its reasons and where it happened."))
         });
         let none_here = (empty.is_none() && rows.is_empty()).then(|| {
             let what = match filter {
@@ -353,8 +360,10 @@ impl Workspace {
                 agents.push(n.clone());
             }
         }
-        if agents.is_empty() {
-            agents.push(agent.clone());
+        if agents.is_empty()
+            && let Some(a) = &agent_name
+        {
+            agents.push(a.clone());
         }
 
         v_flex()
@@ -365,7 +374,8 @@ impl Workspace {
             .text_color(theme.sidebar_foreground)
             .child(header)
             .child(div().flex_none().child(SectionHeader::new("agent-activity-section", "Agent activity")))
-            .child(tabs)
+            // The section's 14 px inset, as its header has (QA D2).
+            .child(div().flex_none().w_full().px(gpui_kit::rems(0.875)).child(tabs))
             .child(
                 v_flex()
                     .id("agent-activity")
@@ -427,6 +437,9 @@ impl Workspace {
         }
         if let Some(why) = why {
             row = row.why(why);
+        }
+        if let Some(q) = &v.quote {
+            row = row.quote(q.clone());
         }
         if let Some(s) = &v.stamp {
             row = row.stamp(Stamp::new(format!("{id}-stamp"), s.clone()));

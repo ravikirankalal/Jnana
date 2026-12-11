@@ -104,6 +104,21 @@ fn steps_words(n: usize) -> (String, String) {
 
 /// The status of the agent on `connection` (its display name) at `now`.
 pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime<Local>) -> Status {
+    // Agent mode is on, and no agent has come yet (QA D3: it said "Agent
+    // just connected" before any had): said so, never a made-up agent.
+    if f.agent.is_empty() && !hold.held && f.released.is_none() {
+        let (steps_label, steps_aria) = steps_words(0);
+        return Status {
+            tone: None,
+            title: "No agent connected".into(),
+            detail: format!("Agent mode is on for {connection}; an agent’s first call here connects it"),
+            chip: None,
+            pill: String::new(),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    }
     let agent = if f.agent.is_empty() { "Agent" } else { f.agent.as_str() };
     let recent = f.step_times.iter().filter(|t| now.signed_duration_since(**t).num_seconds() < RAIL_SLOTS as i64 * SLOT_SECS).count();
     let (steps_label, steps_aria) = steps_words(recent);
@@ -168,6 +183,9 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
     };
     if let Some(what) = working {
         let n = step_no.unwrap_or(0);
+        // The step's name when it has one ("Step 9 · Slow count"), else
+        // what it does (QA D5).
+        let what = f.last_name.clone().unwrap_or(what);
         return Status {
             tone: Some(AgentTone::Working),
             title: format!("{agent} is working"),
@@ -274,6 +292,16 @@ mod tests {
         Local.with_ymd_and_hms(2026, 12, 9, h, m, s).unwrap()
     }
 
+    /// QA D3: before any agent came, it says so; never "Agent just
+    /// connected".
+    #[test]
+    fn before_any_agent_it_says_none_is_connected() {
+        let s = status(&StatusFacts::default(), &HoldFacts::default(), "Shop", at(15, 0, 0));
+        assert_eq!((s.title.as_str(), s.tone, s.chip.is_none(), s.pill.as_str()), ("No agent connected", None, true, ""));
+        let came = StatusFacts { agent: "Claude Code".into(), ..Default::default() };
+        assert_eq!(status(&came, &HoldFacts::default(), "Shop", at(15, 0, 0)).title, "Claude Code just connected");
+    }
+
     fn facts(state: AgentState, steps: &[DateTime<Local>]) -> StatusFacts {
         StatusFacts {
             agent: "Claude Code".into(),
@@ -294,6 +322,9 @@ mod tests {
         assert_eq!(s.title, "Claude Code is working");
         assert_eq!(s.detail, "Step 1 · Running statement 3 of retest.sql");
         assert_eq!(s.chip.unwrap().text.as_ref(), "Working · step 1");
+        // QA D5: a named step says its name, not "Running a statement".
+        let named = StatusFacts { last_name: Some("Slow count".into()), ..f.clone() };
+        assert_eq!(status(&named, &held, "Local Postgres", start + chrono::Duration::milliseconds(400)).detail, "Step 1 · Slow count");
         let s = status(&f, &held, "Local Postgres", start + chrono::Duration::seconds(4));
         assert_eq!(s.title, "Claude Code is active");
         assert_eq!(s.detail, "Last step 4 s ago · Ran statement 2 of retest.sql");

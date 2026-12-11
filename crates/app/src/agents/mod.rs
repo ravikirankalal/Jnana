@@ -139,7 +139,7 @@ impl Hub {
         cx.global::<GlobalHub>().0.clone()
     }
 
-    fn try_global(cx: &App) -> Option<Entity<Hub>> {
+    pub(crate) fn try_global(cx: &App) -> Option<Entity<Hub>> {
         cx.try_global::<GlobalHub>().map(|g| g.0.clone())
     }
 

@@ -57,7 +57,19 @@ pub struct Facts {
     pub told: Option<(String, String, bool)>,
     /// Where the user is waited for ("Terminal 2"), while it waits.
     pub waiting_in: Option<String>,
+    /// When the entry was made, "16:41:18": the user's stamps say it ("You
+    /// allowed it at 16:41:18, in Terminal 2."). Empty: unknown.
+    pub clock: String,
 }
+
+/// The tag of an ask_user step: it waits for the user's answer until it
+/// has an outcome ("answered", "skipped", "cancelled…").
+pub const QUESTION: &str = "question";
+/// The tag of a write the user was asked to run on the card and didn't
+/// (Don't run, or no answer): "asked you to run “…”".
+pub const ASKED: &str = "asked";
+/// The title of a wait_transaction step that waits for the user.
+pub const WAITS_FOR_COMMIT: &str = "Waiting for your Commit or Roll back";
 
 /// Which tab an entry also shows under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +100,8 @@ pub struct View {
     pub text: String,
     pub place: Option<Place>,
     pub sentence: Option<String>,
+    /// What it asked, quoted once ("“Should I also archive…?”").
+    pub quote: Option<String>,
     pub stamp: Option<String>,
     pub facts: Vec<Fact>,
     pub pointer: Option<String>,
@@ -133,6 +147,16 @@ fn times(n: u32) -> String {
     }
 }
 
+/// A tab as the log names it: an agent's terminal is titled "Claude Code ·
+/// Terminal 2", and the agent leads the line already, so "Terminal 2"
+/// (QA D4: "opened Claude Code · Terminal 2").
+pub fn tab_label(title: &str, agent: &str) -> String {
+    match title.strip_prefix(agent).and_then(|rest| rest.strip_prefix(" · ")) {
+        Some(rest) if !agent.is_empty() && !rest.is_empty() => rest.to_string(),
+        _ => title.to_string(),
+    }
+}
+
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -164,21 +188,33 @@ pub fn answer_lines(answer: &str) -> Vec<(String, String)> {
 pub fn view(f: &Facts) -> View {
     let outcome = f.outcome.trim().to_lowercase();
     let tag = f.tag.as_deref().unwrap_or_default();
-    let waiting = tag == "waiting";
+    // A question, or a wait for the user's Commit, waits until it has an
+    // outcome (QA D11, D6b): it points to where, and has no answer yet.
+    let question = tag == QUESTION;
+    let waits_commit = f.title == WAITS_FOR_COMMIT;
+    let waiting = tag == "waiting" || ((question || waits_commit) && outcome.is_empty());
     let presence = tag == PRESENCE;
     let read = tag == READ;
+    let asked = tag == ASKED;
     // Refused, or never sent: what didn't run says so ("Not run: read
     // only"), never a result.
     let not_run = outcome.starts_with("not run");
     let failed = matches!(outcome.as_str(), "error" | "not sent") || f.told.as_ref().is_some_and(|t| t.2);
     let text = match &f.name {
+        // Asked on the card, and it didn't run (QA D8).
+        Some(name) if asked => format!("asked you to run “{name}”"),
         Some(name) if not_run => format!("was refused “{name}”"),
         Some(name) => match tag {
             "dry run" => format!("dry-ran “{name}”"),
             "explain" => format!("explained “{name}”"),
             "waiting" => format!("asks you to run “{name}”"),
+            // Still going: never "ran" before it ended (QA D5).
+            _ if outcome == "running" => format!("is running “{name}”"),
             _ => format!("ran “{name}”"),
         },
+        None if asked => "asked you to run a statement".into(),
+        None if question => (if waiting { "asks you a question" } else { "asked you a question" }).into(),
+        None if waits_commit => (if waiting { "waits for your Commit or Roll back" } else { "waited for your Commit or Roll back" }).into(),
         None if read => format!("read{}{}", f.place.as_ref().map(|p| format!(" {}", p.label)).unwrap_or_default(), times(f.repeat)),
         None if not_run && f.title == "Was refused" => match &f.place {
             Some(p) => format!("was refused in {}", p.label),
@@ -191,14 +227,18 @@ pub fn view(f: &Facts) -> View {
             let title = one_line(&f.title);
             let title = match &f.who {
                 Who::You => title.strip_prefix("You ").map(str::to_string).unwrap_or(title),
-                Who::Agent(name) => title.strip_prefix(&format!("{name} ")).map(str::to_string).unwrap_or(title),
+                // Its own terminal's title names it again ("Opened Claude
+                // Code · Terminal 2"): once is enough.
+                Who::Agent(name) => title.strip_prefix(&format!("{name} ")).map(str::to_string).unwrap_or(title).replace(&format!("{name} · "), ""),
                 Who::Jnana => title.strip_prefix("Jnana ").map(str::to_string).unwrap_or(title),
             };
             lead_lower(&title)
         }
     };
     let (icon, tone) = if waiting {
-        (AppIcon::Ask, Tone::Warning)
+        (if question { AppIcon::Ask } else { AppIcon::Lasts }, Tone::Warning)
+    } else if question && outcome == "answered" {
+        (AppIcon::Ask, Tone::Success)
     } else if failed {
         (AppIcon::Error, Tone::Danger)
     } else if not_run {
@@ -236,10 +276,24 @@ pub fn view(f: &Facts) -> View {
             },
         }
     };
+    // When and where the user did it, when known (QA D10): "You allowed it
+    // at 16:41:18, in Terminal 2."
+    let at = if f.clock.is_empty() { String::new() } else { format!(" at {}", f.clock) };
+    let place = f.place.as_ref().map(|p| p.label.clone()).or_else(|| f.waiting_in.clone());
+    let told: Option<serde_json::Value> = f.told.as_ref().and_then(|t| serde_json::from_str(&t.1).ok());
     let stamp = match (tag, outcome.as_str()) {
-        ("approved", _) => Some("You allowed it.".to_string()),
+        ("approved", _) => Some(match &place {
+            Some(p) if !at.is_empty() => format!("You allowed it{at}, in {p}."),
+            _ => format!("You allowed it{at}."),
+        }),
         ("Always allowed by you", _) => Some("Ran at once, because you always allow it here.".to_string()),
-        (_, "declined") => Some("You chose Don’t run.".to_string()),
+        (_, "declined") => Some(format!("You chose Don’t run{at}.")),
+        (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
+        (QUESTION, "answered") => Some(match told.as_ref().and_then(|v| v.get("answer")).and_then(|a| a.as_str()).filter(|a| !a.is_empty()) {
+            Some(answer) => format!("You answered: “{answer}”"),
+            None => "You answered.".to_string(),
+        }),
+        (QUESTION, "skipped") => Some("You skipped the question.".to_string()),
         (_, "not now") => Some("You chose Not now.".to_string()),
         (_, "turned on") => Some("You turned agent mode on.".to_string()),
         // Presence that wasn't the user's doing says why ("At once, because
@@ -248,7 +302,7 @@ pub fn view(f: &Facts) -> View {
         _ => None,
     };
     let mut facts: Vec<Fact> = f.queries.iter().map(|(label, sql)| Fact { label: label.clone(), value: one_line(sql), tone: Tone::Normal, mono: true }).collect();
-    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "not now" | "merged") || waiting;
+    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "not now" | "merged") || waiting || (question && matches!(outcome.as_str(), "answered" | "skipped"));
     if outcome == "declined" {
         facts.push(Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false });
     } else if !quiet_outcome {
@@ -262,10 +316,14 @@ pub fn view(f: &Facts) -> View {
         facts.push(Fact { label: "Result".into(), value: capital(&f.outcome), tone, mono: false });
     }
     let pointer = waiting.then(|| match (&f.name, &f.waiting_in) {
+        (_, Some(at)) if question => format!("Answer in {at}"),
+        (_, Some(at)) if waits_commit => format!("Commit or Roll back in {at}"),
         (Some(_), Some(at)) => format!("Run it from your prompt in {at}"),
         (None, Some(at)) => format!("Waiting for you in {at}"),
         (_, None) => "Waiting for you".to_string(),
     });
+    // An answered question quotes it once (never while it waits).
+    let quote = (question && !waiting).then(|| f.title.strip_prefix("Asked: ").unwrap_or(&f.title).trim().to_string()).filter(|q| !q.is_empty()).map(|q| format!("“{q}”"));
     let compact = (matches!(f.who, Who::You) && outcome == "released") || read || (presence && stamp.is_none());
     let kind = if pointer.is_some() {
         Kind::Waiting
@@ -286,11 +344,13 @@ pub fn view(f: &Facts) -> View {
         text,
         place: f.place.clone(),
         sentence: f.told.as_ref().map(|t| t.0.clone()).filter(|s| !s.is_empty()),
+        quote,
         stamp,
         facts,
+        // Nothing to open while it waits on the user (one prompt only; QA
+        // D6b: on no waiting entry, selected or not).
+        answer: if pointer.is_some() { Vec::new() } else { f.told.as_ref().map(|t| answer_lines(&t.1)).unwrap_or_default() },
         pointer,
-        // Nothing to open while it waits on the user (one prompt only).
-        answer: if waiting { Vec::new() } else { f.told.as_ref().map(|t| answer_lines(&t.1)).unwrap_or_default() },
         compact,
         kind,
     }
@@ -484,6 +544,7 @@ mod tests {
             repeat: 0,
             told: None,
             waiting_in: None,
+            clock: String::new(),
         }
     }
 
@@ -612,10 +673,86 @@ mod tests {
         f.waiting_in = Some("Terminal 2".into());
         f.told = Some((String::new(), "{}".into(), false));
         let v = view(&f);
-        assert_eq!((v.icon, v.tone, v.kind), (AppIcon::Ask, Tone::Warning, Kind::Waiting));
+        assert_eq!((v.icon, v.tone, v.kind), (AppIcon::Lasts, Tone::Warning, Kind::Waiting));
         assert_eq!(v.pointer.as_deref(), Some("Waiting for you in Terminal 2"));
         assert!(v.answer.is_empty());
         assert_eq!(v.text, "asked you a question");
+    }
+
+    /// QA D11: an ask_user step, async or not, waits with no quote and
+    /// nothing to open, pointing to where to answer; answered, it quotes
+    /// the question once with the user's answer.
+    #[test]
+    fn a_question_waits_then_quotes_the_answer() {
+        let mut f = facts(cc(), Some(7), "Asked: Should I also archive the old ones?");
+        f.tag = Some(QUESTION.into());
+        f.waiting_in = Some("Terminal 2".into());
+        f.told = Some((String::new(), r#"{"request":"r1","status":"pending"}"#.into(), false));
+        let v = view(&f);
+        assert_eq!((v.icon, v.tone, v.kind, v.text.as_str()), (AppIcon::Ask, Tone::Warning, Kind::Waiting, "asks you a question"));
+        assert_eq!((v.pointer.as_deref(), v.quote.as_deref()), (Some("Answer in Terminal 2"), None));
+        assert!(v.answer.is_empty() && v.facts.is_empty(), "nothing to open while it waits");
+        f.outcome = "answered".into();
+        f.told = Some((String::new(), r#"{"step":7,"status":"answered","answer":"Only the shipped ones."}"#.into(), false));
+        let v = view(&f);
+        assert_eq!((v.icon, v.tone, v.kind, v.text.as_str()), (AppIcon::Ask, Tone::Success, Kind::Plain, "asked you a question"));
+        assert_eq!(v.quote.as_deref(), Some("“Should I also archive the old ones?”"));
+        assert_eq!(v.stamp.as_deref(), Some("You answered: “Only the shipped ones.”"));
+        assert!(v.pointer.is_none() && !v.answer.is_empty() && v.facts.is_empty());
+    }
+
+    /// QA D6b: waiting for the user's Commit, nothing to open (selected or
+    /// not); ended, its answer opens.
+    #[test]
+    fn a_wait_for_commit_has_no_answer_until_it_ends() {
+        let mut f = facts(cc(), Some(8), WAITS_FOR_COMMIT);
+        f.waiting_in = Some("Terminal 2".into());
+        f.told = Some((String::new(), r#"{"request":"r2","status":"pending"}"#.into(), false));
+        let v = view(&f);
+        assert_eq!((v.kind, v.text.as_str(), v.pointer.as_deref()), (Kind::Waiting, "waits for your Commit or Roll back", Some("Commit or Roll back in Terminal 2")));
+        assert!(v.answer.is_empty());
+        f.outcome = "committed".into();
+        let v = view(&f);
+        assert_eq!((v.text.as_str(), v.pointer.is_none(), v.answer.is_empty()), ("waited for your Commit or Roll back", true, false));
+    }
+
+    /// QA D8: a write asked on the card and declined stays in the log as
+    /// what it was: asked, your Don't run with its time, not run.
+    #[test]
+    fn a_declined_write_says_you_chose_dont_run() {
+        let mut f = facts(cc(), Some(5), "drop table archive");
+        f.name = Some("Drop the archive".into());
+        f.tag = Some(ASKED.into());
+        f.outcome = "declined".into();
+        f.clock = "17:07:10".into();
+        f.told = Some((String::new(), r#"{"status":"declined"}"#.into(), false));
+        let v = view(&f);
+        assert_eq!((v.icon, v.tone, v.text.as_str()), (AppIcon::Refused, Tone::Muted, "asked you to run “Drop the archive”"));
+        assert_eq!(v.stamp.as_deref(), Some("You chose Don’t run at 17:07:10."));
+        assert_eq!(v.facts, [Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false }]);
+        assert_eq!(v.answer, [("\"status\":".to_string(), "\"declined\"".to_string())]);
+        f.outcome = "not run: no answer".into();
+        let v = view(&f);
+        assert_eq!((v.text.as_str(), v.stamp.as_deref()), ("asked you to run “Drop the archive”", Some("You didn’t answer in 10 minutes.")));
+    }
+
+    /// QA D5, D10, D4: a run still going says so; your OK says when and
+    /// where; the agent's terminal is named once.
+    #[test]
+    fn running_allowed_and_named_once() {
+        let mut f = facts(cc(), Some(9), "select count(*) from orders");
+        f.name = Some("Slow count".into());
+        f.outcome = "running".into();
+        assert_eq!(view(&f).text, "is running “Slow count”");
+        f.outcome = "UPDATE 3".into();
+        f.tag = Some("approved".into());
+        f.clock = "16:41:18".into();
+        f.place = t2();
+        assert_eq!(view(&f).stamp.as_deref(), Some("You allowed it at 16:41:18, in Terminal 2."));
+        assert_eq!(view(&facts(cc(), Some(1), "Opened Claude Code · Terminal 2")).text, "opened Terminal 2");
+        assert_eq!(tab_label("Claude Code · Terminal 2", "Claude Code"), "Terminal 2");
+        assert_eq!(tab_label("Terminal 2", "Claude Code"), "Terminal 2");
+        assert_eq!(tab_label("Codex · Terminal 3", "Claude Code"), "Codex · Terminal 3");
     }
 
     #[test]
