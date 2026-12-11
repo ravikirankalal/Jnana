@@ -150,9 +150,10 @@ impl QueryTab {
             editor.set_cursor_position(lsp_types::Position::new(line, character), window, cx);
             editor.set_selected_range_with_direction(range.clone(), true, cx);
         });
-        // A tint that shows with or without the editor's focus; the user's
-        // next edit clears it.
-        let color = cx.theme().primary.opacity(0.14);
+        // The agent's tint (17l), with or without the editor's focus; the
+        // user's next edit or a save clears it. (Its 2 px Agent bar in the
+        // gutter comes with LineDiff, batch B.)
+        let color = jnana_ui::Tone::Agent.tint(cx);
         self.agent_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
         cx.notify();
     }
@@ -239,7 +240,7 @@ impl QueryTab {
                 .text_size(rems(0.8))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .when(tinted, |d| d.border_color(theme.primary.opacity(0.35)).bg(theme.primary.opacity(0.12)).text_color(theme.primary))
+                .when(tinted, |d| d.border_color(jnana_ui::Tone::Agent.line(cx)).bg(jnana_ui::Tone::Agent.tint(cx)).text_color(jnana_ui::Tone::Agent.fg(cx)))
                 .when(!tinted, |d| d.border_color(theme.border).bg(theme.muted).text_color(theme.foreground))
                 .hover(|s| s.opacity(0.85))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what is always allowed here").build(window, cx))
@@ -280,6 +281,24 @@ impl QueryTab {
                     })
                 })
         };
+        // During a code run's step (17l): "Code run c20, step 3: …", the
+        // run's chip and Stop code run.
+        let text = match &self.code_run {
+            Some(run) => super::agent_work::code_run_text(run, &strip.text),
+            None => strip.text.clone(),
+        };
+        let run_chip = self.code_run.as_ref().and_then(|r| r.chip.clone()).map(|c| super::agent_work::run_chip(c, cx));
+        let stop = self.code_run.as_ref().map(|r| {
+            let run = r.run.clone();
+            Button::new("query-agent-stop-run")
+                .outline()
+                .xsmall()
+                .label("Stop code run")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::StopCodeRun { run: run.clone() })))
+                .into_any_element()
+        });
+        let agent = jnana_ui::Tone::Agent;
+        let (agent_fg, agent_faint) = (agent.fg(cx), agent.faint(cx));
         let theme = cx.theme();
         Some(
             h_flex()
@@ -293,13 +312,15 @@ impl QueryTab {
                 .items_center()
                 .text_size(rems(0.8))
                 .text_color(theme.foreground)
-                .bg(theme.primary.opacity(0.07))
+                .bg(agent_faint)
                 .border_b_1()
                 .border_color(theme.border)
-                .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-                .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
-                .child(div().min_w_0().truncate().child(SharedString::from(strip.text.clone())))
+                .child(Icon::new(AppIcon::Agent).xsmall().text_color(agent_fg))
+                .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
+                .child(div().id("query-agent-strip-text").test_support().min_w_0().truncate().child(SharedString::from(text)))
                 .child(div().flex_1())
+                .children(run_chip)
+                .children(stop)
                 .children(state_chip)
                 .children(your_chip)
                 .children(agent_chip)

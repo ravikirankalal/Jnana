@@ -58,6 +58,8 @@ use crate::suggest::Key;
 
 mod agent_ui;
 pub use agent_ui::LineEdit;
+mod agent_work;
+pub use agent_work::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal};
 mod file_tab;
 mod gate_ui;
 pub use gate_ui::confirmation_question;
@@ -171,6 +173,18 @@ pub enum QueryTabEvent {
     /// page with its confirmation and releases there. The tab does nothing
     /// else.
     RequestRelease { connection: Uuid },
+    /// The strip's Stop code run during a code run's step (17l): the app
+    /// stops run `run` ("c20") as the status header's Stop does.
+    StopCodeRun { run: String },
+    /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
+    /// Needs you counts it.
+    DeleteAsked,
+    /// The user (or the app) answered the delete card.
+    DeleteAnswered(DeleteAnswer),
+    /// The tab's file went to the Trash on the user's Delete: the app
+    /// does what it does for a script trashed in the Scripts view (its
+    /// tabs keep their text, the Scripts tree follows).
+    FileTrashed(PathBuf),
 }
 
 /// Which output the lower pane shows.
@@ -655,6 +669,15 @@ pub struct QueryTab {
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
+    /// An agent opened this untitled tab (`open_file` with no path, 17l):
+    /// no file is made on its own; a save needs a path.
+    agent_untitled: bool,
+    /// The code run step the agent's strip names (17l).
+    code_run: Option<CodeRunStep>,
+    /// An agent's delete card, waiting for the user (17l).
+    delete_ask: Option<agent_work::DeleteAsk>,
+    /// When the user last changed the text (not the agent): "typing".
+    last_user_edit: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -843,6 +866,10 @@ impl QueryTab {
             run_when_shown: false,
             table_run_queued: false,
             pending_marks: Vec::new(),
+            agent_untitled: false,
+            code_run: None,
+            delete_ask: None,
+            last_user_edit: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
@@ -1875,6 +1902,8 @@ impl QueryTab {
         if self.agent_text.as_deref() != Some(self.editor.read(cx).value().as_ref()) {
             self.agent_range.clear(cx);
             self.agent_text = None;
+            // Not the agent's own edit: the user's (typing, paste, Format).
+            self.last_user_edit = Some(std::time::Instant::now());
         }
         self.file_marks = false;
         // Splitting again also updates the title (a query's name).
@@ -2928,7 +2957,10 @@ impl QueryTab {
 
     fn on_cancel(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        if self.waiting.is_some() {
+        // Esc on an agent's delete card is Don't delete.
+        if self.delete_ask.is_some() {
+            self.answer_delete(false, cx);
+        } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {
             self.cancel(cx);
@@ -4082,6 +4114,7 @@ impl Render for QueryTab {
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
             .children(self.render_agent_strip(cx))
+            .children(self.render_delete_card(cx))
             .children(self.render_file_bars(cx))
             .child(
             div()

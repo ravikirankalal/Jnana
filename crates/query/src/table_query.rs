@@ -171,6 +171,9 @@ pub struct ResultsControls {
     meta_superseded: bool,
     /// An agent's note under the grid (phase 9c): its name and the note.
     agent_note: Option<(String, String)>,
+    /// The table query as an agent last set it (17l): while the bar still
+    /// shows it, its pills carry the agent's tint.
+    agent_set: Option<TableQuery>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -213,6 +216,7 @@ impl ResultsControls {
             review: None,
             meta_superseded: false,
             agent_note: None,
+            agent_set: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -1325,6 +1329,9 @@ impl ResultsControls {
         let theme = cx.theme().clone();
         let is_table = self.table.is_some();
         let refined = self.query.is_refined();
+        // Pills an agent set (17l) carry its tint while the bar still shows
+        // its query; the user's own change makes them plain again.
+        let pill_bg = if self.agent_pills() { jnana_ui::Tone::Agent.tint(cx) } else { theme.muted };
         let chip = |id: SharedString| {
             h_flex()
                 .id(id)
@@ -1333,7 +1340,7 @@ impl ResultsControls {
                 .items_center()
                 .h(rems(1.4667))
                 .rounded(theme.radius)
-                .bg(theme.muted)
+                .bg(pill_bg)
                 .text_xs()
         };
         let remove = |id: SharedString, label: SharedString| {

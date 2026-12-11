@@ -439,7 +439,7 @@ mod tests {
     fn the_filter_matches_names_tables_and_sql() {
         let mut named = entry(2, Origin::User, "select * from refunds where created_at > now() - interval '7 days'", 5, true);
         named.name = Some("Refunds in the last 7 days".into());
-        named.agent = Some(AgentNote { name: "Claude Code".into(), reason: None });
+        named.agent = Some(AgentNote { name: "Claude Code".into(), reason: None, ..Default::default() });
         let other = entry(1, Origin::User, "select count(*) from customers", 5, true);
         let entries = vec![named, other];
         assert_eq!(build(&entries, false, "last 7").len(), 1);

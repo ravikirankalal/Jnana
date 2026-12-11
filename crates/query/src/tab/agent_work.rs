@@ -1,0 +1,439 @@
+//! Agent work in query, file and table tabs (phase 17, part 17l; canvas
+//! page "Query, table and file tabs", cases F1 to F9 and T1 to T7):
+//!
+//! - **An untitled tab held by an agent** (`open_file` with no path, F9):
+//!   "Query N", empty, on the agent's connection. No file is made on its
+//!   own: it saves only where `save_file` says ([`QueryTab::save_as`]).
+//! - **A table tab held by an agent** (`open_table`, T1): the tab the
+//!   sidebar opens, with the agent's strip; its rows and columns once the
+//!   table query has shown them.
+//! - **The delete card** (`delete_file`, F7): "RaviBot wants to delete
+//!   reports/old_totals.sql", Don't delete (focused; Esc) and Delete. It
+//!   asks like a write; Always allow never covers it (the app never
+//!   answers it). Delete moves the file to the system Trash.
+//! - **A code run's step on the strip**: "Code run c20, step 3: …" with the
+//!   run's chip and Stop code run.
+//!
+//! The app (the agent tools) opens the tabs, holds them for the agent and
+//! answers the tools; the tab shows what happens and reports the user's
+//! answer.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Window, div, rems,
+};
+use jnana_ui::Tone;
+use uuid::Uuid;
+
+use super::{QueryTab, QueryTabEvent, TableTarget};
+
+/// The strip's words while an agent works in a tab it opened.
+pub(crate) const FILE_STRIP: &str = "is working in this tab with you. Its edits are undone with ⌘Z.";
+pub(crate) const TABLE_STRIP: &str = "is working in this table. You can filter, sort and edit too.";
+
+/// How recent the user's last change must be, with the editor focused, to
+/// count as typing (a delete is then refused, nothing asked).
+const TYPING: Duration = Duration::from_secs(5);
+
+/// A code run's step, for the agent's strip (17l).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeRunStep {
+    /// The run's id as the user reads it ("c20").
+    pub run: String,
+    /// The step of the run (1-based).
+    pub step: u32,
+    /// The run's chip, kept current by the app ("3 steps · 6 s"); `None`
+    /// shows none.
+    pub chip: Option<String>,
+}
+
+/// The strip's text during a code run's step: "Code run c20, step 3: is
+/// running this file. Results and Messages show below."
+pub(crate) fn code_run_text(run: &CodeRunStep, text: &str) -> String {
+    format!("Code run {}, step {}: {text}", run.run, run.step)
+}
+
+/// The run's chip on the strip, in the agent's tone. (RunMark, from the
+/// design system, takes its place in batch B.)
+pub(crate) fn run_chip(text: String, cx: &App) -> AnyElement {
+    let agent = Tone::Agent;
+    let theme = cx.theme();
+    div()
+        .id("query-agent-run-chip")
+        .test_support()
+        .flex_none()
+        .h(rems(1.4667))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded(theme.radius)
+        .bg(agent.tint(cx))
+        .text_size(rems(0.8))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.foreground)
+        .child(SharedString::from(text))
+        .into_any_element()
+}
+
+/// A table tab an agent opened, once its rows show: what `open_table`
+/// answers (with the app's step and handle).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTableOpened {
+    /// "public.orders" (the name alone without a schema).
+    pub table: String,
+    /// Rows the tab shows (the table query's limit caps them).
+    pub rows: usize,
+    /// The server had more rows than the limit fetched.
+    pub truncated: bool,
+    pub columns: Vec<String>,
+}
+
+/// How the delete card was answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteAnswer {
+    /// The user chose Delete and the file is in the Trash.
+    Deleted,
+    /// The user chose Don't delete (or Esc).
+    Declined,
+    /// The card closed unanswered (the app took it back: the agent stopped,
+    /// left or was released).
+    NoAnswer,
+    /// The user chose Delete, but the move to the Trash failed; the file
+    /// is where it was.
+    Failed(String),
+}
+
+impl DeleteAnswer {
+    /// The answer's status word: "deleted", "declined", "no_answer",
+    /// "failed".
+    pub fn status(&self) -> &'static str {
+        match self {
+            DeleteAnswer::Deleted => "deleted",
+            DeleteAnswer::Declined => "declined",
+            DeleteAnswer::NoAnswer => "no_answer",
+            DeleteAnswer::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Why a delete was refused without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteRefusal {
+    /// The file has unsaved changes.
+    UnsavedChanges,
+    /// The user is typing in it.
+    UserTyping,
+    /// The tab has no file to delete (untitled, or already trashed).
+    NoFile,
+    /// A delete card is already open in this tab.
+    AlreadyAsking,
+}
+
+impl DeleteRefusal {
+    /// The error code the agent gets.
+    pub fn code(self) -> &'static str {
+        match self {
+            DeleteRefusal::UnsavedChanges | DeleteRefusal::UserTyping => "unsaved_changes",
+            DeleteRefusal::NoFile => "no_file",
+            DeleteRefusal::AlreadyAsking => "already_asking",
+        }
+    }
+
+    /// The message, in plain words.
+    pub fn message(self) -> &'static str {
+        match self {
+            DeleteRefusal::UnsavedChanges => "the file has unsaved changes; nothing was asked",
+            DeleteRefusal::UserTyping => "the user is typing in this file; nothing was asked",
+            DeleteRefusal::NoFile => "this tab has no file on disk to delete",
+            DeleteRefusal::AlreadyAsking => "this tab already asks the user to delete its file",
+        }
+    }
+}
+
+type OnAnswer = Box<dyn FnOnce(DeleteAnswer, &mut App)>;
+
+/// The delete card while it waits.
+pub(crate) struct DeleteAsk {
+    agent: String,
+    /// The path as the user reads it ("reports/old_totals.sql").
+    shown: String,
+    reason: String,
+    path: PathBuf,
+    focus: FocusHandle,
+    /// Delete was chosen; the move to the Trash is under way.
+    deleting: bool,
+    on_answer: Option<OnAnswer>,
+}
+
+impl QueryTab {
+    /// A new untitled query tab on `connection`, opened by `agent`
+    /// (`open_file` with no path): "Query N", empty, with the agent's
+    /// strip. No file is made on its own, not even by a first edit; it is
+    /// saved only with a path ([`Self::save_as`]), until then ⌘S asks where.
+    pub fn new_agent_untitled(connection: Uuid, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(Some(connection), String::new(), false, window, cx);
+        this.agent_untitled = true;
+        this.set_agent_strip(Some((agent, None, FILE_STRIP)), cx);
+        this
+    }
+
+    /// Whether this is an agent's untitled tab that was never saved.
+    pub fn is_agent_untitled(&self) -> bool {
+        self.agent_untitled && self.file.is_none()
+    }
+
+    /// The text's lines as an agent counts them: 0 for an empty tab.
+    pub fn line_count(&self, cx: &App) -> usize {
+        self.sql(cx).lines().count()
+    }
+
+    /// `schema.name`'s table tab on `connection`, opened by `agent`
+    /// (`open_table`): the tab the sidebar opens (its table query runs at
+    /// once), with the agent's strip. Its rows: [`Self::agent_table_opened`]
+    /// once [`QueryTabEvent::RunningChanged`] says the query ended.
+    pub fn new_agent_table(connection: Uuid, target: TableTarget, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new_table(connection, target, window, cx);
+        this.set_agent_strip(Some((agent, None, TABLE_STRIP)), cx);
+        this
+    }
+
+    /// A table tab's table, rows shown and columns, once the grid shows its
+    /// table query's rows; `None` before (still running, or the grid shows
+    /// another statement's rows) and in a regular tab.
+    pub fn agent_table_opened(&self, cx: &App) -> Option<AgentTableOpened> {
+        let target = self.table_target()?;
+        let controls = self.results_ui.read(cx);
+        if !controls.agent_ready() {
+            return None;
+        }
+        let rows = controls.agent_rows(0, cx)?;
+        let table = if target.schema().is_empty() { target.name().to_string() } else { format!("{}.{}", target.schema(), target.name()) };
+        Some(AgentTableOpened { table, rows: rows.shown, truncated: rows.truncated, columns: rows.columns })
+    }
+
+    /// Shows (or clears) the code run's step on the agent's strip: "Code
+    /// run c20, step 3: …", its chip and Stop code run. The app sets it
+    /// when a run's step acts in this tab and clears it after.
+    pub fn set_code_run_step(&mut self, step: Option<CodeRunStep>, cx: &mut Context<Self>) {
+        if self.code_run != step {
+            self.code_run = step;
+            cx.notify();
+        }
+    }
+
+    /// The code run step the strip names.
+    pub fn code_run_step(&self) -> Option<&CodeRunStep> {
+        self.code_run.as_ref()
+    }
+
+    /// Takes the agent's tint off the lines it changed: a save, or the
+    /// app when the agent releases the file.
+    pub fn clear_agent_tint(&mut self, cx: &mut Context<Self>) {
+        if self.agent_text.take().is_some() || !self.agent_range.get_ranges(cx).is_empty() {
+            self.agent_range.clear(cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether the user is typing in the tab: the editor has the keyboard
+    /// and the user changed the text in the last few seconds.
+    pub fn user_typing(&self, window: &Window, cx: &App) -> bool {
+        self.editor.focus_handle(cx).is_focused(window) && self.last_user_edit.is_some_and(|at| at.elapsed() < TYPING)
+    }
+
+    /// Asks the user, in this tab, whether `agent` may delete its file
+    /// (`delete_file`): the card "RaviBot wants to delete
+    /// reports/old_totals.sql" (`shown`: the path as the user reads it),
+    /// the agent's `reason`, Don't delete (focused; Esc) and Delete.
+    /// Refused, nothing asked, when the file has unsaved changes or the
+    /// user is typing in it. `on_answer` gets the answer once (never for
+    /// a tab closed while it asks: the app counts that as no answer);
+    /// [`QueryTabEvent::DeleteAnswered`] says it too.
+    pub fn ask_delete(
+        &mut self,
+        agent: &str,
+        shown: &str,
+        reason: &str,
+        on_answer: impl FnOnce(DeleteAnswer, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), DeleteRefusal> {
+        if self.delete_ask.is_some() {
+            return Err(DeleteRefusal::AlreadyAsking);
+        }
+        let path = self.file_path().map(std::path::Path::to_path_buf).filter(|p| p.exists()).ok_or(DeleteRefusal::NoFile)?;
+        if self.is_unsaved(cx) {
+            return Err(DeleteRefusal::UnsavedChanges);
+        }
+        if self.user_typing(window, cx) {
+            return Err(DeleteRefusal::UserTyping);
+        }
+        let focus = cx.focus_handle();
+        // Don't delete holds the keyboard: Return never deletes.
+        focus.focus(window, cx);
+        self.delete_ask = Some(DeleteAsk {
+            agent: agent.to_string(),
+            shown: shown.to_string(),
+            reason: reason.to_string(),
+            path,
+            focus,
+            deleting: false,
+            on_answer: Some(Box::new(on_answer)),
+        });
+        cx.emit(QueryTabEvent::DeleteAsked);
+        cx.notify();
+        Ok(())
+    }
+
+    /// The agent whose delete card waits in this tab (Needs you counts it).
+    pub fn delete_asking(&self) -> Option<&str> {
+        self.delete_ask.as_ref().map(|a| a.agent.as_str())
+    }
+
+    /// Closes the delete card unanswered (the agent stopped, left or was
+    /// released): the answer is `no_answer`. Not while the Trash move is
+    /// under way (the user already chose).
+    pub fn cancel_delete_ask(&mut self, cx: &mut Context<Self>) {
+        if self.delete_ask.as_ref().is_some_and(|a| !a.deleting) {
+            self.finish_delete(DeleteAnswer::NoAnswer, cx);
+        }
+    }
+
+    /// The user's answer on the card: Delete (`true`) moves the file to the
+    /// Trash, then answers; Don't delete answers at once.
+    pub fn answer_delete(&mut self, delete: bool, cx: &mut Context<Self>) {
+        let Some(ask) = self.delete_ask.as_mut() else { return };
+        if ask.deleting {
+            return;
+        }
+        if !delete {
+            self.finish_delete(DeleteAnswer::Declined, cx);
+            return;
+        }
+        ask.deleting = true;
+        let path = ask.path.clone();
+        cx.notify();
+        let job = cx.background_spawn({
+            let path = path.clone();
+            async move { trash::delete(&path).map_err(|e| e.to_string()) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            _ = this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    cx.emit(QueryTabEvent::FileTrashed(path));
+                    this.finish_delete(DeleteAnswer::Deleted, cx);
+                }
+                Err(e) => this.finish_delete(DeleteAnswer::Failed(format!("Couldn’t move it to the Trash: {e}")), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn finish_delete(&mut self, answer: DeleteAnswer, cx: &mut Context<Self>) {
+        let Some(mut ask) = self.delete_ask.take() else { return };
+        if let Some(on_answer) = ask.on_answer.take() {
+            on_answer(answer.clone(), cx);
+        }
+        cx.emit(QueryTabEvent::DeleteAnswered(answer));
+        cx.notify();
+    }
+
+    /// The delete card under the strip: Warning faint with its line, as a
+    /// write's card waits (canvas F7).
+    pub(super) fn render_delete_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ask = self.delete_ask.as_ref()?;
+        let warning = Tone::Warning;
+        let (line, faint) = (warning.line(cx), warning.faint(cx));
+        let theme = cx.theme();
+        let text_line = |id: &'static str, text: String| {
+            div().id(id).test_support().text_size(rems(0.8)).text_color(theme.foreground).child(SharedString::from(text))
+        };
+        let deleting = ask.deleting;
+        let reason = (!ask.reason.trim().is_empty()).then(|| text_line("query-delete-why", format!("Why: {}", ask.reason.trim())));
+        Some(
+            v_flex()
+                .id("query-delete-card")
+                .test_support()
+                .flex_none()
+                .mx_3()
+                .my_1p5()
+                .px(rems(0.8))
+                .py(rems(0.6667))
+                .gap(rems(0.4))
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(line)
+                .bg(faint)
+                .text_color(theme.foreground)
+                .child(
+                    div()
+                        .id("query-delete-title")
+                        .test_support()
+                        .text_size(rems(0.8667))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(SharedString::from(format!("{} wants to delete {}", ask.agent, ask.shown))),
+                )
+                .child(text_line(
+                    "query-delete-trash",
+                    if deleting { "Moving it to the Trash…".to_string() } else { "It moves to the Trash; you can put it back from there".to_string() },
+                ))
+                .children(reason)
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .pt(rems(0.1333))
+                        .child(
+                            Button::new("query-delete-decline")
+                                .outline()
+                                .small()
+                                .label("Don’t delete")
+                                .track_focus(&ask.focus)
+                                .disabled(deleting)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer_delete(false, cx))),
+                        )
+                        .child(
+                            Button::new("query-delete-confirm")
+                                .danger()
+                                .small()
+                                .label("Delete")
+                                .disabled(deleting)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer_delete(true, cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CodeRunStep, DeleteAnswer, DeleteRefusal, code_run_text};
+
+    #[test]
+    fn the_strip_names_the_run_and_its_step() {
+        let run = CodeRunStep { run: "c20".into(), step: 3, chip: Some("3 steps · 6 s".into()) };
+        assert_eq!(
+            code_run_text(&run, "is running this file. Results and Messages show below."),
+            "Code run c20, step 3: is running this file. Results and Messages show below."
+        );
+    }
+
+    #[test]
+    fn delete_answers_and_refusals_have_their_codes() {
+        assert_eq!(DeleteAnswer::Deleted.status(), "deleted");
+        assert_eq!(DeleteAnswer::Declined.status(), "declined");
+        assert_eq!(DeleteAnswer::NoAnswer.status(), "no_answer");
+        assert_eq!(DeleteAnswer::Failed("x".into()).status(), "failed");
+        assert_eq!(DeleteRefusal::UnsavedChanges.code(), "unsaved_changes");
+        assert_eq!(DeleteRefusal::UserTyping.code(), "unsaved_changes", "typing counts as unsaved changes");
+        assert_eq!(DeleteRefusal::NoFile.code(), "no_file");
+    }
+}

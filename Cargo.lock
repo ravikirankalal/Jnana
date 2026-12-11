@@ -4601,6 +4601,7 @@ dependencies = [
  "serde_json",
  "sqlformat",
  "tokio",
+ "trash",
  "uuid",
 ]
 

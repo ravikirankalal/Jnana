@@ -148,8 +148,22 @@ impl ResultsControls {
             self.query.limit = limit;
         }
         self.agent_note = None;
+        self.agent_set = Some(self.query.clone());
         self.query_changed(window, cx);
         Ok(())
+    }
+
+    /// Whether the bar's pills are the agent's (17l): it set the table
+    /// query and the user hasn't changed it since.
+    pub fn agent_pills(&self) -> bool {
+        self.agent_set.as_ref().is_some_and(|q| *q == self.query && q.is_refined())
+    }
+
+    /// Rows (view rows) an agent marked, for its tint (17l).
+    pub fn agent_marked_rows(&self, cx: &App) -> Vec<usize> {
+        let Some(grid) = self.grid() else { return Vec::new() };
+        let g = grid.read(cx).delegate();
+        (0..g.row_count()).filter(|r| g.is_marked(*r)).collect()
     }
 
     /// Whether the grid shows the table query's rows (not the user's own
@@ -279,7 +293,7 @@ impl ResultsControls {
         }
         grid.update(cx, |t, cx| {
             for (row, c, value) in resolved {
-                t.delegate_mut().set_cell_value(row, c, value);
+                t.delegate_mut().set_agent_cell_value(row, c, value);
             }
             cx.notify();
         });
@@ -314,7 +328,7 @@ impl ResultsControls {
                 .px_3()
                 .py_1()
                 .rounded(theme.radius)
-                .bg(theme.primary.opacity(0.07))
+                .bg(jnana_ui::Tone::Agent.faint(cx))
                 .text_size(rems(0.8))
                 .child(
                     h_flex()
