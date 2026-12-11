@@ -55,7 +55,7 @@ renderVals() {
       strip: 'Running code: ' + R, chip: '5 steps · 40 s', pill: 'Claude Code · running code on shop-dev · 5 steps' }, true),
     P({ run: true, dot: false, pillDot: false, tone: 'warning', title: 'Claude Code is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), band: '22-29', waits: '25-29', live: true, railLabel: 'Waiting 1 min 30 s',
       strip: 'Waiting for your OK · code run: ' + R, chip: '8 steps · 2 min 28 s', pill: 'Claude Code is waiting for your OK on shop-dev · code run' }, true),
-    P({ title: 'Claude Code is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), band: '20-29', waits: '23-29', railLabel: 'Stopped by you 15:14:05',
+    P({ title: 'Claude Code is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), band: '20-29', waits: '23-29', railLabel: 'Stopped 15:14:05',
       strip: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', pill: 'Claude Code · active on shop-dev' }, true),
     P({ tone: 'muted', ring: true, title: 'No agent holds shop-dev', sub: 'You released it at 15:12:05. Code run c4 ended with it.', slots: z({ 23: 2, 27: 1, 28: 4 }), band: '27-29', railLabel: 'Ended 15:12:05',
       who: 'Yours', strip: 'You released shop-dev at 15:12:05.', pill: 'Claude Code connected · holds no connection', pillTone: 'muted', pillRing: true }, true),

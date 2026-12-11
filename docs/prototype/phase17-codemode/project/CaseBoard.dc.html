@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scenarios of a code run</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <div style="{{s.h1}}">{{g.title}}</div>
+    <div style="{{s.muted}}">{{g.sub}}</div>
+  </div>
+  <div style="{{s.grid}}">
+    <sc-for list="{{g.columns}}" as="col" hint-placeholder-count="3">
+      <div style="{{s.col}}">
+        <sc-for list="{{col.ids}}" as="k" hint-placeholder-count="2">
+          <dc-import name="Case" case="{{k.id}}" theme="{{theme}}" hint-size="370px,640px"></dc-import>
+        </sc-for>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"group":{"editor":"enum","options":["lifecycle","needs","outcomes","endings","limits","concurrency","saved"],"default":"lifecycle"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"height":{"editor":"number","default":1100},"$preview":{"width":1314,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const t = window.JN.theme(theme);
+    const G = {
+      lifecycle: { title: 'Lifecycle: a run starts, goes quiet, is picked up, completes', sub: 'Running with steps is Main; waiting with the paused answer is Waiting. These are the rest of a run’s life, in Agent activity with the terminal part that matters under it.', columns: [['L1', 'L4'], ['L2', 'L5'], ['L3']] },
+      needs: { title: 'Needs you, inside a run', sub: 'The Allow card is Waiting. Each prompt lives in the terminal only; the log points to it. The code waits with it, and Needs you counts it.', columns: [['N1'], ['N2'], ['N3']] },
+      outcomes: { title: 'Step outcomes inside a run: caught by the code, or not', sub: 'A refused, declined or failed step throws a JnanaError in the code. One column per outcome. Top: the code catches it and goes on. Below: it doesn’t, and the run ends Error. The answer is never silent about the step.', columns: [['O1', 'O5'], ['O2', 'O6'], ['O3', 'O7'], ['O4', 'O8']] },
+      endings: { title: 'More endings', sub: 'Stopped while a card waits is Stopped; Release and the hold freeing are Released and Left. These are Stop at the two other moments, and a run Jnana’s quit ended.', columns: [['E1'], ['E2'], ['E3']] },
+      limits: { title: 'The four limits', sub: 'Code time, Whole run and Steps stop a run “at a limit” (Warning). Memory is drawn both ways, as open item 4 asks. Runs over ten steps fold to their last five, here and in the results’ Activity.', columns: [['X1', 'X4'], ['X2', 'X5'], ['X3']] },
+      concurrency: { title: 'At the same time', sub: 'One run per agent session; agents each with a run; one run spread over terminals and connections.', columns: [['K1'], ['K2'], ['K3']] },
+      saved: { title: 'Saved code', sub: 'Saving is a step; running saved code is steps like any. The code is never shown, and the only place saved code is counted or cleared is the Preferences line (Prefs, Preferences states).', columns: [['S1'], ['S2']] }
+    };
+    const g = G[this.props.group ?? 'lifecycle'] || G.lifecycle;
+    const h = Number(this.props.height ?? 1100) || 1100;
+    const cols = g.columns.length;
+    const w = 80 + cols * 370 + (cols - 1) * 32;
+    return {
+      theme, g: Object.assign({}, g, { columns: g.columns.map(ids => ({ ids: ids.map(id => ({ id })) })) }),
+      s: {
+        root: 'width: ' + w + 'px; height: ' + h + 'px; box-sizing: border-box; padding: 32px 40px; display: flex; flex-direction: column; gap: 22px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'max-width: 1100px; font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
+        grid: 'display: flex; gap: 32px; align-items: flex-start;',
+        col: 'width: 370px; display: flex; flex-direction: column; gap: 36px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

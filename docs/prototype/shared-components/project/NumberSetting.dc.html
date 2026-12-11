@@ -13,15 +13,15 @@
 <style>body{margin:0}</style>
 </helmet>
 <div role="group" aria-label="{{label}}" style="{{s.wrap}}">
-  <div style="{{s.text}}"><label for="{{id}}" style="{{s.label}}">{{label}}</label><sc-if value="{{hasNote}}" hint-placeholder-val="{{ true }}"><div style="{{s.note}}">{{note}}</div></sc-if></div>
+  <div style="{{s.text}}"><label for="{{id}}" style="{{s.label}}">{{label}}</label><sc-if value="{{hasNote}}" hint-placeholder-val="{{ true }}"><div style="{{s.note}}">{{note}}</div></sc-if><sc-if value="{{hasError}}" hint-placeholder-val="{{ false }}"><div id="{{id}}-error" role="alert" style="{{s.error}}">{{error}}</div></sc-if></div>
   <span style="{{s.field}}">
-    <input id="{{id}}" type="text" inputmode="numeric" value="{{value}}" aria-describedby="{{id}}-unit" style="{{s.input}}">
+    <input id="{{id}}" type="text" inputmode="numeric" value="{{value}}" aria-invalid="{{invalid}}" aria-describedby="{{describedBy}}" style="{{s.input}}">
     <span id="{{id}}-unit" style="{{s.unit}}">{{unit}}</span>
   </span>
   <button type="button" aria-disabled="{{atDefault}}" title="{{resetTitle}}" style="{{s.reset}}">Reset to default</button>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"Memory"},"note":{"editor":"text","default":"A ceiling on the run’s memory, not a reservation. 16 to 256 MB."},"value":{"editor":"text","default":"96"},"unit":{"editor":"text","default":"MB"},"default":{"editor":"text","default":"64"},"focus":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":640,"height":52}}'>
+<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"Memory"},"note":{"editor":"text","default":"A ceiling on the run’s memory, not a reservation. 16 to 256 MB."},"value":{"editor":"text","default":"96"},"unit":{"editor":"text","default":"MB"},"default":{"editor":"text","default":"64"},"focus":{"editor":"boolean","default":false},"error":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":640,"height":52}}'>
 class Component extends DCLogic {
   renderVals() {
     const p = this.props;
@@ -33,16 +33,24 @@ class Component extends DCLogic {
     const defText = def + (unit ? ' ' + unit : '');
     const focus = on(p.focus);
     const note = p.note ?? 'A ceiling on the run’s memory, not a reservation. 16 to 256 MB.';
+    // New for phase 17, waiting for review: error, a value Preferences won't take. The field takes the
+    // Danger line, the message sits under the note, and the value is not saved until it is in range.
+    const error = p.error ?? '';
+    const bad = error !== '';
+    const id = 'num-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const ring = bad ? t.tone.danger.fg : focus ? t.primary : t.border;
     // A Preferences row: label and note, a number field with its unit, and Reset to default, which is
     // enabled only while the value differs from the default. The note names the default.
     return {
-      id: 'num-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-'), label, note: note + ' Default ' + defText + '.', hasNote: true, value, unit,
+      id, label, note: note + ' Default ' + defText + '.', hasNote: true, value, unit,
+      error, hasError: bad, invalid: bad ? 'true' : 'false', describedBy: id + '-unit' + (bad ? ' ' + id + '-error' : ''),
       atDefault: changed ? 'false' : 'true', resetTitle: changed ? 'Back to ' + defText : 'Already the default',
       s: {
         wrap: 'width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 16px; padding: 8px 12px; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px; color: ' + t.fg + ';',
         text: 'flex: 1; min-width: 0;', label: 'display: block; font-weight: 500;', note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        error: 'font-size: 12px; line-height: 17px; color: ' + t.tone.danger.fg + ';',
         field: 'flex: none; display: inline-flex; align-items: center; gap: 8px;',
-        input: 'width: 72px; height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + (focus ? t.primary : t.border) + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 400 13px ' + t.sans + '; text-align: right; font-variant-numeric: tabular-nums;' + (focus ? ' box-shadow: 0 0 0 2px ' + t.tone.agent.tint + ';' : ''),
+        input: 'width: 72px; height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + ring + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 400 13px ' + t.sans + '; text-align: right; font-variant-numeric: tabular-nums;' + (bad ? ' box-shadow: 0 0 0 2px ' + t.tone.danger.tint + ';' : focus ? ' box-shadow: 0 0 0 2px ' + t.tone.agent.tint + ';' : ''),
         unit: 'width: 38px; font-size: 12.5px; color: ' + t.mutedFg + ';',
         reset: 'flex: none; height: 24px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: transparent; font: 500 12px ' + t.sans + '; white-space: nowrap; ' + (changed ? 'color: ' + t.fg + '; cursor: pointer;' : 'color: ' + t.mutedFg + '; opacity: 0.5;')
       }

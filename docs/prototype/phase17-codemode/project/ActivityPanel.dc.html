@@ -134,8 +134,8 @@ renderVals() {
     const ck = (time, sess, n, lim) => step(time, sess, n, 'select o.id, o.total, oi.qty, p.price from orders o join order_items oi on oi.order_id = o.id join products p … offset ' + lim + ';', '0.9 s', '50,000 rows');
     rows = [
       c2(false), c1(true),
-      note('Steps 1 to 38 · Show 38 more', ''),
-      ck('14:41:09', 41, 39, '1900000'), ck('14:41:12', 42, 40, '1950000'), ck('14:41:15', 43, 41, '2000000'),
+      note('Steps 1 to 36 · Show 36 more', ''),
+      ck('14:41:03', 39, 37, '1800000'), ck('14:41:06', 40, 38, '1850000'), ck('14:41:09', 41, 39, '1900000'), ck('14:41:12', 42, 40, '1950000'), ck('14:41:15', 43, 41, '2000000'),
       note('Memory reached 64 MB holding step 41’s rows; the code after it didn’t run', 'Error · Memory, 64 MB', 'danger')
     ];
     d = { aria: 'Code run c1', tone: 'danger', reason: 'Check every order total against its items', by: 'Code run c1 · steps 3–43',

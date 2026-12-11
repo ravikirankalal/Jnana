@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How a code run counts in the tabs</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <div style="{{s.h1}}">How a code run counts in Agent activity’s tabs</div>
+    <div style="{{s.muted}}">A run’s steps are entries like any other and count by what happened to them. The run’s own line (RunHead) is not counted; it shows in a tab whenever one of its steps does, so a step is never shown without its run.</div>
+  </div>
+  <div style="display: flex; gap: 40px; align-items: flex-start">
+    <div style="display: flex; flex-direction: column; gap: 10px; width: 640px">
+      <div style="{{s.label}}">The rule</div>
+      <table style="{{s.table}}">
+        <thead><tr><th style="{{s.thL}}">Entry</th><sc-for list="{{cols}}" as="c" hint-placeholder-count="4"><th style="{{s.th}}">{{c}}</th></sc-for></tr></thead>
+        <tbody>
+          <sc-for list="{{rules}}" as="r" hint-placeholder-count="6">
+            <tr><td style="{{s.tdL}}"><div style="font-weight: 500">{{r.kind}}</div><div style="{{s.small}}">{{r.eg}}</div></td><sc-for list="{{r.cells}}" as="x" hint-placeholder-count="4"><td style="{{x.style}}">{{x.t}}</td></sc-for></tr>
+          </sc-for>
+        </tbody>
+      </table>
+      <div style="{{s.small}}">Needs you counts a step only while it waits; once you choose, it moves to what happened (Changes, Problems or neither). Not run includes a step whose card was cancelled when the run ended.</div>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 10px; width: 520px">
+      <div style="{{s.label}}">Code run c4’s moments, as drawn on the Code mode page</div>
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <sc-for list="{{moments}}" as="m" hint-placeholder-count="6">
+          <div style="display: flex; align-items: center; gap: 12px">
+            <div style="width: 130px; flex: none"><div style="font-weight: 500">{{m.name}}</div><div style="{{s.small}}">{{m.board}}</div></div>
+            <dc-import name="Tabs" theme="{{theme}}" items="{{m.tabs}}" value="All" hint-size="370px,31px"></dc-import>
+          </div>
+        </sc-for>
+      </div>
+      <div style="{{s.label}} padding-top: 8px">Problems, after you stopped c4</div>
+      <div style="{{s.panel}}">
+        <dc-import name="Tabs" theme="{{theme}}" items="All:10, Needs you, Changes, Problems:1" value="Problems" hint-size="370px,31px"></dc-import>
+        <div style="display: flex; flex-direction: column; gap: 1px; padding: 8px 6px 6px">
+          <dc-import name="RunHead" theme="{{theme}}" reason="Expire stale pending orders that were never paid" meta="code run c4 · steps 258–265 · 2 min 40 s" tone="muted" ended="true" outcome="Stopped by you · 7 done, the rest not run" time="15:11:25" hint-size="358px,84px"></dc-import>
+          <dc-import name="EventRow" theme="{{theme}}" icon="ban" tone="muted" actor="" actor-kind="agent" mark="" sentence="" quote="" pointer="" answer="" answer-open="false" variant="full" quiet="false" selected="false" text="wanted to run “Expire the stale pending orders”" time="15:12:23" link="Terminal 1" link-icon="terminal" link-detail="· block 8" stamp="Cancelled at 15:14:05: you stopped the code run." facts="Result=Not run" run="ended" run-end="true" rail="true" rail-end="true" hint-size="358px,100px"></dc-import>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() {
+  const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+  const t = window.JN.theme(theme);
+  const cols = ['All', 'Needs you', 'Changes', 'Problems'];
+  const R = (kind, eg, marks, tones) => ({ kind, eg, cells: marks.map((m, i) => ({ t: m ? '●' : '—', tone: m ? tones[i] : 'muted' })) });
+  const rules = [
+    R('The run’s line (RunHead)', 'Not counted. Shown with any of its steps.', [0, 0, 0, 0], []),
+    R('A step that read', 'described, ran a SELECT, saved code', [1, 0, 0, 0], ['normal']),
+    R('A step waiting for you', 'your OK, your answer, your Commit', [1, 1, 0, 0], ['normal', 'warning']),
+    R('A write that ran', 'the UPDATE after Allow or Always allow', [1, 0, 1, 0], ['normal', '', 'normal']),
+    R('Refused, declined, failed, not run', 'Read only, Don’t run, dry run or database error, cancelled', [1, 0, 0, 1], ['normal', '', '', 'danger']),
+    R('Lines about the agent', 'opened a terminal, told busy, left, released', [1, 0, 0, 0], ['normal'])
+  ].map(r => Object.assign(r, { cells: r.cells.map(c => ({ t: c.t, style: 'padding: 8px 10px; text-align: center; border-top: 1px solid ' + t.border + '; color: ' + (c.tone === 'muted' ? t.mutedFg : c.tone === 'warning' ? t.tone.warning.fg : c.tone === 'danger' ? t.tone.danger.fg : t.fg) + ';' })) }));
+  const moments = [
+    { name: 'Running code', board: 'Main, step 6', tabs: 'All:8, Needs you, Changes, Problems' },
+    { name: 'Waiting for your OK', board: 'Waiting, step 8', tabs: 'All:10, Needs you:1:warning, Changes, Problems' },
+    { name: 'Waiting for your Commit', board: 'Every scenario, L3', tabs: 'All:12, Needs you:1:warning, Changes:1, Problems' },
+    { name: 'Stopped by you', board: 'Stopped', tabs: 'All:10, Needs you, Changes, Problems:1' },
+    { name: 'Ended by Release', board: 'Released', tabs: 'All:8, Needs you, Changes, Problems:1' },
+    { name: 'Hold freed', board: 'Left', tabs: 'All:12, Needs you, Changes, Problems:1' }
+  ];
+  const cell = 'padding: 8px 10px; text-align: left; border-top: 1px solid ' + t.border + ';';
+  return {
+    theme, cols, rules, moments,
+    s: {
+      root: 'width: 1280px; height: 800px; box-sizing: border-box; padding: 32px 40px; display: flex; flex-direction: column; gap: 22px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+      h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+      muted: 'max-width: 1100px; font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
+      small: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      label: 'font-size: 11.5px; line-height: 16px; font-weight: 600; letter-spacing: 0.02em; color: ' + t.mutedFg + ';',
+      table: 'width: 100%; border-collapse: collapse; border: 1px solid ' + t.border + '; border-radius: 8px; font-size: 13px;',
+      thL: 'padding: 8px 10px; text-align: left; font-weight: 500; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + ';',
+      th: 'width: 78px; padding: 8px 10px; text-align: center; font-weight: 500; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + ';',
+      tdL: cell,
+      panel: 'width: 370px; display: flex; flex-direction: column; border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.chrome + ';'
+    }
+  };
+}
+}
+</script>
+</body>
+</html>
