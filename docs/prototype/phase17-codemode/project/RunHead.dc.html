@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RunHead</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="group" aria-label="{{aria}}" style="{{s.wrap}}">
+  <div style="{{s.head}}">
+    <span style="{{s.markBox}}"><dc-import name="RunMark" tone="{{tone}}" ended="{{ended}}" label="{{markLabel}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></span>
+    <div style="{{s.reason}}">{{reason}}</div>
+    <sc-if value="{{hasAnswer}}" hint-placeholder-val="{{ true }}"><span style="{{s.ansBtn}}"><dc-import name="IconButton" icon="braces" tone="muted" variant="ghost" size="xsmall" pressed="{{answerOpen}}" expanded="{{expanded}}" label="Exact answer" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></sc-if>
+    <span style="{{s.time}}">{{time}}</span>
+  </div>
+  <div style="{{s.body}}">
+    <div style="{{s.meta}}">{{meta}}</div>
+    <div style="{{s.outcome}}">{{outcome}}</div>
+    <sc-if value="{{hasPointer}}" hint-placeholder-val="{{ false }}"><dc-import name="PointerRow" text="{{pointer}}" theme="{{theme}}" hint-size="300px,26px"></dc-import></sc-if>
+  </div>
+  <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="Exact answer the agent got" style="{{s.answer}}"><dc-import name="Disclosure" trigger="external" label="Exact answer" open="{{yes}}" lines="{{answer}}" theme="{{theme}}" hint-size="300px,60px"></dc-import></div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"reason":{"editor":"text","default":"Expire stale pending orders that were never paid"},"meta":{"editor":"text","default":"code run c4 · steps 258–263 · 56 s"},"tone":{"editor":"text","default":"agent"},"ended":{"editor":"boolean","default":false},"outcome":{"editor":"text","default":"Running code · step 6"},"pointer":{"editor":"text","default":""},"time":{"editor":"text","default":"15:11:25"},"answer":{"editor":"text","default":""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":84}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const p = this.props;
+    const theme = p.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const on = v => v === true || v === 'true';
+    const s = (x) => x !== undefined && x !== null && x !== '';
+    const toneName = p.tone ?? 'agent';
+    const tone = t.tone[toneName] || t.tone.agent;
+    const ended = on(p.ended);
+    const answer = p.answer ?? '';
+    const answerOpen = on(p.answerOpen) && s(answer);
+    const selected = on(p.selected), hover = on(p.hover);
+    const reason = p.reason ?? 'Expire stale pending orders that were never paid';
+    // A code run inside an agent's thread: its head sits on the thread line (like an entry), and its steps
+    // (EventRow run="live" | "ended") hang from it on the run's own line. While the run lives, the head is
+    // tinted in its tone (Agent running, Warning waiting for you); once ended it is plain. Like every entry
+    // of the log it holds no button that acts: Stop code run is the StatusHeader's action and the strip's.
+    let wrap = 'margin-left: 13px; width: calc(100% - 13px); box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 7px 8px 6px 0; border-left: 2px solid ' + t.tone.agent.tint + '; border-radius: 0 6px 6px 0; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px; color: ' + t.fg + ';';
+    if (selected) wrap += ' background: ' + t.tone.agent.tint + ';';
+    else if (!ended) wrap += ' background: ' + tone.faint + ';';
+    else if (hover) wrap += ' background: ' + t.tone.agent.faint + ';';
+    const markBg = ended && !selected && !hover ? t.chrome : 'linear-gradient(' + (selected ? t.tone.agent.tint : (ended ? t.tone.agent.faint : tone.faint)) + ', ' + (selected ? t.tone.agent.tint : (ended ? t.tone.agent.faint : tone.faint)) + '), ' + t.chrome;
+    const showAnswer = hover || selected || answerOpen;
+    return {
+      theme, yes: true, reason, meta: p.meta ?? 'code run c4 · steps 258–263 · 56 s', tone: toneName, ended,
+      markLabel: ended ? 'Code run, ended' : 'Code run, live',
+      aria: 'Code run: ' + reason,
+      outcome: p.outcome ?? 'Running code · step 6',
+      pointer: p.pointer ?? '', hasPointer: s(p.pointer),
+      time: p.time ?? '15:11:25', answer, hasAnswer: s(answer), answerOpen, expanded: answerOpen ? 'true' : 'false',
+      s: {
+        wrap,
+        head: 'display: flex; gap: 8px; align-items: flex-start;',
+        markBox: 'flex: none; display: inline-flex; width: 14px; height: 20px; margin-left: -8px; align-items: center; justify-content: center; background: ' + markBg + ';',
+        reason: 'flex: 1; min-width: 0; font-weight: 600;',
+        ansBtn: 'flex: none; display: inline-flex; margin-right: -4px;' + (showAnswer ? '' : ' opacity: 0;'),
+        time: 'flex: none; font-size: 12px; color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
+        body: 'display: flex; flex-direction: column; gap: 3px; padding-left: 14px; min-width: 0;',
+        meta: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        outcome: 'min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 500; color: ' + tone.fg + ';',
+        answer: 'padding-left: 14px; margin-top: 2px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

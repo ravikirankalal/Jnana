@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Activity tab with code runs</title>
 <script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
 </head>
 <body>
 <x-dc>
@@ -11,84 +12,86 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
 <style>body{margin:0}</style>
 </helmet>
-<div style="{{rootStyle}}">
+<div style="{{s.root}}">
   <sc-if value="{{editor}}" hint-placeholder-val="{{ false }}">
-    <div style="flex: none; height: 36px; display: flex; align-items: stretch; background: #1B1E24; border-bottom: 1px solid #2C3039; font-size: 12.5px">
-      <span style="display: flex; align-items: center; padding: 0 14px; background: #17191E; border-right: 1px solid #2C3039; font-weight: 500; box-shadow: inset 0 -2px 0 #7D9BF0">Query 1.sql</span>
-      <span style="display: flex; align-items: center; padding: 0 14px; color: #9AA0AB; border-right: 1px solid #2C3039">Claude Code, Terminal 1</span>
+    <div style="{{s.docTabs}}">
+      <span style="{{s.docOn}}">Query 1.sql</span>
+      <span style="{{s.docOff}}"><dc-import name="Icon" icon="terminal" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>Claude Code, Terminal 1</span>
     </div>
-    <div style="flex: none; height: 64px; box-sizing: border-box; padding: 10px 16px; display: flex; gap: 18px; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 22px">
-      <span style="color: #5C6370">1</span><span><span style="color: #8EA8F5">select</span> * <span style="color: #8EA8F5">from</span> orders <span style="color: #8EA8F5">where</span> id = <span style="color: #E0AE5C">10233</span>;</span>
+    <div style="{{s.editor}}">
+      <span style="{{s.lineNo}}">1</span><span><span style="{{s.kw}}">select</span> * <span style="{{s.kw}}">from</span> orders <span style="{{s.kw}}">where</span> id = <span style="{{s.num}}">10233</span>;</span>
     </div>
   </sc-if>
-  <div style="flex: none; height: 36px; display: flex; align-items: stretch; padding: 0 8px; border-top: 1px solid #2C3039; border-bottom: 1px solid #2C3039; background: #1B1E24; font-size: 13px">
-    <span style="display: flex; align-items: center; padding: 0 12px; color: #9AA0AB">Results</span>
-    <span style="display: flex; align-items: center; gap: 6px; padding: 0 12px; color: #9AA0AB">Messages<span style="font-size: 12px">1</span></span>
-    <span style="display: flex; align-items: center; gap: 6px; padding: 0 12px; background: #17191E; box-shadow: inset 0 -2px 0 #7D9BF0">Activity<span style="font-size: 12px; color: #9AA0AB">46</span></span>
-    <span style="flex: 1"></span>
-  </div>
+  <div style="{{s.resTabs}}"><dc-import name="Tabs" theme="{{theme}}" items="Results, Messages:1, Activity:46" value="Activity" hint-size="300px,31px"></dc-import></div>
   <div style="flex: 1; min-height: 0; display: flex">
     <div role="table" aria-label="Activity" style="flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12.5px; overflow: hidden">
-      <div role="row" style="flex: none; display: flex; align-items: center; height: 30px; padding: 0 10px; color: #9AA0AB; font-size: 12px; font-weight: 500; border-bottom: 1px solid #2C3039">
-        <span style="width: 70px">Time</span><span style="width: 104px">Origin</span><span style="width: 84px">Connection</span><span style="flex: 1">Statement</span><span style="width: 70px; text-align: right; padding-right: 14px">Duration</span><span style="width: 196px">Result</span>
+      <div role="row" style="{{s.headRow}}">
+        <span style="width: 70px">Time</span><span style="width: 120px">Origin</span><span style="width: 76px">Connection</span><span style="flex: 1">Statement</span><span style="width: 70px; text-align: right; padding-right: 14px">Duration</span><span style="width: 196px">Result</span>
       </div>
       <sc-for list="{{rows}}" as="r" hint-placeholder-count="12">
         <div role="row" style="{{r.style}}">
-          <span style="width: 70px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #9AA0AB">{{r.time}}</span>
-          <span style="width: 104px"><sc-if value="{{r.who}}" hint-placeholder-val="{{ true }}"><span style="{{r.whoStyle}}">{{r.who}}</span></sc-if></span>
-          <span style="width: 84px; color: #9AA0AB">{{r.conn}}</span>
-          <span style="{{r.stStyle}}">
-            <sc-if value="{{r.open}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="m6 9 6 6 6-6"></path></svg></sc-if>
-            <sc-if value="{{r.shut}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="m9 18 6-6-6-6"></path></svg></sc-if>
-            <sc-if value="{{r.mark}}" hint-placeholder-val="{{ false }}"><span style="{{r.mark}}"></span></sc-if>
-            <sc-if value="{{r.step}}" hint-placeholder-val="{{ false }}"><span aria-label="{{r.stepAria}}" style="flex: none; width: 22px; text-align: right; font-size: 12px; color: #9AA0AB; font-variant-numeric: tabular-nums">{{r.step}}</span></sc-if>
-            <span style="{{r.textStyle}}">{{r.text}}</span>
-            <sc-if value="{{r.count}}" hint-placeholder-val="{{ false }}"><span style="flex: none; font-size: 12px; color: #9AA0AB">{{r.count}}</span></sc-if>
+          <span style="{{s.time}}">{{r.time}}</span>
+          <span style="width: 120px; display: flex; align-items: center; gap: 6px; min-width: 0">
+            <sc-if value="{{r.agent}}" hint-placeholder-val="{{ false }}"><dc-import name="AgentMark" agent="Claude Code" theme="{{theme}}" hint-size="16px,16px"></dc-import></sc-if>
+            <span style="{{r.whoStyle}}">{{r.who}}</span>
           </span>
-          <span style="width: 70px; text-align: right; padding-right: 14px; color: #9AA0AB; font-variant-numeric: tabular-nums">{{r.dur}}</span>
+          <span style="{{s.conn}}">{{r.conn}}</span>
+          <span style="{{r.stStyle}}">
+            <sc-if value="{{r.chev}}" hint-placeholder-val="{{ false }}"><dc-import name="Icon" icon="{{r.chev}}" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></sc-if>
+            <sc-if value="{{r.isRun}}" hint-placeholder-val="{{ false }}"><dc-import name="RunMark" tone="{{r.runTone}}" ended="true" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if>
+            <sc-if value="{{r.step}}" hint-placeholder-val="{{ false }}"><span aria-label="{{r.stepAria}}" style="{{s.step}}">{{r.step}}</span></sc-if>
+            <span style="{{r.textStyle}}">{{r.text}}</span>
+            <sc-if value="{{r.count}}" hint-placeholder-val="{{ false }}"><span style="{{s.count}}">{{r.count}}</span></sc-if>
+          </span>
+          <span style="{{s.dur}}">{{r.dur}}</span>
           <span style="{{r.outStyle}}">{{r.out}}</span>
         </div>
       </sc-for>
     </div>
-    <aside aria-label="{{d.aria}}" style="flex: none; width: 340px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 1px solid #2C3039; background: #1B1E24; overflow: hidden">
-      <div style="display: flex; align-items: flex-start; gap: 10px"><span style="flex: none; width: 12px; height: 6px; margin-top: 7px; box-sizing: border-box; border-radius: 3px; border: 1.5px solid #9AA0AB"></span><div><div style="font-weight: 600">{{d.reason}}</div><div style="font-size: 12px; color: #9AA0AB">{{d.by}}</div></div></div>
-      <div style="display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; line-height: 18px">
-        <sc-for list="{{d.facts}}" as="f" hint-placeholder-count="5"><div style="display: flex; gap: 10px"><span style="flex: none; width: 66px; color: #9AA0AB">{{f.l}}</span><span style="{{f.style}}">{{f.v}}</span></div></sc-for>
+    <aside aria-label="{{d.aria}}" style="{{s.detail}}">
+      <div style="display: flex; align-items: flex-start; gap: 10px">
+        <span style="flex: none; display: inline-flex; margin-top: 7px"><dc-import name="RunMark" tone="{{d.tone}}" ended="true" theme="{{theme}}" hint-size="12px,6px"></dc-import></span>
+        <div style="min-width: 0"><div style="font-weight: 600">{{d.reason}}</div><div style="{{s.small}}">{{d.by}}</div></div>
       </div>
-      <div style="font-size: 12px; color: #9AA0AB; padding-top: 2px">{{d.toldLabel}}</div>
-      <div style="padding: 8px 10px; border-radius: 6px; border: 1px solid #2C3039; background: #17191E; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 17px; white-space: pre-wrap">{{d.told}}</div>
+      <dc-import name="FactList" theme="{{theme}}" items="{{d.facts}}" hint-size="312px,110px"></dc-import>
+      <div style="{{s.small}}">{{d.toldLabel}}</div>
+      <dc-import name="Disclosure" theme="{{theme}}" label="Exact answer" open="true" lines="{{d.told}}" hint-size="312px,200px"></dc-import>
     </aside>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"case":{"editor":"enum","options":["stopped","limit","error"],"default":"stopped"},"editor":{"editor":"boolean","default":true},"height":{"editor":"int","default":800},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"case":{"editor":"enum","options":["stopped","limit","error"],"default":"stopped"},"editor":{"editor":"boolean","default":true},"height":{"editor":"int","default":800},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
 renderVals() {
+  const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+  const t = window.JN.theme(theme);
   const which = this.props.case ?? 'stopped';
   const editor = !(this.props.editor === false || this.props.editor === 'false');
   const h = Number(this.props.height ?? 800) || 800;
-  const fg = '#E4E2DC', mu = '#9AA0AB', pr = '#7D9BF0', red = '#F07C72', ochre = '#E0AE5C';
-  const mono = "'JetBrains Mono', monospace";
-  const base = 'flex: none; display: flex; align-items: center; min-height: 30px; padding: 0 10px; border-bottom: 1px solid #22262D;';
-  const chip = (who) => 'display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; border: 1px solid #2C3039; font-size: 12px; white-space: nowrap; color: ' + (who === 'Claude Code' ? pr : fg) + '; background: ' + (who === 'Claude Code' ? 'rgba(125,155,240,0.10)' : '#262A32') + ';';
-  const sqlS = 'min-width: 0; font-family: ' + mono + '; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
-  const outS = (c) => 'width: 196px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ' + (c || mu) + ';';
-  const R = (o) => ({ open: false, shut: false, mark: '', step: '', stepAria: '', count: '', who: '', conn: 'shop-dev', dur: '', style: base, stStyle: 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;', textStyle: sqlS, outStyle: outS(), whoStyle: chip(o.who || ''), ...o });
-  const stmt = (time, who, text, dur, out) => R({ time, who, text, dur, out });
-  // A step of an open run: the session's step and the run's own, then its statement.
-  // A step row: indented under its run, numbered with the run's step as on the Agent page.
-  const inset = 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding-left: 20px;';
-  const step = (time, sess, n, text, dur, out, o) => R({ time, step: String(n), stepAria: 'Step ' + sess, text, dur, out, stStyle: inset, ...(o || {}) });
-  const note = (text, out, c) => R({ time: '', conn: '', step: ' ', text, out, textStyle: 'min-width: 0; font-size: 12px; color: ' + mu + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;', outStyle: outS(c), stStyle: inset });
-  const group = (open, time, run, reason, steps, dur, out, outColor) => R({ open, shut: !open, time, who: 'Claude Code', text: reason, count: 'code run ' + run + ' · ' + steps + ' steps', dur, out,
-    mark: 'flex: none; width: 12px; height: 6px; box-sizing: border-box; border-radius: 3px; border: 1.5px solid ' + mu + ';',
-    style: base + ' min-height: 34px;' + (open ? ' background: rgba(125,155,240,0.07);' : ''),
-    textStyle: 'min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;', outStyle: outS(outColor) + ' font-weight: 500;' });
-  const c4 = (open) => group(open, '15:11:25', 'c4', 'Expire stale pending orders that were never paid', 8, '2 min 40 s', 'Stopped by you · 7 done', fg);
-  const c3 = group(false, '15:06:02', 'c3', 'Find tables over a million rows and their largest indexes', 9, '1 min 48 s', 'Completed', mu);
-  const c2 = (open) => group(open, '14:52:10', 'c2', 'Weekly revenue by country for the last 8 weeks', 200, '52 s', 'Stopped at a limit · Steps, 200', ochre);
-  const c1 = (open) => group(open, '14:40:31', 'c1', 'Check every order total against its items', 41, '44 s', 'Error · Memory, 64 MB', red);
+  const line = t.dark ? t.muted : t.border;
+  const base = 'flex: none; display: flex; align-items: center; min-height: 30px; padding: 0 10px; border-bottom: 1px solid ' + line + ';';
+  const sqlS = 'min-width: 0; font-family: ' + t.mono + '; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
   const sansT = 'min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
+  const outS = (tone) => 'width: 196px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ' + (tone ? t.tone[tone].fg : t.mutedFg) + ';';
+  const R = (o) => Object.assign({ chev: '', isRun: false, runTone: 'muted', step: '', stepAria: '', count: '', who: '', agent: false, conn: 'shop-dev', dur: '', style: base,
+    stStyle: 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;', textStyle: sqlS, outStyle: outS(), whoStyle: 'font-size: 12px; white-space: nowrap; color: ' + t.fg + ';' }, o);
+  const stmt = (time, who, text, dur, out) => R({ time, who, agent: who === 'Claude Code', text, dur, out });
+  // A step of a run: indented under it, numbered with the run's own step as in Agent activity.
+  const inset = 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding-left: 20px;';
+  const step = (time, sess, n, text, dur, out, o) => R(Object.assign({ time, step: String(n), stepAria: 'Step ' + sess, text, dur, out, stStyle: inset }, o || {}));
+  const note = (text, out, tone) => R({ time: '', conn: '', step: ' ', text, out, textStyle: sansT + ' font-size: 12px; color: ' + t.mutedFg + ';', outStyle: outS(tone), stStyle: inset });
+  // A run: one row with its chevron, RunMark in its outcome's tone, reason and count.
+  const group = (open, time, run, reason, steps, dur, out, tone) => R({ chev: open ? 'chevronDown' : 'chevronRight', isRun: true, runTone: tone, time, who: 'Claude Code', agent: true,
+    text: reason, count: 'code run ' + run + ' · ' + steps + ' steps', dur, out,
+    style: base + ' min-height: 34px;' + (open ? ' background: ' + t.tone.agent.faint + ';' : ''),
+    textStyle: sansT + ' font-weight: 500;', outStyle: outS(tone === 'muted' ? 'normal' : tone) + ' font-weight: 500;' });
+  const c4 = (open) => group(open, '15:11:25', 'c4', 'Expire stale pending orders that were never paid', 8, '2 min 40 s', 'Stopped by you · 7 done', 'muted');
+  const c3 = group(false, '15:06:02', 'c3', 'Find tables over a million rows and their largest indexes', 9, '1 min 48 s', 'Completed', 'success');
+  const c2 = (open) => group(open, '14:52:10', 'c2', 'Weekly revenue by country for the last 8 weeks', 200, '52 s', 'Stopped at a limit · Steps, 200', 'warning');
+  const c1 = (open) => group(open, '14:40:31', 'c1', 'Check every order total against its items', 41, '44 s', 'Error · Memory, 64 MB', 'danger');
+  // The exact answer as Disclosure lines: key | value.
+  const ans = pairs => pairs.map(([k, v], i) => ({ key: '"' + k + '":', val: v + (i < pairs.length - 1 ? ',' : '') }));
+  const F = (label, value, tone) => ({ label, value, tone: tone || '' });
   let rows, d;
   if (which === 'stopped') {
     rows = [
@@ -101,52 +104,67 @@ renderVals() {
       step('15:11:40', 262, 5, 'select count(*) from order_items oi join orders o on o.id = oi.order_id where …', '38.2 s', '1 row'),
       step('15:12:20', 263, 6, "select count(*) from orders where id = any($1) and status <> 'pending';", '1.2 s', '1 row'),
       step('15:12:22', 264, 7, "select id, customer_id, total, placed_at from orders where status = 'pending' … limit 3;", '4.4 ms', '3 rows'),
-      step('15:12:23', 265, 8, "update orders set status = 'expired' where status = 'pending' and placed_at < …", '', 'Not run · its card was cancelled', { outStyle: outS(fg) }),
+      step('15:12:23', 265, 8, "update orders set status = 'expired' where status = 'pending' and placed_at < …", '', 'Not run · its card was cancelled', { outStyle: outS('normal') }),
       stmt('15:10:02', 'Claude Code', "select status, date_trunc('month', placed_at) as month, count(*) from orders group by 1, 2;", '12 ms', '4 rows'),
       c3, c2(false), c1(false)
     ];
-    d = { aria: 'Code run c4', reason: 'Expire stale pending orders that were never paid', by: 'Code run c4 · Steps 258–265',
-      facts: [
-        { l: 'Outcome', v: 'Stopped by you at 15:14:05' }, { l: 'Ran', v: '15:11:25 to 15:14:05 · 2 min 40 s, 1 min 42 s of it waiting for you' },
-        { l: 'Steps', v: '7 done, 0 refused, 0 declined, 0 failed; 1 not run' }, { l: 'Not run', v: 'Step 8, the UPDATE behind Allow: its card was cancelled. The code after it didn’t run.' },
-        { l: 'Changed', v: 'Nothing. Every step that ran only read.' }],
-      toldLabel: 'What Claude Code is told on its next call, word for word',
-      told: '{"status":"stopped","run":"c4",\n "by":"user",\n "steps":{"done":7,"refused":0,\n   "declined":0,"failed":0},\n "not_run":[\n  "Allow card for UPDATE orders\n   (step 8) was cancelled,\n   nothing ran",\n  "The code after step 8 did\n   not run"]}' };
+    d = { aria: 'Code run c4', tone: 'muted', reason: 'Expire stale pending orders that were never paid', by: 'Code run c4 · steps 258–265',
+      facts: [F('Outcome', 'Stopped by you at 15:14:05'), F('Ran', '15:11:25 to 15:14:05 · 2 min 40 s, 1 min 42 s of it waiting for you'),
+        F('Steps', '7 done, 0 refused, 0 declined, 0 failed, 1 not run'), F('Not run', 'Step 8, the UPDATE behind Allow: its card was cancelled. The code after it didn’t run.'),
+        F('Changed', 'Nothing. Every step that ran only read.')],
+      toldLabel: 'What Claude Code is told on its next call, word for word.',
+      told: ans([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', '{"done":7, "refused":0, "declined":0, "failed":0}'],
+        ['not_run', '["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]']]) };
   } else if (which === 'limit') {
     const wk = (time, sess, n, cc) => step(time, sess, n, "select sum(o.total) from orders o join customers c on c.id = o.customer_id where c.country = '" + cc + "' and o.placed_at >= '2026-10-19' …", '6.1 ms', '1 row');
     rows = [
       c3, c2(true),
       note('Steps 1 to 195 · Show 195 more', ''),
       wk('14:53:01', 240, 196, 'GB'), wk('14:53:01', 241, 197, 'FR'), wk('14:53:01', 242, 198, 'SE'), wk('14:53:02', 243, 199, 'IN'), wk('14:53:02', 244, 200, 'US'),
-      note('The code after step 200 didn’t run', 'Not run · Steps limit, 200', fg),
+      note('The code after step 200 didn’t run', 'Not run · Steps limit, 200', 'normal'),
       c1(false)
     ];
-    d = { aria: 'Code run c2', reason: 'Weekly revenue by country for the last 8 weeks', by: 'Code run c2 · Steps 45–244',
-      facts: [
-        { l: 'Outcome', v: 'Stopped at the Steps limit, 200' }, { l: 'Ran', v: '14:52:10 to 14:53:02 · 52 s' },
-        { l: 'Steps', v: '200 done, 0 refused, 0 declined, 0 failed' }, { l: 'Not run', v: 'The code after step 200.' },
-        { l: 'Changed', v: 'Nothing. Every step only read.' }],
-      toldLabel: 'What Claude Code was told, word for word',
-      told: '{"status":"stopped","run":"c2",\n "by":"limit",\n "message":"Steps limit reached:\n   200 calls of jnana.* in one run",\n "hint":"split the work into\n   smaller runs",\n "steps":{"done":200,"refused":0,\n   "declined":0,"failed":0},\n "not_run":["The code after step\n   200 did not run"]}' };
+    d = { aria: 'Code run c2', tone: 'warning', reason: 'Weekly revenue by country for the last 8 weeks', by: 'Code run c2 · steps 45–244',
+      facts: [F('Outcome', 'Stopped at the Steps limit, 200', 'warning'), F('Ran', '14:52:10 to 14:53:02 · 52 s'),
+        F('Steps', '200 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 200.'), F('Changed', 'Nothing. Every step only read.')],
+      toldLabel: 'What Claude Code was told, word for word.',
+      told: ans([['status', '"stopped"'], ['run', '"c2"'], ['by', '"limit"'], ['message', '"Steps limit reached: 200 calls of jnana.* in one run"'], ['hint', '"split the work into smaller runs"'],
+        ['steps', '{"done":200, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 200 did not run"]']]) };
   } else {
     const ck = (time, sess, n, lim) => step(time, sess, n, 'select o.id, o.total, oi.qty, p.price from orders o join order_items oi on oi.order_id = o.id join products p … offset ' + lim + ';', '0.9 s', '50,000 rows');
     rows = [
       c2(false), c1(true),
       note('Steps 1 to 38 · Show 38 more', ''),
       ck('14:41:09', 41, 39, '1900000'), ck('14:41:12', 42, 40, '1950000'), ck('14:41:15', 43, 41, '2000000'),
-      note('Memory reached 64 MB holding step 41’s rows; the code after it didn’t run','Error · Memory, 64 MB', red)
+      note('Memory reached 64 MB holding step 41’s rows; the code after it didn’t run', 'Error · Memory, 64 MB', 'danger')
     ];
-    d = { aria: 'Code run c1', reason: 'Check every order total against its items', by: 'Code run c1 · Steps 3–43',
-      facts: [
-        { l: 'Outcome', v: 'Error: the run’s memory reached its 64 MB ceiling', style: 'color: ' + red + ';' }, { l: 'Ran', v: '14:40:31 to 14:41:15 · 44 s' },
-        { l: 'Steps', v: '41 done, 0 refused, 0 declined, 0 failed' }, { l: 'Not run', v: 'The code after step 41.' },
-        { l: 'Changed', v: 'Nothing. Every step only read.' }],
-      toldLabel: 'What Claude Code was told, word for word',
-      told: '{"status":"error","run":"c1",\n "error":{"code":"memory_limit",\n   "message":"The run\'s memory\n     reached its 64 MB ceiling"},\n "steps":{"done":41,"refused":0,\n   "declined":0,"failed":0},\n "not_run":["The code after step\n   41 did not run"]}' };
+    d = { aria: 'Code run c1', tone: 'danger', reason: 'Check every order total against its items', by: 'Code run c1 · steps 3–43',
+      facts: [F('Outcome', 'Error: the run’s memory reached its 64 MB ceiling', 'danger'), F('Ran', '14:40:31 to 14:41:15 · 44 s'),
+        F('Steps', '41 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 41.'), F('Changed', 'Nothing. Every step only read.')],
+      toldLabel: 'What Claude Code was told, word for word.',
+      told: ans([['status', '"error"'], ['run', '"c1"'], ['error', '{"code":"memory_limit", "message":"The run\'s memory reached its 64 MB ceiling"}'],
+        ['steps', '{"done":41, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 41 did not run"]']]) };
   }
-  d.facts = d.facts.map((f) => ({ ...f, style: f.style || 'color: ' + fg + ';' }));
-  const rootStyle = 'width: 1280px; height: ' + h + 'px; display: flex; flex-direction: column; overflow: hidden; background: #17191E; color: ' + fg + '; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px;';
-  return { rows, d, editor, rootStyle };
+  return {
+    theme, rows, d, editor,
+    s: {
+      root: 'width: 1280px; height: ' + h + 'px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+      docTabs: 'flex: none; height: 36px; display: flex; align-items: stretch; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      docOn: 'display: flex; align-items: center; padding: 0 14px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.primary + ';',
+      docOff: 'display: flex; align-items: center; gap: 6px; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
+      editor: 'flex: none; height: 64px; box-sizing: border-box; padding: 10px 16px; display: flex; gap: 18px; font-family: ' + t.mono + '; font-size: 12.5px; line-height: 22px;',
+      lineNo: 'color: ' + t.faint + ';', kw: 'color: ' + t.primary + ';', num: 'color: ' + t.ochre + ';',
+      resTabs: 'flex: none; padding: 2px 10px 0; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+      headRow: 'flex: none; display: flex; align-items: center; height: 30px; padding: 0 10px; color: ' + t.mutedFg + '; font-size: 12px; font-weight: 500; border-bottom: 1px solid ' + t.border + ';',
+      time: 'width: 70px; font-family: ' + t.mono + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      conn: 'width: 76px; color: ' + t.mutedFg + ';',
+      step: 'flex: none; width: 22px; text-align: right; font-size: 12px; color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
+      count: 'flex: none; font-size: 12px; color: ' + t.mutedFg + ';',
+      dur: 'width: 70px; text-align: right; padding-right: 14px; color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
+      detail: 'flex: none; width: 340px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 1px solid ' + t.border + '; background: ' + t.chrome + '; overflow: hidden;',
+      small: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+    }
+  };
 }
 }
 </script>

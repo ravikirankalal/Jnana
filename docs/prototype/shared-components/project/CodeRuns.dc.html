@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Code runs</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">RunMark</div><span style="{{s.badge}}">New for phase 17, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · RunMark::new(id, Tone).ended(bool) · 12 × 6 pill: filled while the run lives, a ring once it ended · the rail’s band in miniature</div>
+    <div style="{{s.panelRow}}">
+      <sc-for list="{{marks}}" as="m" hint-placeholder-count="5"><span style="{{s.markCell}}"><dc-import name="RunMark" tone="{{m.tone}}" ended="{{m.ended}}" label="{{m.label}}" theme="{{theme}}" hint-size="12px,6px"></dc-import><span style="{{s.small}}">{{m.label}}</span></span></sc-for>
+    </div>
+
+    <div style="{{s.head2}}"><div style="{{s.title}}">StepRail · run band</div><span style="{{s.badge}}">Changed for phase 17, waiting for review</span></div>
+    <div style="{{s.code}}">StepRail::run(RunBand { start, end: Option&lt;DateTime&gt;, waits: Vec&lt;(start, Option&lt;end&gt;)&gt; }) · one band over the slots the run covers · ticks are its steps · waits in Warning · live: Agent with a bright right edge that keeps growing; ended: Muted, capped</div>
+    <sc-for list="{{rails}}" as="r" hint-placeholder-count="4">
+      <div style="{{s.cap}}">{{r.cap}}</div>
+      <div style="{{s.panelPad}}"><dc-import name="StepRail" slots="{{r.slots}}" label="{{r.label}}" run="{{r.run}}" run-waits="{{r.waits}}" run-live="{{r.live}}" theme="{{theme}}" hint-size="342px,16px"></dc-import></div>
+    </sc-for>
+
+    <div style="{{s.head2}}"><div style="{{s.title}}">NumberSetting</div><span style="{{s.badge}}">New for phase 17, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · NumberSetting::new(id, label, value, unit).note(..).range(min, max).default_value(v).on_change(..) · wraps the kit’s NumberInput · Reset to default is enabled only off the default</div>
+    <div style="{{s.panelFlushWide}}">
+      <dc-import name="NumberSetting" label="Code time" note="JavaScript running, not counting waits for the database or for you." value="30" unit="s" default="30" theme="{{theme}}" hint-size="600px,52px"></dc-import>
+      <div style="{{s.sep}}"></div>
+      <dc-import name="NumberSetting" label="Memory" note="A ceiling on the run’s memory, not a reservation. 16 to 256 MB." value="96" unit="MB" default="64" focus="{{yes}}" theme="{{theme}}" hint-size="600px,52px"></dc-import>
+    </div>
+  </div>
+
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">RunHead · EventRow in a run</div><span style="{{s.badge}}">New for phase 17, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · RunHead::new(id, reason, Tone).ended(bool).meta(..).outcome(..).pointer(PointerRow).time(..).answer(lines) · EventRow::in_run(RunPart::Step | RunPart::Last, live: bool) · no button on it: Stop code run is the header’s and the strip’s</div>
+    <div style="{{s.cap}}">Live: the head tinted in the run’s tone; its steps hang from it on the run’s own line</div>
+    <div style="{{s.panel}}">
+      <dc-import name="RailHead" theme="{{theme}}" actor="Claude Code" meta="steps 256–263 · 15:10" why="Why: “expire the stale pending orders”" hint-size="358px,44px"></dc-import>
+      <dc-import name="RunHead" theme="{{theme}}" hint-size="358px,84px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" run="live" actor="" icon="success" tone="success" text="ran “Items on them”" time="15:12:18" link="Terminal 1" link-detail="· block 5" sentence="1 row: 3,019 items on them." facts="" answer="&quot;step&quot;:|262,; &quot;status&quot;:|&quot;done&quot;" hint-size="358px,70px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" run="live" run-end="{{yes}}" rail-end="{{yes}}" actor="" icon="clock" tone="agent" text="is running “Any paid or shipped since”" time="15:12:20" link="Terminal 1" link-detail="· block 6" sentence="" facts="" answer="" hint-size="358px,50px"></dc-import>
+    </div>
+    <div style="{{s.cap}}">Waiting for you: the head in Warning, a pointer to the one prompt</div>
+    <div style="{{s.panel}}">
+      <dc-import name="RunHead" theme="{{theme}}" tone="warning" meta="code run c4 · steps 258–265 · 2 min 28 s" outcome="Waiting for your OK · step 8" pointer="Allow or Don’t run in Terminal 1" time="15:11:25" hint-size="358px,110px"></dc-import>
+    </div>
+    <div style="{{s.cap}}">Ended: plain, the outcome in its tone, the run’s exact answer open</div>
+    <div style="{{s.panel}}">
+      <dc-import name="RunHead" theme="{{theme}}" tone="muted" ended="{{yes}}" meta="code run c4 · steps 258–265 · 2 min 40 s" outcome="Stopped by you · 7 done, the rest not run" answer="&quot;status&quot;:|&quot;stopped&quot;,; &quot;by&quot;:|&quot;user&quot;,; &quot;steps&quot;:|{&quot;done&quot;:7, &quot;refused&quot;:0, &quot;declined&quot;:0, &quot;failed&quot;:0},; &quot;not_run&quot;:|[&quot;Allow card for UPDATE orders (step 8) was cancelled, nothing ran&quot;, &quot;The code after step 8 did not run&quot;]" answer-open="{{yes}}" selected="{{yes}}" time="15:11:25" hint-size="358px,190px"></dc-import>
+      <dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" run="ended" run-end="{{yes}}" rail-end="{{yes}}" actor="" icon="ban" tone="muted" text="wanted to run “Expire the stale pending orders”" time="15:12:23" link="Terminal 1" link-detail="· block 8" stamp="Cancelled at 15:14:05: you stopped the code run." sentence="" facts="Result=Not run" answer="&quot;step&quot;:|265,; &quot;status&quot;:|&quot;not_run&quot;" hint-size="358px,100px"></dc-import>
+    </div>
+    <div style="{{s.cap}}">StatusHeader · run: the RunMark for the dot, the band on its rail</div>
+    <div style="{{s.panelFlush}}"><dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="agent" run="{{yes}}" title="Claude Code is running code" sub="Step 6 · Expire stale pending orders that were never paid" sub-link="{{no}}" action="Stop code run" slots="0,0,0,0,0,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,3,2,0,0,0,1" rail-run="24-29" rail-run-live="{{yes}}" rail-label="Running code 56 s" hold="Holds shop-dev since 14:31" hold-sub="1 terminal (Terminal 1)" hint-size="370px,170px"></dc-import></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"text","default":"dark"},"$preview":{"width":1440,"height":1500}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const z = (m) => { const a = new Array(30).fill(0); Object.keys(m).forEach(k => { a[Number(k)] = m[k]; }); return a.join(','); };
+    const marks = [
+      { tone: 'agent', ended: false, label: 'Running' },
+      { tone: 'warning', ended: false, label: 'Waiting for you' },
+      { tone: 'success', ended: true, label: 'Completed' },
+      { tone: 'muted', ended: true, label: 'Stopped' },
+      { tone: 'danger', ended: true, label: 'Error' }
+    ];
+    const rails = [
+      { cap: 'Running: steps on a live band, its right edge bright', slots: z({ 8: 1, 12: 2, 24: 3, 25: 2, 29: 1 }), label: 'Running code 56 s', run: '24-29', waits: '', live: true },
+      { cap: 'Quiet but live: no step for 25 s, the band still grows', slots: z({ 8: 1, 12: 2, 26: 3 }), label: 'No new step 25 s', run: '26-29', waits: '', live: true },
+      { cap: 'Waiting for you: the slots it waits are Warning', slots: z({ 15: 3, 16: 2, 20: 3 }), label: 'Waiting 1 min 30 s', run: '15-29', waits: '21-29', live: true },
+      { cap: 'Ended (stopped by you): Muted and capped', slots: z({ 13: 3, 14: 2, 18: 3 }), label: 'Stopped by you 15:14:05', run: '13-28', waits: '19-28', live: false }
+    ];
+    return {
+      theme, yes: true, no: false, marks, rails,
+      s: {
+        root: 'width: 1440px; height: 1500px; box-sizing: border-box; padding: 40px 48px; display: grid; grid-template-columns: 620px 420px; gap: 56px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        col: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        head: 'display: flex; align-items: center; gap: 12px;', head2: 'display: flex; align-items: center; gap: 12px; margin-top: 28px;',
+        title: 'font-size: 22px; line-height: 28px; font-weight: 600; white-space: nowrap;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500; white-space: nowrap;',
+        code: 'font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        cap: 'margin-top: 6px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';',
+        small: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        markCell: 'display: inline-flex; align-items: center; gap: 8px; margin-right: 18px;',
+        panel: 'width: 372px; box-sizing: border-box; padding: 6px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        panelRow: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 12px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        panelPad: 'width: 372px; box-sizing: border-box; padding: 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        panelFlush: 'width: 372px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; overflow: hidden;',
+        panelFlushWide: 'width: 620px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; overflow: hidden;',
+        sep: 'height: 1px; background: ' + t.border + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

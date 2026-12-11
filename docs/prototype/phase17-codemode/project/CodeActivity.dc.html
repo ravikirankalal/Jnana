@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent activity with a code run</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <aside aria-label="Agent" style="{{s.aside}}">
+    <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="{{h.tone}}" ring="{{h.ring}}" run="{{h.run}}" title="{{h.title}}" sub="{{h.sub}}" sub-link="{{h.subLink}}" action="{{h.action}}" slots="{{h.slots}}" rail-label="{{h.railLabel}}" rail-run="{{h.band}}" rail-run-waits="{{h.waits}}" rail-run-live="{{h.live}}" hold="{{h.hold}}" hold-sub="{{h.holdSub}}" release="Release shop-dev from Claude Code" allow="" hint-size="370px,190px"></dc-import>
+    <dc-import name="SectionHeader" theme="{{theme}}" label="Agent activity" hint-size="370px,28px"></dc-import>
+    <dc-import name="Tabs" theme="{{theme}}" items="{{tabs}}" value="All" hint-size="370px,31px"></dc-import>
+    <div style="{{s.list}}">
+      <sc-for list="{{items}}" as="it" hint-placeholder-count="10">
+        <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}"><dc-import name="RailHead" theme="{{theme}}" actor="Claude Code" meta="{{it.meta}}" why="{{it.why}}" hint-size="358px,44px"></dc-import></div></sc-if>
+        <sc-if value="{{it.isRun}}" hint-placeholder-val="{{ false }}"><dc-import name="RunHead" theme="{{theme}}" reason="{{it.reason}}" meta="{{it.meta}}" tone="{{it.tone}}" ended="{{it.ended}}" outcome="{{it.outcome}}" time="{{it.time}}" answer="{{it.answer}}" answer-open="{{it.answerOpen}}" selected="{{it.selected}}" hint-size="358px,84px"></dc-import></sc-if>
+        <sc-if value="{{it.isEntry}}" hint-placeholder-val="{{ true }}">
+          <dc-import name="EventRow" theme="{{theme}}" icon="{{it.icon}}" tone="{{it.tone}}" actor="{{it.actor}}" actor-kind="{{it.actorKind}}" mark="{{it.mark}}" text="{{it.text}}" time="{{it.time}}" link="{{it.link}}" link-icon="terminal" link-detail="{{it.linkDetail}}" sentence="{{it.sentence}}" stamp="{{it.stamp}}" facts="{{it.facts}}" pointer="{{it.pointer}}" answer="{{it.answer}}" variant="{{it.variant}}" quiet="{{it.quiet}}" rail="{{it.rail}}" rail-end="{{it.railEnd}}" run="{{it.run}}" run-end="{{it.runEnd}}" selected="{{it.selected}}" hint-size="358px,60px"></dc-import>
+        </sc-if>
+      </sc-for>
+    </div>
+    <dc-import name="Legend" theme="{{theme}}" agents="Claude Code" hint-size="370px,36px"></dc-import>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["running","waiting","stopped","released","left"],"default":"running"},"height":{"editor":"number","default":930},"$preview":{"width":370,"height":930}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const t = window.JN.theme(theme);
+    const scene = this.props.scene ?? 'running';
+    const height = Number(this.props.height ?? 930) || 930;
+    const RUN = scene === 'running', W = scene === 'waiting', S = scene === 'stopped', REL = scene === 'released', LEFT = scene === 'left';
+    const ended = S || REL || LEFT;
+    const REASON = 'Expire stale pending orders that were never paid';
+    const ans = pairs => pairs.map(([k, v], i) => '"' + k + '":|' + v + (i < pairs.length - 1 ? ',' : '')).join('; ');
+    const T1 = 'Terminal 1';
+    // One entry (EventRow). In the thread the actor is left out: the RailHead names the agent.
+    const E = (o) => ({ isEntry: true, icon: o.icon || 'success', tone: o.tone || 'success', actor: o.actor || '', actorKind: o.actorKind || 'agent', mark: o.mark || '',
+      text: o.text, time: o.time || '', link: o.link || '', linkDetail: o.block ? '· ' + o.block : '', sentence: o.sentence || '', stamp: o.stamp || '', facts: o.facts || '',
+      pointer: o.pointer || '', answer: o.answer ? ans(o.answer) : '', variant: o.compact ? 'compact' : 'full', quiet: !!o.compact,
+      rail: o.rail !== false, railEnd: !!o.railEnd, run: o.run || '', runEnd: !!o.runEnd, selected: !!o.selected });
+    // A step of code run c4: on the run's line (live or ended). Session step = 257 + run step.
+    const runKind = ended ? 'ended' : 'live';
+    const step = (n, o) => E(Object.assign({ run: runKind, answer: o.answer || [['step', String(257 + n)], ['code_run', '"c4"'], ['status', '"done"']] }, o));
+    const quick = (n, text, time) => step(n, { compact: true, icon: n === 1 ? 'table' : 'success', tone: n === 1 ? 'muted' : 'success', text, time, answer: null });
+
+    const lead = [
+      { isGroup: true, meta: 'steps 256–' + (RUN ? 263 : REL ? 262 : 265) + ' · 15:09', why: 'Why: “is there anything to expire?”' },
+      E({ icon: 'terminal', tone: 'agent', text: 'opened Terminal 1', time: '15:09:58', link: T1, sentence: 'Its own terminal on shop-dev, pid 41822.', answer: [['step', '256'], ['status', '"opened"'], ['terminal', '1']] }),
+      E({ icon: 'success', tone: 'success', text: 'ran “Pending orders by age”', time: '15:10:02', link: T1, block: 'block 1', sentence: '4 rows: 1,284 of them older than 90 days.', answer: [['step', '257'], ['status', '"done"'], ['rows', '4']] })
+    ];
+    const head = (o) => Object.assign({ isRun: true, reason: REASON, time: '15:11:25', answer: '', answerOpen: false, selected: false, ended: false, action: '' }, o);
+    const runAnswer = (pairs) => ans(pairs);
+    const steps1to4 = [quick(1, 'described orders', '15:11:26'), quick(2, 'ran “Stale pending orders”', '15:11:31'), quick(3, 'ran “How old they are”', '15:11:33'), quick(4, 'ran “Customers they belong to”', '15:11:36')];
+    const s5 = step(5, { text: 'ran “Items on them”', time: '15:12:18', link: T1, block: 'block 5', sentence: '1 row: 3,019 items on them, after 38.2 s.' });
+    const s6c = quick(6, 'ran “Any paid or shipped since”', '15:12:20');
+    const s7 = step(7, { text: 'ran “A sample of three”', time: '15:12:22', link: T1, block: 'block 7', sentence: '3 rows.' });
+    const notRun = () => ['not_run', '["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]'];
+    const steps = '{"done":7, "refused":0, "declined":0, "failed":0}';
+    let h, items, tabs;
+    if (RUN) {
+      h = { tone: 'agent', ring: false, run: true, title: 'Claude Code is running code', sub: 'Step 6 · ' + REASON, subLink: false, action: 'Stop code run',
+        slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), railLabel: 'Running code 56 s', band: '27-29', waits: '', live: true };
+      items = lead.concat([
+        head({ meta: 'code run c4 · steps 258–263 · 56 s', tone: 'agent', outcome: 'Running code · step 6' }),
+        ...steps1to4, s5,
+        step(6, { icon: 'clock', tone: 'agent', text: 'is running “Any paid or shipped since”', time: '15:12:20', link: T1, block: 'block 6', answer: null, runEnd: true, railEnd: true })
+      ]);
+      tabs = 'All:9, Needs you, Changes, Problems';
+    } else if (W) {
+      h = { tone: 'warning', ring: false, run: true, title: 'Claude Code is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, action: '',
+        slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), railLabel: 'Waiting 1 min 30 s', band: '22-29', waits: '25-29', live: true };
+      items = lead.concat([
+        head({ meta: 'code run c4 · steps 258–265 · 2 min 28 s', tone: 'warning', outcome: 'Waiting for your OK · step 8',
+          answer: runAnswer([['status', '"paused"'], ['run', '"c4"'], ['pending', '[{"step":8, "tool":"run", "waits_for":"approval"}]'], ['steps', steps]]), answerOpen: true }),
+        ...steps1to4, s5, s6c, s7,
+        step(8, { icon: 'clock', tone: 'warning', text: 'wants to run “Expire the stale pending orders”', time: '15:12:23', sentence: 'An UPDATE of 1,284 rows (dry run). Nothing after it runs until you choose.', pointer: 'Allow or Don’t run in Terminal 1', answer: null, runEnd: true, railEnd: true })
+      ]);
+      tabs = 'All:13, Needs you:1:warning, Changes, Problems';
+    } else if (S) {
+      h = { tone: 'success', ring: false, run: false, title: 'Claude Code is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', subLink: false, action: '',
+        slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), railLabel: 'Stopped by you 15:14:05', band: '20-29', waits: '23-29', live: false };
+      items = lead.concat([
+        head({ meta: 'code run c4 · steps 258–265 · 2 min 40 s', tone: 'muted', ended: true, outcome: 'Stopped by you · 7 done, the rest not run', selected: true,
+          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', steps], notRun()]), answerOpen: true }),
+        ...steps1to4, s5, s6c, s7,
+        step(8, { icon: 'ban', tone: 'muted', text: 'wanted to run “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'Cancelled at 15:14:05: you stopped the code run.', facts: 'Result=Not run', answer: [['step', '265'], ['status', '"not_run"'], ['why', '"code_run_stopped"']], runEnd: true, railEnd: true })
+      ]);
+      tabs = 'All:13, Needs you, Changes, Problems:1';
+    } else if (REL) {
+      h = { tone: 'muted', ring: true, run: false, title: 'No agent holds shop-dev', sub: 'You released it at 15:12:05. Code run c4 ended with it.', subLink: false, action: '',
+        slots: z({ 23: 2, 27: 1, 28: 4 }), railLabel: 'Ended 15:12:05', band: '27-29', waits: '', live: false, hold: '' };
+      items = lead.concat([
+        head({ meta: 'code run c4 · steps 258–262 · 40 s', tone: 'muted', ended: true, outcome: 'Ended: you released shop-dev · 4 done, the rest not run', selected: true,
+          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['message', '"You released shop-dev from Claude Code"'], ['steps', '{"done":4, "refused":0, "declined":0, "failed":0}'], ['not_run', '["Step 5 (run, block 5) was cancelled after 25 s, nothing changed", "The code after step 5 did not run"]']]), answerOpen: true }),
+        ...steps1to4,
+        step(5, { icon: 'stop', tone: 'muted', text: 'ran “Items on them”', time: '15:11:40', link: T1, block: 'block 5', stamp: 'Cancelled at 15:12:05 when you released shop-dev, after 25 s.', sentence: 'Nothing changed.', answer: [['step', '262'], ['status', '"cancelled"'], ['by', '"release"']], runEnd: true, railEnd: true }),
+        E({ rail: false, compact: true, icon: 'release', tone: 'muted', actor: 'You', actorKind: 'you', text: 'released shop-dev; Terminal 1 is yours', time: '15:12:05' })
+      ]);
+      tabs = 'All:10, Needs you, Changes, Problems:1';
+    } else {
+      h = { tone: 'muted', ring: true, run: false, title: 'No agent holds shop-dev', sub: 'Claude Code left at 15:13:40; its hold freed at 15:28:40. Code run c4 ended then.', subLink: false, action: '',
+        slots: z({}), railLabel: 'Hold freed 15:28:40', band: '0-29', waits: '0-29', live: false, hold: '' };
+      items = lead.concat([
+        head({ meta: 'code run c4 · steps 258–265 · 17 min 15 s', tone: 'muted', ended: true, outcome: 'Ended: Claude Code left and its hold freed · 7 done, the rest not run', selected: true,
+          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"agent"'], ['message', '"Claude Code left, and its hold on shop-dev freed"'], ['steps', steps], notRun()]), answerOpen: true }),
+        ...steps1to4, s5, s6c, s7,
+        step(8, { icon: 'ban', tone: 'muted', text: 'wanted to run “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'Cancelled at 15:28:40: Claude Code’s hold freed.', facts: 'Result=Not run', answer: [['step', '265'], ['status', '"not_run"'], ['why', '"code_run_ended"']], runEnd: true, railEnd: true }),
+        E({ rail: false, compact: true, icon: 'leave', tone: 'muted', mark: 'Claude Code', text: 'left (its session ended)', time: '15:13:40' }),
+        E({ rail: false, compact: true, icon: 'release', tone: 'muted', actor: 'Jnana', actorKind: 'jnana', text: 'freed Claude Code’s hold on shop-dev', time: '15:28:40' })
+      ]);
+      tabs = 'All:15, Needs you, Changes, Problems:1';
+    }
+    function z(m) { const a = new Array(30).fill(0); Object.keys(m).forEach(k => { a[Number(k)] = m[k]; }); return a.join(','); }
+    h.hold = h.hold === '' ? '' : 'Holds shop-dev since 14:31';
+    h.holdSub = '1 terminal (Terminal 1), nothing else open';
+    return {
+      theme, h, items, tabs,
+      s: {
+        root: 'width: 370px; height: ' + height + 'px; display: flex; overflow: hidden; background: ' + t.chrome + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        aside: 'flex: none; width: 370px; display: flex; flex-direction: column; background: ' + t.chrome + ';',
+        list: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; padding: 8px 6px 12px;',
+        group: 'margin-top: 4px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -21,7 +21,7 @@
   <span style="{{s.label}}">{{label}}</span>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"slots":{"editor":"text","default":"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1"},"hot":{"editor":"boolean","default":false},"label":{"editor":"text","default":"Waiting 2 min 10 s"},"span":{"editor":"text","default":"10 minutes"},"pick":{"editor":"number","default":-1},"pickText":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":16}}'>
+<script type="text/x-dc" data-dc-script data-props='{"slots":{"editor":"text","default":"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1"},"hot":{"editor":"boolean","default":false},"label":{"editor":"text","default":"Waiting 2 min 10 s"},"span":{"editor":"text","default":"10 minutes"},"pick":{"editor":"number","default":-1},"pickText":{"editor":"text","default":""},"run":{"editor":"text","default":""},"runWaits":{"editor":"text","default":""},"runLive":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":16}}'>
 class Component extends DCLogic {
   renderVals() {
     const t = window.JN.theme(this.props.theme ?? 'dark');
@@ -35,13 +35,27 @@ class Component extends DCLogic {
     const w = n > 30 ? 2 : 4, gap = n > 30 ? 1 : 2;
     const span = this.props.span ?? '10 minutes';
     const total = slots.reduce((a, b) => a + b, 0);
+    // A code run (new for phase 17): one band over the slots it covers, from its start to now or its end.
+    // run = "from-to" slot indexes; runWaits = "a-b, c-d", the slots it waited for you; runLive = still running.
+    const range = (x) => { const m = String(x).trim().match(/^(\d+)\s*-\s*(\d+)$/); return m ? [Number(m[1]), Number(m[2])] : null; };
+    const run = range(this.props.run ?? '');
+    const waits = String(this.props.runWaits ?? '').split(',').map(range).filter(Boolean);
+    const live = this.props.runLive === true || this.props.runLive === 'true';
+    const inRun = (i) => run && i >= run[0] && i <= run[1];
+    const waited = (i) => waits.some(([a, b]) => i >= a && i <= b);
     const ticks = slots.map((c, i) => {
       const k = Math.min(c, 3);
       const picked = i === pick;
-      const color = picked ? t.primary : (k === 0 ? t.border : (hot && i >= n - 2 ? t.primary : t.mutedFg));
+      const band = inRun(i);
+      // Live: Agent, its waits Warning. Ended: Muted throughout.
+      const tone = band ? (!live ? t.tone.muted : (waited(i) ? t.tone.warning : t.tone.agent)) : null;
+      const color = picked ? t.primary : (band ? (k === 0 ? 'transparent' : (live ? t.primary : t.mutedFg)) : (k === 0 ? t.border : (hot && i >= n - 2 ? t.primary : t.mutedFg)));
+      let hit = 'flex: none; box-sizing: border-box; display: inline-flex; align-items: flex-end; height: 16px; width: ' + (w + gap) + 'px; cursor: pointer;' + (band ? ' padding-left: ' + (gap / 2) + 'px;' : '');
+      if (picked) hit += ' background: ' + t.tone.agent.tint + '; border-radius: 2px;';
+      else if (band) hit += ' background: ' + tone.tint + '; border-bottom: 2px solid ' + tone.fg + ';' + (i === run[1] ? ' border-right: ' + (live ? 2 : 1) + 'px solid ' + tone.fg + ';' : '');
       return {
-        aria: c + (c === 1 ? ' step' : ' steps'),
-        hit: 'flex: none; display: inline-flex; align-items: flex-end; height: 16px; width: ' + (w + gap) + 'px; cursor: pointer;' + (picked ? ' background: ' + t.tone.agent.tint + '; border-radius: 2px;' : ''),
+        aria: c + (c === 1 ? ' step' : ' steps') + (band ? (waited(i) ? ', the run waiting for you' : ', in the code run') : ''),
+        hit,
         bar: 'display: block; width: ' + w + 'px; height: ' + (k === 0 ? 2 : 4 * (1 + k)) + 'px; border-radius: 1px; background: ' + color + ';'
       };
     });
@@ -49,7 +63,7 @@ class Component extends DCLogic {
     const tipLeft = Math.max(0, Math.min(pick * (w + gap) - 70, 30));
     return {
       ticks, label: this.props.label ?? 'Waiting 2 min 10 s',
-      aria: total + (total === 1 ? ' step' : ' steps') + ' in the last ' + span + ', newest on the right',
+      aria: total + (total === 1 ? ' step' : ' steps') + ' in the last ' + span + ', newest on the right' + (run ? (live ? '; a code run is live' : '; a code run ended') : ''),
       hasPick: pick >= 0, pickText: this.props.pickText ?? '',
       s: {
         wrap: 'width: 100%; display: flex; align-items: flex-end; gap: 8px; font-family: ' + t.sans + ';',

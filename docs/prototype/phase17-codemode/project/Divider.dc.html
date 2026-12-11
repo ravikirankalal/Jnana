@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Divider</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="separator" style="{{s.wrap}}"><span style="{{s.rule}}"></span><span>{{label}}</span><span style="{{s.rule}}"></span></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"12 min later"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":350,"height":16}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    return {
+      label: this.props.label ?? '12 min later',
+      s: {
+        wrap: 'width: 100%; display: flex; align-items: center; gap: 8px; font-family: ' + t.sans + '; font-size: 11.5px; line-height: 16px; color: ' + t.mutedFg + ';',
+        rule: 'flex: 1; height: 1px; background: ' + t.border + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

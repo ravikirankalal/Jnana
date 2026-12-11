@@ -35,7 +35,7 @@
   <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="Exact answer the agent got" style="{{s.answer}}"><dc-import name="Disclosure" trigger="external" label="Exact answer" open="{{yes}}" lines="{{answer}}" theme="{{theme}}" hint-size="300px,60px"></dc-import></div></sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"error"},"tone":{"editor":"text","default":"danger"},"actor":{"editor":"text","default":"Claude Code"},"actorKind":{"editor":"text","default":"agent"},"mark":{"editor":"text","default":""},"text":{"editor":"text","default":"ran “Find late refunds”"},"time":{"editor":"text","default":"16:53:15"},"link":{"editor":"text","default":"Terminal 2"},"linkIcon":{"editor":"text","default":"terminal"},"linkDetail":{"editor":"text","default":"· block 6"},"sentence":{"editor":"text","default":"The server refused it: column “refund_at” does not exist. Nothing changed."},"quote":{"editor":"text","default":""},"stamp":{"editor":"text","default":""},"facts":{"editor":"text","default":"Result=Error 42703=danger"},"pointer":{"editor":"text","default":""},"answer":{"editor":"text","default":"\"step\":|6,; \"status\":|\"error\",; \"sqlstate\":|\"42703\""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"variant":{"editor":"text","default":"full"},"quiet":{"editor":"boolean","default":false},"rail":{"editor":"boolean","default":false},"railEnd":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":130}}'>
+<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"error"},"tone":{"editor":"text","default":"danger"},"actor":{"editor":"text","default":"Claude Code"},"actorKind":{"editor":"text","default":"agent"},"mark":{"editor":"text","default":""},"text":{"editor":"text","default":"ran “Find late refunds”"},"time":{"editor":"text","default":"16:53:15"},"link":{"editor":"text","default":"Terminal 2"},"linkIcon":{"editor":"text","default":"terminal"},"linkDetail":{"editor":"text","default":"· block 6"},"sentence":{"editor":"text","default":"The server refused it: column “refund_at” does not exist. Nothing changed."},"quote":{"editor":"text","default":""},"stamp":{"editor":"text","default":""},"facts":{"editor":"text","default":"Result=Error 42703=danger"},"pointer":{"editor":"text","default":""},"answer":{"editor":"text","default":"\"step\":|6,; \"status\":|\"error\",; \"sqlstate\":|\"42703\""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"variant":{"editor":"text","default":"full"},"quiet":{"editor":"boolean","default":false},"rail":{"editor":"boolean","default":false},"railEnd":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"run":{"editor":"text","default":""},"runEnd":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":130}}'>
 class Component extends DCLogic {
   renderVals() {
     const p = this.props;
@@ -58,6 +58,16 @@ class Component extends DCLogic {
     wrap += rail ? ' margin-left: 13px; width: calc(100% - 13px); padding: ' + pad + ' 8px ' + pad + ' 0; border-left: 2px solid ' + t.tone.agent.tint + ';' + (railEnd ? ' border-bottom-left-radius: 2px; margin-bottom: 12px;' : '') : ' padding: ' + pad + ' 8px;';
     if (selected) wrap += ' background: ' + t.tone.agent.tint + '; border-radius: ' + (rail ? '0 6px 6px 0' : '6px') + ';';
     else if (hover) wrap += ' background: ' + t.tone.agent.faint + '; border-radius: ' + (rail ? '0 6px 6px 0' : '6px') + ';';
+    // In a code run (new for phase 17): the step sits on the run's own line, inside the agent's thread, under its RunHead.
+    // run = "live" (Agent line) or "ended" (Muted line); runEnd: the run's last step, where its line stops.
+    const runKind = rail ? (p.run ?? '') : '';
+    const inRun = runKind === 'live' || runKind === 'ended';
+    const runEnd = on(p.runEnd);
+    if (inRun) {
+      const rl = runKind === 'live' ? t.tone.agent.line : t.tone.muted.line;
+      wrap += ' padding-left: 20px; background-image: linear-gradient(to right, transparent 13px, ' + rl + ' 13px, ' + rl + ' 15px, transparent 15px); background-repeat: no-repeat;' +
+        (runEnd ? ' background-size: 100% calc(' + pad + ' + 10px); margin-bottom: 6px;' : ' background-size: 100% 100%;');
+    }
     const iconBg = selected ? 'linear-gradient(' + t.tone.agent.tint + ', ' + t.tone.agent.tint + '), ' + t.chrome : (hover ? 'linear-gradient(' + t.tone.agent.faint + ', ' + t.tone.agent.faint + '), ' + t.chrome : t.chrome);
     // Inside a thread whose head names the agent, pass actor = '' (the head already says who).
     const actor = p.actor ?? 'Claude Code';
@@ -76,7 +86,7 @@ class Component extends DCLogic {
       s: {
         wrap,
         head: 'display: flex; gap: 8px; align-items: flex-start;',
-        iconBox: 'flex: none; display: inline-flex; width: 14px; height: 20px; align-items: center; justify-content: center;' + (rail ? ' margin-left: -8px; background: ' + iconBg + ';' : ''),
+        iconBox: 'flex: none; display: inline-flex; width: 14px; height: 20px; align-items: center; justify-content: center;' + (rail ? ' margin-left: ' + (inRun ? -13 : -8) + 'px; background: ' + iconBg + ';' : ''),
         what: 'flex: 1; min-width: 0; color: ' + (quiet ? t.mutedFg : t.fg) + ';' + (compact ? ' font-size: 12.5px;' : ''),
         markBox: 'display: inline-flex; vertical-align: -3px; margin-right: 5px;',
         actor: 'font-weight: 600; color: ' + actorColor + ';',

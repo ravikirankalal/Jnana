@@ -2,22 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Waiting for you, code run</title>
+<title>Waiting for your OK, code run</title>
 <script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
 </head>
 <body>
 <x-dc>
-<helmet>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-<style>body{margin:0}</style>
-</helmet>
-<div style="width: 1280px; height: 800px; overflow: hidden; background: #17191E">
-  <dc-import name="Scene" theme="dark" scene="waiting" hint-size="1280px,800px"></dc-import>
+<helmet><style>body{margin:0}</style></helmet>
+<div style="width: 1280px; height: 960px; overflow: hidden">
+  <dc-import name="Scene" theme="dark" scene="waiting" hint-size="1280px,960px"></dc-import>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":960}}'>
 class Component extends DCLogic {
-renderVals() { return {}; }
+  renderVals() { return {}; }
 }
 </script>
 </body>

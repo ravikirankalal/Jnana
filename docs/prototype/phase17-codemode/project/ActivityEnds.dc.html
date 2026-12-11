@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Activity: limit and error runs</title>
 <script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
 </head>
 <body>
 <x-dc>
@@ -11,18 +12,26 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
 <style>body{margin:0}</style>
 </helmet>
-<div style="width: 1280px; height: 1000px; display: flex; flex-direction: column; gap: 0; overflow: hidden; background: #17191E">
-  <div style="flex: none; height: 500px; overflow: hidden; border-bottom: 1px solid #2C3039">
-    <dc-import name="ActivityPanel" case="limit" editor="false" height="500" hint-size="1280px,500px"></dc-import>
+<div style="{{root}}">
+  <div style="{{top}}">
+    <dc-import name="ActivityPanel" case="limit" editor="false" height="500" theme="{{theme}}" hint-size="1280px,500px"></dc-import>
   </div>
   <div style="flex: none; height: 499px; overflow: hidden">
-    <dc-import name="ActivityPanel" case="error" editor="false" height="499" hint-size="1280px,499px"></dc-import>
+    <dc-import name="ActivityPanel" case="error" editor="false" height="499" theme="{{theme}}" hint-size="1280px,499px"></dc-import>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1000}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":1000}}'>
 class Component extends DCLogic {
-renderVals() { return {}; }
+renderVals() {
+  const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+  const t = window.JN.theme(theme);
+  return {
+    theme,
+    root: 'width: 1280px; height: 1000px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + ';',
+    top: 'flex: none; height: 500px; overflow: hidden; border-bottom: 1px solid ' + t.border + ';'
+  };
+}
 }
 </script>
 </body>

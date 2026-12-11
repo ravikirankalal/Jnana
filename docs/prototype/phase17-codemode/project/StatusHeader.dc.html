@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StatusHeader</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <div style="{{s.top}}"><span style="{{s.heading}}">{{heading}}</span><span style="{{s.context}}">{{context}}</span></div>
+  <div style="{{s.row}}">
+    <span style="{{s.dotBox}}">
+      <sc-if value="{{working}}" hint-placeholder-val="{{ false }}"><dc-import name="Spinner" tone="agent" label="Working" theme="{{theme}}" hint-size="12px,12px"></dc-import></sc-if>
+      <sc-if value="{{still}}" hint-placeholder-val="{{ true }}"><dc-import name="StatusDot" tone="{{tone}}" ring="{{ring}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>
+      <sc-if value="{{run}}" hint-placeholder-val="{{ false }}"><dc-import name="RunMark" tone="{{tone}}" label="Code run" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if>
+    </span>
+    <div style="{{s.text}}">
+      <div style="{{s.title}}">{{title}}</div>
+      <sc-if value="{{plainSub}}" hint-placeholder-val="{{ true }}"><div style="{{s.sub}}">{{sub}}</div></sc-if>
+      <sc-if value="{{subLink}}" hint-placeholder-val="{{ false }}"><dc-import name="LinkButton" icon="{{subIcon}}" label="{{sub}}" detail="" theme="{{theme}}" hint-size="240px,20px"></dc-import></sc-if>
+    </div>
+    <sc-if value="{{hasAction}}" hint-placeholder-val="{{ false }}"><dc-import name="Button" label="{{action}}" variant="outline" theme="{{theme}}" hint-size="52px,24px"></dc-import></sc-if>
+  </div>
+  <sc-if value="{{hasRail}}" hint-placeholder-val="{{ true }}"><div style="{{s.indent}}"><dc-import name="StepRail" slots="{{slots}}" hot="{{hot}}" label="{{railLabel}}" pick="{{pick}}" pick-text="{{pickText}}" run="{{railRun}}" run-waits="{{railRunWaits}}" run-live="{{railRunLive}}" theme="{{theme}}" hint-size="320px,16px"></dc-import></div></sc-if>
+  <sc-if value="{{hasHold}}" hint-placeholder-val="{{ true }}"><dc-import name="HoldLine" line="{{hold}}" sub="{{holdSub}}" release="{{release}}" confirm="{{confirm}}" confirm-lines="{{confirmLines}}" theme="{{theme}}" hint-size="342px,48px"></dc-import></sc-if>
+  <sc-if value="{{hasAllow}}" hint-placeholder-val="{{ false }}"><dc-import name="AllowChip" kinds="{{allow}}" open="{{allowOpen}}" items="{{allowItems}}" theme="{{theme}}" hint-size="342px,24px"></dc-import></sc-if>
+  <sc-if value="{{hasFinished}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.finished}}"><dc-import name="Icon" icon="terminal" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span style="{{s.finText}}">{{finished}}</span><dc-import name="Button" label="Close finished agent terminals" variant="outline" theme="{{theme}}" hint-size="190px,24px"></dc-import></div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"heading":{"editor":"text","default":"Agent"},"context":{"editor":"text","default":"Shop"},"tone":{"editor":"text","default":"warning"},"working":{"editor":"boolean","default":false},"ring":{"editor":"boolean","default":false},"title":{"editor":"text","default":"Claude Code is waiting for you"},"sub":{"editor":"text","default":"Step 7 · a question in Terminal 2"},"subLink":{"editor":"boolean","default":true},"action":{"editor":"text","default":""},"slots":{"editor":"text","default":"0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1"},"hot":{"editor":"boolean","default":false},"railLabel":{"editor":"text","default":"Waiting 20 s"},"pick":{"editor":"number","default":-1},"pickText":{"editor":"text","default":""},"hold":{"editor":"text","default":"Holds Shop since 16:40"},"holdSub":{"editor":"text","default":"1 terminal, nothing else open"},"release":{"editor":"text","default":"Release Shop from Claude Code"},"confirm":{"editor":"boolean","default":false},"confirmLines":{"editor":"text","default":""},"allow":{"editor":"text","default":""},"allowOpen":{"editor":"boolean","default":false},"allowItems":{"editor":"text","default":""},"finished":{"editor":"text","default":""},"run":{"editor":"boolean","default":false},"railRun":{"editor":"text","default":""},"railRunWaits":{"editor":"text","default":""},"railRunLive":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":370,"height":150}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const p = this.props;
+    const theme = p.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const on = v => v === true || v === 'true';
+    const working = on(p.working);
+    // run (new for phase 17): the status is a code run, so its mark is the RunMark (Agent running, Warning waiting).
+    const run = on(p.run) && !working;
+    const subLink = on(p.subLink ?? true);
+    const action = p.action ?? '';
+    const slots = p.slots ?? '0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,2,1,0,1';
+    const hold = p.hold ?? 'Holds Shop since 16:40';
+    const allow = p.allow ?? '';
+    const finished = p.finished ?? '';
+    const ai = p.allowItems ?? '';
+    return {
+      theme, heading: p.heading ?? 'Agent', context: p.context ?? 'Shop', tone: p.tone ?? 'warning', ring: on(p.ring),
+      working, still: !working && !run, run,
+      railRun: p.railRun ?? '', railRunWaits: p.railRunWaits ?? '', railRunLive: on(p.railRunLive),
+      title: p.title ?? 'Claude Code is waiting for you', sub: p.sub ?? 'Step 7 · a question in Terminal 2', subLink, plainSub: !subLink, subIcon: p.subIcon ?? 'terminal',
+      action, hasAction: action !== '',
+      slots, hasRail: slots !== '', hot: on(p.hot), railLabel: p.railLabel ?? 'Waiting 20 s', pick: p.pick ?? -1, pickText: p.pickText ?? '',
+      hold, hasHold: hold !== '', holdSub: p.holdSub ?? '1 terminal, nothing else open', release: p.release ?? 'Release Shop from Claude Code',
+      confirm: on(p.confirm), confirmLines: p.confirmLines ?? '',
+      allow, hasAllow: allow !== '', allowOpen: on(p.allowOpen), allowItems: ai === '' ? 'Edits without asking|asks each time|off § Deletes without asking|asks each time|off § Schema changes without asking|asks each time|off § Commits without asking|COMMIT · since 16:38|on' : ai,
+      finished, hasFinished: finished !== '',
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid ' + t.border + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px; color: ' + t.fg + ';',
+        top: 'display: flex; align-items: baseline; gap: 6px;',
+        heading: 'font-weight: 600;', context: 'font-size: 12.5px; color: ' + t.mutedFg + '; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+        row: 'display: flex; gap: 8px; align-items: flex-start;',
+        dotBox: 'flex: none; width: 12px; display: inline-flex; height: 20px; align-items: center; justify-content: center;',
+        text: 'flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start;', title: 'font-weight: 500;', sub: 'font-size: 12px; line-height: 20px; color: ' + t.mutedFg + ';',
+        indent: 'padding-left: 20px;',
+        finished: 'display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid ' + t.border + ';',
+        finText: 'flex: 1; min-width: 0; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

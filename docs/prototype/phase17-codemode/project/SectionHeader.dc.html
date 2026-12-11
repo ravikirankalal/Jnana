@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SectionHeader</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}"><span style="{{s.label}}">{{label}}</span><span style="{{s.meta}}">{{meta}}</span></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"Agent activity"},"meta":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":370,"height":28}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    return {
+      label: this.props.label ?? 'Agent activity', meta: this.props.meta ?? '',
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; padding: 8px 14px 0; font-family: ' + t.sans + '; line-height: 20px;',
+        label: 'font-size: 13px; font-weight: 600; color: ' + t.fg + ';',
+        meta: 'margin-left: auto; font-size: 12px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

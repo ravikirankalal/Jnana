@@ -4,7 +4,7 @@ Today an agent works Jnana through 39 MCP tools, one round trip each, and every 
 
 The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
 
-Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), being redrawn with the design system (`docs/PHASE16.md`, `crates/ui/src/system`); not yet approved; nothing is built yet.
+Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; not yet approved; nothing is built yet.
 
 ## The rule this phase must keep
 
@@ -128,7 +128,7 @@ A code run is never shown as code. It is shown as what it is to the user: the ag
 - **Status.** The agent status (14r) gains **Running code**. It holds for the whole run, between steps too, even while the agent itself is not calling (paused). Waiting for you still takes priority while a card or question of the run is open, and reads "Waiting for you · code run". The chip shows the steps so far: "Running code · 7 steps".
 - **Strip.** The agent's strip reads "Running code: <reason>" with the step count and how long it has run. Its Stop says **Stop code run**.
 - **Step rail (the live graph).** A code run draws as one band across the slots it covers, from start to end. Its steps are ticks on the band. Slots where it waited for the user take the waiting colour. A paused run's band keeps growing while it lives, so a quiet run never looks idle.
-- **Agent page.** The header shows the run's state and reason. Its steps are grouped under the reason, in order, each a normal step row linking to its block. Stop code run sits on the group.
+- **Agent page.** The header shows the run's state and reason. Its steps are grouped under the reason, in order, each a normal step row linking to its block. Stop code run sits on the group. (The redraw on Agent activity proposes otherwise, not yet decided: the log holds no button that acts, so Stop code run is the header's action and the strip's, and the run's head only selects and opens its exact answer.)
 - **Terminal.** Steps are ordinary agent blocks. Each one's agent line ends "· code run c3, step 4".
 - **Activity.** Rows of one run are grouped under the reason, with a count and the outcome (Completed, Stopped by you, Stopped at a limit, Error).
 - **Stop.** One confirmation-free click, as today. The statement that is running is cancelled, a waiting card closes, and the group says "Stopped by you · 7 done, the rest not run".
@@ -184,7 +184,24 @@ Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` 
 
 ## Entry points
 
-Code mode has no entry point of its own for the user. The canvas board lists where its state shows: the status bar pill, the strip, the Agent page, the step rail, the terminal's agent lines, Activity, and Preferences › Agents. Every one of them exists today; only the Preferences lines (saved code, Code runs limits) are new.
+Code mode has no entry point of its own for the user. The canvas board lists where its state shows and where it opens from, on Agent activity's entry points: the terminal block's agent name (Agent activity with that step selected and its exact answer open, `show_agent_step_answer`), the palette's "Show agent activity", the rail's Agent button, the strip (⋯ › Show on the Agent page, Release…, Stop code run), the status bar pill, the step rail, the results' Activity (⌘J), and Preferences › Agents. Every one of them exists today; only the Preferences lines (saved code, Code runs limits) are new. No shortcut or palette command is added, so nothing clashes.
+
+## Design system additions
+
+New for phase 17, waiting for review. Drawn on the shared-components canvas (`docs/prototype/shared-components/project/`, boards "Code runs" and its light check; one file per component) and copied into the phase 17 canvas, which draws only through them. Rust is not changed yet; these are the proposed APIs for `crates/ui/src/system/`, in its style (meaning and content in, look from `Tone` only). Every new prop defaults to off, so today's uses don't change.
+
+| Component | Kind | Proposed Rust API | Tone use |
+|---|---|---|---|
+| **RunMark** | new | `RunMark::new(id, tone: Tone).ended(bool)` | 12 × 6 pill in `tone.fg`: filled while the run lives, a 1.5 px ring once ended. Agent running, Warning waiting for you; ended: Success completed, Muted stopped or released, Warning a limit, Danger an error. Used by StatusHeader, the strip's chip, the status bar pill and the results' Activity |
+| **RunHead** | new | `RunHead::new(id, reason, tone: Tone).ended(bool).meta(text).outcome(text).pointer(PointerRow).time(text).answer(lines).answer_open(bool).selected(bool).on_click(..)` | Sits on the thread line: `Tone::Agent.tint` left border; background `tone.faint` while live, `Tone::Agent.tint` when selected; outcome in `tone.fg`. The exact answer opens through `Disclosure` (trigger external) from an `IconButton` (Braces). No action: like every log entry it holds no button that acts |
+| **NumberSetting** | new | `NumberSetting::new(id, label, value, unit).note(text).range(min, max).default_value(v).on_change(..)` | Wraps the kit `NumberInput`; no tone. Note gets "Default X unit."; Reset to default is enabled only off the default |
+| **StepRail** | changed | `.run(RunBand { start: DateTime, end: Option<DateTime>, waits: Vec<(DateTime, Option<DateTime>)> })` | In-band slots: `Tone::Agent` tint and 2 px bottom line while live, `Tone::Warning` for the slots it waited for you, `Tone::Muted` throughout once ended; the last slot's right edge 2 px live, 1 px ended. Zero-step slots in the band draw no tick |
+| **EventRow** | changed | `.in_run(RunPart::Step \| RunPart::Last, live: bool)` | A step on its run's line, 20 px in: `Tone::Agent.line` while live, `Tone::Muted.line` once ended; `Last` ends the line under the row |
+| **StatusHeader** | changed | `.run(bool)` (the RunMark in place of the StatusDot, in the status tone) and `.rail_run(RunBand)` passed to its StepRail | As StatusHeader today; Running code uses `Tone::Agent` with the action "Stop code run"; waiting for your OK uses `Tone::Warning`, its line a link to where it waits, no action |
+
+Not added: a switch row for Preferences' existing switches (kit `Switch`, drawn as context). If Preferences rows join the system, NumberSetting and a SwitchSetting should share one row shape.
+
+The shared-components canvas has no published link recorded; its owner session republishes it.
 
 ## Tests
 

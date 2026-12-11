@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Agent page with the agent's terminal</title>
+<title>Agent activity beside the agent's terminal</title>
 <script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
 </head>
 <body>
 <x-dc>
@@ -13,77 +14,20 @@
 </helmet>
 <div style="{{s.root}}">
   <div style="flex: 1; min-height: 0; display: flex">
-    <aside aria-label="Agent" style="{{s.aside}}">
-      <div style="{{s.head}}">
-        <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 600">Agent</span><span style="{{s.muted}}">shop-dev</span></div>
-        <div style="display: flex; align-items: flex-start; gap: 10px">
-          <span style="{{st.mark}}"></span>
-          <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{st.title}}</div><div style="{{s.muted}}">{{st.detail}}</div></div>
-          <sc-if value="{{st.show}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.btnPrimary}}">Show it</button></sc-if>
-        </div>
-        <div style="display: flex; align-items: center; gap: 10px">
-          <div role="img" aria-label="{{rail.aria}}" style="{{s.rail}}">
-            <sc-for list="{{rail.slots}}" as="k" hint-placeholder-count="30"><span style="{{k.slot}}"><span style="{{k.tick}}"></span></span></sc-for>
-          </div>
-          <span style="{{rail.labelStyle}}">{{rail.label}}</span>
-        </div>
-        <sc-if value="{{held}}" hint-placeholder-val="{{ true }}">
-          <div style="{{s.holdRow}}">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>
-            <div style="flex: 1; min-width: 0"><div>Holds shop-dev since 14:31</div><div style="{{s.small}}">1 terminal</div></div>
-            <button type="button" aria-label="Release shop-dev from Claude Code" title="Release shop-dev from Claude Code" style="{{s.release}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 5 3-3"></path><path d="m2 22 3-3"></path><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"></path><path d="M7.5 13.5 10 11"></path><path d="M10.5 16.5 13 14"></path><path d="m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z"></path></svg></button>
-          </div>
-        </sc-if>
-      </div>
-      <div style="{{s.actHead}}"><span style="font-weight: 600">Activity</span><span style="{{s.muted}}">by who ran it</span></div>
-      <div style="{{s.list}}">
-        <sc-for list="{{top}}" as="a" hint-placeholder-count="1">
-          <div style="{{s.rowTop}}">
-            <span style="{{s.ico}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg></span>
-            <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{a.head}}</div><div style="{{s.subWrap}}">{{a.sub}}</div></div>
-          </div>
-        </sc-for>
-        <section aria-label="{{group.reason}}" style="{{group.box}}">
-          <div style="{{group.headStyle}}">
-            <span style="{{group.mark}}"></span>
-            <div style="flex: 1; min-width: 0"><div style="font-weight: 500">{{group.reason}}</div><div style="{{group.subStyle}}">{{group.sub}}</div></div>
-            <sc-if value="{{group.stop}}" hint-placeholder-val="{{ true }}"><button type="button" style="{{s.btnOutline}}">Stop code run</button></sc-if>
-          </div>
-          <sc-for list="{{group.steps}}" as="r" hint-placeholder-count="7">
-            <div style="{{r.style}}">
-              <span style="{{s.num}}">{{r.n}}</span>
-              <div style="flex: 1; min-width: 0">
-                <div style="{{s.one}}">{{r.head}}</div>
-                <sc-if value="{{r.sql}}" hint-placeholder-val="{{ false }}"><div style="{{s.sql}}">{{r.sql}}</div></sc-if>
-                <sc-if value="{{r.sub}}" hint-placeholder-val="{{ false }}"><div style="{{r.subStyle}}">{{r.sub}}</div></sc-if>
-                <sc-if value="{{r.btns}}" hint-placeholder-val="{{ false }}"><div style="display: flex; gap: 6px; padding-top: 4px"><sc-for list="{{r.btns}}" as="b" hint-placeholder-count="3"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for></div></sc-if>
-              </div>
-              <span style="{{r.outStyle}}">{{r.out}}</span>
-            </div>
-          </sc-for>
-        </section>
-        <sc-for list="{{rest}}" as="a" hint-placeholder-count="2">
-          <div style="{{s.row}}">
-            <span style="{{s.ico}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></span>
-            <div style="flex: 1; min-width: 0"><div style="{{s.one}}">{{a.head}}</div><div style="{{s.sub}}">{{a.sub}}</div></div>
-            <span style="{{s.out}}">{{a.out}}</span>
-          </div>
-        </sc-for>
-      </div>
-    </aside>
-    <section aria-label="Claude Code, Terminal 1" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    <div style="{{s.side}}"><dc-import name="CodeActivity" theme="{{theme}}" scene="{{scene}}" height="930" hint-size="370px,930px"></dc-import></div>
+    <section aria-label="{{tabName}}" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
       <div style="{{s.tabs}}">
-        <span style="{{s.tabOn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{tabIcon}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>{{tabName}}</span>
+        <span style="{{s.tabOn}}"><dc-import name="Icon" icon="{{tabIcon}}" tone="{{tabTone}}" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>{{tabName}}</span>
         <span style="{{s.tabOff}}">shop-dev scratch</span>
         <span style="flex: 1"></span>
       </div>
-      <div style="{{s.connHead}}"><span style="{{s.greenDot}}"></span><span style="{{s.fg}}">Connected</span><span>localhost:5432</span><span>pid 41822, own connection</span><span style="flex: 1"></span><span>Ask before writes</span></div>
+      <div style="{{s.connHead}}"><dc-import name="StatusDot" tone="success" theme="{{theme}}" hint-size="8px,8px"></dc-import><span style="{{s.fg}}">Connected</span><span>localhost:5432</span><span>pid 41822, own connection</span><span style="flex: 1"></span><span>Ask before writes</span></div>
       <div style="{{s.strip}}">
         <span style="{{strip.whoStyle}}">{{strip.who}}</span>
         <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{strip.text}}</span>
-        <sc-if value="{{strip.chip}}" hint-placeholder-val="{{ true }}"><span style="{{strip.chipStyle}}"><span style="{{strip.mark}}"></span>{{strip.chip}}</span></sc-if>
-        <sc-if value="{{strip.stop}}" hint-placeholder-val="{{ true }}"><button type="button" style="{{s.btnOutline}}">Stop code run</button></sc-if>
-        <sc-if value="{{strip.more}}" hint-placeholder-val="{{ true }}"><button type="button" aria-label="More for Claude Code" style="{{s.btnIcon}}">⋯</button></sc-if>
+        <sc-if value="{{strip.chip}}" hint-placeholder-val="{{ true }}"><span style="{{strip.chipStyle}}"><sc-if value="{{strip.run}}" hint-placeholder-val="{{ true }}"><dc-import name="RunMark" tone="{{strip.tone}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if><sc-if value="{{strip.dot}}" hint-placeholder-val="{{ false }}"><dc-import name="StatusDot" tone="{{strip.tone}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>{{strip.chip}}</span></sc-if>
+        <sc-if value="{{strip.stop}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="Stop code run" variant="outline" theme="{{theme}}" hint-size="104px,24px"></dc-import></sc-if>
+        <sc-if value="{{strip.more}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="⋯" variant="outline" theme="{{theme}}" hint-size="30px,24px"></dc-import></sc-if>
       </div>
       <div style="{{s.body}}">
         <sc-for list="{{lines}}" as="l" hint-placeholder-count="12">
@@ -96,11 +40,15 @@
         <sc-if value="{{card}}" hint-placeholder-val="{{ false }}">
           <div style="{{s.card}}">
             <div style="{{s.cardHead}}"><span style="{{s.tag}}">Real run</span><span style="font-weight: 600">Run this write for real?</span><span style="font-weight: 500">Expire the stale pending orders</span></div>
-            <div style="{{s.cardSub}}">Claude Code's code run c4 asks before it writes on shop-dev</div>
+            <div style="{{s.cardSub}}">Claude Code’s code run c4 asks before it writes on shop-dev</div>
             <div style="{{s.cardBody}}">
               <sc-for list="{{card.rows}}" as="c" hint-placeholder-count="4"><div style="display: flex; gap: 8px; align-items: flex-start"><span style="{{s.cardLabel}}">{{c.l}}</span><span style="{{c.style}}">{{c.v}}</span></div></sc-for>
             </div>
-            <div style="{{s.cardFoot}}"><span style="flex: 1; min-width: 0">Nothing after this step runs until you choose. Esc is Don’t run.</span><sc-for list="{{card.btns}}" as="b" hint-placeholder-count="3"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for></div>
+            <div style="{{s.cardFoot}}"><span style="flex: 1; min-width: 0">Nothing after this step runs until you choose. Esc is Don’t run.</span>
+              <dc-import name="Button" label="Don’t run" variant="outline" theme="{{theme}}" hint-size="80px,24px"></dc-import>
+              <dc-import name="Button" label="Always allow Claude Code’s edits" variant="outline" theme="{{theme}}" hint-size="210px,24px"></dc-import>
+              <dc-import name="Button" label="Allow" variant="primary" theme="{{theme}}" hint-size="56px,24px"></dc-import>
+            </div>
           </div>
         </sc-if>
         <div style="{{s.prompt}}"><span style="{{s.pA}}">pg</span><span style="{{s.pB}}">postgres@shop</span><span style="{{s.caret}}">❯</span><span style="{{s.cursor}}"></span></div>
@@ -110,113 +58,33 @@
   <div style="{{s.status}}">
     <span>PostgreSQL 16.4</span><span>shop</span><span>public</span>
     <span style="flex: 1"></span>
-    <span style="{{s.pill}}"><span style="{{bar.mark}}"></span>{{bar.text}}<sc-if value="{{bar.disc}}" hint-placeholder-val="{{ true }}"><button type="button" style="{{s.btnXs}}">Disconnect</button></sc-if></span>
+    <span style="{{s.pill}}"><sc-if value="{{bar.run}}" hint-placeholder-val="{{ true }}"><dc-import name="RunMark" tone="{{bar.tone}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if><sc-if value="{{bar.dot}}" hint-placeholder-val="{{ false }}"><dc-import name="StatusDot" tone="{{bar.tone}}" ring="{{bar.ring}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>{{bar.text}}</span>
+    <sc-if value="{{bar.disc}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="Disconnect" variant="ghost" theme="{{theme}}" hint-size="80px,24px"></dc-import></sc-if>
     <span>Limit 10,000 rows</span>
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"dark"},"scene":{"editor":"enum","options":["running","waiting","stopped","released","left"],"default":"running"},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"dark"},"scene":{"editor":"enum","options":["running","waiting","stopped","released","left"],"default":"running"},"$preview":{"width":1280,"height":960}}'>
 class Component extends DCLogic {
   renderVals() {
-    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
     const scene = this.props.scene ?? 'running';
-    const t = dark ? {
-      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370',
-      primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)', primaryLine: 'rgba(125,155,240,0.40)',
-      band: 'rgba(125,155,240,0.16)', green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72', redTint: 'rgba(240,124,114,0.10)', redLine: 'rgba(240,124,114,0.55)',
-      warnTint: 'rgba(224,174,92,0.10)', warnBand: 'rgba(224,174,92,0.20)', warnLine: 'rgba(224,174,92,0.55)', endBand: 'rgba(154,160,171,0.16)', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', faint: '#3A3F4A'
-    } : {
-      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
-      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)', primaryLine: 'rgba(45,86,200,0.35)',
-      band: 'rgba(45,86,200,0.12)', green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F', redTint: 'rgba(179,54,47,0.08)', redLine: 'rgba(179,54,47,0.55)',
-      warnTint: 'rgba(143,90,13,0.06)', warnBand: 'rgba(143,90,13,0.16)', warnLine: 'rgba(143,90,13,0.55)', endBand: 'rgba(91,97,108,0.14)', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', faint: '#DADAD2'
-    };
-    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
-    const RUN = scene === 'running', W = scene === 'waiting', S = scene === 'stopped', REL = scene === 'released', LEFT = scene === 'left';
-    const gone = REL || LEFT, ended = S || gone;
-    const REASON = 'Expire stale pending orders that were never paid';
-
-    // The run's mark: the rail's band in miniature. Ended runs go back to the 14r marks.
-    const band = (c) => 'flex: none; display: inline-block; width: 12px; height: 6px; border-radius: 3px; background: ' + c + ';';
-    const ring = (c) => 'flex: none; display: inline-block; width: 12px; height: 6px; box-sizing: border-box; border-radius: 3px; border: 1.5px solid ' + c + ';';
-    const dot = (c) => 'flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: ' + c + ';';
-
-    // Step rail: 30 slots of 10 s, newest right. A code run is one band; ticks are steps.
-    const Z = (a) => { const z = new Array(30).fill(0); Object.keys(a).forEach((k) => { z[+k] = a[k]; }); return z; };
-    const span = (a, b) => { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; };
-    const R = RUN ? { ticks: Z({ 8: 1, 12: 2, 24: 3, 25: 2, 29: 1 }), from: 24, to: 29, waits: [], live: true }
-      : W ? { ticks: Z({ 15: 3, 16: 2, 20: 3 }), from: 15, to: 29, waits: span(21, 29), live: true }
-      : S ? { ticks: Z({ 13: 3, 14: 2, 18: 3 }), from: 13, to: 28, waits: span(19, 28), live: false }
-      : REL ? { ticks: Z({ 5: 1, 9: 2, 25: 3, 26: 2 }), from: 25, to: 29, waits: [], live: false }
-      : { ticks: Z({}), from: 0, to: 28, waits: span(0, 28), live: false };
-    const slots = R.ticks.map((n, i) => {
-      const inBand = i >= R.from && i <= R.to, wait = R.waits.indexOf(i) >= 0;
-      const tint = ended ? (wait ? t.warnTint : t.endBand) : wait ? t.warnBand : t.band;
-      const line = ended ? t.mutedFg : wait ? t.ochre : t.primary;
-      let slot = 'flex: none; box-sizing: border-box; width: 6px; height: 18px; display: flex; align-items: flex-end; justify-content: center;';
-      if (inBand) {
-        slot += ' background: ' + tint + '; border-bottom: 2px solid ' + line + ';';
-        if (i === R.to) slot += R.live ? ' border-right: 2px solid ' + line + ';' : ' border-right: 1px solid ' + line + ';';
-      }
-      const tc = inBand ? (ended ? t.mutedFg : t.primary) : t.mutedFg;
-      const tick = n ? 'width: 4px; border-radius: 1px; height: ' + (2 + n * 4) + 'px; background: ' + tc + ';' + (inBand && !ended ? '' : ' opacity: 0.7;') : (inBand ? 'width: 0; height: 0;' : 'width: 4px; height: 2px; background: ' + t.faint + ';');
-      return { slot, tick };
+    // Tokens from lib/jn.js only. The terminal, its strip and the status bar are context (today’s views);
+    // the Agent activity panel on the left is built only from the design system (CodeActivity).
+    const j = window.JN.theme(theme);
+    const t = Object.assign({}, j, {
+      lineNo: j.faint, kw: j.primary, str: j.green, num: j.ochre,
+      sel: j.tone.agent.tint, agentTint: j.tone.agent.faint, warnTint: j.tone.warning.faint, warnBand: j.tone.warning.tint, warnLine: j.tone.warning.line
     });
-    const rail = {
-      slots,
-      aria: RUN ? 'Code run c4 from 56 s ago until now, 6 steps' : W ? 'Code run c4 from 2 min 28 s ago until now; waiting for you for the last 1 min 30 s' : S ? 'Code run c4 ended at 15:14:05, stopped by you' : REL ? 'Code run c4 ended at 15:12:05 when you released shop-dev' : 'Code run c4 waited through the last 5 minutes and ended at 15:28:40 when the hold freed',
-      label: RUN ? 'Running code 56 s' : W ? 'Waiting 1 min 30 s' : S ? 'Stopped by you 15:14:05' : REL ? 'Ended 15:12:05' : 'Ended 15:28:40',
-      labelStyle: 'font-size: 12px; white-space: nowrap; color: ' + (W ? t.ochre : t.mutedFg) + ';'
-    };
-
-    const markTop = ' margin-top: 7px;';
-    const st = RUN ? { mark: band(t.primary) + markTop, title: 'Claude Code is running code', detail: REASON + ' · step 6 · 56 s', show: false }
-      : W ? { mark: band(t.ochre) + markTop, title: 'Claude Code is waiting for you · code run', detail: 'Step 8 needs your OK. Its call returned paused at 15:13:25; the run waits for you.', show: true }
-      : S ? { mark: 'flex: none; width: 8px; height: 8px; margin: 6px 2px 0; border-radius: 50%; background: ' + t.green + ';', title: 'Claude Code is active', detail: 'You stopped code run c4 at 15:14:05 · 7 steps ran', show: false }
-      : REL ? { mark: 'flex: none; width: 8px; height: 8px; margin: 6px 2px 0; box-sizing: border-box; border-radius: 50%; border: 1px solid ' + t.mutedFg + ';', title: 'No agent holds shop-dev', detail: 'You released it at 15:12:05. Code run c4 ended with it; Claude Code’s next call asks again.', show: false }
-      : { mark: 'flex: none; width: 8px; height: 8px; margin: 6px 2px 0; box-sizing: border-box; border-radius: 50%; border: 1px solid ' + t.mutedFg + ';', title: 'No agent holds shop-dev', detail: 'Claude Code left at 15:13:40 and its hold freed at 15:28:40. Code run c4 ended then.', show: false };
-
-    // The run's steps, the same on every board. Session steps are 257 + the run's step.
-    const subS = 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;';
-    const outS = 'flex: none; font-size: 12px; line-height: 20px; color: ' + t.mutedFg + ';';
-    const rowS = 'display: flex; align-items: flex-start; gap: 8px; padding: 4px 10px;';
-    const xs = 'flex: none; height: 22px; padding: 0 8px; border-radius: 5px; font: 500 12px ' + sans + '; white-space: nowrap;';
-    const X = { outline: xs + ' border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';', primary: xs + ' border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';' };
-    const G = (n, head, out, o) => ({ n: String(n), head, sql: '', out, sub: '', subStyle: subS, btns: null, style: rowS, outStyle: outS, ...(o || {}) });
+    const sans = j.sans, mono = j.mono;
+    const RUN = scene === 'running', W = scene === 'waiting', S = scene === 'stopped', REL = scene === 'released', LEFT = scene === 'left';
+    const gone = REL || LEFT;
+    const REASON = 'Expire stale pending orders that were never paid';
     const SQL5 = "select count(*) from order_items oi join orders o on o.id = oi.order_id where o.status = 'pending' and o.placed_at < now() - interval '90 days';";
     const SQL8 = "update orders set status = 'expired' where status = 'pending' and placed_at < now() - interval '90 days';";
-    const all = [
-      G(1, 'Described orders', '6 columns'),
-      G(2, 'Stale pending orders', '1 row'),
-      G(3, 'How old they are', '1 row'),
-      G(4, 'Customers they belong to', '1 row'),
-      G(5, 'Items on them', '1 row', { sql: SQL5 }),
-      G(6, 'Any paid or shipped since', '1 row'),
-      G(7, 'A sample of three', '3 rows')
-    ];
-    let steps;
-    if (RUN) steps = all.slice(0, 5).concat([G(6, 'Any paid or shipped since', 'running', { sql: "select count(*) from orders where id = any($1) and status <> 'pending';", outStyle: outS + ' color: ' + t.primary + ';', style: rowS + ' background: ' + t.sel + ';' })]);
-    else if (W) steps = all.concat([G(8, 'Expire the stale pending orders', '', { sql: SQL8, sub: 'Wants to update · Dry run: would update 1,284 rows', subStyle: 'font-size: 12px; line-height: 17px; color: ' + t.fg + ';', style: rowS + ' margin: 4px 6px 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid ' + t.warnLine + '; background: ' + t.warnTint + ';', btns: [{ label: 'Don’t run', style: X.outline }, { label: 'Always allow Claude Code’s edits', style: X.outline }, { label: 'Allow', style: X.primary }] })]);
-    else if (REL) steps = all.slice(0, 4).concat([G(5, 'Items on them', 'cancelled', { sql: SQL5, sub: 'Cancelled. · code run stopped' })]);
-    else steps = all.concat([G(8, 'Expire the stale pending orders', 'not run', { sql: SQL8, sub: 'Cancelled: the agent’s code run ended. Nothing ran.' })]);
-    const group = {
-      reason: REASON, steps, stop: RUN || W,
-      sub: RUN ? 'Code run c4 · Steps 258–263 · running 56 s' : W ? 'Code run c4 · Steps 258–265 · 2 min 28 s · waiting for you' : S ? 'Stopped by you · 7 done, the rest not run'
-        : REL ? 'Ended: you released shop-dev · 4 done, the rest not run' : 'Ended: Claude Code left and its hold freed · 7 done, the rest not run',
-      subStyle: 'font-size: 12px; line-height: 17px; color: ' + (RUN ? t.primary : W ? t.ochre : t.fg) + ';',
-      mark: (ended ? ring(t.mutedFg) : band(W ? t.ochre : t.primary)) + markTop,
-      box: 'flex: none; display: flex; flex-direction: column; margin: 2px 0 6px; border-radius: 8px; border: 1px solid ' + (W ? t.warnLine : ended ? t.border : t.primaryLine) + '; overflow: hidden;',
-      headStyle: 'display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-bottom: 1px solid ' + t.border + '; background: ' + (ended ? t.muted : t.agentTint) + ';'
-    };
-    const top = S ? [{ head: 'You stopped Claude Code’s code run c4', sub: '15:14:05 · The Allow card for step 8 closed; nothing ran. Claude Code is told on its next call.' }]
-      : REL ? [{ head: 'You released shop-dev from Claude Code', sub: '15:12:05 · Terminal 1 is yours. Code run c4 ended; step 5’s statement was cancelled.' }]
-      : LEFT ? [{ head: 'Claude Code’s hold on shop-dev freed', sub: '15:28:40 · It left at 15:13:40 and didn’t come back. Code run c4 ended; step 8’s card was cancelled.' }] : [];
-    const rest = [
-      { head: 'Opened Terminal 1', sub: 'Step 257 · To look at stale orders', out: '' },
-      { head: 'Pending orders by age', sub: 'Step 256 · Is there anything to expire?', out: '4 rows' }
-    ];
 
-    // Terminal: every step is an ordinary agent block, tagged with both step numbers.
+    // Terminal: every step is an ordinary agent block. Its label names the agent (a link to Agent activity, with
+    // that step selected and its exact answer open) and, proposed, both step numbers.
     const KW = /^(select|from|where|and|update|set|order|by|count|limit|desc|in|interval|now|as|join|on|distinct|min|max|any)$/i;
     const hl = (src) => src.split(/('[^']*'|\s+|[(),;*=<>$])/).filter((x) => x).map((w) => ({ t: w, style: 'white-space: pre-wrap; color: ' + (/^'/.test(w) ? t.str : /^\d+$/.test(w) ? t.num : KW.test(w) ? t.kw : t.fg) + ';' }));
     const lb = 'display: flex; align-items: flex-start; min-height: 20px; padding: 0 16px 0 40px; ';
@@ -225,7 +93,7 @@ class Component extends DCLogic {
     const muted = (x) => L(lb + 'font-family: ' + mono + '; color: ' + t.mutedFg + ';', [{ t: x, style: 'white-space: pre;' }]);
     const gap = L('height: 10px;', []);
     const head = (name, n) => L(lb + 'align-items: center; margin-top: 2px; font-family: ' + sans + '; font-size: 12px;', [
-      { t: 'Claude Code', style: 'flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 10px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + ';' },
+      { t: 'Claude Code', style: 'flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 10px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + '; text-decoration: underline; text-decoration-color: ' + j.tone.agent.line + '; text-underline-offset: 2px;' },
       { t: name, style: 'flex: 1; min-width: 0; color: ' + t.fg + '; font-size: 13px; font-weight: 500;' },
       { t: 'Step ' + (257 + n) + ' · code run c4, step ' + n, style: 'flex: none; height: 18px; padding: 0 6px; border: 1px solid ' + t.border + '; border-radius: 4px; color: ' + t.mutedFg + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' }]);
     const why = (x) => L(lb + 'font-family: ' + sans + '; font-size: 12px; font-style: italic; color: ' + t.mutedFg + ';', [{ t: REASON + ' · ' + x, style: '' }]);
@@ -262,8 +130,7 @@ class Component extends DCLogic {
             { l: 'Statement', v: SQL8, style: 'font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + ';' },
             { l: 'Dry run', v: 'Would update 1,284 rows in orders. Rolled back; nothing changed.', style: 'color: ' + t.fg + ';' },
             { l: 'Runs as', v: 'postgres on shop-dev, in its own transaction', style: 'color: ' + t.fg + ';' }
-          ],
-          btns: [{ label: 'Don’t run', style: X.outline.replace('22px', '26px') }, { label: 'Always allow Claude Code’s edits', style: X.outline.replace('22px', '26px') }, { label: 'Allow', style: X.primary.replace('22px', '26px') }]
+          ]
         };
       } else if (S) {
         lines = lines.concat([say('Cancelled: the agent’s code run ended. You stopped code run c4 at 15:14:05; this UPDATE didn’t run.', t.fg), gap,
@@ -276,45 +143,27 @@ class Component extends DCLogic {
 
     const whoAgent = 'flex: none; font-weight: 500; color: ' + t.primary + ';', whoYou = 'flex: none; font-weight: 500; color: ' + t.fg + ';';
     const chipS = (bg) => 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + bg + '; color: ' + t.fg + '; font-size: 12px; white-space: nowrap;';
-    const strip = RUN ? { who: 'Claude Code', text: 'Running code: ' + REASON, chip: '6 steps · 56 s', mark: band(t.primary), stop: true, more: true }
-      : W ? { who: 'Claude Code', text: 'Waiting for you · code run: ' + REASON, chip: '8 steps · 2 min 28 s', mark: band(t.ochre), stop: true, more: true }
-      : S ? { who: 'Claude Code', text: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', mark: dot(t.green), stop: false, more: true }
-      : REL ? { who: 'Yours', text: 'You released shop-dev at 15:12:05. Claude Code’s code run ended; step 5 was cancelled.', chip: '', mark: '', stop: false, more: false }
-      : { who: 'Yours', text: 'Claude Code’s hold freed at 15:28:40. Its code run ended; step 8 didn’t run.', chip: '', mark: '', stop: false, more: false };
+    const strip = RUN ? { who: 'Claude Code', text: 'Running code: ' + REASON, chip: '6 steps · 56 s', tone: 'agent', run: true, dot: false, stop: true, more: true }
+      : W ? { who: 'Claude Code', text: 'Waiting for your OK · code run: ' + REASON, chip: '8 steps · 2 min 28 s', tone: 'warning', run: true, dot: false, stop: true, more: true }
+      : S ? { who: 'Claude Code', text: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', tone: 'success', run: false, dot: true, stop: false, more: true }
+      : REL ? { who: 'Yours', text: 'You released shop-dev at 15:12:05. Claude Code’s code run ended; step 5 was cancelled.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false }
+      : { who: 'Yours', text: 'Claude Code’s hold freed at 15:28:40. Its code run ended; step 8 didn’t run.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false };
     strip.whoStyle = gone ? whoYou : whoAgent;
     strip.chipStyle = chipS(W ? t.warnBand : t.sel);
-    const bar = RUN ? { text: 'Claude Code · running code on shop-dev · 6 steps', mark: band(t.primary), disc: true }
-      : W ? { text: 'Claude Code is waiting for your OK on shop-dev · code run', mark: band(t.ochre), disc: true }
-      : S ? { text: 'Claude Code · active on shop-dev', mark: dot(t.green), disc: true }
-      : REL ? { text: 'Claude Code connected · holds no connection', mark: dot(t.mutedFg), disc: true }
-      : { text: 'Claude Code not connected', mark: dot(t.mutedFg), disc: false };
+    const bar = RUN ? { text: 'Claude Code · running code on shop-dev · 6 steps', tone: 'agent', run: true, dot: false, ring: false, disc: true }
+      : W ? { text: 'Claude Code is waiting for your OK on shop-dev · code run', tone: 'warning', run: true, dot: false, ring: false, disc: true }
+      : S ? { text: 'Claude Code · active on shop-dev', tone: 'success', run: false, dot: true, ring: false, disc: true }
+      : REL ? { text: 'Claude Code connected · holds no connection', tone: 'muted', run: false, dot: true, ring: true, disc: true }
+      : { text: 'Claude Code not connected', tone: 'muted', run: false, dot: true, ring: true, disc: false };
 
-    const b = 'flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font: 500 12.5px ' + sans + '; white-space: nowrap;';
     const s = {
-      root: 'width: 1280px; height: 800px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
-      aside: 'flex: none; width: 420px; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
-      head: 'flex: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-bottom: 1px solid ' + t.border + ';',
-      muted: 'font-size: 12.5px; color: ' + t.mutedFg + ';',
-      small: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      root: 'width: 1280px; height: 960px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      side: 'flex: none; width: 370px; border-right: 1px solid ' + t.border + ';',
       fg: 'color: ' + t.fg + ';',
-      rail: 'flex: 1; display: flex; align-items: flex-end; height: 18px; padding-left: 22px;',
-      holdRow: 'display: flex; align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid ' + t.border + ';',
-      release: 'flex: none; box-sizing: border-box; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid ' + t.redLine + '; background: ' + t.redTint + '; color: ' + t.red + ';',
-      actHead: 'flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px;',
-      list: 'flex: 1; min-height: 0; overflow: hidden; padding: 0 8px; display: flex; flex-direction: column; gap: 2px;',
-      row: 'display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px;',
-      rowTop: 'display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px; background: ' + t.muted + ';',
-      ico: 'flex: none; width: 16px; height: 20px; display: flex; align-items: center;',
-      one: 'font-size: 13px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
-      sub: subS, subWrap: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
-      out: outS,
-      num: 'flex: none; width: 16px; text-align: right; font-size: 12px; line-height: 20px; color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
-      sql: 'font-family: ' + mono + '; font-size: 11.5px; line-height: 17px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
       tabs: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
       tabOn: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.primary + ';',
       tabOff: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
       connHead: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
-      greenDot: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';',
       strip: 'flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 16px; background: ' + (W ? t.warnTint : gone ? t.chrome : t.agentTint) + '; border-bottom: 1px solid ' + t.border + '; font-size: 13px;',
       body: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 10px 0; font-size: 12.5px; line-height: 20px;',
       code: 'flex: 1; min-width: 0; display: inline; white-space: pre-wrap;',
@@ -330,16 +179,11 @@ class Component extends DCLogic {
       pB: 'display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 0 5px 5px 0; background: ' + t.muted + '; color: ' + t.fg + ';',
       caret: 'margin: 0 8px; color: ' + t.primary + '; font-weight: 600;',
       cursor: 'width: 1.5px; height: 16px; background: ' + t.faint + ';',
-      status: 'flex: none; display: flex; align-items: center; gap: 16px; height: 30px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
-      pill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 2px 0 8px; border-radius: 5px; background: ' + (W ? t.warnBand : gone ? t.muted : t.sel) + '; color: ' + t.fg + '; white-space: nowrap;',
-      btnPrimary: b + ' border: 1px solid ' + t.primary + '; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
-      btnOutline: 'flex: none; height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 12px ' + sans + '; white-space: nowrap;',
-      btnXs: 'height: 20px; margin-left: 4px; padding: 0 7px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 500 11.5px ' + sans + ';',
-      btnIcon: 'flex: none; width: 26px; height: 24px; border-radius: 5px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 600 13px ' + sans + '; line-height: 1;'
+      status: 'flex: none; display: flex; align-items: center; gap: 12px; height: 30px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      pill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + (W ? t.warnBand : gone ? t.muted : t.sel) + '; color: ' + t.fg + '; white-space: nowrap;'
     };
-    if (gone) s.pill = s.pill.replace('padding: 0 2px 0 8px', 'padding: 0 8px');
-    return { t, s, st, rail, group, top, rest, lines, card, strip, bar, held: !gone,
-      tabName: gone ? 'Terminal 1' : 'Claude Code, Terminal 1', tabIcon: gone ? t.mutedFg : t.primary };
+    return { theme, scene, s, lines, card, strip, bar,
+      tabName: gone ? 'Terminal 1' : 'Claude Code, Terminal 1', tabIcon: gone ? 'terminal' : 'agent', tabTone: gone ? 'muted' : 'agent' };
   }
 }
 </script>
