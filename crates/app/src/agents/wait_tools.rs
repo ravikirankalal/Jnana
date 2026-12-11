@@ -485,6 +485,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     // Nothing open: still a step of its own (live retest 2).
     let none_open = |last: Option<Ended>, cx: &mut AsyncApp| -> Res {
         let (step, ix) = super::file_tools::begin_step(client, &file, "Checked for an open transaction", reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        super::record::claim_file(args, &file, ix, cx);
         super::file_tools::finish(&file, ix, Some("none open".into()), cx);
         let mut v = no_transaction(last, 0, WATCHING_SINCE.get().copied());
         v["step"] = json!(step);
@@ -503,6 +504,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        super::record::claim_file(args, &file, ix, cx);
         let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
         super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
         out["step"] = json!(step);
@@ -524,6 +526,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         AgentState::WaitingCommit(title),
         cx,
     )?;
+    super::record::claim_file(args, &file, ix, cx);
     let mut out = watch_transaction(client, key, txn, wait, cx).await;
     let outcome = match out["status"].as_str() {
         Some("still_open") => "still open",
@@ -549,6 +552,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // Nothing open: still a step of its own (live retest 2: it had none).
     let none_open = |last: Option<Ended>, cx: &mut AsyncApp| {
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Checked for an open transaction", &reason, AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, ix, cx);
         let connection = cx.update(|cx| tab.read(cx).connection());
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some("none open".into()), cx)));
         let saved = cx.update(|cx| writes_after(&tab, last.as_ref().map(|l| l.at), cx));
@@ -572,6 +576,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, ix, cx);
         let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
         out["step"] = json!(step);
@@ -581,6 +586,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
     }
     let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
+    super::record::claim_tab(args, &tab, ix, cx);
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits.
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());

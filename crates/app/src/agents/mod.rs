@@ -461,6 +461,7 @@ impl Hub {
         let tokens = self.sessions.release(connection);
         for token in &tokens {
             self.set_holds(token, connection, false, cx);
+            record::forget_session(token, cx);
         }
         if !tokens.is_empty() {
             sessions::save(&self.sessions);
@@ -615,6 +616,10 @@ impl Hub {
             crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(&client.name, cx));
         }
         self.resumed.remove(&id);
+        // The answers kept for its uncollected requests go with it.
+        if let Some(token) = self.session_token(id) {
+            record::forget_session(&token, cx);
+        }
         self.sessions.detach(id, chrono::Utc::now());
         sessions::save(&self.sessions);
         self.recount();
@@ -631,6 +636,7 @@ impl Hub {
         }
         for s in &gone {
             self.requests.drop_session(&s.token);
+            record::forget_session(&s.token, cx);
             if let Some(live) = self.live.remove(&s.token) {
                 for tab in live.terminals.iter().filter_map(WeakEntity::upgrade) {
                     tab.update(cx, |t, cx| t.set_agent_holds(false, cx));

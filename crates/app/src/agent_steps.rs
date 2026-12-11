@@ -43,6 +43,9 @@ pub struct Entry {
     pub actor: Option<String>,
     /// How many times it happened in a row (reads fold into one line).
     pub repeat: u32,
+    /// The request (14b, `async: true`) whose run began this step: the
+    /// answers of that request, at once and collected, are this step's.
+    pub request: Option<String>,
     /// What happened: the statement, or the action ("Opened Terminal 2").
     pub title: String,
     /// The agent's reason.
@@ -220,6 +223,14 @@ impl AgentSteps {
     pub fn set_told(&mut self, connection: Uuid, ix: usize, told: Told, cx: &mut Context<Self>) {
         self.conn(connection).told.insert(ix, told);
         cx.notify();
+    }
+
+    /// The steps request `id`'s run began, on every connection.
+    pub fn request_steps(&self, id: &str) -> Vec<(Uuid, usize)> {
+        self.by_connection
+            .iter()
+            .flat_map(|(c, conn)| conn.entries.iter().enumerate().filter(|(_, e)| e.request.as_deref() == Some(id)).map(move |(ix, _)| (*c, ix)))
+            .collect()
     }
 
     /// Where the order of pushes is now: [`Self::since`] lists what came

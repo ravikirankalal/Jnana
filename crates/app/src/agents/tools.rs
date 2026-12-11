@@ -1250,6 +1250,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         // retest: the held COMMIT's answer had none).
         let reason = str_arg(args, "reason").unwrap_or("").to_string();
         let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, commit, &reason, crate::agent_steps::AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, entry, cx);
         let mut out = if let Some((agent, since)) = &commit_allowed {
             commit_now(&tab, commit, agent, since, Some(step), true, t, cx).await
         } else {
@@ -1401,6 +1402,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         crate::agent_steps::AgentState::Working("Running a statement".into()),
         cx,
     );
+    super::record::claim_tab(args, &tab, entry, cx);
     // The step's header is the query's name (board AgentActivity); a dry
     // run or an approved write says so after it.
     let tag = if mark.dry_run {
@@ -2126,6 +2128,12 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
         })?;
         // Its own answer as it came: a timed_out here is this call's wait.
         if let super::requests::Found::Done(answer) = found {
+            // Its steps carry the answer this call gives.
+            let told = match &answer {
+                Ok(v) => v.clone(),
+                Err(e) => e.to_json(),
+            };
+            cx.update(|cx| super::record::collect(&id, &told, cx));
             return answer;
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {
