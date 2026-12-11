@@ -318,8 +318,11 @@ impl Workspace {
         }
         let rows: Vec<AnyElement> = items
             .into_iter()
-            .filter_map(|item| match item {
-                Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(actor).meta(meta).why(why)).into_any_element()),
+            .enumerate()
+            .filter_map(|(at, item)| match item {
+                // Its place in the log keeps it apart from the agent's other
+                // heads (QA: two heads of one agent shared an id).
+                Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
                 Item::Break(text) => Some(div().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
                 Item::Entry { ix, rail, end, why } => {
                     let line = lines.iter().find(|l| l.ix == ix)?;
@@ -331,7 +334,7 @@ impl Workspace {
         // Only presence so far (mode on, it connected): those lines, then
         // what will show here.
         let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
-            EmptyState::new(AppIcon::Agent, "Nothing yet").description(format!("What {agent} does on {name} shows here, step by step, with its reasons and where it happened."))
+            EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What {agent} does on {name} shows here, step by step, with its reasons and where it happened."))
         });
         let none_here = (empty.is_none() && rows.is_empty()).then(|| {
             let what = match filter {
@@ -340,7 +343,7 @@ impl Workspace {
                 Filter::Problems => "No problems.",
                 Filter::All => "Nothing yet.",
             };
-            EmptyState::new(AppIcon::Agent, what).inline()
+            EmptyState::new("agent-none-here", AppIcon::Agent, what).inline()
         });
         let mut agents: Vec<String> = Vec::new();
         for l in &lines {
@@ -361,7 +364,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .child(div().flex_none().child(SectionHeader::new("Agent activity")))
+            .child(div().flex_none().child(SectionHeader::new("agent-activity-section", "Agent activity")))
             .child(tabs)
             .child(
                 v_flex()
@@ -379,7 +382,7 @@ impl Workspace {
                     .children(empty)
                     .children(none_here),
             )
-            .child(div().flex_none().child(Legend::new(agents)))
+            .child(div().flex_none().child(Legend::new("agent-legend", agents)))
             .into_any_element()
     }
 
@@ -426,9 +429,9 @@ impl Workspace {
             row = row.why(why);
         }
         if let Some(s) = &v.stamp {
-            row = row.stamp(Stamp::new(s.clone()));
+            row = row.stamp(Stamp::new(format!("{id}-stamp"), s.clone()));
         }
-        let mut facts = FactList::new();
+        let mut facts = FactList::new(format!("{id}-facts"));
         for f in &v.facts {
             facts = if f.mono {
                 facts.fact_mono(f.label.clone(), f.value.clone())

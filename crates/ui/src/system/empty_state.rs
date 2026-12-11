@@ -15,6 +15,7 @@ use crate::AppIcon;
 
 #[derive(IntoElement)]
 pub struct EmptyState {
+    id: SharedString,
     icon: AppIcon,
     title: SharedString,
     description: Option<SharedString>,
@@ -23,8 +24,10 @@ pub struct EmptyState {
 }
 
 impl EmptyState {
-    pub fn new(icon: AppIcon, title: impl Into<SharedString>) -> Self {
-        Self { icon, title: title.into(), description: None, action: None, inline: false }
+    /// `id` is unique per state (a list may show several inline ones); its
+    /// words derive theirs from it.
+    pub fn new(id: impl Into<SharedString>, icon: AppIcon, title: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), icon, title: title.into(), description: None, action: None, inline: false }
     }
 
     /// What will show here, and how it gets here.
@@ -53,8 +56,8 @@ fn action_button((id, label, handler): (SharedString, SharedString, OnClick)) ->
 impl RenderOnce for EmptyState {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let title = words(self.title).text_sm().font_weight(FontWeight::SEMIBOLD);
-        let description = self.description.map(|d| words(d).text_xs().text_color(muted));
+        let title = words(self.title).id(SharedString::from(format!("{}-title", self.id))).text_sm().font_weight(FontWeight::SEMIBOLD);
+        let description = self.description.map(|d| words(d).id(SharedString::from(format!("{}-description", self.id))).text_xs().text_color(muted));
         if self.inline {
             return h_flex()
                 .w_full()
@@ -99,7 +102,7 @@ mod tests {
         let seen = clicks.clone();
         let window = harness::mount(cx, move |_, _| {
             let seen = seen.clone();
-            EmptyState::new(AppIcon::Agent, "Nothing yet")
+            EmptyState::new("empty", AppIcon::Agent, "Nothing yet")
                 .description("What Claude Code does on Shop shows here.")
                 .action("show-all", "Show all", move |_, _, _| seen.set(seen.get() + 1))
                 .into_any_element()
@@ -115,7 +118,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn inline_is_a_row_with_the_same_words(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| EmptyState::new(AppIcon::Agent, "Nothing needs you").description("Waits show here.").inline().into_any_element());
+        let window = harness::mount(cx, |_, _| EmptyState::new("empty", AppIcon::Agent, "Nothing needs you").description("Waits show here.").inline().into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Nothing needs you", "Waits show here."]));
     }
 }

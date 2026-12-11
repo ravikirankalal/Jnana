@@ -9,12 +9,14 @@ use crate::AppIcon;
 
 #[derive(IntoElement)]
 pub struct Legend {
+    id: SharedString,
     agents: Vec<SharedString>,
 }
 
 impl Legend {
-    pub fn new(agents: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
-        Self { agents: agents.into_iter().map(Into::into).collect() }
+    /// `id` is unique per legend; its marks and words derive theirs.
+    pub fn new(id: impl Into<SharedString>, agents: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        Self { id: id.into(), agents: agents.into_iter().map(Into::into).collect() }
     }
 }
 
@@ -22,6 +24,7 @@ impl RenderOnce for Legend {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
+        let id = |part: String| SharedString::from(format!("{}-{part}", self.id));
         h_flex()
             .w_full()
             .flex_wrap()
@@ -32,15 +35,15 @@ impl RenderOnce for Legend {
             .border_t_1()
             .border_color(theme.border)
             .children(self.agents.into_iter().enumerate().map(|(i, agent)| {
-                h_flex().gap_1p5().child(AgentMark::new(agent.clone())).child(words(agent).id(("legend-agent", i)).text_xs().text_color(muted))
+                h_flex().gap_1p5().child(AgentMark::new(id(format!("mark-{i}")), agent.clone())).child(words(agent).id(id(format!("agent-{i}"))).text_xs().text_color(muted))
             }))
             .child(
                 h_flex()
                     .gap_1p5()
                     .child(div().flex_none().w(rems(0.6667)).h_3().border_l_2().border_color(theme.foreground).bg(theme.background))
-                    .child(words("Your answer").text_xs().text_color(muted)),
+                    .child(words("Your answer").id(id("you".into())).text_xs().text_color(muted)),
             )
-            .child(h_flex().gap_1p5().child(Icon::new(AppIcon::Database).xsmall().text_color(muted)).child(words("Jnana, for the agent").text_xs().text_color(muted)))
+            .child(h_flex().gap_1p5().child(Icon::new(AppIcon::Database).xsmall().text_color(muted)).child(words("Jnana, for the agent").id(id("jnana".into())).text_xs().text_color(muted)))
     }
 }
 
@@ -53,7 +56,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn it_keys_each_agent_your_answers_and_jnana(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| Legend::new(["Claude Code", "Codex"]).into_any_element());
+        let window = harness::mount(cx, |_, _| Legend::new("legend", ["Claude Code", "Codex"]).into_any_element());
         harness::look(cx, window, |window, _| {
             let mut labels = harness::labels(window);
             labels.sort();

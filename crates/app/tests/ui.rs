@@ -1470,6 +1470,54 @@ fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, "agent-entry-1-answer-lines"), "the answer the agent got shows under its entry"));
 }
 
+/// QA crash (69162a6, 3 of 3): a log with two heads of one agent (its
+/// thread, another agent's refusal, its thread again; a presence line
+/// between) drew two a11y nodes with one id and panicked. Each head, mark,
+/// stamp and fact list now has its own id: the log draws, both heads and
+/// both refusals with their marks, same words and all.
+#[gpui_kit::test]
+fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let step = |step: u32, actor: &str, title: &str, tag: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        actor: Some(actor.into()),
+        title: title.into(),
+        reason: "find the late refunds".into(),
+        name: Some("Mark paid".into()),
+        outcome: Some("UPDATE 3".into()),
+        tag: tag.map(str::to_string),
+        queries: vec![("Mark paid".into(), "update orders set paid = true".into())],
+        ..Entry::default()
+    };
+    let refused = || Entry { by: jnana_terminal::RunBy::Agent, actor: Some("Codex".into()), title: "Was refused".into(), outcome: Some("not run: connection busy".into()), ..Entry::default() };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, step(1, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+            s.push(id, refused(), cx);
+            s.push(id, step(2, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+            s.push(id, refused(), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Jnana, None, "Turned agent mode on".into(), "At once, because you always allow Claude Code on Shop."), cx);
+            s.push(id, step(3, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+        });
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        assert!(labels.iter().filter(|l| *l == "CC").count() >= 2, "a mark on each head of Claude Code: {labels:?}");
+        assert!(labels.iter().filter(|l| *l == "You allowed it.").count() >= 2, "the same stamp on two steps: {labels:?}");
+        // Drawn, whether or not scrolled into view (the log follows its end).
+        for ix in 0..6 {
+            assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
+        }
+        assert!(w.try_find("agent-entry-1-mark").is_some() && w.try_find("agent-entry-3-mark").is_some(), "each refusal leads with its own mark");
+    });
+}
+
 /// The Agent page's header (canvas Header): while the agent waits, its
 /// line is a link that brings the terminal forward; Stop shows only while
 /// it works; a rail slot picked selects its steps in the log; and Release

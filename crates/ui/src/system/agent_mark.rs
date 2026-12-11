@@ -13,12 +13,16 @@ use super::{Tone, words};
 
 #[derive(IntoElement)]
 pub struct AgentMark {
+    id: SharedString,
     agent: SharedString,
 }
 
 impl AgentMark {
-    pub fn new(agent: impl Into<SharedString>) -> Self {
-        Self { agent: agent.into() }
+    /// `id` is unique per mark: its owner's id with a suffix (RailHead,
+    /// EventRow and Legend derive it), never the agent's name alone, which
+    /// two heads of one agent share.
+    pub fn new(id: impl Into<SharedString>, agent: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), agent: agent.into() }
     }
 }
 
@@ -41,7 +45,7 @@ impl RenderOnce for AgentMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         h_flex()
-            .id(SharedString::from(format!("agent-mark-{}", self.agent)))
+            .id(self.id.clone())
             .role(Role::Image)
             .aria_label(self.agent.clone())
             .test_support()
@@ -53,7 +57,7 @@ impl RenderOnce for AgentMark {
             .border_color(Tone::Agent.line(cx))
             .bg(theme.sidebar)
             // 8.5 px initials: the mark is a 16 px glyph, not a line of text.
-            .child(words(initials(&self.agent)).text_size(rems(0.5667)).line_height(rems(1.)).font_weight(FontWeight::SEMIBOLD).text_color(Tone::Agent.fg(cx)))
+            .child(words(initials(&self.agent)).id(SharedString::from(format!("{}-initials", self.id))).text_size(rems(0.5667)).line_height(rems(1.)).font_weight(FontWeight::SEMIBOLD).text_color(Tone::Agent.fg(cx)))
     }
 }
 
@@ -77,9 +81,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn it_is_an_image_named_for_its_agent(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| AgentMark::new("Claude Code").into_any_element());
+        let window = harness::mount(cx, |_, _| AgentMark::new("head-mark", "Claude Code").into_any_element());
         harness::look(cx, window, |window, _| {
-            let mark = window.find("agent-mark-Claude Code");
+            let mark = window.find("head-mark");
             assert_eq!(mark.label(), Some("Claude Code"));
             assert_eq!(mark.role(), Some(Role::Image));
             assert_eq!(harness::labels(window), ["CC"]);

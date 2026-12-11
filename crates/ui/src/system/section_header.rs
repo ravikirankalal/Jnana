@@ -8,13 +8,15 @@ use super::words;
 
 #[derive(IntoElement)]
 pub struct SectionHeader {
+    id: SharedString,
     label: SharedString,
     meta: Option<SharedString>,
 }
 
 impl SectionHeader {
-    pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), meta: None }
+    /// `id` is unique per header; its words derive theirs from it.
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), label: label.into(), meta: None }
     }
 
     /// Quiet words on the right ("since 16:39").
@@ -33,8 +35,8 @@ impl RenderOnce for SectionHeader {
             .gap_2()
             .px(rems(0.875))
             .pt_2()
-            .child(words(self.label).text_sm().font_weight(FontWeight::SEMIBOLD))
-            .children(self.meta.map(|m| words(m).ml_auto().text_xs().text_color(muted)))
+            .child(words(self.label).id(SharedString::from(format!("{}-label", self.id))).text_sm().font_weight(FontWeight::SEMIBOLD))
+            .children(self.meta.map(|m| words(m).id(SharedString::from(format!("{}-meta", self.id))).ml_auto().text_xs().text_color(muted)))
     }
 }
 
@@ -47,9 +49,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn it_shows_its_title_and_meta(cx: &mut TestAppContext) {
-        let window = harness::mount(cx, |_, _| SectionHeader::new("Agent activity").meta("since 16:39").into_any_element());
+        let window = harness::mount(cx, |_, _| SectionHeader::new("section", "Agent activity").meta("since 16:39").into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Agent activity", "since 16:39"]));
-        let window = harness::mount(cx, |_, _| SectionHeader::new("Agent activity").into_any_element());
+        let window = harness::mount(cx, |_, _| SectionHeader::new("section", "Agent activity").into_any_element());
         harness::look(cx, window, |window, _| assert_eq!(harness::labels(window), ["Agent activity"]));
     }
 }

@@ -322,7 +322,7 @@ impl Workspace {
         let st = view.status;
         let name = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let (tone, ring) = status_tone(st.tone);
-        let mut header = StatusHeader::new("Agent", name.clone()).status(tone, st.title.clone());
+        let mut header = StatusHeader::new("agent-status", "Agent", name.clone()).status(tone, st.title.clone());
         if ring {
             header = header.ring();
         }
@@ -440,7 +440,7 @@ impl Workspace {
         for (text, strong) in hold.confirm {
             confirm = if strong { confirm.strong_line(text) } else { confirm.line(text) };
         }
-        HoldLine::new(hold.line, hold.sub).release(confirm)
+        HoldLine::new("agent-hold", hold.line, hold.sub).release(confirm)
     }
 
     /// What the agent may run here without asking (canvas AllowChip): one

@@ -266,7 +266,7 @@ impl RenderOnce for EventRow {
             .min_w_0()
             .flex_wrap()
             .gap_x_1()
-            .children(self.mark.clone().map(AgentMark::new))
+            .children(self.mark.clone().map(|m| AgentMark::new(format!("{}-mark", self.id), m)))
             .when(!self.actor.is_empty(), |d| d.child(words(self.actor.clone()).font_weight(FontWeight::SEMIBOLD).text_color(self.actor_tone.fg(cx))))
             .child(words(self.text.clone()).min_w_0().text_color(text_color))
             .map(|d| if self.compact { d.text_xs() } else { d.text_sm() });
@@ -351,7 +351,7 @@ mod tests {
             .place(LinkButton::new("step-6-where", AppIcon::Terminal, "Terminal 2").detail("· block 6"))
             .sentence("The server refused it: column “refund_at” does not exist. Nothing changed.")
             .why("Why: “find the late ones”")
-            .facts(FactList::new().fact_tone("Result", "Error 42703", Tone::Danger))
+            .facts(FactList::new("step-6-facts").fact_tone("Result", "Error 42703", Tone::Danger))
             .answer([("\"status\":", "\"error\","), ("\"sqlstate\":", "\"42703\"")])
             .answer_open(open)
             .step(6)
@@ -411,10 +411,10 @@ mod tests {
             EventRow::new("busy", AppIcon::Refused, Tone::Warning, "Codex", "was refused").mark("Codex").time("16:42:10").selected(true).into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(window.find("agent-mark-Codex").label(), Some("Codex"));
+            assert_eq!(window.find("busy-mark").label(), Some("Codex"));
             let labels = harness::labels(window);
             assert!(labels.starts_with(&["Codex".into(), "was refused".into()]), "{labels:?}");
-            assert!(harness::left_of(window, "agent-mark-Codex", "Codex"), "the mark leads");
+            assert!(harness::left_of(window, "busy-mark", "Codex"), "the mark leads");
             assert_eq!(window.find("busy").selected(), Some(true));
             assert_eq!(window.find("busy").label(), Some("Codex was refused"), "no step: who and what");
         });

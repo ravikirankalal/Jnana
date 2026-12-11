@@ -24,6 +24,7 @@ type Action = (SharedString, SharedString, OnClick);
 
 #[derive(IntoElement)]
 pub struct StatusHeader {
+    id: SharedString,
     heading: SharedString,
     context: SharedString,
     tone: Tone,
@@ -46,9 +47,11 @@ const MARK_H: f32 = 1.3333;
 const UNDER_TITLE: f32 = 1.3333;
 
 impl StatusHeader {
-    /// "Agent", "Shop".
-    pub fn new(heading: impl Into<SharedString>, context: impl Into<SharedString>) -> Self {
+    /// "Agent", "Shop". `id` is unique per header; its words derive theirs
+    /// from it.
+    pub fn new(id: impl Into<SharedString>, heading: impl Into<SharedString>, context: impl Into<SharedString>) -> Self {
         Self {
+            id: id.into(),
             heading: heading.into(),
             context: context.into(),
             tone: Tone::Muted,
@@ -137,6 +140,7 @@ fn action_button((id, label, handler): Action) -> Button {
 impl RenderOnce for StatusHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let id = |part: &str| SharedString::from(format!("{}-{part}", self.id));
         let mark = div().flex_none().w(rems(MARK_W)).h(rems(MARK_H)).flex().items_center().justify_center().map(|d| {
             if self.working {
                 d.child(Spinner::new().xsmall().color(Tone::Agent.fg(cx)))
@@ -145,7 +149,7 @@ impl RenderOnce for StatusHeader {
             }
         });
         let sub = self.sub.map(|sub| match sub {
-            Sub::Plain(text) => words(text).text_xs().text_color(theme.muted_foreground).into_any_element(),
+            Sub::Plain(text) => words(text).id(id("sub")).text_xs().text_color(theme.muted_foreground).into_any_element(),
             Sub::Link(link) => link.into_any_element(),
         });
         v_flex()
@@ -160,15 +164,15 @@ impl RenderOnce for StatusHeader {
                 h_flex()
                     .items_baseline()
                     .gap_1p5()
-                    .child(words(self.heading).font_weight(FontWeight::SEMIBOLD))
-                    .child(words(self.context).min_w_0().truncate().text_xs().text_color(theme.muted_foreground)),
+                    .child(words(self.heading).id(id("heading")).font_weight(FontWeight::SEMIBOLD))
+                    .child(words(self.context).id(id("context")).min_w_0().truncate().text_xs().text_color(theme.muted_foreground)),
             )
             .child(
                 h_flex()
                     .items_start()
                     .gap_2()
                     .child(mark)
-                    .child(v_flex().flex_1().min_w_0().items_start().child(words(self.title).font_weight(FontWeight::MEDIUM)).children(sub))
+                    .child(v_flex().flex_1().min_w_0().items_start().child(words(self.title).id(id("title")).font_weight(FontWeight::MEDIUM)).children(sub))
                     .children(self.action.map(action_button)),
             )
             .children(self.rail.map(|rail| div().pl(rems(UNDER_TITLE)).child(rail)))
@@ -182,7 +186,7 @@ impl RenderOnce for StatusHeader {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(Icon::new(AppIcon::Terminal).small().text_color(theme.muted_foreground))
-                    .child(words(text).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground))
+                    .child(words(text).id(id("finished")).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground))
                     .child(action_button(action))
             }))
     }
@@ -207,12 +211,12 @@ mod tests {
             let seen = seen.clone();
             let mut slots = vec![0u8; super::super::RAIL_SLOTS];
             slots[29] = 1;
-            StatusHeader::new("Agent", "Shop")
+            StatusHeader::new("status", "Agent", "Shop")
                 .status(Tone::Warning, "Claude Code is waiting for you")
                 .sub_link(LinkButton::new("waits-in", AppIcon::Terminal, "Step 7 · a question in Terminal 2"))
                 .action("agent-stop", "Stop", move |_, _, _| seen.set(seen.get() + 1))
                 .rail(StepRail::new("agent-rail", &slots, Local::now()).label("Waiting 20 s"))
-                .hold(HoldLine::new("Holds Shop since 16:40", "1 terminal, nothing else open"))
+                .hold(HoldLine::new("hold", "Holds Shop since 16:40", "1 terminal, nothing else open"))
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
@@ -233,7 +237,7 @@ mod tests {
         let seen = closes.clone();
         let window = harness::mount(cx, move |_, _| {
             let seen = seen.clone();
-            StatusHeader::new("Agent", "Shop")
+            StatusHeader::new("status", "Agent", "Shop")
                 .status(Tone::Warning, "Claude Code left")
                 .ring()
                 .sub("")

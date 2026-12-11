@@ -182,7 +182,7 @@ impl RenderOnce for StepRail {
                     })
                     .children(ticks),
             )
-            .children(self.label.map(|l| words(l).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground)))
+            .children(self.label.map(|l| words(l).id(SharedString::from(format!("{}-label", self.id))).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground)))
     }
 }
 

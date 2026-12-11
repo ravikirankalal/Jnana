@@ -88,6 +88,8 @@ impl RenderOnce for ConfirmPopover {
         was_open.update(cx, |was, _| *was = self.open);
         let (cancel_id, confirm_id) = (ConfirmPopover::part(&self.id, "cancel"), ConfirmPopover::part(&self.id, "confirm"));
         let title = self.title;
+        let title_id = ConfirmPopover::part(&self.id, "title");
+        let line_id = self.id.clone();
         let lines = Rc::new(self.lines);
         let (confirm_label, confirm_icon) = self.confirm;
         let on_confirm = self.on_confirm;
@@ -104,13 +106,13 @@ impl RenderOnce for ConfirmPopover {
                 v_flex()
                     .w(rems(18.))
                     .gap_2()
-                    .child(words(title.clone()).text_sm().font_weight(FontWeight::MEDIUM))
+                    .child(words(title.clone()).id(title_id.clone()).text_sm().font_weight(FontWeight::MEDIUM))
                     .child(v_flex().gap_1().children(lines.iter().enumerate().map(|(i, (text, strong))| {
                         h_flex()
                             .items_start()
                             .gap_2()
                             .child(div().flex_none().mt(rems(0.4375)).size_1().rounded_full().bg(theme.muted_foreground))
-                            .child(words(text.clone()).id(("line", i)).flex_1().min_w_0().text_xs().text_color(if *strong { theme.foreground } else { theme.muted_foreground }))
+                            .child(words(text.clone()).id(ConfirmPopover::part(&line_id, &format!("line-{i}"))).flex_1().min_w_0().text_xs().text_color(if *strong { theme.foreground } else { theme.muted_foreground }))
                     })))
                     .child(
                         h_flex()
