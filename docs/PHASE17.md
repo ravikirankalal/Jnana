@@ -4,7 +4,7 @@ Today an agent works Jnana through 39 MCP tools, one round trip each, and every 
 
 The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
 
-Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day; then one agent per connection always on (decision 29 corrected), answers as plain facts (AnswerFacts), agents' questions leaving Jnana (17-0, decisions 39 to 43) and agent work in query, table and file tabs (three tools there proposed, not yet decided). **Canvas ready for approval**; nothing is built yet.
+Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day; then one agent per connection always on (decision 29 corrected), answers as plain facts (AnswerFacts), agents' questions leaving Jnana (17-0, decisions 39 to 43) and agent work in query, table and file tabs (three tools there, approved on 11 Dec, decision 44). **Canvas approved by the project owner on 11 Dec** with the three tools; implementation started the same day on branch `phase17/codemode`, built from reusable modules (see Modules).
 
 ## The rule this phase must keep
 
@@ -79,6 +79,8 @@ The owner (11 Dec): "Just get rid of agent prompts. Like an agent giving options
 | 41 | **Every confirm stays, for agents and the user, exactly as today:** Allow / Always allow / Don't run, Run it with the typed name on Production, Run anyway, Commit / Roll back, and the table's Review. |
 | 42 | **`ask_to_run` stays** (owner, 11 Dec): it hands the user a statement to run in the terminal's prompt; it offers no options. |
 | 43 | **`annotate` stays** (owner, 11 Dec). |
+| 44 | **The three new tools are added** (owner, 11 Dec): `open_file` with no path, `open_table` and `delete_file`, as "New tools" describes. |
+| 45 | **Built from reusable modules** (owner, 11 Dec): the sandbox as its own crate, the design system additions as components, the store, identity and run state as separate modules (see Modules). |
 
 Owners: shell-owner removes the tool (`agents/collab_tools.rs`, the tool list, the code-mode API and `.d.ts`), the waiting status, the notification and Agent activity's question entries and pointer; terminal-owner removes the terminal's question block and its keys. Old Activity and history rows of `ask_user` stay readable as they were.
 
@@ -265,9 +267,9 @@ The owner asked (11 Dec) to see how each agent action in a query, file or table 
 | The user's Review and Apply | (the user) | T6: the user's stamp; `applied`, `rows_written` |
 | Export | `export` | T7 |
 
-### Proposed tools (Proposed, not yet decided)
+### New tools (decision 44, approved 11 Dec)
 
-Drawn so the owner can decide; nothing is built for them. Each takes `reason` (one sentence the user reads in Activity), as every tool does, and goes through the same gates and Activity rows.
+All three are built in 17l. Each takes `reason` (one sentence the user reads in Activity), as every tool does, and goes through the same gates and Activity rows.
 
 - **`open_file` with no path**: `{reason, connection?}` opens a new untitled query tab on the agent's connection (as ⌘T does), held by the agent. Answer: today's `open_file` answer with `path: null`, `title` ("Query 3"), `lines: 0`. No gate: nothing is read or written. The user sees the tab with the strip; `save_file` later needs a path. Today `open_file` needs `path` or a tab the user opened.
 - **`open_table`**: `{table, connection?, reason}` opens that table's tab (as the sidebar does), held by the agent, then `table_query`/`table_read`/`table_mark`/`table_edit` work in it as in a user's table tab. Answer: `{step, handle, table, rows, columns}`. Gate: the agent's access on the connection (No access refuses). Today an agent can only work in a table tab the user opened (`open_file` with `file`).
@@ -285,6 +287,21 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 - `jnana.*` functions are host functions returning promises. Each call goes to the existing dispatcher with the agent's session, the reason, and the run and step ids, so every gate, block and Activity row is exactly the one a direct call makes.
 - A run is an entry in the agent session (`code_runs`), with its id, home terminal, reason, state (running, waiting, ended), steps and timestamps. The status, the strip, the rail and Activity read it.
 
+## Modules
+
+The owner asked for modular components that are reused to build this (11 Dec). Each piece below has one job, a small public API and its own tests, and knows nothing of the screens that use it.
+
+| Module | Where | Owner | Job | Reused by |
+|---|---|---|---|---|
+| `jnana-codemode` | new crate `crates/codemode` (no UI, no app or db dependency) | shell-owner | The sandbox: `Engine` (QuickJS via `rquickjs`), `Limits` (code time, whole run, memory, steps), `Interrupt` (Stop, limits), a `Host` trait the embedder implements (`call(tool, args) -> Future<Result<Value, HostError>>`, `log(line)`), `RunOutcome` (completed, paused, error, stopped with `by`), `Api` built from the tools' JSON schemas (`.d.ts`, `search`, `describe`), and `code_sha`. Pure, unit-tested headlessly | The `codemode` tool (17b); any later scripted feature |
+| Design system additions | `crates/ui/src/system/` | shell-owner (ds) | RunMark, RunHead, AnswerFacts, LineDiff, NumberSetting, AgentDetails, and StepRail/EventRow/StatusHeader/Disclosure's new props (Design system additions) | Agent activity, the strip, the status bar, the terminal, file and table tabs, the results' Activity, Preferences |
+| `AnswerText` | `crates/ui/src/system/answer_facts.rs` (pure part) | shell-owner (ds) | Turns an answer `Value` into ordered plain-word facts (labels, codes in words, `by` as who, steps, transaction); no drawing | AnswerFacts, the Activity export's readable column, tests |
+| `CodeRuns` store | `crates/db` (`agents::code_runs`) | db-owner | Run records by `code_sha`, `runs.jsonl`, saved code (caps), pruning with Activity's retention, the limits in `AgentPrefs`, `agent_name` and the `code_*` fields on rows | 17b, 17c, 17e, 17h |
+| Agent identity | `crates/app/src/agents/identity.rs` | shell-owner | The name rule, `register`, `name_taken` suggestions, the peer's folder, renames | Every place a name shows, AgentDetails |
+| Run state | `crates/app/src/agents/code/run.rs` | shell-owner | A run's live state (`code_runs` on the session) as one observable entity: id, reason, home terminal, steps, waits, outcome | StatusHeader, the strip, StepRail's band, Agent activity, the results' Activity |
+
+Order: 17m (design system) and `jnana-codemode` and the db store first, in parallel; then 17-0, 17g, 17j, 17k; then 17b, 17c, 17d, 17e, 17i, 17l on top of them.
+
 ## Parts and owners
 
 | Part | Owner | What |
@@ -301,7 +318,8 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 | 17i | terminal-owner + query-owner | The terminal block's agent label, cards and the results' Activity rows show the name and open AgentDetails |
 | 17j | shell-owner + db-owner | One agent per connection always on (decision 29): remove the Preferences › Agents switch "One agent per connection" and stop reading `AgentPrefs.one_per_connection` (db-owner retires the field, reading old files without error); keep `connection_busy` as today, with the holder's name. `docs/AGENTS.md` 14i ("Preferences › Agents › One agent per connection … turns the rule off") is updated when this is built |
 | 17k | shell-owner | Answers as plain facts: `AnswerFacts` in place of the JSON lines wherever an answer is shown (Agent activity's entries and run heads, the results' Activity detail pane), with Copy exact answer; Phase 16's built Agent activity shows the JSON today |
-| 17l | query-owner + shell-owner | Agent work in tabs: the strip's "Code run cN, step N: …" during a run's step (query-owner, file and table tabs); the agent's tint on lines it changed until a save, on filter pills it set, marked rows and pending cells (query-owner); LineDiff on edit_file entries (shell-owner). The three proposed tools (`open_file` with no path, `open_table`, `delete_file`) only if the owner approves them |
+| 17l | query-owner + shell-owner | Agent work in tabs: the strip's "Code run cN, step N: …" during a run's step (query-owner, file and table tabs); the agent's tint on lines it changed until a save, on filter pills it set, marked rows and pending cells (query-owner); LineDiff on edit_file entries (shell-owner). The three new tools (`open_file` with no path, `open_table`, `delete_file`; decision 44): the tools and their answers (shell-owner), the untitled tab, the table tab held by the agent and the delete card in the file's tab (query-owner) |
+| 17m | shell-owner (ds) | The design system additions above, in `crates/ui/src/system/`, each with its headless test and its entry in `no_style_overrides.rs`; built first, so every later part draws only through them |
 
 Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` features, pinned.
 
@@ -345,7 +363,7 @@ The shared-components canvas is published as "Jnana: shared components" (https:/
 
 O1 (a way back to all the tools) was answered no, and O2 (limits) as settings (decisions 8 and 10). The canvas's open items and proposed notes were answered on 11 Dec (decisions 11 to 30), and agent names were added the same day (decisions 31 to 38).
 
-- **O3, the proposed tools** (Proposed, not yet decided): `open_file` with no path, `open_table` and `delete_file` ("Agent work in query, table and file tabs"). The rest of that page uses today's tools.
+- O3 (the three tools in tabs) was answered yes on 11 Dec (decision 44). No question is open.
 
 ## Still open
 

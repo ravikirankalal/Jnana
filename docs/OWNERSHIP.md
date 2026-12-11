@@ -19,7 +19,8 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 | Owner | Paths | Scope |
 |---|---|---|
 | **db-owner** | `crates/db/**` (incl. `vendor/oracle-rs`), `dev/**` | Engines, sessions, cancel, introspection, activity log, store, formatting, live tests |
-| **shell-owner** | `crates/ui/**`, `crates/connections/**`, `crates/app/**`, `crates/scripts/**`, `crates/shots/**` | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders, headless screenshots |
+| **shell-owner** | `crates/ui/**` (except the design system below), `crates/connections/**`, `crates/app/**`, `crates/scripts/**`, `crates/shots/**`, `crates/codemode/**` (phase 17) | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders, headless screenshots, the code-mode sandbox |
+| **ds-owner** (phase 17; a shell-owner agent of its own) | `crates/ui/src/system/**`, `crates/ui/tests/no_style_overrides.rs` | The design system's components (`docs/PHASE16.md`, `docs/PHASE17.md` "Design system additions") |
 | **query-owner** | `crates/query/**`, `crates/activity/**`, `crates/history/**` (phase 7) | Query tab (editor, run/cancel, results grid, messages), Activity view, history tab (timeline, filters, read-only grid, compare) |
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
 | **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
