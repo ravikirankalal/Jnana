@@ -12,7 +12,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use super::{AllowChip, HoldLine, LinkButton, OnClick, StatusDot, StepRail, Tone, words};
+use super::{AllowChip, HoldLine, LinkButton, OnClick, RunBand, RunMark, StatusDot, StepRail, Tone, words};
 use crate::AppIcon;
 
 enum Sub {
@@ -37,6 +37,8 @@ pub struct StatusHeader {
     hold: Option<HoldLine>,
     allow: Option<AllowChip>,
     finished: Option<(SharedString, Action)>,
+    run: bool,
+    rail_run: Option<RunBand>,
 }
 
 /// The status mark's box (12 × 20 px), so the title lines up with or
@@ -64,7 +66,22 @@ impl StatusHeader {
             hold: None,
             allow: None,
             finished: None,
+            run: false,
+            rail_run: None,
         }
+    }
+
+    /// The status is a code run: its RunMark, in the status's tone, in
+    /// place of the dot (a spinner, while working, still wins).
+    pub fn run(mut self, run: bool) -> Self {
+        self.run = run;
+        self
+    }
+
+    /// The code run's band on the step rail.
+    pub fn rail_run(mut self, band: RunBand) -> Self {
+        self.rail_run = Some(band);
+        self
     }
 
     /// What the agent is doing, in the tone of its state.
@@ -144,6 +161,8 @@ impl RenderOnce for StatusHeader {
         let mark = div().flex_none().w(rems(MARK_W)).h(rems(MARK_H)).flex().items_center().justify_center().map(|d| {
             if self.working {
                 d.child(Spinner::new().xsmall().color(Tone::Agent.fg(cx)))
+            } else if self.run {
+                d.child(RunMark::new(id("run-mark"), self.tone))
             } else {
                 d.child(StatusDot::new(self.tone).when(self.ring, StatusDot::ring))
             }
@@ -175,7 +194,10 @@ impl RenderOnce for StatusHeader {
                     .child(v_flex().flex_1().min_w_0().items_start().child(words(self.title).id(id("title")).font_weight(FontWeight::MEDIUM)).children(sub))
                     .children(self.action.map(action_button)),
             )
-            .children(self.rail.map(|rail| div().pl(rems(UNDER_TITLE)).child(rail)))
+            .children(self.rail.map(|rail| div().pl(rems(UNDER_TITLE)).child(match self.rail_run {
+                Some(band) => rail.run(band),
+                None => rail,
+            })))
             .children(self.hold)
             .children(self.allow.map(|allow| h_flex().child(allow)))
             .children(self.finished.map(|(text, action)| {
@@ -229,6 +251,26 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("agent-stop", cx));
         assert_eq!(stops.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_code_run_shows_its_mark_and_its_band(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            let now = Local::now();
+            let mut slots = vec![0u8; super::super::RAIL_SLOTS];
+            slots[29] = 2;
+            StatusHeader::new("status", "Agent", "Shop")
+                .status(Tone::Agent, "Running code · 7 steps")
+                .run(true)
+                .action("run-stop", "Stop code run", |_, _, _| {})
+                .rail(StepRail::new("agent-rail", &slots, now))
+                .rail_run(RunBand { start: now - chrono::Duration::seconds(50), end: None, waits: Vec::new() })
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("status-run-mark").label(), Some("Code run, live"));
+            assert_eq!(window.find("agent-rail").label(), Some("2 steps in the last 10 minutes, newest on the right; a code run is live"));
+        });
     }
 
     #[gpui_kit::test]

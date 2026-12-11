@@ -15,7 +15,9 @@ use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, StatefulInteractiveElement as _, SharedString, Styled as _, Window, prelude::FluentBuilder as _,
 };
 
-use super::words;
+use serde_json::Value;
+
+use super::{AnswerFacts, words};
 use crate::AppIcon;
 use gpui_kit::base::TestSupportExt as _;
 
@@ -29,11 +31,20 @@ pub struct Disclosure {
     lines: Vec<(SharedString, SharedString)>,
     own_trigger: bool,
     on_toggle: Option<OnToggle>,
+    told: Option<(SharedString, Value)>,
 }
 
 impl Disclosure {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), open: false, lines: Vec::new(), own_trigger: true, on_toggle: None }
+        Self { id: id.into(), label: label.into(), open: false, lines: Vec::new(), own_trigger: true, on_toggle: None, told: None }
+    }
+
+    /// Phase 17: the content is what `agent` was told, as plain facts
+    /// (AnswerFacts, with Copy exact answer), never the JSON lines. Wins
+    /// over `lines`. The label should read "What RaviBot was told".
+    pub fn told(mut self, agent: &str, answer: &Value) -> Self {
+        self.told = Some((SharedString::from(agent.to_string()), answer.clone()));
+        self
     }
 
     pub fn open(mut self, open: bool) -> Self {
@@ -80,6 +91,10 @@ impl RenderOnce for Disclosure {
                 .child(words(self.label.clone()).text_xs().text_color(theme.muted_foreground))
                 .when_some(self.on_toggle.clone(), |b, f| b.on_click(move |_, w, cx| f(!open, w, cx)))
         });
+        if let Some((agent, answer)) = &self.told {
+            let facts = AnswerFacts::new(Disclosure::box_id(&self.id), agent, answer).caption(self.label.clone());
+            return v_flex().w_full().gap_0p5().children(toggle).child(Collapsible::new().open(open).content(facts));
+        }
         let lines = v_flex()
             .id(Disclosure::box_id(&self.id))
             .aria_label(self.label.clone())
@@ -138,6 +153,19 @@ mod tests {
             assert!(window.find("answer-6-lines").visible());
             let labels = harness::labels(window);
             assert!(labels.ends_with(&["\"status\":".into(), "\"error\",".into(), "\"sqlstate\":".into(), "\"42703\"".into()]), "{labels:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_the_agent_was_told_opens_as_plain_facts(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            Disclosure::new("told-6", "What RaviBot was told").open(true).told("RaviBot", &serde_json::json!({"status": "error", "sqlstate": "42703"})).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("told-6").label(), Some("What RaviBot was told"));
+            assert_eq!(window.find("told-6-lines").label(), Some("What RaviBot was told"));
+            let labels = harness::labels(window);
+            assert!(labels.ends_with(&["Status".into(), "Error".into(), "SQLSTATE".into(), "42703".into()]), "{labels:?}");
         });
     }
 
