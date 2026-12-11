@@ -118,6 +118,9 @@ pub enum TerminalEvent {
     /// `name`. The app renames it and answers with
     /// [`TerminalTab::set_agent_rename_result`].
     RenameAgent { session: String, name: String },
+    /// The strip's Stop code run (17c, decision 22): the app stops run
+    /// `run` ("c4"), which calls [`TerminalTab::end_code_run`] here.
+    StopCodeRun { run: String },
 }
 
 /// An open transaction, for the close guard and the commit gate.

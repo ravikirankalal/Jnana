@@ -1578,7 +1578,19 @@ impl TerminalTab {
                 // What you always allow here: the agent's chip, then yours.
                 .children(if connected { self.render_allow_chips(cx) } else { Vec::new() })
                 .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
-                .when(self.running.is_some() && self.agent.is_some(), |d| {
+                // 17c (decision 22): while a code run lives here, its Stop
+                // (one click, as today) in place of Stop statement; the app
+                // stops the run, which cancels its statement here.
+                .when_some(self.collab.code_run.as_ref().filter(|_| connected).map(|r| r.run.clone()), |d, run| {
+                    d.child(
+                        Button::new("agent-stop-run")
+                            .outline()
+                            .xsmall()
+                            .label("Stop code run")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::StopCodeRun { run: run.clone() }))),
+                    )
+                })
+                .when(self.running.is_some() && self.agent.is_some() && !(connected && self.collab.code_run.is_some()), |d| {
                     d.child(
                         Button::new("agent-stop")
                             .outline()
@@ -1970,6 +1982,29 @@ mod ui_tests {
             assert_eq!(window.find(("terminal-step-answer", 5usize)).label(), Some("Show step 300 on the Agent page"));
             // The strip's mark too.
             assert_eq!(window.find(jnana_ui::AgentDetails::part("terminal-strip-agent", "trigger")).label(), Some("About RaviBot"));
+        })
+        .expect("the test window is open");
+
+        // 17c: while a run lives here, the strip's Stop stops the run.
+        tab.update(cx, |t, cx| {
+            t.set_code_run_step(Some(CodeRunStep::new("c4", 7)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("agent-stop-run").is_some(), "Stop code run on the strip");
+            assert!(window.try_find("terminal-strip-run").is_some(), "the strip's RunMark");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| {
+            t.set_code_run_step(None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("agent-stop-run").is_none(), "no run, no Stop code run");
         })
         .expect("the test window is open");
 
