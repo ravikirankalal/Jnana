@@ -19,6 +19,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -1288,7 +1289,7 @@ impl TerminalTab {
         // muted like the rest of the agent line (the run's state shows on
         // the strip and the Agent page; this only says which run it was).
         if let Some(run) = agent.and_then(|a| a.code_run.as_ref()) {
-            parts.push(div().flex_none().text_color(theme.muted_foreground).child(format!("· {}", run.label())).into_any_element());
+            parts.push(div().flex_none().child(Label::new(format!("· {}", run.label())).text_color(theme.muted_foreground)).into_any_element());
         }
         let header = h_flex()
             .gap(rems(0.375))
