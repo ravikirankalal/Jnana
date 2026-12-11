@@ -62,9 +62,6 @@ pub struct Facts {
     pub clock: String,
 }
 
-/// The tag of an ask_user step: it waits for the user's answer until it
-/// has an outcome ("answered", "skipped", "cancelled…").
-pub const QUESTION: &str = "question";
 /// The tag of a write the user was asked to run on the card and didn't
 /// (Don't run, or no answer): "asked you to run “…”".
 pub const ASKED: &str = "asked";
@@ -188,11 +185,11 @@ pub fn answer_lines(answer: &str) -> Vec<(String, String)> {
 pub fn view(f: &Facts) -> View {
     let outcome = f.outcome.trim().to_lowercase();
     let tag = f.tag.as_deref().unwrap_or_default();
-    // A question, or a wait for the user's Commit, waits until it has an
-    // outcome (QA D11, D6b): it points to where, and has no answer yet.
-    let question = tag == QUESTION;
+    // A wait for the user's Commit waits until it has an outcome (QA D6b):
+    // it points to where, and has no answer yet. (Agents' questions left
+    // Jnana in 17-0: there is no question entry.)
     let waits_commit = f.title == WAITS_FOR_COMMIT;
-    let waiting = tag == "waiting" || ((question || waits_commit) && outcome.is_empty());
+    let waiting = tag == "waiting" || (waits_commit && outcome.is_empty());
     let presence = tag == PRESENCE;
     let read = tag == READ;
     let asked = tag == ASKED;
@@ -213,7 +210,6 @@ pub fn view(f: &Facts) -> View {
             _ => format!("ran “{name}”"),
         },
         None if asked => "asked you to run a statement".into(),
-        None if question => (if waiting { "asks you a question" } else { "asked you a question" }).into(),
         None if waits_commit => (if waiting { "waits for your Commit or Roll back" } else { "waited for your Commit or Roll back" }).into(),
         None if read => format!("read{}{}", f.place.as_ref().map(|p| format!(" {}", p.label)).unwrap_or_default(), times(f.repeat)),
         None if not_run && f.title == "Was refused" => match &f.place {
@@ -236,9 +232,7 @@ pub fn view(f: &Facts) -> View {
         }
     };
     let (icon, tone) = if waiting {
-        (if question { AppIcon::Ask } else { AppIcon::Lasts }, Tone::Warning)
-    } else if question && outcome == "answered" {
-        (AppIcon::Ask, Tone::Success)
+        (AppIcon::Lasts, Tone::Warning)
     } else if failed {
         (AppIcon::Error, Tone::Danger)
     } else if not_run {
@@ -280,7 +274,6 @@ pub fn view(f: &Facts) -> View {
     // at 16:41:18, in Terminal 2."
     let at = if f.clock.is_empty() { String::new() } else { format!(" at {}", f.clock) };
     let place = f.place.as_ref().map(|p| p.label.clone()).or_else(|| f.waiting_in.clone());
-    let told: Option<serde_json::Value> = f.told.as_ref().and_then(|t| serde_json::from_str(&t.1).ok());
     let stamp = match (tag, outcome.as_str()) {
         ("approved", _) => Some(match &place {
             Some(p) if !at.is_empty() => format!("You allowed it{at}, in {p}."),
@@ -289,11 +282,6 @@ pub fn view(f: &Facts) -> View {
         ("Always allowed by you", _) => Some("Ran at once, because you always allow it here.".to_string()),
         (_, "declined") => Some(format!("You chose Don’t run{at}.")),
         (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
-        (QUESTION, "answered") => Some(match told.as_ref().and_then(|v| v.get("answer")).and_then(|a| a.as_str()).filter(|a| !a.is_empty()) {
-            Some(answer) => format!("You answered: “{answer}”"),
-            None => "You answered.".to_string(),
-        }),
-        (QUESTION, "skipped") => Some("You skipped the question.".to_string()),
         (_, "not now") => Some("You chose Not now.".to_string()),
         (_, "turned on") => Some("You turned agent mode on.".to_string()),
         // Presence that wasn't the user's doing says why ("At once, because
@@ -302,7 +290,7 @@ pub fn view(f: &Facts) -> View {
         _ => None,
     };
     let mut facts: Vec<Fact> = f.queries.iter().map(|(label, sql)| Fact { label: label.clone(), value: one_line(sql), tone: Tone::Normal, mono: true }).collect();
-    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "not now" | "merged") || waiting || (question && matches!(outcome.as_str(), "answered" | "skipped"));
+    let quiet_outcome = outcome.is_empty() || matches!(outcome.as_str(), "done" | "running" | "released" | "turned on" | "not now" | "merged") || waiting;
     if outcome == "declined" {
         facts.push(Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false });
     } else if !quiet_outcome {
@@ -316,14 +304,13 @@ pub fn view(f: &Facts) -> View {
         facts.push(Fact { label: "Result".into(), value: capital(&f.outcome), tone, mono: false });
     }
     let pointer = waiting.then(|| match (&f.name, &f.waiting_in) {
-        (_, Some(at)) if question => format!("Answer in {at}"),
         (_, Some(at)) if waits_commit => format!("Commit or Roll back in {at}"),
         (Some(_), Some(at)) => format!("Run it from your prompt in {at}"),
         (None, Some(at)) => format!("Waiting for you in {at}"),
         (_, None) => "Waiting for you".to_string(),
     });
-    // An answered question quotes it once (never while it waits).
-    let quote = (question && !waiting).then(|| f.title.strip_prefix("Asked: ").unwrap_or(&f.title).trim().to_string()).filter(|q| !q.is_empty()).map(|q| format!("“{q}”"));
+    // Nothing quotes an agent's question any more (17-0).
+    let quote = None;
     let compact = (matches!(f.who, Who::You) && outcome == "released") || read || (presence && stamp.is_none());
     let kind = if pointer.is_some() {
         Kind::Waiting
@@ -679,26 +666,17 @@ mod tests {
         assert_eq!(v.text, "asked you a question");
     }
 
-    /// QA D11: an ask_user step, async or not, waits with no quote and
-    /// nothing to open, pointing to where to answer; answered, it quotes
-    /// the question once with the user's answer.
+    /// 17-0: an old "question" step (from before ask_user left) reads as a
+    /// plain step: no "Answer in" pointer, no quote, no "You answered" stamp.
     #[test]
-    fn a_question_waits_then_quotes_the_answer() {
+    fn an_old_question_step_has_no_pointer_quote_or_stamp() {
         let mut f = facts(cc(), Some(7), "Asked: Should I also archive the old ones?");
-        f.tag = Some(QUESTION.into());
+        f.tag = Some("question".into());
         f.waiting_in = Some("Terminal 2".into());
-        f.told = Some((String::new(), r#"{"request":"r1","status":"pending"}"#.into(), false));
-        let v = view(&f);
-        assert_eq!((v.icon, v.tone, v.kind, v.text.as_str()), (AppIcon::Ask, Tone::Warning, Kind::Waiting, "asks you a question"));
-        assert_eq!((v.pointer.as_deref(), v.quote.as_deref()), (Some("Answer in Terminal 2"), None));
-        assert!(v.answer.is_empty() && v.facts.is_empty(), "nothing to open while it waits");
         f.outcome = "answered".into();
-        f.told = Some((String::new(), r#"{"step":7,"status":"answered","answer":"Only the shipped ones."}"#.into(), false));
         let v = view(&f);
-        assert_eq!((v.icon, v.tone, v.kind, v.text.as_str()), (AppIcon::Ask, Tone::Success, Kind::Plain, "asked you a question"));
-        assert_eq!(v.quote.as_deref(), Some("“Should I also archive the old ones?”"));
-        assert_eq!(v.stamp.as_deref(), Some("You answered: “Only the shipped ones.”"));
-        assert!(v.pointer.is_none() && !v.answer.is_empty() && v.facts.is_empty());
+        assert!(v.pointer.is_none() && v.quote.is_none() && v.stamp.is_none(), "{v:?}");
+        assert_ne!(v.kind, Kind::Waiting);
     }
 
     /// QA D6b: waiting for the user's Commit, nothing to open (selected or

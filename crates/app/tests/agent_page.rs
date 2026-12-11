@@ -16,7 +16,6 @@ use gpui_kit::{ElementId, Entity, Pixels, TestAppContext, Window, px};
 use jnana::agent_steps::{AgentSteps, Entry, Told};
 use jnana_terminal::{RunBy, TerminalTab};
 use jnana_ui::{AgentTone, PaneLayout, Tone};
-use serde_json::json;
 
 const AGENT: &str = "Claude Code";
 
@@ -317,54 +316,6 @@ fn jnanas_automatic_commit_and_rollback_stay_on_the_agents_thread(cx: &mut TestA
     });
 }
 
-/// 6. An async ask_user on the page: while it waits, a pointer only (no
-/// quote, nothing to open) and the step carries the at-once `pending`;
-/// answered, the question is quoted and the step still has what the agent
-/// heard (`pending`); `wait` collects the answer onto the step ("You
-/// answered: “…”", the exact answer to open); a second `wait` fails and
-/// changes nothing.
-#[cfg(unix)]
-#[gpui_kit::test]
-fn an_async_question_points_then_quotes_the_answer_wait_collected(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = profile().id;
-    let terminal = agent_with_terminal(&ui, cx);
-    let mut acx = cx.to_async();
-    let (request, ix) = futures::executor::block_on(jnana::agents::ask_async_for_test(&terminal, "Go on with the archive?", &mut acx));
-    cx.run_until_parked();
-    let told = |cx: &mut TestAppContext| cx.update(|cx| AgentSteps::global(cx).read(cx).told(id, ix).map(|t| t.answer.clone()));
-    let pending = json!({ "request": request, "status": "pending" }).to_string();
-    assert_eq!(told(cx), Some(pending.clone()), "the answer it got at once");
-    let at = tab_name(&terminal, cx);
-    ui.look(cx, |w, _| {
-        assert!(has(w, "asks you a question"), "{:?}", labels(w));
-        assert!(has(w, &format!("Answer in {at}")), "a pointer to where: {:?}", labels(w));
-        assert!(!has(w, "“Go on with the archive?”"), "no quote while it waits");
-        assert!(w.try_find(format!("agent-entry-{ix}-answer")).is_none(), "nothing to open while it waits");
-    });
-
-    cx.update(|cx| jnana::agents::answer_async_for_test(&request, id, ix, "Only the shipped ones", cx));
-    cx.run_until_parked();
-    assert_eq!(told(cx), Some(pending), "the agent hasn't heard the answer yet");
-    ui.look(cx, |w, _| {
-        assert!(has(w, "asked you a question") && has(w, "“Go on with the archive?”"), "answered: quoted once: {:?}", labels(w));
-        assert!(!labels(w).iter().any(|l| l.starts_with("Answer in ")), "no pointer once answered");
-    });
-
-    let got = futures::executor::block_on(jnana::agents::wait_for_test(&request, &mut acx));
-    cx.run_until_parked();
-    assert_eq!(got["answer"], json!("Only the shipped ones"), "{got}");
-    let collected = told(cx).expect("the step carries what wait collected");
-    assert_eq!(collected, got.to_string());
-    ui.look(cx, |w, _| {
-        assert!(has(w, "You answered: “Only the shipped ones”"), "{:?}", labels(w));
-        assert!(w.try_find(format!("agent-entry-{ix}-answer")).is_some(), "its exact answer opens");
-    });
-    let again = futures::executor::block_on(jnana::agents::wait_for_test(&request, &mut acx));
-    assert!(again.get("error").is_some() || again.get("code").is_some(), "collected once: {again}");
-    assert_eq!(told(cx), Some(collected), "the failed wait changed nothing");
-}
-
 /// The four tabs of the log, by their words, with their bounds.
 fn tab_bounds(w: &Window) -> Vec<(String, gpui_kit::Bounds<Pixels>)> {
     let bar = ElementId::from("agent-filter");
@@ -510,9 +461,9 @@ fn the_agent_page_draws_in_the_light_theme(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme as _;
     let ui = boot(cx);
     let terminal = agent_with_terminal(&ui, cx);
-    let mut acx = cx.to_async();
-    futures::executor::block_on(jnana::agents::ask_async_for_test(&terminal, "Go on?", &mut acx));
     let id = profile().id;
+    // A statement handed over that waits (17-0: no questions), then an approved step.
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tag: Some("waiting".into()), outcome: None, tab: Some(terminal.downgrade()), ..step(1, "go on") }, cx)));
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tag: Some("approved".into()), tab: Some(terminal.downgrade()), ..step(2, "mark the paid ones") }, cx)));
     cx.run_until_parked();
     let look = |ui: &Ui, cx: &mut TestAppContext| {
@@ -529,7 +480,7 @@ fn the_agent_page_draws_in_the_light_theme(cx: &mut TestAppContext) {
     assert!(dark_warning && light_warning, "Warning is each theme's own");
     assert!((dark_tint.a - dark_agent.a * 0.16).abs() < 0.01 && (light_tint.a - light_agent.a * 0.12).abs() < 0.01, "the tint's strength per theme: {dark_tint:?} {light_tint:?}");
     assert_eq!(dark_labels, light_labels, "the same page in both");
-    assert!(light_labels.iter().any(|l| l.starts_with("Answer in ")) && light_labels.iter().any(|l| l.starts_with("You allowed it")), "the pointer and the stamp: {light_labels:?}");
+    assert!(light_labels.iter().any(|l| l.starts_with("Run it from your prompt in ")) && light_labels.iter().any(|l| l.starts_with("You allowed it")), "the pointer and the stamp: {light_labels:?}");
 }
 
 /// 9. The user's own runs in an agent's terminal stay out of the agent's

@@ -368,7 +368,7 @@ pub fn still_open(writes: Option<usize>, rows: u64) -> Value {
         "writes": writes,
         "rows_changed": rows,
         "ended_by": null,
-        "hint": "The user hasn't committed or rolled back yet. Call wait_transaction again to keep waiting; don't ask_user about it.",
+        "hint": "The user hasn't committed or rolled back yet. Call wait_transaction again to keep waiting.",
     })
 }
 
@@ -380,7 +380,7 @@ pub fn still_open_aborted(writes: Option<usize>, rows: u64) -> Value {
     // Lost only when it held writes (None: uncounted ones).
     v["writes_lost"] = json!(writes.is_none_or(|n| n > 0));
     v["message"] = json!(super::tools::ABORTED);
-    v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting; don't ask_user about it.");
+    v["hint"] = json!("Only the user's Roll back (or a ROLLBACK) ends it; Commit would roll it back too. Call wait_transaction again to keep waiting.");
     v
 }
 
@@ -813,7 +813,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "wait",
-            "description": "Collects a request a tool started with async: true (ask_user, ask_to_run, run waiting for approval, wait_transaction): the tool's normal answer once it has one, or status pending after wait_ms (default 30000). A request is collected once.",
+            "description": "Collects a request a tool started with async: true (ask_to_run, run waiting for approval, wait_transaction): the tool's normal answer once it has one, or status pending after wait_ms (default 30000). A request is collected once.",
             "inputSchema": { "type": "object", "properties": {
                 "request": { "type": "string", "description": "The request id, like r7." },
                 "wait_ms": { "type": "integer" },
@@ -842,7 +842,7 @@ mod tests {
             cx.set_global(super::super::GlobalHub(hub.clone()));
             let id = hub.update(cx, |h, _| {
                 let token = h.sessions.issue("Claude Code", "/tmp/p", client, chrono::Utc::now());
-                h.requests.open(&token, "ask_user", chrono::Utc::now())
+                h.requests.open(&token, "ask_to_run", chrono::Utc::now())
             });
             // The request's run began its step, and ended.
             let ix = AgentSteps::global(cx).update(cx, |s, cx| {

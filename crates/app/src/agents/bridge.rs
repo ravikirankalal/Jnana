@@ -23,7 +23,9 @@ const KNOWN_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub fn not_running() -> AgentError {
     err(Code::JnanaGone, "Jnana isn't running, or agents are off.").hint("Open Jnana and turn on Preferences › Agents › Let agents connect.")
 }
-const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. You work in terminal tabs the user can watch: \
+const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. \
+First call register { name } with a name for this session: one word ending in Bot (letters and digits, up to 20), e.g. RaviBot; every other tool answers needs_name until you do, and the user sees you by that name. \
+Ask the user your questions in your own chat, not in Jnana. You work in terminal tabs the user can watch: \
 list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
@@ -37,11 +39,11 @@ Name your queries: give name on run, batch steps, ask_to_run, explain, dry_run, 
 a short, sentence-case name that says what the query finds or changes, like \"Failed payments this week\". Jnana writes it above the query as a -- jnana: comment, \
 so the user finds your queries by name. A statement you leave unnamed gets Jnana's own name (named_by: jnana); more names than statements are refused (names_extra). A name the user gave a query is kept (\"kept the user's name\"), as is any other comment above it (\"kept the existing comment\"). \
 read_file and read_terminal return each query's name. \
-When a write leaves a transaction open and the answer says waits_for_user (next: wait_transaction), the user commits or rolls back in Jnana: call wait_transaction to learn how it ended, never ask_user. \
+When a write leaves a transaction open and the answer says waits_for_user (next: wait_transaction), the user commits or rolls back in Jnana: call wait_transaction to learn how it ended. \
 An answer's step is that call's number in the Agent page's Activity list, where the user sees it with your reason; refer to it as \"step N\" when you tell the user what you did. \
 A status needs_user answer means the user must answer something in Jnana first (needs: allow_client, agent_mode or dialog_open): tell the user, then call again after retry_after_ms. \
 Jnana's confirmations (Run anyway for an UPDATE or DELETE with no WHERE, a TRUNCATE, or a statement that commits by itself when Confirm commits is on or a transaction is open; Run it; a typed name) block its window: a run, run_file or batch stops at that statement and answers needs_user with a request (wait collects the answer: confirmed, declined or no_answer); the statements after it are listed in not_run and never run unless you call again. While one is open, any call that acts in that window answers code user_prompt_open with the prompt and its request: wait for it first. \
-ask_user, ask_to_run, run (waiting for approval) and wait_transaction take async: true to return a request at once; wait { request } collects it, requests lists yours. \
+ask_to_run, run (waiting for approval) and wait_transaction take async: true to return a request at once; wait { request } collects it, requests lists yours. \
 open_terminal returns your session token: keep it. After a disconnect, calling again resumes your session by itself; in a new MCP connection, resume { session } takes your terminals back (list_tabs with resumable: true if you lost the token). Reuse your terminal: open_terminal gives back the one you have on that connection. Open a second one (new: true) only for parallel work, and close_terminal what you no longer need when you are done. While you work on a connection another agent is refused there (connection_busy), and so are you where another agent works: ask the user to release it, or wait.";
 
 /// The connection to Jnana, opened at the first call.
@@ -183,7 +185,10 @@ fn forward(link: &mut Option<Link>, client: &str, session: &mut Option<String>, 
     let mut retried = false;
     let result = loop {
         if link.is_none() {
-            let (connected, given) = match connect(client, session.as_deref()) {
+            // 17g: register as the first call names the agent in the hello,
+            // so the first-connection dialog can show it (decision 38).
+            let name = (tool == "register").then(|| args.get("name").and_then(Value::as_str)).flatten();
+            let (connected, given) = match connect(client, session.as_deref(), name) {
                 Ok(c) => c,
                 // 14b: the user hasn't allowed this client yet; the dialog is
                 // up in Jnana and the next call picks the answer up.
@@ -255,23 +260,28 @@ fn link_broken(message: &str) -> Broken {
 /// Connects and says hello, with the session it had (14j): Jnana resumes
 /// it when it may, and the next answer carries `resumed`. The link and the
 /// session Jnana gave.
-fn connect(client: &str, session: Option<&str>) -> Result<(Link, Option<String>), AgentError> {
+fn connect(client: &str, session: Option<&str>, name: Option<&str>) -> Result<(Link, Option<String>), AgentError> {
     let path = super::socket_path().map_err(|_| not_running())?;
     let stream = UnixStream::connect(&path).map_err(|_| not_running())?;
     let reader = BufReader::new(stream.try_clone().map_err(|e| err(Code::JnanaGone, format!("couldn't reach Jnana: {e}")))?);
     let mut link = Link { stream, reader };
     // The user may take a while to answer the approval dialog.
-    let hello = exchange(&mut link, &hello_line(client, session)).map_err(|Broken(e)| e)?;
+    let hello = exchange(&mut link, &hello_line(client, session, name)).map_err(|Broken(e)| e)?;
     let welcome = answer(&hello)?;
     Ok((link, welcome.get("session").and_then(Value::as_str).map(str::to_string)))
 }
 
-/// `{"hello": {"client": …, "session": …}}`; no session the first time.
-fn hello_line(client: &str, session: Option<&str>) -> Value {
-    match session {
-        Some(s) => json!({ "hello": { "client": client, "session": s } }),
-        None => json!({ "hello": { "client": client } }),
+/// `{"hello": {"client": …, "session": …, "name": …}}`; no session the
+/// first time, and a name only when the first call is `register` (17g).
+fn hello_line(client: &str, session: Option<&str>, name: Option<&str>) -> Value {
+    let mut hello = json!({ "client": client });
+    if let Some(s) = session {
+        hello["session"] = json!(s);
     }
+    if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        hello["name"] = json!(n);
+    }
+    json!({ "hello": hello })
 }
 
 /// Writes one line and reads the reply line. Statements may run long; the
@@ -352,8 +362,10 @@ mod tests {
 
     #[test]
     fn the_bridge_keeps_its_session_for_the_next_hello() {
-        assert_eq!(hello_line("Claude Code", None), json!({ "hello": { "client": "Claude Code" } }));
-        assert_eq!(hello_line("Claude Code", Some("as_x")), json!({ "hello": { "client": "Claude Code", "session": "as_x" } }));
+        assert_eq!(hello_line("Claude Code", None, None), json!({ "hello": { "client": "Claude Code" } }));
+        assert_eq!(hello_line("Claude Code", Some("as_x"), None), json!({ "hello": { "client": "Claude Code", "session": "as_x" } }));
+        // 17g: register first names the agent in the hello.
+        assert_eq!(hello_line("Claude Code", None, Some("RaviBot")), json!({ "hello": { "client": "Claude Code", "name": "RaviBot" } }));
         assert_eq!(held_session("resume", &json!({ "session": "as_y", "terminals": [] })).as_deref(), Some("as_y"));
         assert_eq!(held_session("open_terminal", &json!({ "session": "as_z" })).as_deref(), Some("as_z"));
         assert_eq!(held_session("run", &json!({ "session": "as_w" })), None, "only tools that name the held session");
@@ -387,7 +399,7 @@ mod tests {
         for read in ["list_connections", "list_tabs", "describe", "search_objects", "read_terminal"] {
             assert!(retries(read), "{read}");
         }
-        for never in ["run", "run_file", "ask_to_run", "ask_user", "batch", "dry_run", "explain", "open_terminal", "edit_file", "save_file", "table_edit", "wait_transaction", "wait", "resume", "stop"] {
+        for never in ["run", "run_file", "ask_to_run", "batch", "dry_run", "explain", "open_terminal", "edit_file", "save_file", "table_edit", "wait_transaction", "wait", "resume", "stop"] {
             assert!(!retries(never), "{never} is never sent twice");
         }
     }

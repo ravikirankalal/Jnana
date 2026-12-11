@@ -119,7 +119,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                 .w_full()
                 .gap_0p5()
                 .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Bring Jnana to the front"))
-                .child(note("When an agent asks you to run something or asks a question. Never while you have a dialog open.")),
+                .child(note("When an agent asks you to run something. Never while you have a dialog open.")),
         )
         .child(
             Button::new("agents-bring-to-front")
@@ -137,37 +137,11 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                 }),
         );
 
-    // 14i (canvas EntryPoints): while one agent works on a connection,
-    // others are refused.
-    let one_switch = h_flex()
-        .items_start()
-        .gap_2p5()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("One agent per connection"))
-                .child(note("While one agent works on a connection, others are refused.")),
-        )
-        .child(
-            div().flex_none().pt_0p5().child(
-                Switch::new("agents-one-per-connection")
-                    .checked(prefs.one_per_connection)
-                    .accessibility_label("One agent per connection")
-                    .on_change(|on: &bool, _, cx| {
-                        let on = *on;
-                        AppPrefs::update(cx, move |p| p.agents.one_per_connection = on);
-                    }),
-            ),
-        );
-    // 14k: the most terminals one agent opens on one connection (1 to 5).
+    // 14i: one agent per connection is always on (17j: its switch is
+    // gone). 14k: the most terminals one agent opens on one connection (1 to 5).
     let terminals_row = h_flex()
         .items_center()
         .gap_2p5()
-        .pt_2p5()
-        .border_t_1()
-        .border_color(theme.border)
         .child(div().flex_1().min_w_0().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Terminals per agent per connection"))
         .child(
             div().flex_none().w(rems(6.)).child(
@@ -183,7 +157,6 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
         .border_1()
         .border_color(theme.border)
         .rounded(theme.radius_lg)
-        .child(one_switch)
         .child(terminals_row);
 
     let can_do = v_flex()

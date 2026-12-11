@@ -38,7 +38,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 /// What to do when the table tab isn't there: only the user opens one.
-const NO_TABLE_TAB: &str = "ask the user to open the table from the sidebar (ask_user), then list_tabs shows it with kind table";
+const NO_TABLE_TAB: &str = "ask the user (in your own chat) to open the table from the sidebar, then list_tabs shows it with kind table";
 
 /// A table tab the agent may use (one the user has open on a connection in
 /// agent mode, or one it opened), in front and counted as the agent's.

@@ -92,11 +92,6 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
         if t.ask().is_some() {
             out.push(format!("its statement in {title}'s prompt"));
         }
-        // A question shown above the prompt, waited on or not: release
-        // clears it, so it is named (never cleared silently).
-        if let Some(q) = t.open_question() {
-            out.push(format!("its question in {title}: “{q}”"));
-        }
     }
     out
 }
@@ -119,7 +114,7 @@ impl Workspace {
         if facts.agent.is_empty() {
             facts.agent = connected_agent(connection, cx).unwrap_or_default();
         }
-        // A question of the agent's is open in its terminal: waiting.
+        // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
         let st = status(&facts, &facts_hold, &name, now);
@@ -143,11 +138,7 @@ impl Workspace {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
             }
             for what in &asks {
-                let line = match what.strip_prefix("its question ") {
-                    Some(rest) => format!("Cancels {}’s question {rest}; it is told no answer will come.", h.agent),
-                    None => format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent),
-                };
-                confirm.push((line, true));
+                confirm.push((format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent), true));
             }
             for running in running_things(&h, cx) {
                 confirm.push((running, true));

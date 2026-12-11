@@ -181,7 +181,9 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
     // 14b: the session's requests still open (pending, or done and not
     // collected).
     let requests = hub.read(cx).requests.of_session(token);
-    json!({ "session": token, "terminals": terminals, "files": files, "requests": requests, "notes": notes })
+    // 17g: resume keeps the session's name (the user's rename included).
+    let agent_name = hub.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone());
+    json!({ "session": token, "name": agent_name, "terminals": terminals, "files": files, "requests": requests, "notes": notes })
 }
 
 /// `list_tabs { resumable: true }`: the sessions of the same client name

@@ -60,11 +60,15 @@ pub enum Code {
     /// A confirmation (Run anyway, Run it, a typed name) blocks Jnana's
     /// window: nothing acts there until the user answers it.
     UserPromptOpen,
+    /// A tool before `register`: the session has no name yet (17g).
+    NeedsName,
+    /// The name asked for is another live or held session's (17g).
+    NameTaken,
 }
 
 impl Code {
     /// Every code, in the order the plan lists them.
-    pub const ALL: [Code; 22] = [
+    pub const ALL: [Code; 24] = [
         Code::NoAccess,
         Code::ReadOnly,
         Code::NeedsUser,
@@ -87,6 +91,8 @@ impl Code {
         Code::Connecting,
         Code::UnsavedChanges,
         Code::UserPromptOpen,
+        Code::NeedsName,
+        Code::NameTaken,
     ];
 
     /// The word an agent reads (snake_case).
@@ -114,6 +120,8 @@ impl Code {
             Code::Connecting => "connecting",
             Code::UnsavedChanges => "unsaved_changes",
             Code::UserPromptOpen => "user_prompt_open",
+            Code::NeedsName => "needs_name",
+            Code::NameTaken => "name_taken",
         }
     }
 
@@ -326,6 +334,8 @@ mod tests {
                 "connecting",
                 "unsaved_changes",
                 "user_prompt_open",
+                "needs_name",
+                "name_taken",
             ]
         );
         for code in Code::ALL {

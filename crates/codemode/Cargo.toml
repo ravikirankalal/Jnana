@@ -1,0 +1,15 @@
+[package]
+name = "jnana-codemode"
+description = "Code mode's sandbox: runs an agent's JavaScript in QuickJS with limits, a Stop, and a host-provided jnana.* API. No UI, no app or database dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rquickjs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+# SHA-256 of the code for the debug reference (already in the lockfile via sqlx).
+sha2 = "0.10"

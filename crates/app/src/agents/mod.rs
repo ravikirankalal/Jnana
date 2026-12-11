@@ -23,6 +23,7 @@ mod collab_tools;
 pub mod errors;
 mod file_tools;
 mod handles;
+pub mod identity;
 mod names;
 mod object_tools;
 mod result_tools;
@@ -164,13 +165,46 @@ impl Hub {
         self.merged_since.remove(&token).unwrap_or_default()
     }
 
+    /// The client's program name ("Claude Code"): how allowed clients,
+    /// Always allow and agent mode know it.
     pub fn client_name(&self, id: ClientId) -> Option<String> {
         self.clients.iter().find(|c| c.id == id).map(|c| c.name.clone())
+    }
+
+    /// 17g: how the app names client `id` to the user: its session's
+    /// registered name ("RaviBot"), else its program's name.
+    pub fn agent_label(&self, id: ClientId) -> Option<String> {
+        match self.sessions.of_client(id) {
+            Some(s) => Some(s.label().to_string()),
+            None => self.client_name(id),
+        }
+    }
+
+    /// 17g: client `id`'s session identity (name, purpose, folder,
+    /// start), with its program name and path, for the agent's details.
+    pub fn identity_of(&self, id: ClientId) -> Option<(identity::Identity, String, String)> {
+        let s = self.sessions.of_client(id)?;
+        Some((s.identity.clone(), s.name.clone(), s.path.clone()))
     }
 
     /// The names of the clients connected now, in the order they came.
     pub fn connected(&self) -> Vec<String> {
         self.clients.iter().map(|c| c.name.clone()).collect()
+    }
+
+    /// 17g: the clients connected now as the user knows them (their
+    /// registered names), in the order they came.
+    pub fn connected_labels(&self) -> Vec<String> {
+        self.clients.iter().filter_map(|c| self.agent_label(c.id)).collect()
+    }
+
+    /// 17g: the user renames session `token` (AgentDetails' Rename…); the
+    /// agent hears it once on its next answer. Why not, in the user's words.
+    pub fn rename_session(&mut self, token: &str, name: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        identity::rename(&mut self.sessions, token, name, chrono::Utc::now())?;
+        sessions::save(&self.sessions);
+        cx.notify();
+        Ok(())
     }
 
     pub fn is_connected(&self, name: &str) -> bool {
@@ -295,13 +329,17 @@ impl Hub {
     /// A client in: it resumes `session` when that is its own and free
     /// (14j), else it gets a new one. Its id, its token, and whether it
     /// resumed.
-    fn add(&mut self, name: String, path: String, stream: UnixStream, session: Option<String>, cx: &mut Context<Self>) -> (ClientId, String, bool) {
+    fn add(&mut self, name: String, path: String, folder: Option<std::path::PathBuf>, stream: UnixStream, session: Option<String>, cx: &mut Context<Self>) -> (ClientId, String, bool) {
         self.next += 1;
         let id = self.next;
         let now = chrono::Utc::now();
         self.clients.push(Client { id, name: name.clone(), path: path.clone(), stream });
         let resumed = session.as_deref().is_some_and(|token| self.sessions.attach(token, &name, &path, id, now).is_ok());
         let token = if resumed { session.expect("resumed") } else { self.sessions.issue(&name, &path, id, now) };
+        // 17g: the folder its program runs in, as read now from its process.
+        if let Some(rec) = self.sessions.get_mut(&token) {
+            rec.identity.folder = folder.or(rec.identity.folder.take());
+        }
         sessions::save(&self.sessions);
         self.recount();
         cx.notify();
@@ -382,20 +420,16 @@ impl Hub {
     // -----------------------------------------------------------------------
 
     /// Whether `id`'s session may work on `connection` (`connection_busy`
-    /// when another session holds it and the preference is on).
+    /// when another session holds it: always on, 17j).
     pub(crate) fn check_hold(&self, id: ClientId, connection: uuid::Uuid, cx: &App) -> Result<(), AgentError> {
         let Some(token) = self.session_token(id) else { return Err(errors::client_gone()) };
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
-        let one = AppPrefs::global(cx).prefs().agents.one_per_connection;
-        self.sessions.check_hold(&token, connection, &name, one, chrono::Utc::now())
+        self.sessions.check_hold(&token, connection, &name, chrono::Utc::now())
     }
 
     /// `id`'s session holds `connection` from its first terminal or file
-    /// there (with the preference on); its terminals there offer Release.
+    /// there; its terminals there offer Release.
     pub(crate) fn hold(&mut self, id: ClientId, connection: uuid::Uuid, cx: &mut Context<Self>) {
-        if !AppPrefs::global(cx).prefs().agents.one_per_connection {
-            return;
-        }
         let Some(token) = self.session_token(id) else { return };
         if self.sessions.hold(&token, connection, chrono::Utc::now()) {
             self.set_holds(&token, connection, true, cx);
@@ -408,7 +442,7 @@ impl Hub {
     /// it is `id`'s own session.
     pub(crate) fn holder(&self, id: Option<ClientId>, connection: uuid::Uuid) -> Option<(String, chrono::DateTime<chrono::Utc>, bool)> {
         let mine = id.and_then(|id| self.session_token(id));
-        self.sessions.holder(connection, chrono::Utc::now()).map(|(s, since)| (s.name.clone(), since, Some(&s.token) == mine.as_ref()))
+        self.sessions.holder(connection, chrono::Utc::now()).map(|(s, since)| (s.label().to_string(), since, Some(&s.token) == mine.as_ref()))
     }
 
     /// When the holder of `connection` left and when its hold frees, if it
@@ -469,7 +503,7 @@ impl Hub {
         }
     }
 
-    /// Every hold ends (agents off, or "One agent per connection" off).
+    /// Every hold ends (agents off).
     fn release_all(&mut self, cx: &mut Context<Self>) {
         let held = self.sessions.release_all();
         if held.is_empty() {
@@ -679,9 +713,18 @@ impl Hub {
 enum Job {
     /// A client introduced itself, with the session it had (14j); the
     /// reply is its id and session, or why not.
-    Hello { name: String, path: String, session: Option<String>, stream: UnixStream, reply: HelloReply },
+    Hello { name: String, path: String, session: Option<String>, peer: HelloPeer, stream: UnixStream, reply: HelloReply },
     Call { client: ClientId, id: Value, tool: String, args: Value, reply: std::sync::mpsc::Sender<Value> },
     Bye { client: ClientId },
+}
+
+/// 17g: what a hello says of the agent beyond its program: the name it
+/// registered when `register` was its first call (the bridge sends it with
+/// the hello, decision 38), and the folder Jnana read from its process.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HelloPeer {
+    pub agent: Option<String>,
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// A client let in: its id, its session token, whether it resumed it.
@@ -743,14 +786,18 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
         .and_then(|v| v.pointer("/hello/client").and_then(Value::as_str).map(bridge::client_name))
         .filter(|n| !n.is_empty());
     let session = hello.as_ref().and_then(|v| v.pointer("/hello/session").and_then(Value::as_str)).map(str::to_string);
+    // 17g: {"hello": {"client": "Claude Code", "name": "RaviBot"}} when the
+    // agent's first call is register; a name that breaks the rule is left out.
+    let agent = hello.as_ref().and_then(|v| v.pointer("/hello/name").and_then(Value::as_str)).map(str::trim).filter(|n| identity::valid_name(n)).map(str::to_string);
     let Some(name) = name else {
         let error = err(Code::Internal, "say hello first: {\"hello\": {\"client\": \"<name>\"}}");
         write(&mut writer, &json!({ "ok": false, "error": error.text() }));
         return;
     };
     let path = peer::program(&writer);
+    let peer = HelloPeer { agent, folder: peer::folder(&writer) };
     let (reply, answer) = std::sync::mpsc::channel();
-    if tx.unbounded_send(Job::Hello { name, path, session, stream: handle, reply }).is_err() {
+    if tx.unbounded_send(Job::Hello { name, path, session, peer, stream: handle, reply }).is_err() {
         return;
     }
     let client = match answer.recv() {
@@ -847,7 +894,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
         let Some(hub) = Hub::try_global(cx) else { return };
         for s in hub.read(cx).sessions.all() {
             for (connection, _) in &s.holds {
-                open.held_by.insert(*connection, s.name.clone());
+                open.held_by.insert(*connection, s.label().to_string());
             }
         }
         // An agent's run waiting for the user's answer there (an approval
@@ -871,9 +918,8 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
         move |cx: &mut App| {
             let enabled = AppPrefs::global(cx).prefs().agents.enabled;
             let listening = hub.read(cx).stop.is_some();
-            // 14i: agents off, or "One agent per connection" off: no holds.
-            let one = AppPrefs::global(cx).prefs().agents.one_per_connection;
-            if (!enabled || !one) && hub.read(cx).sessions.all().iter().any(|s| !s.holds.is_empty()) {
+            // 14i: agents off: no holds (one agent per connection is always on, 17j).
+            if !enabled && hub.read(cx).sessions.all().iter().any(|s| !s.holds.is_empty()) {
                 hub.update(cx, |h, cx| h.release_all(cx));
             }
             if enabled && !listening {
@@ -913,15 +959,28 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(job) = rx.next().await {
             match job {
-                Job::Hello { name, path, session, stream, reply } => {
+                Job::Hello { name, path, session, peer, stream, reply } => {
                     let target = target.clone();
-                    _ = cx.update(|cx| hello(name, path, session, stream, reply, &target, cx));
+                    _ = cx.update(|cx| hello(name, path, session, peer, stream, reply, &target, cx));
                 }
                 Job::Call { client, id, tool, args, reply } => {
                     let target = target.clone();
                     cx.spawn(async move |cx| {
                         let known = cx.update(|cx| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some()));
-                        let mut result = if known {
+                        // 17g: every tool but register (and resume) waits
+                        // for a name; nothing runs before it.
+                        let unnamed = known
+                            && !identity::BEFORE_NAME.contains(&tool.as_str())
+                            && !catalog_tools::RESOURCE_CALLS.contains(&tool.as_str())
+                            && !cx.update(|cx| {
+                                Hub::try_global(cx).is_some_and(|h| {
+                                    let h = h.read(cx);
+                                    h.session_token(client).is_some_and(|t| identity::has_name(&h.sessions, &t))
+                                })
+                            });
+                        let mut result = if unnamed {
+                            Err(identity::needs_name())
+                        } else if known {
                             log::info!("agents: client {client} {tool}");
                             // 14m: a call running keeps the activity.
                             cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.call_started()));
@@ -937,6 +996,33 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
                             && let Some(resumed) = cx.update(|cx| Hub::try_global(cx).and_then(|h| h.update(cx, |h, _| h.take_resumed(client))))
                         {
                             out.insert("resumed".into(), resumed);
+                        }
+                        // 17g: a rename by the user is told once, on this
+                        // answer or refusal.
+                        let renamed = cx.update(|cx| {
+                            Hub::try_global(cx).and_then(|h| {
+                                h.update(cx, |h, _| {
+                                    let token = h.session_token(client)?;
+                                    let told = identity::take_renamed(&mut h.sessions, &token);
+                                    if told.is_some() {
+                                        sessions::save(&h.sessions);
+                                    }
+                                    told
+                                })
+                            })
+                        });
+                        if let Some(renamed) = renamed {
+                            match &mut result {
+                                Ok(Value::Object(out)) => {
+                                    out.insert("renamed".into(), renamed);
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    let mut extra = e.extra.take().unwrap_or_else(|| serde_json::json!({}));
+                                    extra["renamed"] = renamed;
+                                    e.extra = Some(extra);
+                                }
+                            }
                         }
                         // A transaction of this session that Jnana rolled
                         // back by itself since the last answer is said on
@@ -1115,48 +1201,6 @@ pub fn leave_for_test(cx: &mut App) {
 }
 
 /// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
-/// asks `question` in its terminal `tab` with `async: true`, as `ask_user`
-/// does: the request opens and its at-once answer (`pending`) is noted,
-/// then the request's run begins the question's step. The request id and
-/// the step's index in the log.
-#[doc(hidden)]
-pub async fn ask_async_for_test(tab: &Entity<TerminalTab>, question: &str, cx: &mut gpui_kit::AsyncApp) -> (String, usize) {
-    let (token, id) = cx.update(|cx| {
-        Hub::global(cx).update(cx, |h, _| {
-            let token = h.session_token(TEST_CLIENT).unwrap_or_default();
-            let id = h.requests.open(&token, "ask_user", chrono::Utc::now());
-            (token, id)
-        })
-    });
-    let pending = json!({ "request": id, "status": "pending" });
-    cx.update(|cx| record::answered_at_once(&token, &id, &pending, cx));
-    let (title, connection) = cx.update(|cx| (tab.read(cx).title().to_string(), tab.read(cx).connection()));
-    let waiting = crate::agent_steps::AgentState::Waiting(format!("It asked you a question in {title}"));
-    let (_, ix) = collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, &format!("Asked: {question}"), "", waiting, cx);
-    record::claim_tab(&json!({ "_request": id }), tab, ix, cx);
-    cx.update(|cx| {
-        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx));
-    });
-    (id, ix)
-}
-
-/// For the headless tests (QA round 2, item 6): the user answers the
-/// question of [`ask_async_for_test`] with `answer`; its run ends as
-/// `ask_user`'s does (the step answered, the agent idle) and the request
-/// is done, for `wait` to collect.
-#[doc(hidden)]
-pub fn answer_async_for_test(id: &str, connection: uuid::Uuid, ix: usize, answer: &str, cx: &mut App) {
-    let steps = crate::agent_steps::AgentSteps::global(cx);
-    let step = steps.read(cx).entries(connection).get(ix).and_then(|e| e.step);
-    steps.update(cx, |s, cx| {
-        s.update(connection, ix, |e| e.outcome = Some("answered".into()), cx);
-        s.set_state(connection, crate::agent_steps::AgentState::Idle, cx);
-    });
-    let result = json!({ "step": step, "status": "answered", "answer": answer });
-    Hub::global(cx).update(cx, |h, _| h.requests.finish(id, Ok(result)));
-}
-
-/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
 /// calls `wait` on request `id` (no waiting): its answer, or its error as
 /// the agent gets it.
 #[doc(hidden)]
@@ -1210,6 +1254,24 @@ pub async fn reconnect_connection_for_test(agent: &str, connection: uuid::Uuid, 
     reconnect::answer(&outcome, &name)
 }
 
+/// 17g: `register({name, purpose?})` for `client`'s session.
+pub(crate) fn register_call(client: ClientId, args: &Value, cx: &mut App) -> Result<Value, AgentError> {
+    Hub::global(cx).update(cx, |h, cx| {
+        let token = h.session_token(client).ok_or_else(errors::client_gone)?;
+        let out = identity::register(&mut h.sessions, &token, args, chrono::Utc::now())?;
+        sessions::save(&h.sessions);
+        cx.notify();
+        Ok(out)
+    })
+}
+
+/// 17g: the user renames the agent session `token` (AgentDetails'
+/// Rename…). Why not, in the user's words.
+pub fn rename_agent(token: &str, name: &str, cx: &mut App) -> Result<(), String> {
+    let Some(hub) = Hub::try_global(cx) else { return Err("Agents are off".into()) };
+    hub.update(cx, |h, cx| h.rename_session(token, name, cx))
+}
+
 /// Who holds `connection` now (the Agent page): the agent and since when.
 pub fn holder(connection: uuid::Uuid, cx: &App) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
     Hub::try_global(cx)?.read(cx).holder(None, connection).map(|(name, since, _)| (name, since))
@@ -1224,7 +1286,7 @@ pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App)
     let hub = Hub::global(cx);
     let refused = hub.read(cx).check_hold(client, connection, cx);
     if let Err(e) = &refused {
-        let who = hub.read(cx).client_name(client).unwrap_or_default();
+        let who = hub.read(cx).agent_label(client).unwrap_or_default();
         let holder = hub.read(cx).holder(Some(client), connection);
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         if let Some((by, since, _)) = holder {
@@ -1345,8 +1407,8 @@ pub(crate) fn started_at() -> chrono::DateTime<chrono::Utc> {
 /// Lets `name` in on `stream` (14j): it resumes `session` when it may,
 /// else gets a new one; a resumed session's tabs come back as its own and
 /// its next answer says so.
-fn admit(name: String, path: String, session: Option<String>, stream: UnixStream, t: &Target, cx: &mut App) -> Welcome {
-    let (client, session, resumed) = Hub::global(cx).update(cx, |h, cx| h.add(name, path, stream, session, cx));
+fn admit(name: String, path: String, session: Option<String>, peer: HelloPeer, stream: UnixStream, t: &Target, cx: &mut App) -> Welcome {
+    let (client, session, resumed) = Hub::global(cx).update(cx, |h, cx| h.add(name, path, peer.folder, stream, session, cx));
     if resumed {
         let answer = resume::answer(client, &session, t, cx);
         Hub::global(cx).update(cx, |h, _| h.set_resumed(client, answer));
@@ -1356,7 +1418,8 @@ fn admit(name: String, path: String, session: Option<String>, stream: UnixStream
 
 /// A client introduced itself: let it in when the user allowed it before
 /// (same name, same program), else ask.
-fn hello(name: String, path: String, session: Option<String>, stream: UnixStream, reply: HelloReply, t: &Target, cx: &mut App) {
+#[allow(clippy::too_many_arguments)]
+fn hello(name: String, path: String, session: Option<String>, peer: HelloPeer, stream: UnixStream, reply: HelloReply, t: &Target, cx: &mut App) {
     let prefs = AppPrefs::global(cx).prefs().agents.clone();
     if !prefs.enabled {
         let _ = reply.send(Err(bridge::not_running()));
@@ -1370,21 +1433,26 @@ fn hello(name: String, path: String, session: Option<String>, stream: UnixStream
                 c.last_seen = Some(now);
             }
         });
-        let welcome = admit(name, path, session, stream, t, cx);
+        let welcome = admit(name, path, session, peer, stream, t, cx);
         let _ = reply.send(Ok(welcome));
         return;
     }
     // 14b, never silent: the hello is answered at once (needs_user) while
     // the dialog stays up; the next hello picks the answer up.
     drop((session, stream));
-    let _ = reply.send(Err(ask_to_allow(name, path, t, cx)));
+    let _ = reply.send(Err(ask_to_allow(name, path, &peer, t, cx)));
 }
 
 /// The refusal a hello hears while the user hasn't allowed the client:
 /// `needs_user` (the dialog is up, or another one is in front), or
 /// `declined` once when they said no.
-fn ask_to_allow(name: String, path: String, t: &Target, cx: &mut App) -> AgentError {
+fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &mut App) -> AgentError {
     let key = format!("client:{name}\n{path}");
+    // 17g (decision 38): the dialog names the agent when its first call
+    // was register. Drawn with batch B's AgentDetails; logged until then.
+    if let Some(agent) = &peer.agent {
+        log::info!("agents: {agent} ({name}) asks to connect from {}", peer.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "a folder not known".into()));
+    }
     let state = cx.default_global::<turn_on::Asks>().check(&key);
     let Ok(in_front) = t.window.update(cx, |_, window, cx| window.has_active_dialog(cx)) else {
         return err(Code::JnanaGone, "Jnana's window is closed");
@@ -1553,7 +1621,8 @@ pub fn any_connected(cx: &App) -> bool {
 /// session that left still holding shows the pill without Disconnect.
 pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> Option<AnyElement> {
     let hub = Hub::try_global(cx)?;
-    let names = hub.read(cx).connected();
+    // 17g: the agents by their registered names.
+    let names = hub.read(cx).connected_labels();
     if names.is_empty() {
         let (text, tone) = session.filter(|(_, tone)| *tone == jnana_ui::AgentTone::Left)?;
         let theme = cx.theme();
@@ -1602,7 +1671,6 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
         (None, _, n) => format!("{n} agents connected").into(),
     };
     let dot = jnana_ui::agent_status::agent_dot(tone, 0.375, cx);
-    let all = names.clone();
     Some(
         h_flex()
             .id("agent-status")
@@ -1616,10 +1684,7 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
             .child(dot)
             .child(text.clone())
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
-                let hub = Hub::global(cx);
-                for name in &all {
-                    hub.update(cx, |h, cx| h.disconnect(name, cx));
-                }
+                Hub::global(cx).update(cx, |h, cx| h.disconnect_all(cx));
             }))
             .into_any_element(),
     )

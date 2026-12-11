@@ -18,7 +18,9 @@ gpui_kit::assets::icon_assets!(
      // kit, so it drew an empty square (live retest 4).
      Unplug,
      // Agent activity (canvas "Jnana: shared components", 11 Dec 2026).
-     Link, MessageCircleQuestionMark, GitMerge, Ban, FlaskConical, LogOut]
+     Link, MessageCircleQuestionMark, GitMerge, Ban, FlaskConical, LogOut,
+     // What the agent was told (phase 17 told buttons).
+     MessageSquareText]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

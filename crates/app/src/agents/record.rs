@@ -237,6 +237,8 @@ pub(super) fn outcome_of(code: Code) -> String {
         Code::TooManyTerminals => "too many terminals",
         Code::NoSession => "no session",
         Code::Connecting => "still connecting",
+        Code::NeedsName => "it hadn’t registered a name",
+        Code::NameTaken => "that name was taken",
     };
     format!("not run: {why}")
 }
