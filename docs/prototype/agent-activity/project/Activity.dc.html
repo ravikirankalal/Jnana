@@ -92,7 +92,7 @@ class Component extends DCLogic {
         sentence: 'The server refused it: column “refund_at” does not exist. Nothing changed.', facts: R('Error 42703', 'danger'),
         answer: [['step', '6'], ['status', '"error"'], ['sqlstate', '"42703"'], ['message', '"column refund_at does not exist"']] }),
       // Waiting: only the pointer. The question is quoted once, in its tab; the log quotes it after you answer.
-      ask: E({ id: 'ask', rail: true, end: true, icon: 'ask', tone: 'warning', text: 'asks you a question', time: '16:55:02', pointer: 'Waiting for you in Terminal 2' })
+      ask: E({ id: 'ask', rail: true, end: true, icon: 'ask', tone: 'warning', text: 'asks you a question', time: '16:55:02', pointer: 'Answer in Terminal 2' })
     };
     const J = (o) => E(Object.assign({ by: 'jnana' }, o));
 
