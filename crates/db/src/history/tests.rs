@@ -843,7 +843,59 @@ fn a_schema_3_file_gets_the_name_columns() {
     assert_eq!(h.run(id).unwrap().unwrap().name.as_deref(), Some("Orders"));
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
-    assert_eq!(v, "4");
+    assert_eq!(v, "5");
+}
+
+#[test]
+fn a_schema_4_file_gets_the_agent_name_and_code_columns() {
+    use crate::agents::code_runs::{CodeSha, CodeStepRef, RunId};
+    let dir = Dir(temp_dir());
+    let c = uuid::Uuid::new_v4();
+    let old = {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        let id = h.record_run(NewRun { reason: Some("Old".into()), ..read(c, "select * from orders", 1, answer(1, "a")) });
+        h.flush();
+        id
+    };
+    // Back to schema 4: none of phase 17's columns.
+    {
+        let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE runs DROP COLUMN agent_name; ALTER TABLE runs DROP COLUMN code_run; ALTER TABLE runs DROP COLUMN code_step;
+             ALTER TABLE runs DROP COLUMN code_sha; ALTER TABLE runs DROP COLUMN code_saved;
+             UPDATE meta SET value = '4' WHERE key = 'schema';",
+        )
+        .unwrap();
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let got = h.run(old).unwrap().expect("old run loads");
+    assert_eq!((got.reason.as_deref(), got.agent_name, got.code), (Some("Old"), None, None));
+
+    let sha = CodeSha::of("return await jnana.query('select 1')");
+    let step = CodeStepRef { run: RunId(7), step: 3, sha: sha.clone(), saved: Some("Table sizes".into()) };
+    let id = h.record_run(NewRun {
+        reason: Some("Sizes".into()),
+        agent_name: Some(" RaviBot ".into()),
+        code: Some(step.clone()),
+        ..read(c, "select * from orders", 2, answer(1, "a"))
+    });
+    let plain = h.record_run(read(c, "select * from orders", 3, answer(1, "a")));
+    h.flush();
+    let got = h.run(id).unwrap().unwrap();
+    assert_eq!(got.agent_name.as_deref(), Some("RaviBot"));
+    assert_eq!(got.code, Some(step));
+    let got = h.run(plain).unwrap().unwrap();
+    assert_eq!((got.agent_name, got.code), (None, None));
+
+    let refs = h.code_refs().unwrap();
+    assert!(refs.runs.contains(&RunId(7)));
+    assert!(refs.shas.contains(&sha));
+    assert_eq!(refs.runs.len(), 1);
+    assert!(h.oldest_run_at().unwrap().is_some());
+
+    let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+    let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, "5");
 }
 
 #[test]

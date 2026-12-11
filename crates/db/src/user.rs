@@ -978,6 +978,24 @@ impl UserSession {
         }
     }
 
+    /// The name the agent's session registered ("RaviBot", phase 17g): kept
+    /// with every Activity and history row it makes from now on (a rename
+    /// applies to later rows only). Nothing on a user's session.
+    pub fn set_agent_name(&self, name: Option<&str>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_agent_name(name);
+        }
+    }
+
+    /// The code run step the agent's next statements belong to (phase 17f),
+    /// kept with their Activity and history rows; `None` once the step (or
+    /// the run) is over. Nothing on a user's session.
+    pub fn set_code_step(&self, step: Option<crate::agents::code_runs::CodeStepRef>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_code_step(step);
+        }
+    }
+
     /// The agent runs now, and its access makes that run read-only.
     fn agent_read_only(&self) -> bool {
         self.agent.as_ref().is_some_and(|a| a.read_only) && *self.runner.lock() == crate::Runner::Agent
@@ -1345,6 +1363,7 @@ impl UserSession {
                 captured,
                 sink.columns(),
                 self.current_schema(),
+                self.agent_tag.as_ref().and_then(|t| t.active_note()),
             );
         }
         match input.bound {

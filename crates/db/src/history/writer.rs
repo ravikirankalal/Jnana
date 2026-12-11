@@ -144,7 +144,12 @@ CREATE TABLE IF NOT EXISTS runs (
     name TEXT,
     named_by TEXT,
     name_was TEXT,
-    reason TEXT
+    reason TEXT,
+    agent_name TEXT,
+    code_run TEXT,
+    code_step INTEGER,
+    code_sha TEXT,
+    code_saved TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_query ON runs (query_id, id);
 
@@ -185,7 +190,7 @@ WHEN old.result_id IS NOT NULL AND new.result_id IS NOT old.result_id BEGIN
 END;
 "#;
 
-const SCHEMA_VERSION: &str = "4";
+const SCHEMA_VERSION: &str = "5";
 
 /// Columns added to `queries` in schema 3 (phase 11d: imported statements).
 const QUERIES_ADDED: &[(&str, &str)] =
@@ -208,6 +213,12 @@ const RUNS_ADDED: &[(&str, &str)] = &[
     ("named_by", "TEXT"),
     ("name_was", "TEXT"),
     ("reason", "TEXT"),
+    // Schema 5 (phase 17: agent names and code runs).
+    ("agent_name", "TEXT"),
+    ("code_run", "TEXT"),
+    ("code_step", "INTEGER"),
+    ("code_sha", "TEXT"),
+    ("code_saved", "TEXT"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
@@ -639,6 +650,8 @@ pub(crate) fn insert_run(
     let named_by = name.and(run.named_by.as_ref()).map(|b| b.as_text().to_string());
     let name_was = run.name_was.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let reason = run.reason.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let agent_name = run.agent_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let code = run.code.as_ref();
     let query_id: i64 = conn
         .prepare_cached(
             "INSERT INTO queries (key, connection, text, first_run, last_run, run_count, last_ok) \
@@ -705,8 +718,10 @@ pub(crate) fn insert_run(
     };
     conn.prepare_cached(
         "INSERT INTO runs (id, query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, \
-         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was, reason) \
-         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24, ?25)",
+         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was, reason, \
+         agent_name, code_run, code_step, code_sha, code_saved) \
+         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24, ?25, \
+         ?26, ?27, ?28, ?29, ?30)",
     )?
     .execute(params![
         query_id,
@@ -734,6 +749,11 @@ pub(crate) fn insert_run(
         named_by.as_deref(),
         name_was,
         reason,
+        agent_name,
+        code.map(|c| c.run.to_string()),
+        code.map(|c| c.step),
+        code.map(|c| c.sha.as_str()),
+        code.and_then(|c| c.saved.as_deref()),
     ])?;
     // A run that carries a name also records who wrote it, with the SQL it
     // named (what `decide` compares a later run with).
