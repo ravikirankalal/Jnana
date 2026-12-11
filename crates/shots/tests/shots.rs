@@ -1041,6 +1041,13 @@ mod shots {
         /// The page's log scrolled to its end.
         fn log_to_end(&mut self) {
             self.act(|window, cx| window.scroll("agent-activity", ScrollDelta::Pixels(point(px(0.), px(-100_000.))), cx));
+            self.pointer_away();
+        }
+
+        /// The pointer off the page, on the tab strip's empty end: a wheel
+        /// or click leaves it over a row, which then draws its hover tint.
+        fn pointer_away(&mut self) {
+            self.act(|window, cx| window.pointer_move(point(px(1070.), px(50.)), None, cx));
         }
 
         /// Clicks the log's tab `label` (All, Needs you, Changes, Problems).
@@ -1136,7 +1143,7 @@ mod shots {
             }));
             let reconnect = Entry { step: Some(0), title: format!("{AGENT} reconnected {at}"), tab: Some(tab.downgrade()), ..agent_entry("check the orders count again after the restart") };
             self.push(reconnect, Some(Told {
-                sub: "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “check the orders count again after the restart”".into(),
+                sub: "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822".into(),
                 answer: r#"{"status":"connected","connection":"shop","pid":41822,"attempts":2,"by":"Claude Code"}"#.into(),
                 at: Local::now(),
                 failed: false,
@@ -1199,7 +1206,13 @@ mod shots {
     /// Terminal 2) and the question waiting there; then the log's end.
     fn agent_session(shot: &mut Shot) {
         let (_, error) = shot.agent_story();
+        // The log's start: presence, the first thread, Codex.
+        shot.act(|window, cx| window.scroll("agent-activity", ScrollDelta::Pixels(point(px(0.), px(100_000.))), cx));
+        shot.pointer_away();
+        shot.capture("agent-session-start");
+        shot.log_to_end();
         shot.click(format!("agent-entry-{error}"));
+        shot.pointer_away();
         shot.capture("agent-session");
         shot.log_to_end();
         shot.capture("agent-session-end");

@@ -25,8 +25,11 @@ fn labels(w: &Window) -> Vec<String> {
     w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
 }
 
+/// Whether the page says `words`: on their own, or led by who did it
+/// (an entry outside a thread reads "Claude Code left …", "Jnana
+/// committed …", "You released …" as one line).
 fn has(w: &Window, words: &str) -> bool {
-    labels(w).iter().any(|l| l == words)
+    labels(w).iter().any(|l| l == words || ["You", "Jnana", "Codex", AGENT].iter().any(|who| l.strip_prefix(who).and_then(|r| r.strip_prefix(' ')) == Some(words)))
 }
 
 fn count(w: &Window, words: &str) -> usize {
@@ -268,8 +271,8 @@ fn presence_says_mode_off_stopped_and_left(cx: &mut TestAppContext) {
     assert_eq!(titles(cx).last().map(String::as_str), Some("Claude Code left (its session ended)"));
     ui.look(cx, |w, _| {
         let all = labels(w);
-        for words in ["turned agent mode off", "stopped", "turned agent mode on", "connected", "left (its session ended)"] {
-            assert!(all.iter().any(|l| l == words), "{words:?} in the log: {all:?}");
+        for words in ["You turned agent mode off", "Claude Code stopped", "You turned agent mode on", "Claude Code connected", "Claude Code left (its session ended)"] {
+            assert!(all.iter().any(|l| l == words), "{words:?} in the log, one line: {all:?}");
         }
     });
 }

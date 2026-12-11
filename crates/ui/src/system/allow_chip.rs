@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
-use gpui_kit::{App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div};
+use gpui_kit::{App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, rems};
 
 use super::{OnClick, Tone, words};
 use crate::AppIcon;
@@ -63,7 +63,9 @@ impl AllowChip {
         format!("Always allowed: {}", self.kinds)
     }
 
-    /// A menu item's words: "Commits without asking · COMMIT · since 16:38".
+    /// A menu item's words: "Commits without asking · COMMIT · since 16:38"
+    /// (its Label's kind and muted detail, read as one).
+    #[cfg(test)]
     fn item_words(item: &Item) -> String {
         format!("{} · {}", item.label, item.detail)
     }
@@ -78,7 +80,10 @@ impl RenderOnce for AllowChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let agent = Tone::Agent.fg(cx);
         let text = self.text();
-        let items: Rc<Vec<(String, bool, OnToggle)>> = Rc::new(self.items.iter().map(|i| (AllowChip::item_words(i), i.on, i.toggle.clone())).collect());
+        // (kind, "· what it covers · since when", on, toggle): the kind in
+        // the text colour, its detail muted (canvas Header, the menu open).
+        let items: Rc<Vec<(SharedString, SharedString, bool, OnToggle)>> =
+            Rc::new(self.items.iter().map(|i| (i.label.clone().into(), format!("· {}", i.detail).into(), i.on, i.toggle.clone())).collect());
         let preferences = self.on_preferences.clone();
         let chip = Button::new(self.id.clone())
             .ghost()
@@ -90,12 +95,21 @@ impl RenderOnce for AllowChip {
             .child(Icon::new(AppIcon::Allowed).xsmall().text_color(agent))
             .child(words(text).min_w_0().truncate().text_xs().text_color(agent))
             .child(Icon::new(AppIcon::Expanded).xsmall().text_color(agent))
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, on, toggle) in items.iter().cloned() {
-                    menu = menu.item(PopupMenuItem::new(label).checked(on).on_click(move |_, window, cx| toggle(window, cx)));
+            .dropdown_menu(move |mut menu, window, _| {
+                // The canvas's menu width: a long detail wraps under its kind.
+                menu = menu.max_w(rems(21.).to_pixels(window.rem_size()));
+                for (ix, (label, detail, on, toggle)) in items.iter().cloned().enumerate() {
+                    let item = PopupMenuItem::element(move |_, _| {
+                        // Wraps inside the menu's width: the kit's item row
+                        // sizes to its content, so the words carry the
+                        // limit (the menu's 21 rem less its check column
+                        // and padding).
+                        words(label.clone()).id(("allow-kind", ix)).secondary(detail.clone()).text_sm().max_w(rems(17.5)).whitespace_normal()
+                    });
+                    menu = menu.item(item.checked(on).on_click(move |_, window, cx| toggle(window, cx)));
                 }
                 let preferences = preferences.clone();
-                menu.separator().item(PopupMenuItem::new("Preferences › Agents…").on_click(move |_, window, cx| {
+                menu.separator().item(PopupMenuItem::new("Preferences › Agents…").icon(Icon::new(AppIcon::Settings)).on_click(move |_, window, cx| {
                     if let Some(open) = &preferences {
                         open(window, cx);
                     }
@@ -136,6 +150,23 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("allow-revoke", cx));
         assert_eq!(revoked.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_reads_each_kind_with_its_detail(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            AllowChip::new("allow", "commits")
+                .item("Edits without asking", "asks each time", false, |_, _| {})
+                .item("Commits without asking", "COMMIT · since 16:38", true, |_, _| {})
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("allow", cx));
+        harness::look(cx, window, |window, _| {
+            let labels = harness::labels(window);
+            for words in ["Edits without asking · asks each time", "Commits without asking · COMMIT · since 16:38"] {
+                assert!(labels.iter().any(|l| l == words), "{words} in the menu: {labels:?}");
+            }
+        });
     }
 
     #[test]

@@ -392,7 +392,9 @@ impl Workspace {
                     .overflow_y_scroll()
                     .track_scroll(&self.agent_activity_scroll)
                     .children(rows)
-                    .children(empty)
+                    // Right under the presence lines, as the canvas's Empty
+                    // board has it, not centred in the panel's height.
+                    .children(empty.map(|e| div().flex_none().w_full().pt_4().child(e)))
                     .children(none_here),
             )
             .child(div().flex_none().child(Legend::new("agent-legend", agents)))

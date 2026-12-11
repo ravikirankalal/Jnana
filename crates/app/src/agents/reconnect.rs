@@ -352,7 +352,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
                 registry.update(cx, |r, cx| r.reconnect(connection, cx));
             }
         });
-        let (title, sub) = activity_words(agent, &what, why, &outcome);
+        let (title, sub) = activity_words(agent, &what, &outcome);
         record(agent, connection, Some(tab), &title, why, sub, &outcome, &name, false, cx);
         return outcome;
     }
@@ -506,7 +506,7 @@ async fn reconnect_terminal(agent: &str, tab: &Entity<TerminalTab>, why: &str, t
             registry.update(cx, |r, cx| r.reconnect(connection, cx));
         }
     });
-    let (title, sub) = activity_words(agent, &what, why, &outcome);
+    let (title, sub) = activity_words(agent, &what, &outcome);
     let by_user = matches!(outcome, Outcome::Stopped { .. });
     record(agent, connection, Some(tab), &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
     outcome
@@ -537,7 +537,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
         };
         if let Some(pid) = alive {
             let outcome = Outcome::Connected { pid, attempts: 0 };
-            let (title, sub) = activity_words(agent, &name, why, &outcome);
+            let (title, sub) = activity_words(agent, &name, &outcome);
             record(agent, id, None, &title, why, sub, &outcome, &name, false, cx);
             return outcome;
         }
@@ -562,7 +562,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
     });
     if let Some(outcome) = early {
         if !matches!(outcome, Outcome::Connected { .. }) {
-            let (title, sub) = activity_words(agent, &name, why, &outcome);
+            let (title, sub) = activity_words(agent, &name, &outcome);
             record(agent, id, None, &title, why, sub, &outcome, &name, true, cx);
         }
         return outcome;
@@ -606,7 +606,7 @@ async fn reconnect_connection(agent: &str, id: Uuid, why: &str, cx: &mut AsyncAp
     };
     cx.update(|cx| finish(key, &outcome, cx));
     let failed = !matches!(outcome, Outcome::Connected { .. } | Outcome::Stopped { .. });
-    let (title, sub) = activity_words(agent, &name, why, &outcome);
+    let (title, sub) = activity_words(agent, &name, &outcome);
     let by_user = matches!(outcome, Outcome::Stopped { .. });
     record(agent, id, None, &title, if by_user { "" } else { why }, sub, &outcome, &name, failed, cx);
     outcome
@@ -809,15 +809,15 @@ fn gaps_words(attempts: u8) -> String {
     }
 }
 
-/// Activity's header and line under it (board f4).
-pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> (String, String) {
-    let why = format!("Why: “{}”", why.trim());
+/// Activity's header and line under it (board f4). The agent's why is
+/// not in the line: the entry's own Why line says it (once).
+pub fn activity_words(agent: &str, what: &str, outcome: &Outcome) -> (String, String) {
     match outcome {
         // QA recheck 4 (D-a): each line from its own result; a failure is
         // said only for the attempts that failed.
         Outcome::Connected { pid, attempts: 0 } => (
             format!("{agent}’s reconnect: already connected"),
-            format!("{what} answered just now{} · nothing was tried · {why}", pid_words(pid)),
+            format!("{what} answered just now{} · nothing was tried", pid_words(pid)),
         ),
         Outcome::Connected { pid, attempts } => {
             let before = match attempts - 1 {
@@ -825,26 +825,26 @@ pub fn activity_words(agent: &str, what: &str, why: &str, outcome: &Outcome) -> 
                 1 => " (attempt 1 didn’t answer)".to_string(),
                 n => format!(" (attempts 1 to {n} didn’t answer)"),
             };
-            (format!("{agent} reconnected {what}"), format!("Reconnected on attempt {attempts} of {ATTEMPTS}{before}{} · {why}", pid_words(pid)))
+            (format!("{agent} reconnected {what}"), format!("Reconnected on attempt {attempts} of {ATTEMPTS}{before}{}", pid_words(pid)))
         }
         Outcome::NotConnected { reason: "not_answering", attempts, .. } if *attempts > 0 => (
             format!("{agent}’s reconnect: still not answering"),
-            format!("{attempts} of {ATTEMPTS} attempts{} · none answered · nothing ran · {why}", gaps_words(*attempts)),
+            format!("{attempts} of {ATTEMPTS} attempts{} · none answered · nothing ran", gaps_words(*attempts)),
         ),
         Outcome::NotConnected { attempts: 0, retry_after, .. } => (
             format!("{agent}’s reconnect: not tried again yet"),
-            format!("Called before {} · nothing ran · {why}", clock_s(*retry_after)),
+            format!("Called before {} · nothing ran", clock_s(*retry_after)),
         ),
         Outcome::NotConnected { detail, attempts, .. } => (
             format!("{agent}’s reconnect: didn’t connect"),
-            format!("Attempt {attempts} of {ATTEMPTS} · {detail} · nothing ran · {why}"),
+            format!("Attempt {attempts} of {ATTEMPTS} · {detail} · nothing ran"),
         ),
         Outcome::Stopped { attempts } => (format!("You stopped {agent}’s reconnect"), format!("After attempt {attempts} · Try again stayed yours")),
         Outcome::PasswordRefused { refused_at } => (
             format!("{agent}’s reconnect: not run"),
             format!("The password was refused at {} and hasn’t changed since", jnana_ui::status::clock(*refused_at)),
         ),
-        Outcome::WaitsForConnect => (format!("{agent}’s reconnect: not run"), format!("{what} is Production and waits for your Connect · {why}")),
+        Outcome::WaitsForConnect => (format!("{agent}’s reconnect: not run"), format!("{what} is Production and waits for your Connect")),
     }
 }
 
@@ -954,13 +954,14 @@ mod tests {
 
     #[test]
     fn activity_says_who_why_and_how_it_went() {
-        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "check the orders count again after the restart", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
+        // The why is the entry's own Why line, never repeated in this one.
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Connected { pid: "41822".into(), attempts: 2 });
         assert_eq!(head, "Claude Code reconnected Shop Bad’s terminal");
-        assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “check the orders count again after the restart”");
-        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", "y", &Outcome::Stopped { attempts: 1 });
+        assert_eq!(sub, "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822");
+        let (head, sub) = activity_words("Claude Code", "Shop Bad’s terminal", &Outcome::Stopped { attempts: 1 });
         assert_eq!((head.as_str(), sub.as_str()), ("You stopped Claude Code’s reconnect", "After attempt 1 · Try again stayed yours"));
         let later = SystemTime::now() + RETRY_AFTER;
-        let (head, sub) = activity_words("Claude Code", "x", "y", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
+        let (head, sub) = activity_words("Claude Code", "x", &Outcome::NotConnected { reason: "not_answering", detail: "Connection refused".into(), attempts: 3, retry_after: later });
         assert_eq!(head, "Claude Code’s reconnect: still not answering");
         assert!(sub.starts_with("3 of 3 attempts, 2 s and 5 s apart · none answered · nothing ran"), "{sub}");
     }
@@ -981,21 +982,21 @@ mod tests {
     /// the failed attempts are said as failed.
     #[test]
     fn each_activity_line_says_its_own_result() {
-        let sub = |o: Outcome| activity_words("Claude Code", "Shop Proxy", "y", &o).1;
+        let sub = |o: Outcome| activity_words("Claude Code", "Shop Proxy", &o).1;
         let first = sub(Outcome::Connected { pid: "32762".into(), attempts: 1 });
-        assert_eq!(first, "Reconnected on attempt 1 of 3 · pid 32762 · Why: “y”");
+        assert_eq!(first, "Reconnected on attempt 1 of 3 · pid 32762");
         assert!(!first.contains("answering") && !first.contains("didn’t"), "attempt 1 connected: no failure in its line");
-        assert_eq!(sub(Outcome::Connected { pid: "9".into(), attempts: 3 }), "Reconnected on attempt 3 of 3 (attempts 1 to 2 didn’t answer) · pid 9 · Why: “y”");
-        assert_eq!(sub(Outcome::Connected { pid: "32751".into(), attempts: 0 }), "Shop Proxy answered just now · pid 32751 · nothing was tried · Why: “y”");
+        assert_eq!(sub(Outcome::Connected { pid: "9".into(), attempts: 3 }), "Reconnected on attempt 3 of 3 (attempts 1 to 2 didn’t answer) · pid 9");
+        assert_eq!(sub(Outcome::Connected { pid: "32751".into(), attempts: 0 }), "Shop Proxy answered just now · pid 32751 · nothing was tried");
         let later = SystemTime::now() + RETRY_AFTER;
         assert!(sub(Outcome::NotConnected { reason: "not_answering", detail: "x".into(), attempts: 0, retry_after: later }).starts_with("Called before "));
         assert_eq!(
             sub(Outcome::NotConnected { reason: "failed", detail: "database \"nope\" does not exist".into(), attempts: 1, retry_after: later }),
-            "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran · Why: “y”"
+            "Attempt 1 of 3 · database \"nope\" does not exist · nothing ran"
         );
         assert_eq!(sub(Outcome::Stopped { attempts: 2 }), "After attempt 2 · Try again stayed yours");
         assert!(sub(Outcome::PasswordRefused { refused_at: later }).starts_with("The password was refused at "));
-        assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect · Why: “y”");
+        assert_eq!(sub(Outcome::WaitsForConnect), "Shop Proxy is Production and waits for your Connect");
         assert_eq!(gaps_words(1), "");
         assert_eq!(gaps_words(2), ", 2 s apart");
     }

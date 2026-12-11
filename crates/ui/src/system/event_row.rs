@@ -19,8 +19,8 @@ use std::rc::Rc;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, ClickEvent, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ClickEvent, FocusHandle, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use super::{AgentMark, Disclosure, FactList, IconButton, LinkButton, OnClick, PointerRow, Stamp, Tone, words};
@@ -261,14 +261,34 @@ impl RenderOnce for EventRow {
             .when(rail, |d| d.ml(rems(-0.5333)).bg(theme.sidebar).rounded_sm())
             .child(Icon::new(self.icon).small().text_color(self.tone.fg(cx)));
         let text_color = if self.quiet { theme.muted_foreground } else { theme.foreground };
+        // Who and what are one line of text that wraps as a sentence
+        // ("Jnana committed “Mark paid”", "Codex was refused"): the actor
+        // is its first words, in its own weight and colour. Two labels
+        // side by side wrapped as blocks, the text under the name.
+        let line: AnyElement = if self.actor.is_empty() {
+            words(self.text.clone()).min_w_0().text_color(text_color).into_any_element()
+        } else {
+            let full: SharedString = format!("{} {}", self.actor, self.text).into();
+            let who = HighlightStyle { color: Some(self.actor_tone.fg(cx)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+            div()
+                .id(SharedString::from(format!("{}-what", self.id)))
+                .role(Role::Label)
+                .aria_value(full.clone())
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .line_height(rems(1.25))
+                .text_color(text_color)
+                .child(StyledText::new(full).with_highlights([(0..self.actor.len(), who)]))
+                .into_any_element()
+        };
         let what = h_flex()
             .flex_1()
             .min_w_0()
-            .flex_wrap()
+            .items_start()
             .gap_x_1()
-            .children(self.mark.clone().map(|m| AgentMark::new(format!("{}-mark", self.id), m)))
-            .when(!self.actor.is_empty(), |d| d.child(words(self.actor.clone()).font_weight(FontWeight::SEMIBOLD).text_color(self.actor_tone.fg(cx))))
-            .child(words(self.text.clone()).min_w_0().text_color(text_color))
+            .children(self.mark.clone().map(|m| div().flex_none().pt_0p5().child(AgentMark::new(format!("{}-mark", self.id), m))))
+            .child(line)
             .map(|d| if self.compact { d.text_xs() } else { d.text_sm() });
         let on_answer = self.on_answer.clone();
         let answer_button = has_answer.then(|| {
@@ -300,7 +320,9 @@ impl RenderOnce for EventRow {
                 .min_w_0()
                 .gap_0p5()
                 .pl(rems(BODY_INDENT))
-                .children(self.place)
+                // At its own width, at the text's start (a column child
+                // stretches, and a button centres what it holds).
+                .children(self.place.map(|p| h_flex().w_full().min_w_0().justify_start().child(p)))
                 .children(self.sentence.map(|s| words(s).text_xs().text_color(theme.foreground)))
                 .children(self.why.map(|w| words(w).text_xs().text_color(theme.muted_foreground)))
                 .children(self.quote.map(|q| words(q).pl_2().border_l_2().border_color(theme.border).text_xs().text_color(theme.foreground)))
@@ -416,8 +438,9 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("busy-mark").label(), Some("Codex"));
             let labels = harness::labels(window);
-            assert!(labels.starts_with(&["Codex".into(), "was refused".into()]), "{labels:?}");
-            assert!(harness::left_of(window, "busy-mark", "Codex"), "the mark leads");
+            assert!(labels.iter().any(|l| l == "Codex was refused"), "who and what are one line: {labels:?}");
+            assert!(!labels.iter().any(|l| l == "Codex" || l == "was refused"), "never a name on a line of its own: {labels:?}");
+            assert!(harness::left_of(window, "busy-mark", "Codex was refused"), "the mark leads");
             assert_eq!(window.find("busy").selected(), Some(true));
             assert_eq!(window.find("busy").label(), Some("Codex was refused"), "no step: who and what");
         });
