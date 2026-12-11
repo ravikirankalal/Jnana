@@ -332,6 +332,19 @@ tokio::task_local! {
     /// The place in the run's script (split order) of the statement now
     /// running, for [`RUN_NAMES`].
     pub(crate) static RUN_STATEMENT: usize;
+    /// The agent the current run is for ([`gate::RunRequest::agent`]).
+    pub(crate) static RUN_AGENT: Option<AgentNote>;
+}
+
+/// The agent the current run was started for ([`gate::RunRequest::agent`]),
+/// which overrides the session's own agent tag on its rows.
+pub(crate) fn current_run_agent() -> Option<AgentNote> {
+    RUN_AGENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// Runs `work` as the run of `agent` (see [`current_run_agent`]).
+pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, work: impl std::future::Future<Output = T>) -> T {
+    RUN_AGENT.scope(agent, work).await
 }
 
 /// The name the current run gave the statement now running, if any.
@@ -981,7 +994,8 @@ impl Tracer {
             pid: self.pid.as_ref().and_then(|p| p.read().clone()),
             binds,
             engine: self.engine,
-            agent: self.agent.as_ref().and_then(|a| a.active_note()),
+            // The run's own agent (a step in a tab) before the session's tag.
+            agent: current_run_agent().or_else(|| self.agent.as_ref().and_then(|a| a.active_note())),
             // Only the user's statements carry the run's names.
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
         });
@@ -2506,6 +2520,31 @@ mod tests {
         let j = ActivityEntry { agent: Some(tag.note()), ..entry("select 1") }.export_json();
         assert!(j.get("code_run").is_none());
         assert_eq!(j["agent_name"], "RaviBot");
+    }
+
+    #[test]
+    fn a_runs_own_agent_stamps_its_rows_in_place_of_the_sessions_tag() {
+        let log = ActivityLog::default();
+        let mut tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let own = AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        // A tab's session: no tag. Its run for an agent carries the agent.
+        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+            tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
+        }));
+        tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
+        // A session with its own tag: the run's agent wins inside the run.
+        tracer.agent = Some(Arc::new(AgentTag::new("Cursor".into())));
+        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+            tracer.record(Origin::User, "select 3", Instant::now(), Ok("1 row".into()));
+        }));
+        futures::executor::block_on(as_run_of(None, async {
+            tracer.record(Origin::User, "select 4", Instant::now(), Ok("1 row".into()));
+        }));
+        let rows = log.since(0);
+        assert_eq!(rows[0].agent.as_ref(), Some(&own));
+        assert_eq!(rows[1].agent, None);
+        assert_eq!(rows[2].agent.as_ref(), Some(&own));
+        assert_eq!(rows[3].agent.as_ref().map(|a| &*a.name), Some("Cursor"));
     }
 
     #[test]
