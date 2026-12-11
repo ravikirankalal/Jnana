@@ -7,7 +7,7 @@ default-members = ["crates/app"]
 exclude = ["crates/db/vendor/sqlx-mysql", "crates/db/vendor/sqlx-postgres"]
 
 [workspace.package]
-version = "0.1.0-alpha.12"
+version = "0.1.0-alpha.13"
 edition = "2024"
 rust-version = "1.94"
 license = "Apache-2.0"
