@@ -17,6 +17,7 @@ mod write_rows;
 mod code_run;
 mod collab;
 mod dry_undo;
+mod identity;
 mod last_agent;
 mod naming;
 mod offline;
@@ -29,6 +30,7 @@ mod view;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+pub use identity::AgentIdentity;
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
 pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
@@ -112,6 +114,10 @@ pub enum TerminalEvent {
     /// Stop on an agent's reconnect (the prompt's pill or the strip): the
     /// app ends its attempts at once.
     StopAgentReconnect,
+    /// AgentDetails' Rename (17i): rename agent session `session` to
+    /// `name`. The app renames it and answers with
+    /// [`TerminalTab::set_agent_rename_result`].
+    RenameAgent { session: String, name: String },
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -370,6 +376,8 @@ pub struct TerminalTab {
     agent: Option<AgentSession>,
     /// The agent's line, ask to run, and who runs next (phase 9).
     collab: collab::Collab,
+    /// The agent's registered name and details, and the rename field (17i).
+    identity: identity::Identity,
     /// Agent mode of this terminal's connection (phase 9): `None` while
     /// agents can't connect (no switch shows), else whether it is on.
     agent_mode: Option<bool>,
@@ -501,6 +509,7 @@ impl TerminalTab {
             simulated: None,
             agent: None,
             collab: collab::Collab::default(),
+            identity: identity::Identity::default(),
             agent_mode: None,
             agent_connected: false,
             memory: last_agent::AgentMemory::default(),
@@ -1192,6 +1201,7 @@ impl TerminalTab {
         self.collab.line = None;
         self.collab.ask = None;
         self.collab.approval = None;
+        self.identity = identity::Identity::default();
         self.collab.next = None;
         self.collab.mark = RunMark::default();
         cx.emit(TerminalEvent::AgentReleased);
@@ -3081,6 +3091,7 @@ mod tests {
                     sent_by: None,
                     confirmed: None,
                     code_run: None,
+                    display: None,
                 });
             }
             b

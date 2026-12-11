@@ -47,6 +47,9 @@ pub(crate) struct Collab {
     /// The block a code run's stop cancelled (17d): its end reads
     /// "Cancelled. · code run stopped".
     pub code_run_stopped: Option<u64>,
+    /// The step's full reference for Activity and history rows (17f): the
+    /// session gets it with each of the agent's runs.
+    pub code_step_ref: Option<jnana_db::CodeStepRef>,
 }
 
 /// The agent's input line.
@@ -352,6 +355,9 @@ impl TerminalTab {
         };
         block.run_by = by;
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
+        // Its own agent's registered name (17i); a guest's name is the one
+        // the app gave for it.
+        let display = self.agent.is_some().then(|| self.agent_display_name()).flatten().filter(|d| Some(d) != name.as_ref());
         if let (Some(name), Some(n)) = (name, &next) {
             block.agent = Some(BlockAgent {
                 name,
@@ -365,12 +371,18 @@ impl TerminalTab {
                 sent_by: n.sent_by.clone(),
                 confirmed: n.confirmed.clone(),
                 code_run: n.code_run.clone(),
+                display,
             });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };
             session.set_runner(runner);
             session.set_agent_reason(next.as_ref().filter(|_| by == RunBy::Agent).map(|n| n.reason.as_str()));
+            // 17f, 17h: the rows of the agent's run carry its registered
+            // name and its code step (nothing on the user's own runs).
+            let agents = by == RunBy::Agent && self.agent.is_some();
+            session.set_agent_name(self.identity.agent.as_ref().filter(|_| agents).map(|i| i.name.as_ref()));
+            session.set_code_step(self.collab.code_step_ref.clone().filter(|_| agents));
         }
     }
 

@@ -70,7 +70,22 @@ impl TerminalTab {
     /// carry it until the app sets the next step or clears it. Set it
     /// before each step's call; clear it when the run ends.
     pub fn set_code_run_step(&mut self, step: Option<CodeRunStep>) {
+        if step.is_none() {
+            self.set_code_step_ref(None);
+        }
         self.collab.code_run = step;
+    }
+
+    /// The step's full reference (run, step, code hash, saved code) for the
+    /// Activity and history rows of the agent's runs here (17f). Set it
+    /// with [`Self::set_code_run_step`]; clearing the step clears it too.
+    pub fn set_code_step_ref(&mut self, step: Option<jnana_db::CodeStepRef>) {
+        if step.is_none()
+            && let Some(session) = self.session()
+        {
+            session.set_code_step(None);
+        }
+        self.collab.code_step_ref = step;
     }
 
     /// The code-run step set now.
@@ -94,7 +109,7 @@ impl TerminalTab {
     pub fn end_code_run(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) -> CodeRunEnded {
         let mut ended = CodeRunEnded::default();
         if of_run(self.collab.code_run.as_ref(), run) {
-            self.collab.code_run = None;
+            self.set_code_run_step(None);
         }
         // The statement it runs now.
         if let Some(id) = self.running.as_ref().map(|r| r.block)

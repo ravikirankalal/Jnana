@@ -30,7 +30,7 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::AppIcon;
+use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::{TerminalEvent, TerminalTab};
 use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
@@ -595,7 +595,7 @@ impl TerminalTab {
         let shaped = self.render_show_as(block, line_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
         let note = block.note.as_ref().map(|n| {
-            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.name.clone())).or_else(|| self.agent_name().map(str::to_string));
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.shown_name().to_string())).or_else(|| self.agent_display_name());
             h_flex()
                 .items_start()
                 .gap(rems(0.375))
@@ -1192,9 +1192,18 @@ impl TerminalTab {
     /// why, and the agent's Step chip (phase 9 decision 5).
     fn run_header(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let name = block.agent.as_ref().map(|a| a.name.clone()).or_else(|| self.agent_name().map(str::to_string)).unwrap_or_else(|| "Agent".into());
+        // 17i: the registered name the block was made under ("RaviBot").
+        let name = block.agent.as_ref().map(|a| a.shown_name().to_string()).or_else(|| self.agent_display_name()).unwrap_or_else(|| "Agent".into());
         let icon = |i: IconName, c: Hsla| Icon::new(i).xsmall().text_color(c).into_any_element();
-        let bot = || Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary).into_any_element();
+        // Its AgentMark opens AgentDetails; the name stays the step's link
+        // (phase 16). Without a step, the mark and the name both open it.
+        let details_id = format!("terminal-agent-{}", block.id);
+        let agent_label = |name: String| -> Vec<AnyElement> {
+            match step_link(block, &name, cx) {
+                Some(link) => vec![self.agent_details(details_id.clone(), &name, AgentTrigger::Mark, cx), link],
+                None => vec![self.agent_details(details_id.clone(), &name, AgentTrigger::MarkAndName, cx)],
+            }
+        };
         let strong = |t: String, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(t).into_any_element();
         let mut parts: Vec<AnyElement> = Vec::new();
         // Dry run, or Ran after the user's OK (issue #85).
@@ -1217,16 +1226,12 @@ impl TerminalTab {
             // Canvas agent activity (EntryPoints, New): the agent's label on a
             // block of a step is a link to that step on the Agent page, its
             // exact answer open. The Step chip keeps selecting the step only.
-            RunBy::Agent => {
-                parts.push(bot());
-                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
-            }
+            RunBy::Agent => parts.extend(agent_label(name)),
             RunBy::Assisted => {
                 parts.push(icon(IconName::User, theme.muted_foreground));
-                parts.push(bot());
                 parts.push(strong("You".into(), theme.foreground));
                 parts.push(div().flex_none().child("assisted by").into_any_element());
-                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
+                parts.extend(agent_label(name));
             }
             RunBy::Jnana => {
                 parts.push(Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element());
@@ -1379,7 +1384,7 @@ impl TerminalTab {
     /// came from when recalled from history.
     fn render_agent_line(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let line = self.agent_line()?;
-        let name = self.agent_name()?.to_string();
+        let name = self.agent_display_name()?;
         let theme = cx.theme();
         let styles = self.sql_styles(&line.text, theme);
         let text = line.text.clone();
@@ -1442,7 +1447,7 @@ impl TerminalTab {
     /// decision 7): its reason, Don't run, and Run.
     fn render_ask(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let ask = self.ask()?;
-        let name = self.agent_name()?.to_string();
+        let name = self.agent_display_name()?;
         let theme = cx.theme();
         // Drawn as the block it will become (You + the agent, dashed rail),
         // not as an alert: asking is a normal part of working together. The
@@ -1454,7 +1459,8 @@ impl TerminalTab {
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
-            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            // 17i: the agent's mark opens AgentDetails.
+            .child(self.agent_details("terminal-ask-agent", &name, AgentTrigger::Mark, cx))
             .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
             // Board TerminalAsk: the agent, the query's name, then its
             // reason in italics below (unless it says the same).
@@ -1516,8 +1522,18 @@ impl TerminalTab {
     /// (it left, or the tab came back with its connection): a hollow ring,
     /// "{name} · not connected", on the chrome; the terminal is the user's.
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
+        // 17i: the registered name while the agent is here.
+        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
         let connected = self.agent.is_some() && self.agent_connected;
+        // Its AgentMark opens AgentDetails (the name in the sentence stays
+        // words). While a code run of it lives here, a RunMark before the
+        // state chip (canvas EntryPoints: the strip's RunMark chip): the
+        // waiting colour while the run waits for you.
+        let mark = connected.then(|| self.agent_details("terminal-strip-agent", &name, AgentTrigger::Mark, cx));
+        let run_mark = self.collab.code_run.as_ref().filter(|_| connected).map(|run| {
+            let (card, ask) = self.collab.code_run_waits(&run.run);
+            jnana_ui::RunMark::new("terminal-strip-run", if card || ask { jnana_ui::Tone::Warning } else { jnana_ui::Tone::Agent })
+        });
         let theme = cx.theme();
         let copy = super::last_agent::strip_copy(&name, connected);
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
@@ -1554,7 +1570,9 @@ impl TerminalTab {
                 .bg(if copy.gone { theme.title_bar } else { theme.primary.opacity(0.07) })
                 .text_sm()
                 .when(copy.gone, |d| d.child(div().flex_none().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground)))
+                .children(mark)
                 .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                .children(run_mark)
                 // The agent's state ("Working · step 21"), pushed by the app.
                 .children(self.agent_chip.as_ref().filter(|_| connected).map(|c| jnana_ui::agent_status::agent_chip(c, cx)))
                 // What you always allow here: the agent's chip, then yours.
@@ -1785,7 +1803,7 @@ mod ui_tests {
     use super::{TerminalEvent, TerminalTab};
     use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
     use crate::tab::collab::Ask;
-    use crate::tab::{CODE_RUN_ENDED, CODE_RUN_STOPPED};
+    use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 
     fn agent_block(id: u64, step: Option<u32>) -> Block {
         let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());
@@ -1804,6 +1822,7 @@ mod ui_tests {
             sent_by: None,
             confirmed: None,
             code_run: None,
+            display: None,
         });
         b
     }
@@ -1901,6 +1920,58 @@ mod ui_tests {
             assert_eq!(b.lines.last().map(|l| l.text.as_str()), Some(CODE_RUN_STOPPED));
             assert_eq!(t.collab.code_run_stopped, None);
         });
+
+        // 17i: the registered name shows; the program's stays the key.
+        tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false, environment: String::new() }, cx);
+            t.set_agent_connected(true, cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before register: the program");
+            let who = AgentIdentity { name: "RaviBot".into(), program: "Claude Code".into(), path: "/usr/bin/claude".into(), session: Some("as_7f3a91c2".into()), ..Default::default() };
+            t.set_agent_identity(Some(who), cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("RaviBot"));
+            assert_eq!(t.agent_name(), Some("Claude Code"), "the key is unchanged");
+            // A block made now keeps the name it was made under.
+            t.collab.next = Some(crate::tab::collab::NextRun {
+                by: RunBy::Agent,
+                reason: "r".into(),
+                step: Some(300),
+                from_history: false,
+                guest: None,
+                dry_run: false,
+                approved: None,
+                added: Vec::new(),
+                names: Vec::new(),
+                ask_name: None,
+                always_allowed: None,
+                sent_by: None,
+                confirmed: None,
+                code_run: None,
+            });
+            let mut b = Block::new(5, "shop=#".into(), "SELECT 5;".into());
+            t.stamp_block(&mut b);
+            let agent = b.agent.clone().expect("the agent's block");
+            assert_eq!((agent.name.as_str(), agent.shown_name()), ("Claude Code", "RaviBot"));
+            b.mark = Mark::Ok;
+            t.blocks.push(b);
+            t.next_block = 6;
+            // Rename: refused shows why and keeps the field; done closes it.
+            t.set_agent_rename_result(Err("ShopBot is another agent session's name".into()), cx);
+            assert_eq!(t.agent_rename_state(), (true, Some("ShopBot is another agent session's name")));
+            t.set_agent_rename_result(Ok(()), cx);
+            assert_eq!(t.agent_rename_state(), (false, None));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            // Its mark opens AgentDetails; the name stays the step's link.
+            let trigger = jnana_ui::AgentDetails::part("terminal-agent-5", "trigger");
+            assert_eq!(window.find(trigger).label(), Some("About RaviBot"));
+            assert_eq!(window.find(("terminal-step-answer", 5usize)).label(), Some("Show step 300 on the Agent page"));
+            // The strip's mark too.
+            assert_eq!(window.find(jnana_ui::AgentDetails::part("terminal-strip-agent", "trigger")).label(), Some("About RaviBot"));
+        })
+        .expect("the test window is open");
 
         // 17d: the run's end withdraws what it handed over, and only that.
         cx.update_window(window, |_, window, cx| {
