@@ -334,13 +334,13 @@ impl RenderOnce for EventRow {
             .child(line)
             .map(|d| if self.compact { d.text_xs() } else { d.text_sm() });
         let on_answer = self.on_answer.clone();
-        let answer_label: SharedString = match &self.told {
-            Some((agent, _)) => AnswerFacts::caption_for(agent).into(),
-            None => "Exact answer".into(),
+        let (answer_icon, answer_label): (AppIcon, SharedString) = match &self.told {
+            Some((agent, _)) => (AppIcon::Told, AnswerFacts::caption_for(agent).into()),
+            None => (AppIcon::Answer, "Exact answer".into()),
         };
         let answer_button = has_answer.then(|| {
             div().flex_none().when(!show_answer, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))).child(
-                IconButton::new(answer_id.clone(), AppIcon::Answer, answer_label.clone())
+                IconButton::new(answer_id.clone(), answer_icon, answer_label.clone())
                     .tone(Tone::Muted)
                     .pressed(open)
                     .expanded(open)

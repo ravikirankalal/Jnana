@@ -170,7 +170,7 @@ impl RenderOnce for RunHead {
         let caption = AnswerFacts::caption_for(&agent);
         let answer_button = has_answer.then(|| {
             div().flex_none().when(!show_answer, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))).child(
-                IconButton::new(answer_id.clone(), AppIcon::Answer, caption.clone())
+                IconButton::new(answer_id.clone(), AppIcon::Told, caption.clone())
                     .tone(Tone::Muted)
                     .pressed(open)
                     .expanded(open)
