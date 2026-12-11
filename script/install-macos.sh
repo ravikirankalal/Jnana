@@ -77,11 +77,30 @@ trap 'rm -rf "$WORK"' EXIT
 [ -d "$WORK/Jnana.app" ] || die "no Jnana.app in the downloaded zip"
 codesign --verify --deep "$WORK/Jnana.app" || die "Jnana.app failed its code-signature check; not installing"
 
-if pgrep -xq Jnana; then
+# Only the app itself has to quit. Agents' relays (`Jnana --mcp`,
+# `Jnana --automation-mcp`) are short command-line processes started by an
+# agent's client: they keep running from the old copy and use the new one the
+# next time their client starts them.
+app_running() {
+  local pid args
+  for pid in $(pgrep -x Jnana || true); do
+    args=$(ps -o args= -p "$pid" 2>/dev/null) || continue
+    case " $args " in
+      *" --mcp "*|*" --automation-mcp "*) ;;
+      *) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+if app_running; then
   say "Quitting the running Jnana"
   osascript -e 'tell application "Jnana" to quit' >/dev/null 2>&1 || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq Jnana || break; sleep 1; done
-  ! pgrep -xq Jnana || die "Jnana is still running; quit it and run this again"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do app_running || break; sleep 1; done
+  ! app_running || die "Jnana is still running; quit it and run this again"
+fi
+if pgrep -xq Jnana; then
+  say "Leaving running agent relays alone; they use the new version when their client restarts them"
 fi
 
 rm -rf "$DEST/Jnana.app"
