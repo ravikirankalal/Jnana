@@ -619,6 +619,7 @@ pub fn jnana_read_items(entries: &[jnana_db::ActivityEntry], connection: Option<
         .filter_map(|row| match row {
             jnana_activity::groups::Row::Query(g) => Some(g),
             jnana_activity::groups::Row::JnanaReads(_) => None,
+            jnana_activity::groups::Row::Run(_) => None,
         })
         .enumerate()
         .map(|(rank, g)| {

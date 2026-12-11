@@ -33,8 +33,10 @@ use jnana_ui::{AppIcon, AppPrefs, QueryRow};
 use uuid::Uuid;
 
 pub mod groups;
+pub mod runs;
 
 use groups::Row;
+use runs::{ActivityRuns, RunGroup};
 
 /// Entries a view keeps (the ring's capacity).
 const KEPT: usize = 5_000;
@@ -79,6 +81,8 @@ pub struct ActivityView {
     reads: usize,
     /// The row menu shown, where it was asked for.
     menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    /// Code runs whose every step shows (their "Show N more" was clicked).
+    unfolded: std::collections::HashSet<jnana_db::CodeRunId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -99,6 +103,11 @@ impl ActivityView {
             }),
             // Regrouped locally: no new read.
             cx.observe_global::<AppPrefs>(|this, cx| this.refilter(cx)),
+            // A run's reason, outcome and answer, as the app tells them.
+            cx.observe_global::<ActivityRuns>(|this, cx| {
+                this.list.reset(this.rows.len());
+                cx.notify();
+            }),
             cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.refilter(cx);
@@ -117,6 +126,7 @@ impl ActivityView {
             behind: false,
             reads: 0,
             menu: None,
+            unfolded: Default::default(),
             _subscriptions: subscriptions,
         };
         this.read_new(cx);
@@ -132,7 +142,7 @@ impl ActivityView {
 
     /// Statements shown, folded or not (Jnana's hidden reads not counted).
     pub fn count(&self, _: &App) -> usize {
-        self.rows.iter().filter(|r| matches!(r, Row::Query(_))).map(|r| r.entries().len()).sum()
+        self.rows.iter().filter(|r| matches!(r, Row::Query(_) | Row::Run(_))).map(|r| r.entries().len()).sum()
     }
 
     /// The rows shown (test support).
@@ -254,6 +264,9 @@ impl ActivityView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
         let selected = self.selected.as_deref() == Some(row.key().as_str());
+        if let Row::Run(run) = &row {
+            return self.render_run(ix, run, selected, cx);
+        }
         let theme = cx.theme().clone();
         let latest = row.latest().clone();
         let query = match &row {
@@ -283,6 +296,7 @@ impl ActivityView {
                 .time(Some(SharedString::from(latest.at.format("%H:%M").to_string())))
                 .selected(selected)
                 .columns(true),
+            Row::Run(_) => unreachable!("drawn by render_run"),
         };
         let details = match (&row, selected) {
             (Row::Query(g), true) => Some(self.render_details(g, cx)),
@@ -336,6 +350,117 @@ impl ActivityView {
             .into_any_element()
     }
 
+    /// A code run's row (17e, board "Activity tab with code runs"): its
+    /// head (RunMark in its outcome's tone, reason, "code run c4 · 8
+    /// steps", outcome); selected, its steps on the run's line, folded to
+    /// the last five past ten, then its facts and what the agent was told.
+    fn render_run(&mut self, ix: usize, run: &RunGroup, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let summary = ActivityRuns::get(cx, run.run);
+        let s = summary.as_ref();
+        let (outcome, tone) = run.outcome(s);
+        let live = run.live(s);
+        let agent = run.agent(s);
+        let key = run.run.to_string();
+        let head = div()
+            .id(("activity-run-head", ix))
+            .w_full()
+            .py_1()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
+            .child(
+                jnana_ui::RunHead::new(format!("activity-run-{key}"), run.reason(s), tone)
+                    .ended(!live)
+                    .meta(format!("{agent} · {}", run.meta(s)))
+                    .outcome(outcome)
+                    .time(run.latest().at.format("%H:%M").to_string())
+                    .selected(selected),
+            );
+        let body = selected.then(|| {
+            let shown = run.shown_steps(self.unfolded.contains(&run.run));
+            let count = shown.steps.len();
+            let mut list = v_flex().w_full().pb_1();
+            if shown.hidden > 0 {
+                let id = run.run;
+                let n = shown.hidden;
+                list = list.child(
+                    div().pl(rems(2.4)).py_0p5().child(
+                        Button::new(("activity-run-more", ix))
+                            .link()
+                            .xsmall()
+                            .label(format!("Steps 1 to {n} · Show {n} more"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.unfolded.insert(id);
+                                this.list.reset(this.rows.len());
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+            for (i, step) in shown.steps.iter().enumerate() {
+                let e = step.entry;
+                let part = if i + 1 == count { jnana_ui::RunPart::Last } else { jnana_ui::RunPart::Step };
+                let (icon, step_tone) = if groups::failed(e) {
+                    (AppIcon::Error, jnana_ui::Tone::Danger)
+                } else if groups::cancelled(e) {
+                    (AppIcon::Stop, jnana_ui::Tone::Muted)
+                } else {
+                    (AppIcon::Success, jnana_ui::Tone::Success)
+                };
+                let sentence = format!("{} · {}", groups::result_label(e), jnana_db::fmt::duration(e.elapsed));
+                let row = jnana_ui::EventRow::new(format!("activity-run-{key}-step-{}", step.step), icon, step_tone, "", runs::step_text(e))
+                    .step(step.step)
+                    .time(e.at.format("%H:%M:%S").to_string())
+                    .in_run(part, live)
+                    .sentence(sentence);
+                list = list.child(if runs::step_is_compact(e) { row.compact() } else { row });
+            }
+            // Its facts and what the agent was told: plain words, the JSON
+            // only behind Copy exact answer (17k).
+            let mut facts = jnana_ui::FactList::new(format!("activity-run-{key}-facts"));
+            for (label, value, tone) in run.facts(s) {
+                facts = match tone {
+                    Some(tone) => facts.fact_tone(label, value, tone),
+                    None => facts.fact(label, value),
+                };
+            }
+            let told = s.and_then(|s| s.told.as_ref()).map(|answer| {
+                let caption = if live { format!("What {agent} is told on its next call") } else { jnana_ui::AnswerFacts::caption_for(&agent) };
+                jnana_ui::AnswerFacts::new(format!("activity-run-{key}-told"), &agent, answer).caption(caption)
+            });
+            list.child(
+                v_flex()
+                    .pl(rems(2.4))
+                    .pr_3()
+                    .pt_1()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_color(theme.muted_foreground)
+                            .child(jnana_ui::agent_details(format!("activity-run-{key}-agent"), &agent, cx))
+                            .child(SharedString::from(format!("· code run {}", run.run))),
+                    )
+                    .child(facts)
+                    .children(told),
+            )
+        });
+        v_flex()
+            .id(("activity-row", ix))
+            .w_full()
+            .border_b_1()
+            .border_color(theme.border)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &gpui_kit::MouseDownEvent, window, cx| this.open_row_menu(ix, e.position, window, cx)),
+            )
+            .child(head)
+            .children(body)
+            .into_any_element()
+    }
+
     /// Under the selected query: its timing, its last failure, where it ran,
     /// and Open, Run it, Show runs (board Activity).
     fn render_details(&self, g: &groups::QueryGroup, cx: &mut Context<Self>) -> AnyElement {
@@ -347,7 +472,16 @@ impl ActivityView {
             (false, Some(tag)) => format!("{} · {pid} {tag}", latest.connection),
             (false, None) => format!("{} · {pid}", latest.connection),
         };
-        let reason = latest.agent.as_ref().and_then(|a| a.reason.as_ref().map(|r| format!("{}: {r}", a.name)));
+        // Who ran it (17i): its name opens AgentDetails, then its reason.
+        let reason = latest.agent.as_ref().map(|a| {
+            let name = a.agent_name.as_deref().unwrap_or(&a.name).to_string();
+            let details = jnana_ui::agent_details(format!("activity-agent-{}", latest.seq), &name, cx);
+            h_flex()
+                .gap_1p5()
+                .items_center()
+                .child(details)
+                .children(a.reason.as_ref().map(|r| div().min_w_0().text_color(theme.muted_foreground).child(SharedString::from(r.to_string()))))
+        });
         let literal = latest.literal_sql().is_some();
         v_flex()
             .pl(rems(2.4))
@@ -370,7 +504,7 @@ impl ActivityView {
                     .child(div().flex_none().child(SharedString::from(count)))
                     .child(div().min_w_0().truncate().child(SharedString::from(line)))
             }))
-            .children(reason.map(|r| div().text_color(theme.muted_foreground).child(SharedString::from(r))))
+            .children(reason)
             .when(literal, |this| {
                 this.child(div().text_color(theme.muted_foreground).child("Bound values: right-click or ⋯ copies it with them as literals."))
             })

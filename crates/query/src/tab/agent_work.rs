@@ -59,24 +59,20 @@ pub(crate) fn code_run_text(run: &CodeRunStep, text: &str) -> String {
     format!("Code run {}, step {}: {text}", run.run, run.step)
 }
 
-/// The run's chip on the strip, in the agent's tone. (RunMark, from the
-/// design system, takes its place in batch B.)
+/// The run's chip on the strip's second row: its live RunMark, then "3
+/// steps · 6 s" (canvas F5, T2).
 pub(crate) fn run_chip(text: String, cx: &App) -> AnyElement {
-    let agent = Tone::Agent;
     let theme = cx.theme();
-    div()
+    h_flex()
         .id("query-agent-run-chip")
         .test_support()
         .flex_none()
-        .h(rems(1.4667))
-        .px_2()
-        .flex()
+        .gap(rems(0.4))
         .items_center()
-        .rounded(theme.radius)
-        .bg(agent.tint(cx))
         .text_size(rems(0.8))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.foreground)
+        .text_color(theme.muted_foreground)
+        .child(jnana_ui::RunMark::new("query-agent-run-mark", Tone::Agent))
         .child(SharedString::from(text))
         .into_any_element()
 }
@@ -227,6 +223,19 @@ impl QueryTab {
         }
     }
 
+    /// Who the tab's next runs are for (17f, 17i): the agent's client and
+    /// registered name, its reason, and the code run and step. Activity and
+    /// History rows of those runs carry it. The app sets it before an
+    /// agent's step in this tab and clears it (`None`) after.
+    pub fn set_agent_note(&mut self, note: Option<jnana_db::AgentNote>) {
+        self.agent_note = note;
+    }
+
+    /// The note the tab's runs carry now.
+    pub fn agent_note(&self) -> Option<&jnana_db::AgentNote> {
+        self.agent_note.as_ref()
+    }
+
     /// The code run step the strip names.
     pub fn code_run_step(&self) -> Option<&CodeRunStep> {
         self.code_run.as_ref()
@@ -239,6 +248,52 @@ impl QueryTab {
             self.agent_range.clear(cx);
             cx.notify();
         }
+    }
+
+    /// The 2 px Agent bar beside the lines the agent changed, down the
+    /// gutter's left edge, as long as their tint lasts (canvas F2, F3: who
+    /// changed them). Drawn over the editor like the statement badges.
+    pub(super) fn render_agent_bars(&self, cx: &App) -> Option<AnyElement> {
+        let ranges = self.agent_range.get_ranges(cx);
+        if ranges.is_empty() {
+            return None;
+        }
+        let editor = self.editor.clone();
+        let color = Tone::Agent.fg(cx);
+        Some(
+            gpui_kit::canvas(
+                move |_, _, cx| {
+                    let state = editor.read(cx);
+                    let x = state.input_bounds().origin.x;
+                    ranges
+                        .iter()
+                        .filter_map(|r| {
+                            let top = state.range_to_bounds(&(r.start..r.start))?;
+                            // The last character's line, not the line after
+                            // the range's final line break.
+                            let last = r.end.saturating_sub(1).max(r.start);
+                            let bottom = state.range_to_bounds(&(last..last))?;
+                            Some(gpui_kit::Bounds::from_corners(
+                                gpui_kit::point(x, top.origin.y),
+                                gpui_kit::point(x + gpui_kit::px(2.), bottom.origin.y + bottom.size.height),
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                },
+                move |bounds, bars, window, _| {
+                    window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
+                        for bar in bars {
+                            window.paint_quad(gpui_kit::fill(bar, color));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
+        )
     }
 
     /// Whether the user is typing in the tab: the editor has the keyboard

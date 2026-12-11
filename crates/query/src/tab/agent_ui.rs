@@ -287,40 +287,36 @@ impl QueryTab {
             Some(run) => super::agent_work::code_run_text(run, &strip.text),
             None => strip.text.clone(),
         };
-        let run_chip = self.code_run.as_ref().and_then(|r| r.chip.clone()).map(|c| super::agent_work::run_chip(c, cx));
-        let stop = self.code_run.as_ref().map(|r| {
+        // The strip's second row (canvas F5, T2): the run's chip with its
+        // RunMark, then Stop code run.
+        let run_row = self.code_run.as_ref().map(|r| {
             let run = r.run.clone();
-            Button::new("query-agent-stop-run")
+            let stop = Button::new("query-agent-stop-run")
                 .outline()
                 .xsmall()
                 .label("Stop code run")
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::StopCodeRun { run: run.clone() })))
-                .into_any_element()
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::StopCodeRun { run: run.clone() })));
+            h_flex()
+                .w_full()
+                .pb_1()
+                .gap_2()
+                .items_center()
+                .children(r.chip.clone().map(|c| super::agent_work::run_chip(c, cx)))
+                .child(div().flex_1())
+                .child(stop)
         });
         let agent = jnana_ui::Tone::Agent;
         let (agent_fg, agent_faint) = (agent.fg(cx), agent.faint(cx));
         let theme = cx.theme();
-        Some(
-            h_flex()
-                .id("query-agent-strip")
-                .test_support()
-                .flex_none()
+        let first = h_flex()
                 .w_full()
                 .h(rems(2.2667))
-                .px_3()
                 .gap_2()
                 .items_center()
-                .text_size(rems(0.8))
-                .text_color(theme.foreground)
-                .bg(agent_faint)
-                .border_b_1()
-                .border_color(theme.border)
                 .child(Icon::new(AppIcon::Agent).xsmall().text_color(agent_fg))
                 .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
                 .child(div().id("query-agent-strip-text").test_support().min_w_0().truncate().child(SharedString::from(text)))
                 .child(div().flex_1())
-                .children(run_chip)
-                .children(stop)
                 .children(state_chip)
                 .children(your_chip)
                 .children(agent_chip)
@@ -332,9 +328,23 @@ impl QueryTab {
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
                         .into_any_element()
                 }))
-                .child(more),
+                .child(more);
+        Some(
+            gpui_kit::component::v_flex()
+                .id("query-agent-strip")
+                .test_support()
+                .flex_none()
+                .w_full()
+                .px_3()
+                .text_size(rems(0.8))
+                .text_color(theme.foreground)
+                .bg(agent_faint)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(first)
+                .children(run_row)
+                .into_any_element(),
         )
-        .map(|e| e.into_any_element())
     }
 }
 

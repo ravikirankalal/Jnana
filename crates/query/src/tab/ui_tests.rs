@@ -517,6 +517,18 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn an_agents_step_marks_the_tabs_runs_with_its_note(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+    let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+    tab.update(cx, |t, _| t.set_agent_note(Some(note.clone())));
+    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).agent), Some(note));
+    tab.update(cx, |t, _| t.set_agent_note(None));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+}
+
+#[gpui_kit::test]
 fn an_untitled_tab_has_no_file_to_delete(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));

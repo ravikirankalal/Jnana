@@ -678,6 +678,9 @@ pub struct QueryTab {
     delete_ask: Option<agent_work::DeleteAsk>,
     /// When the user last changed the text (not the agent): "typing".
     last_user_edit: Option<std::time::Instant>,
+    /// The agent (its name, reason, code run and step) the tab's runs
+    /// carry into Activity and History while an agent's step runs here.
+    agent_note: Option<jnana_db::AgentNote>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -870,6 +873,7 @@ impl QueryTab {
             code_run: None,
             delete_ask: None,
             last_user_edit: None,
+            agent_note: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
@@ -4132,6 +4136,8 @@ impl Render for QueryTab {
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
                 .children(gutter)
+                // The agent's 2 px bar beside the lines it changed (17l).
+                .children(self.render_agent_bars(cx))
                 // Grey text at the caret (phase 13).
                 .children(ghost)
                 .children(suggestion_list)

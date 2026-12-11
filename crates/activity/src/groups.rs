@@ -9,6 +9,8 @@ use jnana_db::history::{normalize, tables_used};
 use jnana_db::{ActivityEntry, Origin, StatementKind};
 use jnana_ui::{QueryMark, RunTick};
 
+use crate::runs::RunGroup;
+
 /// One query and its runs, newest first.
 #[derive(Debug, Clone)]
 pub struct QueryGroup {
@@ -24,6 +26,8 @@ pub enum Row {
     /// Jnana's own statements while they are hidden: "Jnana read the
     /// catalog", how many, newest first.
     JnanaReads(Vec<ActivityEntry>),
+    /// A code run's statements (phase 17e), one row for the run.
+    Run(RunGroup),
 }
 
 impl Row {
@@ -32,6 +36,7 @@ impl Row {
         match self {
             Row::Query(g) => &g.entries[0],
             Row::JnanaReads(e) => &e[0],
+            Row::Run(r) => &r.entries[0],
         }
     }
 
@@ -40,6 +45,7 @@ impl Row {
         match self {
             Row::Query(g) => &g.entries,
             Row::JnanaReads(e) => e,
+            Row::Run(r) => &r.entries,
         }
     }
 
@@ -48,6 +54,7 @@ impl Row {
         match self {
             Row::Query(g) => g.key.clone(),
             Row::JnanaReads(e) => format!("jnana-own-{:?}", Own::of(&e[0].sql)),
+            Row::Run(r) => format!("code-run-{}", r.run),
         }
     }
 }
@@ -111,8 +118,25 @@ pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Ve
     let mut rows: Vec<Row> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
     let mut folds: HashMap<Own, usize> = HashMap::new();
+    let mut by_run: HashMap<jnana_db::CodeRunId, usize> = HashMap::new();
     for e in entries {
         if !matches(e, &words) {
+            continue;
+        }
+        // A code run's statements fold under its one row (17e), placed by
+        // its newest statement.
+        if let Some(code) = e.agent.as_ref().and_then(|a| a.code.as_ref()) {
+            match by_run.get(&code.run) {
+                Some(&ix) => {
+                    if let Row::Run(r) = &mut rows[ix] {
+                        r.entries.push(e.clone());
+                    }
+                }
+                None => {
+                    by_run.insert(code.run, rows.len());
+                    rows.push(Row::Run(RunGroup { run: code.run, entries: vec![e.clone()] }));
+                }
+            }
             continue;
         }
         if e.origin == Origin::Internal && !show_internal {
@@ -173,9 +197,10 @@ impl QueryGroup {
         self.name().or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then(|| Own::of(&self.latest().sql).heading()))
     }
 
-    /// The agent that ran it last, for "by Claude Code".
+    /// The agent that ran it last, for "by RaviBot": its registered name
+    /// (17i) as it was when the row was made, else its client's.
     pub fn agent(&self) -> Option<String> {
-        self.latest().agent.as_ref().map(|a| a.name.to_string())
+        self.latest().agent.as_ref().map(|a| a.agent_name.as_deref().unwrap_or(&a.name).to_string())
     }
 
     /// "4 runs" for a query run more than once.
