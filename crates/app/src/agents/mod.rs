@@ -1169,12 +1169,14 @@ pub async fn wait_for_test(id: &str, cx: &mut gpui_kit::AsyncApp) -> Value {
 
 /// For the headless tests (QA round 2, item 5): Jnana commits by itself
 /// after step `step` of the agent in its terminal `tab` (Always allow
-/// commits), answering `answer`: Jnana's line on the agent's thread.
+/// commits), answering `answer` (JSON text): Jnana's line on the agent's
+/// thread.
 #[doc(hidden)]
-pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer: &Value, cx: &mut App) {
+pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer: &str, cx: &mut App) {
     let connection = tab.read(cx).connection();
     let agent = tab.read(cx).agent_name().unwrap_or("Agent").to_string();
-    tools::note_jnana_commit(tab, connection, &agent, step, answer, cx);
+    let answer: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    tools::note_jnana_commit(tab, connection, &agent, step, &answer, cx);
 }
 
 /// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent

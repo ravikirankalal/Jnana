@@ -38,7 +38,9 @@ mod shots {
         AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, HeadlessAppContext, MouseButton, ScrollDelta,
         Window, WindowBounds, WindowOptions, point, px, size,
     };
+    use jnana::agent_steps::{AgentState, AgentSteps, Entry, Told};
     use jnana::restore::{SavedConnection, SavedSession};
+    use jnana_terminal::{QuestionOption, RunBy, TerminalTab};
     use jnana::{ShellCommand, Workspace};
     use jnana_connections::{CatalogState, ConnStatus, ConnectionRegistry, SchemaCatalog, StatementLog};
     use jnana_db::history::{Capture, CapturedResult, History, HistoryLimits, NewRun, QueryKey, RunSource};
@@ -76,6 +78,16 @@ mod shots {
         ("dialog-safety", dialog_safety),
         ("history", history),
         ("terminal", terminal),
+        // The Agent page (canvas "Jnana: agent activity", phase 16).
+        ("agent-session", agent_session),
+        ("agent-answer-open", agent_answer_open),
+        ("agent-header-states", agent_header_states),
+        ("agent-release-confirm", agent_release_confirm),
+        ("agent-allow-menu", agent_allow_menu),
+        ("agent-tabs", agent_tabs),
+        ("agent-empty", agent_empty),
+        ("agent-narrow", agent_narrow),
+        ("agent-rail-pick", agent_rail_pick),
     ];
 
     pub fn run() -> i32 {
@@ -113,8 +125,17 @@ mod shots {
             for theme in [ThemeMode::Light, ThemeMode::Dark] {
                 let label = format!("{name} ({})", theme_name(theme));
                 let started = Instant::now();
+                // The Agent page at the canvas's 370 px (agent activity,
+                // Session board), or the ~247 px of a narrow panel.
+                let sidebar = if name.starts_with("agent-narrow") {
+                    Some(247.)
+                } else if name.starts_with("agent-") {
+                    Some(370.)
+                } else {
+                    None
+                };
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    Shot::new(theme, out.clone(), name.starts_with("start"), *name == "palette-recent-long")
+                    Shot::new(theme, out.clone(), name.starts_with("start"), *name == "palette-recent-long", sidebar)
                 }))
                 .and_then(|mut shot| {
                     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| screen(&mut shot)));
@@ -370,8 +391,9 @@ mod shots {
 
     impl Shot {
         /// Jnana as `main` starts it, in a fresh settings folder: with the
-        /// [`Profiles`] saved and History seeded, or with nothing (`empty`).
-        fn new(theme: ThemeMode, out: PathBuf, empty: bool, long_history: bool) -> Self {
+        /// [`Profiles`] saved and History seeded, or with nothing (`empty`);
+        /// the sidebar `sidebar` px wide when given (as the user left it).
+        fn new(theme: ThemeMode, out: PathBuf, empty: bool, long_history: bool, sidebar: Option<f32>) -> Self {
             let dir = std::env::temp_dir().join(format!("jnana-shots-{}", Uuid::new_v4().simple()));
             std::fs::create_dir_all(&dir).expect("create the settings folder");
             // SAFETY: screens run one after another on this thread; nothing
@@ -415,6 +437,10 @@ mod shots {
                     s.set_root(Some(scripts), cx);
                 });
                 jnana::scratch::set_dir(scratch, cx);
+                // A window takes the sidebar's width when it opens.
+                if let Some(width) = sidebar {
+                    jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(px(width)));
+                }
             });
             let (window, workspace) = cx
                 .update(|cx| {
@@ -866,7 +892,8 @@ mod shots {
     /// The simulated server behind the terminal.
     fn answer(sql: &str) -> Option<Gated<StatementResult>> {
         let lower = sql.to_ascii_lowercase();
-        let (outcome, kind) = if lower.contains("order_item;") || lower.contains("order_item ") {
+        // The terminal sends a statement without its `;`.
+        let (outcome, kind) = if lower.contains("order_item") && !lower.contains("order_items") {
             (Outcome::Error("relation \"order_item\" does not exist".into()), StatementKind::Read)
         } else if lower.starts_with("update") {
             (Outcome::Affected(1), StatementKind::Write)
@@ -896,5 +923,395 @@ mod shots {
             warnings: 0,
             sent: None,
         }))
+    }
+
+    // -----------------------------------------------------------------------
+    // The Agent page (canvas "Jnana: agent activity", phase 16)
+    // -----------------------------------------------------------------------
+    //
+    // The real page in the sidebar, fed through the same hooks as the app's
+    // headless tests (`crates/app/tests/agent_page.rs`): an agent session
+    // that holds shop without a socket, its own terminal with real blocks
+    // (simulated server), and the log's entries as the agent's calls record
+    // them. Times are fixed relative to the capture (entry `n` so many
+    // seconds before it); the clock times printed are the run's own.
+
+    const AGENT: &str = "Claude Code";
+
+    /// The session board's question, and its options on the card.
+    const QUESTION: &str = "Archive the 3 shipped orders from 2024 too?";
+
+    impl Shot {
+        /// shop and warehouse connected, shop in agent mode, the Agent page
+        /// in the sidebar.
+        fn agent_page(&mut self) {
+            self.connect();
+            let shop = self.shop();
+            self.cx.update(|cx| jnana::agent_mode::AgentMode::set(shop, true, cx));
+            self.settle();
+            self.command(ShellCommand::ShowAgentActivity);
+            self.look(|w, _| assert!(w.try_find("agent-page").is_some(), "the Agent page shows"));
+        }
+
+        fn steps<R>(&mut self, f: impl FnOnce(&mut AgentSteps, &mut gpui_kit::Context<AgentSteps>) -> R) -> R {
+            let r = self.cx.update(|cx| AgentSteps::global(cx).update(cx, f));
+            self.settle();
+            r
+        }
+
+        /// Adds `entry` on shop (with what the agent was told, if given); a
+        /// step numbered 0 takes the agent's next step number. Its index.
+        fn push(&mut self, mut entry: Entry, told: Option<Told>) -> usize {
+            let shop = self.shop();
+            self.steps(move |s, cx| {
+                if entry.step == Some(0) {
+                    entry.step = Some(s.next_step(shop));
+                }
+                match told {
+                    Some(told) => s.push_told(shop, entry, told, cx),
+                    None => s.push(shop, entry, cx),
+                }
+            })
+        }
+
+        /// A terminal on shop, in front, answered by [`answer`].
+        fn terminal_tab(&mut self) -> Entity<TerminalTab> {
+            let shop = self.shop();
+            self.ws(move |ws, window, cx| ws.open_terminal(Some(shop), window, cx));
+            let tab = self.workspace.read_with(&self.cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+            let t = tab.clone();
+            self.act(move |_, cx| t.update(cx, |t, _| t.simulate(Rc::new(answer))));
+            tab
+        }
+
+        /// [`AGENT`] holds shop with its own terminal (Terminal 2; Terminal
+        /// 1 is yours), as after its open_terminal.
+        fn agent_terminal(&mut self) -> Entity<TerminalTab> {
+            let shop = self.shop();
+            self.terminal_tab();
+            let tab = self.terminal_tab();
+            let t = tab.clone();
+            self.cx.update(move |cx| {
+                jnana::agents::hold_for_test(AGENT, shop, cx);
+                jnana::agents::give_terminal_for_test(&t, cx);
+                AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(shop, AGENT, cx));
+            });
+            self.settle();
+            tab
+        }
+
+        /// The terminal as the log names it ("Terminal 2").
+        fn tab_name(&mut self, tab: &Entity<TerminalTab>) -> String {
+            tab.read_with(&self.cx, |t, _| jnana::agent_log::tab_label(t.title().as_ref(), AGENT))
+        }
+
+        /// The agent runs `sql` in its terminal for step `step`: the block
+        /// it made, when it ran.
+        fn agent_run(&mut self, tab: &Entity<TerminalTab>, name: &str, sql: &str, why: &str, step: u32) -> Option<u64> {
+            let (t, text, reason, name) = (tab.clone(), sql.to_string(), why.to_string(), name.to_string());
+            self.act(move |window, cx| {
+                t.update(cx, |t, cx| {
+                    // Its query name, as the agent's `name` argument gives it.
+                    t.mark_next_run(jnana_terminal::RunMark { names: vec![name], ..Default::default() });
+                    t.run_for_agent(&text, &reason, Some(step), window, cx)
+                });
+            });
+            let t = tab.clone();
+            self.wait("the agent's statement to finish", move |cx| t.read_with(cx, |t, _| !t.is_running()));
+            let sql = sql.trim().to_string();
+            tab.read_with(&self.cx, |t, _| t.blocks().last().filter(|b| b.input.trim() == sql).map(|b| b.id))
+        }
+
+        /// One of the agent's steps that ran `sql` in `tab` as `name`.
+        fn agent_step(&mut self, tab: &Entity<TerminalTab>, name: &str, sql: &str, why: &str, told: Told) -> usize {
+            let shop = self.shop();
+            let step = self.steps(move |s, _| s.next_step(shop));
+            let block = self.agent_run(tab, name, sql, why, step);
+            let entry = Entry {
+                step: Some(step),
+                tab: Some(tab.downgrade()),
+                block,
+                name: Some(name.into()),
+                sql: Some(sql.into()),
+                ..agent_entry(why)
+            };
+            self.push(entry, Some(told))
+        }
+
+        /// The page's log scrolled to its end.
+        fn log_to_end(&mut self) {
+            self.act(|window, cx| window.scroll("agent-activity", ScrollDelta::Pixels(point(px(0.), px(-100_000.))), cx));
+        }
+
+        /// Clicks the log's tab `label` (All, Needs you, Changes, Problems).
+        fn log_tab(&mut self, label: &str) {
+            let label = label.to_string();
+            self.act(move |window, cx| {
+                let tab = window
+                    .find_all_by_label(label.as_str())
+                    .into_iter()
+                    .find(|e| e.path().contains(&ElementId::from("agent-filter")))
+                    .unwrap_or_else(|| panic!("the log's {label} tab"));
+                let at = tab.bounds().center();
+                window.pointer_move(at, None, cx);
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+            });
+        }
+
+        /// A few steps of the agent's in its terminal, the last ~1 min ago:
+        /// the base of the header screens.
+        fn agent_few_steps(&mut self) -> Entity<TerminalTab> {
+            self.agent_page();
+            let tab = self.agent_terminal();
+            self.push(Entry::presence(RunBy::You, None, "You turned agent mode on".into(), ""), None);
+            let shop = self.shop();
+            self.steps(move |s, cx| s.arrive(shop, cx));
+            self.agent_step(&tab, "First customers", "select id, name, email from customers order by id limit 4;", "check who ordered today", told_ok(r#"{"step":1,"status":"done","rows":4}"#));
+            self.agent_step(&tab, "Ship order 1041", "update orders set status = 'shipped' where id = 1041;", "ship the paid order", told_ok(r#"{"step":2,"status":"done","rows_affected":1}"#));
+            self.steps(move |s, cx| s.set_times_ago_for_test(shop, &[300, 295, 120, 60], cx));
+            tab
+        }
+
+        /// The session board's story on shop: what the agent did, in order.
+        /// Returns its terminal and the index of the error's entry.
+        fn agent_story(&mut self) -> (Entity<TerminalTab>, usize) {
+            self.agent_page();
+            let shop = self.shop();
+            let tab = self.agent_terminal();
+            let at = self.tab_name(&tab);
+            // As the header says it ("Holds shop since 16:52").
+            let held = self
+                .cx
+                .update(move |cx| jnana::agents::holder(shop, cx))
+                .map(|(_, since)| since.with_timezone(&Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+
+            // Presence: one actor per line.
+            self.push(Entry::presence(RunBy::You, None, "You turned agent mode on".into(), ""), None);
+            self.steps(move |s, cx| s.arrive(shop, cx));
+            // The first thread: open its terminal, reads (folded), a run, a
+            // dry run, an allowed write and Jnana's COMMIT.
+            let opened = Entry { step: Some(0), title: format!("Opened {at}"), tab: Some(tab.downgrade()), ..agent_entry("check today’s paid orders") };
+            self.push(opened, Some(told_ok(&format!(r#"{{"terminal":"t2","title":"{at}"}}"#))));
+            let t = tab.clone();
+            self.steps(move |s, cx| {
+                for _ in 0..3 {
+                    s.read(shop, AGENT, Some(&t), None, cx);
+                }
+            });
+            self.agent_step(&tab, "First customers", "select id, name, email from customers order by id limit 4;", "check today’s paid orders", told_ok(r#"{"step":2,"status":"done","rows":4,"columns":["id","name","email"]}"#));
+            let dry = Entry {
+                step: Some(0),
+                name: Some("Ship order 1041".into()),
+                sql: Some("update orders set status = 'shipped' where id = 1041;".into()),
+                tag: Some("dry run".into()),
+                tab: Some(tab.downgrade()),
+                ..agent_entry("ship the paid order")
+            };
+            self.push(dry, Some(Told { sub: "Dry run: 1 row would change; Jnana rolled it back.".into(), answer: r#"{"step":3,"dry_run":{"rows_affected":1,"rolled_back":true}}"#.into(), at: Local::now(), failed: false }));
+            let write = self.agent_step(&tab, "Ship order 1041", "update orders set status = 'shipped' where id = 1041;", "ship the paid order", told_ok(r#"{"step":4,"status":"done","rows_affected":1,"approved":"you"}"#));
+            self.steps(move |s, cx| s.update(shop, write, |e| e.tag = Some("approved".into()), cx));
+            let t = tab.clone();
+            self.cx.update(move |cx| jnana::agents::note_commit_for_test(&t, Some(4), r#"{"commit":{"status":"committed"}}"#, cx));
+            self.settle();
+            // Codex, refused: it stands alone with its own mark.
+            let codex = Entry { by: RunBy::Agent, actor: Some("Codex".into()), title: "Was refused".into(), outcome: Some("not run: connection busy".into()), ..Entry::default() };
+            let busy = Told {
+                sub: format!("{AGENT} holds shop since {held}, so nothing Codex asked ran here."),
+                answer: r#"{"error":{"code":"connection_busy","held_by":"Claude Code","connection":"shop"}}"#.into(),
+                at: Local::now(),
+                failed: false,
+            };
+            self.push(codex, Some(busy));
+            // 12 min later: a second thread, a merge note, a reconnect, an
+            // error, and a question waiting in its terminal.
+            self.agent_step(&tab, "Customers without orders", "select id, name, email from customers where id > 2;", "find customers without orders", told_ok(r#"{"step":5,"status":"done","rows":4}"#));
+            let merged = Entry { by: RunBy::Jnana, title: "The copy it asked for is now shop".into(), outcome: Some("merged".into()), ..Entry::default() };
+            self.push(merged, Some(Told {
+                sub: format!("{AGENT} asked for a connection you merged into shop; Jnana used shop and told it so."),
+                answer: format!(r#"{{"connection_merged":{{"was":"{}","now":"{shop}","name":"shop"}}}}"#, Uuid::nil()),
+                at: Local::now(),
+                failed: false,
+            }));
+            let reconnect = Entry { step: Some(0), title: format!("{AGENT} reconnected {at}"), tab: Some(tab.downgrade()), ..agent_entry("check the orders count again after the restart") };
+            self.push(reconnect, Some(Told {
+                sub: "Reconnected on attempt 2 of 3 (attempt 1 didn’t answer) · pid 41822 · Why: “check the orders count again after the restart”".into(),
+                answer: r#"{"status":"connected","connection":"shop","pid":41822,"attempts":2,"by":"Claude Code"}"#.into(),
+                at: Local::now(),
+                failed: false,
+            }));
+            let error = self.agent_step(&tab, "List order items", "select * from order_item;", "check the orders count again after the restart", Told {
+                sub: String::new(),
+                answer: r#"{"step":7,"status":"error","error":{"code":"server","message":"relation \"order_item\" does not exist"}}"#.into(),
+                at: Local::now(),
+                failed: true,
+            });
+            self.ask(&tab);
+            // Seconds before the capture, entry by entry: 12 quiet minutes
+            // after Codex; steps 6 and 7 in one 20 s slot of the rail.
+            self.steps(move |s, cx| s.set_times_ago_for_test(shop, &[1010, 1000, 995, 990, 985, 970, 960, 959, 955, 215, 200, 152, 145, 30], cx));
+            let n = self.steps(move |s, _| s.entries(shop).len());
+            assert_eq!(n, 14, "the story's entries");
+            (tab, error)
+        }
+
+        /// The agent asks [`QUESTION`] in its terminal (async), as
+        /// ask_user does: its step in the log and the card in the terminal.
+        fn ask(&mut self, tab: &Entity<TerminalTab>) {
+            let got: Rc<std::cell::RefCell<Option<(String, usize)>>> = Rc::default();
+            let (g, t) = (got.clone(), tab.clone());
+            self.cx.update(move |cx| {
+                cx.spawn(async move |cx| {
+                    let asked = jnana::agents::ask_async_for_test(&t, QUESTION, cx).await;
+                    *g.borrow_mut() = Some(asked);
+                })
+                .detach()
+            });
+            self.wait("the question's step", |_| got.borrow().is_some());
+            let (_, ix) = got.borrow().clone().expect("asked");
+            let shop = self.shop();
+            let step = self.steps(move |s, _| s.entries(shop)[ix].step);
+            let t = tab.clone();
+            self.act(move |window, cx| {
+                let options = vec![
+                    QuestionOption { label: "Archive them".into(), detail: Some("Move them to sales.orders_2024".into()) },
+                    QuestionOption { label: "Leave them".into(), detail: None },
+                ];
+                t.update(cx, |t, cx| t.ask_question(QUESTION, options, true, step, window, cx)).expect("the card shows");
+            });
+        }
+    }
+
+    /// An entry of [`AGENT`]'s, for `why`.
+    fn agent_entry(why: &str) -> Entry {
+        Entry { by: RunBy::Agent, actor: Some(AGENT.into()), reason: why.into(), ..Entry::default() }
+    }
+
+    fn told_ok(answer: &str) -> Told {
+        Told { sub: String::new(), answer: answer.into(), at: Local::now(), failed: false }
+    }
+
+    /// The session board: presence, a thread with a run, folded reads, a
+    /// dry run, an allowed write with its stamp, Jnana's COMMIT on the
+    /// thread, Codex's refusal on its own, a 12 min break, a second thread
+    /// with a merge note, a reconnect, the error selected (its block in
+    /// Terminal 2) and the question waiting there; then the log's end.
+    fn agent_session(shot: &mut Shot) {
+        let (_, error) = shot.agent_story();
+        shot.click(format!("agent-entry-{error}"));
+        shot.capture("agent-session");
+        shot.log_to_end();
+        shot.capture("agent-session-end");
+    }
+
+    /// The same, with the error's exact answer open (as its block's label
+    /// opens it).
+    fn agent_answer_open(shot: &mut Shot) {
+        shot.agent_story();
+        let shop = shot.shop();
+        shot.ws(move |ws, window, cx| ws.show_agent_step_answer(shop, 7, window, cx));
+        shot.log_to_end();
+        shot.look(|w, _| assert!(w.try_find("agent-entry-12-answer-lines").is_some(), "the answer is open"));
+        shot.capture("agent-answer-open");
+    }
+
+    /// The header: Working (with Stop), Waiting, Idle, Left, Released.
+    fn agent_header_states(shot: &mut Shot) {
+        shot.agent_few_steps();
+        let shop = shot.shop();
+        shot.steps(move |s, cx| s.set_state(shop, AgentState::Working("Running “Ship order 1041”".into()), cx));
+        shot.look(|w, _| assert!(w.try_find("agent-stop-all").is_some(), "Working has Stop"));
+        shot.capture("agent-header-working");
+        shot.steps(move |s, cx| s.set_state(shop, AgentState::Waiting("It asked you a question in Terminal 2".into()), cx));
+        shot.capture("agent-header-waiting");
+        shot.steps(move |s, cx| {
+            s.set_state(shop, AgentState::Idle, cx);
+            s.age_for_test(shop, chrono::Duration::minutes(2), cx);
+        });
+        shot.capture("agent-header-idle");
+        shot.cx.update(jnana::agents::leave_for_test);
+        shot.settle();
+        shot.capture("agent-header-left");
+        shot.ws(move |ws, window, cx| ws.request_release(shop, window, cx));
+        shot.click("agent-release-confirm");
+        shot.capture("agent-header-released");
+    }
+
+    /// Release's confirmation open, Cancel focused.
+    fn agent_release_confirm(shot: &mut Shot) {
+        shot.agent_few_steps();
+        let shop = shot.shop();
+        shot.ws(move |ws, window, cx| ws.request_release(shop, window, cx));
+        shot.look(|w, _| assert!(w.try_find("agent-release-confirm").is_some(), "the confirmation is open"));
+        shot.capture("agent-release-confirm");
+    }
+
+    /// The Always allowed chip's menu open.
+    fn agent_allow_menu(shot: &mut Shot) {
+        shot.agent_few_steps();
+        let shop = shot.shop();
+        // Allowed 5 minutes before the capture.
+        let since = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        shot.cx.update(move |cx| {
+            jnana_ui::AppPrefs::update(cx, |p| {
+                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Edits, true, &since);
+                p.agents.set_allowed(AGENT, shop, jnana_db::AllowKind::Commits, true, &since);
+            })
+        });
+        shot.settle();
+        shot.click("agent-allow");
+        shot.capture("agent-allow-menu");
+    }
+
+    /// The log's Problems and Needs you tabs.
+    fn agent_tabs(shot: &mut Shot) {
+        shot.agent_story();
+        shot.log_tab("Problems");
+        shot.capture("agent-problems");
+        shot.log_tab("Needs you");
+        shot.capture("agent-needs-you");
+    }
+
+    /// No agent connected yet; then one connected with no steps.
+    fn agent_empty(shot: &mut Shot) {
+        shot.agent_page();
+        shot.capture("agent-empty-none");
+        let shop = shot.shop();
+        shot.cx.update(move |cx| {
+            jnana::agents::hold_for_test(AGENT, shop, cx);
+            AgentSteps::global(cx).update(cx, |s, cx| {
+                s.set_agent(shop, AGENT, cx);
+                s.arrive(shop, cx);
+            });
+        });
+        shot.settle();
+        shot.capture("agent-empty-connected");
+    }
+
+    /// The session at ~247 px: the rail's label, the tabs (then scrolled
+    /// to Problems), nothing clipped.
+    fn agent_narrow(shot: &mut Shot) {
+        shot.agent_story();
+        shot.capture("agent-narrow");
+        // Problems is past the bar's edge: picked with the keyboard, the
+        // bar brings it into view.
+        shot.log_tab("All");
+        shot.press("end");
+        shot.press("enter");
+        assert_eq!(shot.workspace.read_with(&shot.cx, |ws, _| ws.agent_log_tab()), "Problems");
+        shot.capture("agent-narrow-problems");
+    }
+
+    /// A slot of the step rail picked: steps 6 and 7 (one 20 s slot)
+    /// selected in the log.
+    fn agent_rail_pick(shot: &mut Shot) {
+        shot.agent_story();
+        let shop = shot.shop();
+        // Slot 29 is the newest 20 s; steps 6 and 7 are 145–152 s back.
+        shot.ws(move |ws, _, cx| ws.pick_rail_slot(shop, 29 - 152 / 20, cx));
+        let picked = shot.workspace.read_with(&shot.cx, |ws, _| ws.rail_picked(shop));
+        assert_eq!(picked.len(), 2, "the slot holds steps 6 and 7: {picked:?}");
+        shot.capture("agent-rail-pick");
     }
 }

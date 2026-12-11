@@ -339,6 +339,37 @@ impl AgentSteps {
         }
     }
 
+    /// For the headless screenshots: entry `ix` on `connection` was added
+    /// `seconds_ago[ix]` seconds ago (entries past the list keep theirs);
+    /// the step rail and "Last step … ago" follow the steps' new times.
+    #[doc(hidden)]
+    pub fn set_times_ago_for_test(&mut self, connection: Uuid, seconds_ago: &[i64], cx: &mut Context<Self>) {
+        let now = Local::now();
+        let c = self.conn(connection);
+        for (t, ago) in c.times.iter_mut().zip(seconds_ago) {
+            *t = now - chrono::Duration::seconds(*ago);
+        }
+        c.step_times = c.entries.iter().zip(&c.times).filter(|(e, _)| e.step.is_some()).map(|(_, t)| *t).collect();
+        cx.notify();
+    }
+
+    /// For the headless screenshots: everything on `connection` happened
+    /// `by` earlier (Idle after a quiet minute, how long it has waited).
+    #[doc(hidden)]
+    pub fn age_for_test(&mut self, connection: Uuid, by: chrono::Duration, cx: &mut Context<Self>) {
+        let c = self.conn(connection);
+        for t in c.step_times.iter_mut().chain(c.times.iter_mut()) {
+            *t -= by;
+        }
+        if let Some((t, _)) = c.working.as_mut() {
+            *t -= by;
+        }
+        if let Some(t) = c.waiting_since.as_mut() {
+            *t -= by;
+        }
+        cx.notify();
+    }
+
     /// The entry of step `step`.
     pub fn step_entry(&self, connection: Uuid, step: u32) -> Option<usize> {
         self.entries(connection).iter().position(|e| e.step == Some(step))

@@ -294,7 +294,7 @@ fn jnanas_automatic_commit_and_rollback_stay_on_the_agents_thread(cx: &mut TestA
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.push(id, write(1), cx));
-        jnana::agents::note_commit_for_test(&terminal, Some(1), &json!({ "commit": { "status": "committed" } }), cx);
+        jnana::agents::note_commit_for_test(&terminal, Some(1), r#"{"commit":{"status":"committed"}}"#, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.push(id, write(2), cx);
             // As wait_tools records Jnana's rollback of a session that ended.
