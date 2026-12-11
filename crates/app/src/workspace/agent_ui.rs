@@ -312,7 +312,9 @@ impl Workspace {
             }))
             .children(Filter::ALL.iter().zip(counts).map(|(f, n)| {
                 let tone = if *f == Filter::NeedsYou && n > 0 { Tone::Warning.fg(cx) } else { theme.muted_foreground };
-                Tab::new().label(f.label()).when(n > 0, |t| t.suffix(Label::new(n.to_string()).text_xs().text_color(tone)))
+                // A count only above 0; All always says how many. Too narrow
+                // for all four, the kit's tab bar scrolls: no label is cut.
+                Tab::new().label(f.label()).when(n > 0 || *f == Filter::All, |t| t.suffix(Label::new(n.to_string()).text_xs().text_color(tone)))
             }));
 
         // A rail pick: its steps are selected, the first brought into view.
@@ -375,7 +377,7 @@ impl Workspace {
             .child(header)
             .child(div().flex_none().child(SectionHeader::new("agent-activity-section", "Agent activity")))
             // The section's 14 px inset, as its header has (QA D2).
-            .child(div().flex_none().w_full().px(gpui_kit::rems(0.875)).child(tabs))
+            .child(div().flex_none().w_full().min_w_0().px(gpui_kit::rems(0.875)).child(tabs))
             .child(
                 v_flex()
                     .id("agent-activity")

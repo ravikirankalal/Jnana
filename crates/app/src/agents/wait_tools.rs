@@ -831,6 +831,38 @@ pub fn tool_list() -> Vec<Value> {
 mod tests {
     use super::*;
 
+    /// QA D9: `wait` collects a request's answer onto its step once; a
+    /// second `wait` on it (already collected: an error) never replaces it.
+    #[gpui_kit::test]
+    fn a_second_wait_never_replaces_the_collected_answer(cx: &mut gpui_kit::TestAppContext) {
+        let client: ClientId = 7;
+        let connection = uuid::Uuid::new_v4();
+        let (id, ix) = cx.update(|cx| {
+            let hub = cx.new(|_| Hub::default());
+            cx.set_global(super::super::GlobalHub(hub.clone()));
+            let id = hub.update(cx, |h, _| {
+                let token = h.sessions.issue("Claude Code", "/tmp/p", client, chrono::Utc::now());
+                h.requests.open(&token, "ask_user", chrono::Utc::now())
+            });
+            // The request's run began its step, and ended.
+            let ix = AgentSteps::global(cx).update(cx, |s, cx| {
+                s.push(connection, crate::agent_steps::Entry { step: Some(1), actor: Some("Claude Code".into()), title: "Asked: Go on?".into(), ..Default::default() }, cx)
+            });
+            super::super::record::claim(&json!({ "_request": id }), connection, ix, cx);
+            hub.update(cx, |h, _| h.requests.finish(&id, Ok(json!({ "status": "answered", "answer": "yes" }))));
+            (id, ix)
+        });
+        let told = |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| AgentSteps::global(cx).read(cx).told(connection, ix).map(|t| t.answer.clone()));
+        let mut acx = cx.to_async();
+        let first = futures::executor::block_on(wait(client, &json!({ "request": id, "wait_ms": 0 }), &mut acx));
+        assert_eq!(first.as_ref().ok().and_then(|v| v["answer"].as_str()), Some("yes"));
+        let collected = told(cx).expect("the step carries what wait collected");
+        assert!(collected.contains("\"answered\""), "{collected}");
+        let second = futures::executor::block_on(wait(client, &json!({ "request": id, "wait_ms": 0 }), &mut acx));
+        assert!(second.is_err(), "already collected: {second:?}");
+        assert_eq!(told(cx), Some(collected), "the failed wait changed nothing");
+    }
+
     #[test]
     fn who_ended_it() {
         assert_eq!(ended_by(None, false), "user", "the Commit bar, or a typed COMMIT");
