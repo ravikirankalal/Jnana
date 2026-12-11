@@ -77,16 +77,25 @@ trap 'rm -rf "$WORK"' EXIT
 [ -d "$WORK/Jnana.app" ] || die "no Jnana.app in the downloaded zip"
 codesign --verify --deep "$WORK/Jnana.app" || die "Jnana.app failed its code-signature check; not installing"
 
-# Only the app itself has to quit. Agents' relays (`Jnana --mcp`,
-# `Jnana --automation-mcp`) are short command-line processes started by an
-# agent's client: they keep running from the old copy and use the new one the
-# next time their client starts them.
+# Only the app itself has to quit. An agent's relay (`Jnana --mcp`) is a
+# command-line process its client starts: it keeps running from the old copy
+# and uses the new one the next time its client starts it. (`--automation-mcp`
+# is a debug-build flag; a release build given it opens the app, so it counts
+# as the app.) The executable's own path is cut off first, so a bundle in a
+# folder whose name contains " --mcp " still counts as the app.
 app_running() {
-  local pid args
+  local pid exe args
   for pid in $(pgrep -x Jnana || true); do
-    args=$(ps -o args= -p "$pid" 2>/dev/null) || continue
+    exe=$(ps -ww -o comm= -p "$pid" 2>/dev/null) || continue
+    args=$(ps -ww -o args= -p "$pid" 2>/dev/null) || continue
+    case "$args" in
+      "$exe"*) args=${args#"$exe"} ;;
+      *) return 0 ;;
+    esac
+    # ps can show the environment after the arguments, as `\012NAME=value`.
+    args=${args%%\\012*}
     case " $args " in
-      *" --mcp "*|*" --automation-mcp "*) ;;
+      *" --mcp "*) ;;
       *) return 0 ;;
     esac
   done
