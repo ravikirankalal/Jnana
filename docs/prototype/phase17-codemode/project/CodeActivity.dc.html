@@ -14,19 +14,19 @@
 </helmet>
 <div style="{{s.root}}">
   <aside aria-label="Agent" style="{{s.aside}}">
-    <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="{{h.tone}}" ring="{{h.ring}}" run="{{h.run}}" title="{{h.title}}" sub="{{h.sub}}" sub-link="{{h.subLink}}" action="{{h.action}}" slots="{{h.slots}}" rail-label="{{h.railLabel}}" rail-run="{{h.band}}" rail-run-waits="{{h.waits}}" rail-run-live="{{h.live}}" hold="{{h.hold}}" hold-sub="{{h.holdSub}}" release="Release shop-dev from Claude Code" allow="" hint-size="370px,190px"></dc-import>
+    <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="{{h.tone}}" ring="{{h.ring}}" run="{{h.run}}" title="{{h.title}}" sub="{{h.sub}}" sub-link="{{h.subLink}}" action="{{h.action}}" slots="{{h.slots}}" rail-label="{{h.railLabel}}" rail-run="{{h.band}}" rail-run-waits="{{h.waits}}" rail-run-live="{{h.live}}" hold="{{h.hold}}" hold-sub="{{h.holdSub}}" release="Release shop-dev from RaviBot" allow="" hint-size="370px,190px"></dc-import>
     <dc-import name="SectionHeader" theme="{{theme}}" label="Agent activity" hint-size="370px,28px"></dc-import>
     <dc-import name="Tabs" theme="{{theme}}" items="{{tabs}}" value="All" hint-size="370px,31px"></dc-import>
     <div style="{{s.list}}">
       <sc-for list="{{items}}" as="it" hint-placeholder-count="10">
-        <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}"><dc-import name="RailHead" theme="{{theme}}" actor="Claude Code" meta="{{it.meta}}" why="{{it.why}}" hint-size="358px,44px"></dc-import></div></sc-if>
+        <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}"><dc-import name="RailHead" theme="{{theme}}" actor="RaviBot" meta="{{it.meta}}" why="{{it.why}}" hint-size="358px,44px"></dc-import></div></sc-if>
         <sc-if value="{{it.isRun}}" hint-placeholder-val="{{ false }}"><dc-import name="RunHead" theme="{{theme}}" reason="{{it.reason}}" meta="{{it.meta}}" tone="{{it.tone}}" ended="{{it.ended}}" outcome="{{it.outcome}}" time="{{it.time}}" answer="{{it.answer}}" answer-open="{{it.answerOpen}}" selected="{{it.selected}}" hint-size="358px,84px"></dc-import></sc-if>
         <sc-if value="{{it.isEntry}}" hint-placeholder-val="{{ true }}">
           <dc-import name="EventRow" theme="{{theme}}" icon="{{it.icon}}" tone="{{it.tone}}" actor="{{it.actor}}" actor-kind="{{it.actorKind}}" mark="{{it.mark}}" text="{{it.text}}" time="{{it.time}}" link="{{it.link}}" link-icon="terminal" link-detail="{{it.linkDetail}}" sentence="{{it.sentence}}" stamp="{{it.stamp}}" facts="{{it.facts}}" pointer="{{it.pointer}}" answer="{{it.answer}}" variant="{{it.variant}}" quiet="{{it.quiet}}" rail="{{it.rail}}" rail-end="{{it.railEnd}}" run="{{it.run}}" run-end="{{it.runEnd}}" selected="{{it.selected}}" hint-size="358px,60px"></dc-import>
         </sc-if>
       </sc-for>
     </div>
-    <dc-import name="Legend" theme="{{theme}}" agents="Claude Code" hint-size="370px,36px"></dc-import>
+    <dc-import name="Legend" theme="{{theme}}" agents="RaviBot" hint-size="370px,36px"></dc-import>
   </aside>
 </div>
 </x-dc>
@@ -62,12 +62,12 @@ class Component extends DCLogic {
     const steps1to4 = [quick(1, 'described orders', '15:11:26'), quick(2, 'ran “Stale pending orders”', '15:11:31'), quick(3, 'ran “How old they are”', '15:11:33'), quick(4, 'ran “Customers they belong to”', '15:11:36')];
     const s5 = step(5, { text: 'ran “Items on them”', time: '15:12:18', link: T1, block: 'block 5', sentence: '1 row: 3,019 items on them, after 38.2 s.' });
     const s6c = quick(6, 'ran “Any paid or shipped since”', '15:12:20');
-    const s7 = step(7, { text: 'ran “A sample of three”', time: '15:12:22', link: T1, block: 'block 7', sentence: '3 rows.' });
+    const s7 = quick(7, 'ran “A sample of three”', '15:12:22');
     const notRun = () => ['not_run', '["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]'];
     const steps = '{"done":7, "refused":0, "declined":0, "failed":0}';
     let h, items, tabs;
     if (RUN) {
-      h = { tone: 'agent', ring: false, run: true, title: 'Claude Code is running code', sub: 'Step 6 · ' + REASON, subLink: false, action: 'Stop code run',
+      h = { tone: 'agent', ring: false, run: true, title: 'RaviBot is running code', sub: 'Step 6 · ' + REASON, subLink: false, action: 'Stop code run',
         slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), railLabel: 'Running code 56 s', band: '27-29', waits: '', live: true };
       items = lead.concat([
         head({ meta: 'code run c4 · steps 258–263 · 56 s', tone: 'agent', outcome: 'Running code · step 6' }),
@@ -76,7 +76,7 @@ class Component extends DCLogic {
       ]);
       tabs = 'All:8, Needs you, Changes, Problems';
     } else if (W) {
-      h = { tone: 'warning', ring: false, run: true, title: 'Claude Code is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, action: '',
+      h = { tone: 'warning', ring: false, run: true, title: 'RaviBot is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, action: '',
         slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), railLabel: 'Waiting 1 min 30 s', band: '22-29', waits: '25-29', live: true };
       items = lead.concat([
         head({ meta: 'code run c4 · steps 258–265 · 2 min 28 s', tone: 'warning', outcome: 'Waiting for your OK · step 8',
@@ -86,7 +86,7 @@ class Component extends DCLogic {
       ]);
       tabs = 'All:10, Needs you:1:warning, Changes, Problems';
     } else if (S) {
-      h = { tone: 'success', ring: false, run: false, title: 'Claude Code is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', subLink: false, action: '',
+      h = { tone: 'success', ring: false, run: false, title: 'RaviBot is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', subLink: false, action: '',
         slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), railLabel: 'Stopped 15:14:05', band: '20-29', waits: '23-29', live: false };
       items = lead.concat([
         head({ meta: 'code run c4 · steps 258–265 · 2 min 40 s', tone: 'muted', ended: true, outcome: 'Stopped by you · 7 done, the rest not run', selected: true,
@@ -100,22 +100,22 @@ class Component extends DCLogic {
         slots: z({ 23: 2, 27: 1, 28: 4 }), railLabel: 'Ended 15:12:05', band: '27-29', waits: '', live: false, hold: '' };
       items = lead.concat([
         head({ meta: 'code run c4 · steps 258–262 · 40 s', tone: 'muted', ended: true, outcome: 'Ended: you released shop-dev · 4 done, the rest not run', selected: true,
-          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['message', '"You released shop-dev from Claude Code"'], ['steps', '{"done":4, "refused":0, "declined":0, "failed":0}'], ['not_run', '["Step 5 (run, block 5) was cancelled after 25 s, nothing changed", "The code after step 5 did not run"]']]), answerOpen: true }),
+          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['message', '"You released shop-dev from RaviBot"'], ['steps', '{"done":4, "refused":0, "declined":0, "failed":0}'], ['not_run', '["Step 5 (run, block 5) was cancelled after 25 s, nothing changed", "The code after step 5 did not run"]']]), answerOpen: true }),
         ...steps1to4,
         step(5, { icon: 'stop', tone: 'muted', text: 'ran “Items on them”', time: '15:11:40', link: T1, block: 'block 5', stamp: 'Cancelled at 15:12:05 when you released shop-dev, after 25 s.', sentence: 'Nothing changed.', answer: [['step', '262'], ['status', '"cancelled"'], ['by', '"release"']], runEnd: true, railEnd: true }),
         E({ rail: false, compact: true, icon: 'release', tone: 'muted', actor: 'You', actorKind: 'you', text: 'released shop-dev; Terminal 1 is yours', time: '15:12:05' })
       ]);
       tabs = 'All:8, Needs you, Changes, Problems:1';
     } else {
-      h = { tone: 'muted', ring: true, run: false, title: 'No agent holds shop-dev', sub: 'Claude Code left at 15:13:40; its hold freed at 15:28:40. Code run c4 ended then.', subLink: false, action: '',
-        slots: z({}), railLabel: 'Hold freed 15:28:40', band: '0-29', waits: '0-29', live: false, hold: '' };
+      h = { tone: 'muted', ring: true, run: false, title: 'No agent holds shop-dev', sub: 'RaviBot left at 15:13:40 and code run c4 stopped then. Its hold freed at 15:28:40.', subLink: false, action: '',
+        slots: z({}), railLabel: 'Hold freed 15:28:40', band: '', waits: '', live: false, hold: '' };
       items = lead.concat([
-        head({ meta: 'code run c4 · steps 258–265 · 17 min 15 s', tone: 'muted', ended: true, outcome: 'Ended: Claude Code left and its hold freed · 7 done, the rest not run', selected: true,
-          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"agent"'], ['message', '"Claude Code left, and its hold on shop-dev freed"'], ['steps', steps], notRun()]), answerOpen: true }),
+        head({ meta: 'code run c4 · steps 258–265 · 2 min 15 s', tone: 'muted', ended: true, outcome: 'Stopped: RaviBot left · 7 done, the rest not run', selected: true,
+          answer: runAnswer([['status', '"stopped"'], ['run', '"c4"'], ['by', '"agent"'], ['message', '"RaviBot left, so its code run stopped"'], ['steps', steps], notRun()]), answerOpen: true }),
         ...steps1to4, s5, s6c, s7,
-        step(8, { icon: 'ban', tone: 'muted', text: 'wanted to run “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'Cancelled at 15:28:40: Claude Code’s hold freed.', facts: 'Result=Not run', answer: [['step', '265'], ['status', '"not_run"'], ['why', '"code_run_ended"']], runEnd: true, railEnd: true }),
-        E({ rail: false, compact: true, icon: 'leave', tone: 'muted', mark: 'Claude Code', text: 'left (its session ended)', time: '15:13:40' }),
-        E({ rail: false, compact: true, icon: 'release', tone: 'muted', actor: 'Jnana', actorKind: 'jnana', text: 'freed Claude Code’s hold on shop-dev', time: '15:28:40' })
+        step(8, { icon: 'ban', tone: 'muted', text: 'wanted to run “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'Cancelled at 15:13:40: RaviBot left.', facts: 'Result=Not run', answer: [['step', '265'], ['status', '"not_run"'], ['why', '"code_run_stopped"']], runEnd: true, railEnd: true }),
+        E({ rail: false, compact: true, icon: 'leave', tone: 'muted', mark: 'RaviBot', text: 'left (its session ended)', time: '15:13:40' }),
+        E({ rail: false, compact: true, icon: 'release', tone: 'muted', actor: 'Jnana', actorKind: 'jnana', text: 'freed RaviBot’s hold on shop-dev', time: '15:28:40' })
       ]);
       tabs = 'All:12, Needs you, Changes, Problems:1';
     }

@@ -26,7 +26,7 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":1240}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":1440}}'>
 class Component extends DCLogic {
   renderVals() {
     const t = window.JN.theme((this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark');
@@ -35,18 +35,21 @@ class Component extends DCLogic {
     const tag = (n) => n ? 'justify-self: start; align-self: start; padding: 0 6px; border-radius: 4px; font-size: 11.5px; font-weight: 500; color: ' + (n === 'New' ? t.primary : t.fg) + '; background: ' + (n === 'New' ? t.sel : t.muted) + ';' : '';
     const mk = (list) => list.map(([a, b, n], i) => ({ a, b, n: n || '', style: row(i), tag: tag(n) }));
     const ins = mk([
-      ['A block’s label in the agent’s terminal (“Claude Code” · “Step 263 · code run c4, step 6”)', 'Agent activity with that step selected and its Exact answer open, inside the run’s thread. The tag names the session step, then the run’s.', 'Changed'],
+      ['First connection dialog (when an agent first connects)', 'Names the agent by the name it registered: “RaviBot wants to use Jnana”, with the program Jnana checked (Claude Code and its path) and the folder, as the dialog shows the program today. If the agent’s first call wasn’t register, it shows “An agent” and the program; the name comes on its first step.', 'Changed'],
+      ['An agent’s name or AgentMark, anywhere it shows (header, thread head, terminal label, strip, status bar pill, Activity row, cards, history)', 'The AgentDetails popover: program and path, folder (read by Jnana), purpose, started, session id, what it holds, and Rename…. Esc or a click outside closes it. Shown nowhere else.', 'New'],
+      ['AgentDetails › Rename…', 'A name field with the rule under it; Rename saves it once it follows the rule. From then on the new name shows everywhere, and the agent is told in its next answer.', 'New'],
+      ['A block’s label in the agent’s terminal (“RaviBot” · “Step 263 · code run c4, step 6”)', 'Agent activity with that step selected and its Exact answer open, inside the run’s thread. The tag names the session step, then the run’s.', 'Changed'],
       ['Palette: “Show agent activity”', 'Agent activity for the connection in front; a live run is at the top of its agent’s thread.', ''],
       ['The rail’s Agent button', 'Agent activity for the connection in front.', ''],
       ['Terminal strip: ⋯ › Show on the Agent page', 'Agent activity with the strip’s step selected. While a run lives, the strip reads “Running code: <reason>” with a RunMark chip.', 'Changed'],
       ['Terminal strip: Stop code run', 'Stops the run at once, no confirmation, as Stop is today. The same action as the header’s.', 'New'],
       ['Terminal strip: ⋯ › Release connection…', 'Agent activity with the Release confirmation open. Releasing ends a live run.', ''],
-      ['Status bar pill', 'Shows “running code on shop-dev · 6 steps” with the RunMark. Unchanged: it doesn’t open the page; Disconnect only.', 'Changed'],
+      ['Status bar pill', 'Shows “RaviBot · running code on shop-dev · 6 steps” with the RunMark. Its name opens AgentDetails; otherwise unchanged: it doesn’t open the page; Disconnect only.', 'Changed'],
       ['Preferences › Agents › Code runs', 'Code time, Whole run, Memory, Steps (NumberSetting rows), and the saved-code line with Clear.', 'New'],
       ['Activity tab of the query tab’s output (⌘J)', 'A run is one row with its RunMark and outcome; open it for its steps and the exact answer word for word.', 'Changed']
     ]);
     const outs = mk([
-      ['The header while a run lives: “Claude Code is running code”', 'Its action is Stop code run. The rail draws the run as one band growing at its bright edge.', 'New'],
+      ['The header while a run lives: “RaviBot is running code”', 'Its action is Stop code run. The rail draws the run as one band growing at its bright edge.', 'New'],
       ['The header’s waiting line: “Step 8 · a write in Terminal 1 ›”', 'Selects step 8 and brings Terminal 1 forward with its Allow card in front.', ''],
       ['The run’s head in the log (RunHead)', 'Selects the run; its { } button opens the exact answer the agent was given. No button that acts: Stop lives on the header and the strip.', 'New'],
       ['A step of the run (EventRow on the run’s line)', 'Selects it, brings Terminal 1 forward and scrolls to its block, as any entry does.', 'Changed'],
@@ -58,12 +61,12 @@ class Component extends DCLogic {
       ['Esc, keyboard, menus, sidebar, Scripts', 'Nothing added. Esc on a card is Don’t run, not Stop. Code is never shown, and saved code is listed nowhere but the Preferences line.', '']
     ]);
     const s = {
-      root: 'width: 1280px; height: 1240px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; overflow: hidden;',
+      root: 'width: 1280px; height: 1440px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; overflow: hidden;',
       muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
       table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
       head: 'display: grid; ' + cols + ' column-gap: 16px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';'
     };
-    const sub = 'Code mode adds no entry point of its own: no shortcut, no palette command, no menu item, no code view. The agent starts a run; it shows where agent work already shows, Agent activity first. Checked against crates/app (palette/commands.rs “Show agent activity”, terminal_ui.rs block label → show_agent_step_answer) and crates/ui actions: nothing added, so nothing clashes. ⌘J stays the query tab’s Activity.';
+    const sub = 'Code mode adds no entry point of its own: no shortcut, no palette command, no menu item, no code view. The agent starts a run; it shows where agent work already shows, Agent activity first. Agent names add one: the agent’s name opens its details (AgentDetails), with Rename…. Checked against crates/app (palette/commands.rs “Show agent activity”, terminal_ui.rs block label → show_agent_step_answer) and crates/ui actions: no shortcut or command added, so nothing clashes. ⌘J stays the query tab’s Activity.';
     return { s, ins, outs, sub };
   }
 }

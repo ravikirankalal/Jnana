@@ -40,13 +40,13 @@
         <sc-if value="{{card}}" hint-placeholder-val="{{ false }}">
           <div style="{{s.card}}">
             <div style="{{s.cardHead}}"><span style="{{s.tag}}">Real run</span><span style="font-weight: 600">Run this write for real?</span><span style="font-weight: 500">Expire the stale pending orders</span></div>
-            <div style="{{s.cardSub}}">Claude Code’s code run c4 asks before it writes on shop-dev</div>
+            <div style="{{s.cardSub}}">RaviBot’s code run c4 asks before it writes on shop-dev</div>
             <div style="{{s.cardBody}}">
               <sc-for list="{{card.rows}}" as="c" hint-placeholder-count="4"><div style="display: flex; gap: 8px; align-items: flex-start"><span style="{{s.cardLabel}}">{{c.l}}</span><span style="{{c.style}}">{{c.v}}</span></div></sc-for>
             </div>
             <div style="{{s.cardFoot}}"><span style="flex: 1; min-width: 0">Nothing after this step runs until you choose. Esc is Don’t run.</span>
               <dc-import name="Button" label="Don’t run" variant="outline" theme="{{theme}}" hint-size="80px,24px"></dc-import>
-              <dc-import name="Button" label="Always allow Claude Code’s edits" variant="outline" theme="{{theme}}" hint-size="210px,24px"></dc-import>
+              <dc-import name="Button" label="Always allow RaviBot’s edits" variant="outline" theme="{{theme}}" hint-size="210px,24px"></dc-import>
               <dc-import name="Button" label="Allow" variant="primary" theme="{{theme}}" hint-size="56px,24px"></dc-import>
             </div>
           </div>
@@ -93,7 +93,7 @@ class Component extends DCLogic {
     const muted = (x) => L(lb + 'font-family: ' + mono + '; color: ' + t.mutedFg + ';', [{ t: x, style: 'white-space: pre;' }]);
     const gap = L('height: 10px;', []);
     const head = (name, n) => L(lb + 'align-items: center; margin-top: 2px; font-family: ' + sans + '; font-size: 12px;', [
-      { t: 'Claude Code', style: 'flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 10px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + '; text-decoration: underline; text-decoration-color: ' + j.tone.agent.line + '; text-underline-offset: 2px;' },
+      { t: 'RaviBot', style: 'flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 10px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + '; text-decoration: underline; text-decoration-color: ' + j.tone.agent.line + '; text-underline-offset: 2px;' },
       { t: name, style: 'flex: 1; min-width: 0; color: ' + t.fg + '; font-size: 13px; font-weight: 500;' },
       { t: 'Step ' + (257 + n) + ' · code run c4, step ' + n, style: 'flex: none; height: 18px; padding: 0 6px; border: 1px solid ' + t.border + '; border-radius: 4px; color: ' + t.mutedFg + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' }]);
     const why = (x) => L(lb + 'font-family: ' + sans + '; font-size: 12px; font-style: italic; color: ' + t.mutedFg + ';', [{ t: REASON + ' · ' + x, style: '' }]);
@@ -120,7 +120,7 @@ class Component extends DCLogic {
       lines = opening.concat([gap, head('How old they are', 3), why('The range of dates'), run("select min(placed_at), max(placed_at) from orders where status = 'pending' and placed_at < now() - interval '90 days';", '41 ms'),
         out('          min           |          max'), out('------------------------+------------------------'), out(' 2026-06-02 09:14:51+00 | 2026-09-11 17:52:08+00'), out('(1 row)')],
         s4, [gap, head('Items on them', 5), why('What else would change with them'), run(SQL5, '25.1 s', 'cancel'), muted('Cancelled. · code run stopped'),
-        gap, say('Code run c4 ended: you released shop-dev at 15:12:05 · 4 done, the rest not run. Claude Code is told on its next call.', t.fg)]);
+        gap, say('Code run c4 ended: you released shop-dev at 15:12:05 · 4 done, the rest not run. RaviBot is told on its next call.', t.fg)]);
     } else {
       lines = opening.concat(s7, [gap, head('Expire the stale pending orders', 8)]);
       if (W) {
@@ -134,27 +134,27 @@ class Component extends DCLogic {
         };
       } else if (S) {
         lines = lines.concat([say('Cancelled: the agent’s code run ended. You stopped code run c4 at 15:14:05; this UPDATE didn’t run.', t.fg), gap,
-          say('Code run c4 stopped by you · 7 done, the rest not run · Claude Code is told on its next call.')]);
+          say('Code run c4 stopped by you · 7 done, the rest not run · RaviBot is told on its next call.')]);
       } else {
-        lines = lines.concat([say('Cancelled: the agent’s code run ended. Claude Code’s hold on shop-dev freed at 15:28:40; this UPDATE didn’t run.', t.fg), gap,
-          say('Code run c4 ended · 7 done, the rest not run · Claude Code is told when it resumes or calls again.')]);
+        lines = lines.concat([say('Cancelled: the agent’s code run ended. RaviBot left at 15:13:40 and its code run stopped; this UPDATE didn’t run.', t.fg), gap,
+          say('Stopped: RaviBot left · 7 done, the rest not run · RaviBot is told when it resumes or calls again.')]);
       }
     }
 
     const whoAgent = 'flex: none; font-weight: 500; color: ' + t.primary + ';', whoYou = 'flex: none; font-weight: 500; color: ' + t.fg + ';';
     const chipS = (bg) => 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + bg + '; color: ' + t.fg + '; font-size: 12px; white-space: nowrap;';
-    const strip = RUN ? { who: 'Claude Code', text: 'Running code: ' + REASON, chip: '6 steps · 56 s', tone: 'agent', run: true, dot: false, stop: true, more: true }
-      : W ? { who: 'Claude Code', text: 'Waiting for your OK · code run: ' + REASON, chip: '8 steps · 2 min 28 s', tone: 'warning', run: true, dot: false, stop: true, more: true }
-      : S ? { who: 'Claude Code', text: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', tone: 'success', run: false, dot: true, stop: false, more: true }
-      : REL ? { who: 'Yours', text: 'You released shop-dev at 15:12:05. Claude Code’s code run ended; step 5 was cancelled.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false }
-      : { who: 'Yours', text: 'Claude Code’s hold freed at 15:28:40. Its code run ended; step 8 didn’t run.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false };
+    const strip = RUN ? { who: 'RaviBot', text: 'Running code: ' + REASON, chip: '6 steps · 56 s', tone: 'agent', run: true, dot: false, stop: true, more: true }
+      : W ? { who: 'RaviBot', text: 'Waiting for your OK · code run: ' + REASON, chip: '8 steps · 2 min 28 s', tone: 'warning', run: true, dot: false, stop: true, more: true }
+      : S ? { who: 'RaviBot', text: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', tone: 'success', run: false, dot: true, stop: false, more: true }
+      : REL ? { who: 'Yours', text: 'You released shop-dev at 15:12:05. RaviBot’s code run ended; step 5 was cancelled.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false }
+      : { who: 'Yours', text: 'RaviBot’s hold freed at 15:28:40. Its code run stopped when it left at 15:13:40; step 8 didn’t run.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false };
     strip.whoStyle = gone ? whoYou : whoAgent;
     strip.chipStyle = chipS(W ? t.warnBand : t.sel);
-    const bar = RUN ? { text: 'Claude Code · running code on shop-dev · 6 steps', tone: 'agent', run: true, dot: false, ring: false, disc: true }
-      : W ? { text: 'Claude Code is waiting for your OK on shop-dev · code run', tone: 'warning', run: true, dot: false, ring: false, disc: true }
-      : S ? { text: 'Claude Code · active on shop-dev', tone: 'success', run: false, dot: true, ring: false, disc: true }
-      : REL ? { text: 'Claude Code connected · holds no connection', tone: 'muted', run: false, dot: true, ring: true, disc: true }
-      : { text: 'Claude Code not connected', tone: 'muted', run: false, dot: true, ring: true, disc: false };
+    const bar = RUN ? { text: 'RaviBot · running code on shop-dev · 6 steps', tone: 'agent', run: true, dot: false, ring: false, disc: true }
+      : W ? { text: 'RaviBot is waiting for your OK on shop-dev · code run', tone: 'warning', run: true, dot: false, ring: false, disc: true }
+      : S ? { text: 'RaviBot · active on shop-dev', tone: 'success', run: false, dot: true, ring: false, disc: true }
+      : REL ? { text: 'RaviBot connected · holds no connection', tone: 'muted', run: false, dot: true, ring: true, disc: true }
+      : { text: 'RaviBot not connected', tone: 'muted', run: false, dot: true, ring: true, disc: false };
 
     const s = {
       root: 'width: 1280px; height: 960px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
@@ -183,7 +183,7 @@ class Component extends DCLogic {
       pill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + (W ? t.warnBand : gone ? t.muted : t.sel) + '; color: ' + t.fg + '; white-space: nowrap;'
     };
     return { theme, scene, s, lines, card, strip, bar,
-      tabName: gone ? 'Terminal 1' : 'Claude Code, Terminal 1', tabIcon: gone ? 'terminal' : 'agent', tabTone: gone ? 'muted' : 'agent' };
+      tabName: gone ? 'Terminal 1' : 'RaviBot, Terminal 1', tabIcon: gone ? 'terminal' : 'agent', tabTone: gone ? 'muted' : 'agent' };
   }
 }
 </script>

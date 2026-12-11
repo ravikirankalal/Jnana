@@ -16,7 +16,7 @@
   <sc-if value="{{editor}}" hint-placeholder-val="{{ false }}">
     <div style="{{s.docTabs}}">
       <span style="{{s.docOn}}">Query 1.sql</span>
-      <span style="{{s.docOff}}"><dc-import name="Icon" icon="terminal" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>Claude Code, Terminal 1</span>
+      <span style="{{s.docOff}}"><dc-import name="Icon" icon="terminal" tone="agent" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>RaviBot, Terminal 1</span>
     </div>
     <div style="{{s.editor}}">
       <span style="{{s.lineNo}}">1</span><span><span style="{{s.kw}}">select</span> * <span style="{{s.kw}}">from</span> orders <span style="{{s.kw}}">where</span> id = <span style="{{s.num}}">10233</span>;</span>
@@ -32,7 +32,7 @@
         <div role="row" style="{{r.style}}">
           <span style="{{s.time}}">{{r.time}}</span>
           <span style="width: 120px; display: flex; align-items: center; gap: 6px; min-width: 0">
-            <sc-if value="{{r.agent}}" hint-placeholder-val="{{ false }}"><dc-import name="AgentMark" agent="Claude Code" theme="{{theme}}" hint-size="16px,16px"></dc-import></sc-if>
+            <sc-if value="{{r.agent}}" hint-placeholder-val="{{ false }}"><dc-import name="AgentMark" agent="RaviBot" theme="{{theme}}" hint-size="16px,16px"></dc-import></sc-if>
             <span style="{{r.whoStyle}}">{{r.who}}</span>
           </span>
           <span style="{{s.conn}}">{{r.conn}}</span>
@@ -60,7 +60,7 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"case":{"editor":"enum","options":["stopped","limit","error"],"default":"stopped"},"editor":{"editor":"boolean","default":true},"height":{"editor":"int","default":800},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"case":{"editor":"enum","options":["stopped","limit","memory"],"default":"stopped"},"editor":{"editor":"boolean","default":true},"height":{"editor":"int","default":800},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
 renderVals() {
   const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
@@ -75,20 +75,20 @@ renderVals() {
   const outS = (tone) => 'width: 196px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ' + (tone ? t.tone[tone].fg : t.mutedFg) + ';';
   const R = (o) => Object.assign({ chev: '', isRun: false, runTone: 'muted', step: '', stepAria: '', count: '', who: '', agent: false, conn: 'shop-dev', dur: '', style: base,
     stStyle: 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;', textStyle: sqlS, outStyle: outS(), whoStyle: 'font-size: 12px; white-space: nowrap; color: ' + t.fg + ';' }, o);
-  const stmt = (time, who, text, dur, out) => R({ time, who, agent: who === 'Claude Code', text, dur, out });
+  const stmt = (time, who, text, dur, out) => R({ time, who, agent: who === 'RaviBot', text, dur, out });
   // A step of a run: indented under it, numbered with the run's own step as in Agent activity.
   const inset = 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding-left: 20px;';
   const step = (time, sess, n, text, dur, out, o) => R(Object.assign({ time, step: String(n), stepAria: 'Step ' + sess, text, dur, out, stStyle: inset }, o || {}));
   const note = (text, out, tone) => R({ time: '', conn: '', step: ' ', text, out, textStyle: sansT + ' font-size: 12px; color: ' + t.mutedFg + ';', outStyle: outS(tone), stStyle: inset });
   // A run: one row with its chevron, RunMark in its outcome's tone, reason and count.
-  const group = (open, time, run, reason, steps, dur, out, tone) => R({ chev: open ? 'chevronDown' : 'chevronRight', isRun: true, runTone: tone, time, who: 'Claude Code', agent: true,
+  const group = (open, time, run, reason, steps, dur, out, tone) => R({ chev: open ? 'chevronDown' : 'chevronRight', isRun: true, runTone: tone, time, who: 'RaviBot', agent: true,
     text: reason, count: 'code run ' + run + ' · ' + steps + ' steps', dur, out,
     style: base + ' min-height: 34px;' + (open ? ' background: ' + t.tone.agent.faint + ';' : ''),
     textStyle: sansT + ' font-weight: 500;', outStyle: outS(tone === 'muted' ? 'normal' : tone) + ' font-weight: 500;' });
   const c4 = (open) => group(open, '15:11:25', 'c4', 'Expire stale pending orders that were never paid', 8, '2 min 40 s', 'Stopped by you · 7 done', 'muted');
   const c3 = group(false, '15:06:02', 'c3', 'Find tables over a million rows and their largest indexes', 9, '1 min 48 s', 'Completed', 'success');
   const c2 = (open) => group(open, '14:52:10', 'c2', 'Weekly revenue by country for the last 8 weeks', 200, '52 s', 'Stopped at a limit · Steps, 200', 'warning');
-  const c1 = (open) => group(open, '14:40:31', 'c1', 'Check every order total against its items', 41, '44 s', 'Error · Memory, 64 MB', 'danger');
+  const c1 = (open) => group(open, '14:40:31', 'c1', 'Check every order total against its items', 41, '44 s', 'Stopped at a limit · Memory, 64 MB', 'warning');
   // The exact answer as Disclosure lines: key | value.
   const ans = pairs => pairs.map(([k, v], i) => ({ key: '"' + k + '":', val: v + (i < pairs.length - 1 ? ',' : '') }));
   const F = (label, value, tone) => ({ label, value, tone: tone || '' });
@@ -105,14 +105,14 @@ renderVals() {
       step('15:12:20', 263, 6, "select count(*) from orders where id = any($1) and status <> 'pending';", '1.2 s', '1 row'),
       step('15:12:22', 264, 7, "select id, customer_id, total, placed_at from orders where status = 'pending' … limit 3;", '4.4 ms', '3 rows'),
       step('15:12:23', 265, 8, "update orders set status = 'expired' where status = 'pending' and placed_at < …", '', 'Not run · its card was cancelled', { outStyle: outS('normal') }),
-      stmt('15:10:02', 'Claude Code', "select status, date_trunc('month', placed_at) as month, count(*) from orders group by 1, 2;", '12 ms', '4 rows'),
+      stmt('15:10:02', 'RaviBot', "select status, date_trunc('month', placed_at) as month, count(*) from orders group by 1, 2;", '12 ms', '4 rows'),
       c3, c2(false), c1(false)
     ];
     d = { aria: 'Code run c4', tone: 'muted', reason: 'Expire stale pending orders that were never paid', by: 'Code run c4 · steps 258–265',
       facts: [F('Outcome', 'Stopped by you at 15:14:05'), F('Ran', '15:11:25 to 15:14:05 · 2 min 40 s, 1 min 42 s of it waiting for you'),
         F('Steps', '7 done, 0 refused, 0 declined, 0 failed, 1 not run'), F('Not run', 'Step 8, the UPDATE behind Allow: its card was cancelled. The code after it didn’t run.'),
         F('Changed', 'Nothing. Every step that ran only read.')],
-      toldLabel: 'What Claude Code is told on its next call, word for word.',
+      toldLabel: 'What RaviBot is told on its next call, word for word.',
       told: ans([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', '{"done":7, "refused":0, "declined":0, "failed":0}'],
         ['not_run', '["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]']]) };
   } else if (which === 'limit') {
@@ -127,7 +127,7 @@ renderVals() {
     d = { aria: 'Code run c2', tone: 'warning', reason: 'Weekly revenue by country for the last 8 weeks', by: 'Code run c2 · steps 45–244',
       facts: [F('Outcome', 'Stopped at the Steps limit, 200', 'warning'), F('Ran', '14:52:10 to 14:53:02 · 52 s'),
         F('Steps', '200 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 200.'), F('Changed', 'Nothing. Every step only read.')],
-      toldLabel: 'What Claude Code was told, word for word.',
+      toldLabel: 'What RaviBot was told, word for word.',
       told: ans([['status', '"stopped"'], ['run', '"c2"'], ['by', '"limit"'], ['message', '"Steps limit reached: 200 calls of jnana.* in one run"'], ['hint', '"split the work into smaller runs"'],
         ['steps', '{"done":200, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 200 did not run"]']]) };
   } else {
@@ -136,13 +136,13 @@ renderVals() {
       c2(false), c1(true),
       note('Steps 1 to 36 · Show 36 more', ''),
       ck('14:41:03', 39, 37, '1800000'), ck('14:41:06', 40, 38, '1850000'), ck('14:41:09', 41, 39, '1900000'), ck('14:41:12', 42, 40, '1950000'), ck('14:41:15', 43, 41, '2000000'),
-      note('Memory reached 64 MB holding step 41’s rows; the code after it didn’t run', 'Error · Memory, 64 MB', 'danger')
+      note('The code after step 41 didn’t run', 'Not run · Memory limit, 64 MB', 'normal')
     ];
-    d = { aria: 'Code run c1', tone: 'danger', reason: 'Check every order total against its items', by: 'Code run c1 · steps 3–43',
-      facts: [F('Outcome', 'Error: the run’s memory reached its 64 MB ceiling', 'danger'), F('Ran', '14:40:31 to 14:41:15 · 44 s'),
-        F('Steps', '41 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 41.'), F('Changed', 'Nothing. Every step only read.')],
-      toldLabel: 'What Claude Code was told, word for word.',
-      told: ans([['status', '"error"'], ['run', '"c1"'], ['error', '{"code":"memory_limit", "message":"The run\'s memory reached its 64 MB ceiling"}'],
+    d = { aria: 'Code run c1', tone: 'warning', reason: 'Check every order total against its items', by: 'Code run c1 · steps 3–43',
+      facts: [F('Outcome', 'Stopped at the Memory limit, 64 MB', 'warning'), F('Ran', '14:40:31 to 14:41:15 · 44 s'),
+        F('Steps', '41 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 41: the run’s memory reached its 64 MB ceiling holding step 41’s rows.'), F('Changed', 'Nothing. Every step only read.')],
+      toldLabel: 'What RaviBot was told, word for word.',
+      told: ans([['status', '"stopped"'], ['run', '"c1"'], ['by', '"limit"'], ['message', '"Memory limit reached: the run\'s memory hit its 64 MB ceiling"'],
         ['steps', '{"done":41, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 41 did not run"]']]) };
   }
   return {

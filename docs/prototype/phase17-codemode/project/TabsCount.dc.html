@@ -65,7 +65,7 @@ renderVals() {
     R('A step waiting for you', 'your OK, your answer, your Commit', [1, 1, 0, 0], ['normal', 'warning']),
     R('A write that ran', 'the UPDATE after Allow or Always allow', [1, 0, 1, 0], ['normal', '', 'normal']),
     R('Refused, declined, failed, not run', 'Read only, Don’t run, dry run or database error, cancelled', [1, 0, 0, 1], ['normal', '', '', 'danger']),
-    R('Lines about the agent', 'opened a terminal, told busy, left, released', [1, 0, 0, 0], ['normal'])
+    R('Lines about the agent', 'registered its name, opened a terminal, told busy, left, released', [1, 0, 0, 0], ['normal'])
   ].map(r => Object.assign(r, { cells: r.cells.map(c => ({ t: c.t, style: 'padding: 8px 10px; text-align: center; border-top: 1px solid ' + t.border + '; color: ' + (c.tone === 'muted' ? t.mutedFg : c.tone === 'warning' ? t.tone.warning.fg : c.tone === 'danger' ? t.tone.danger.fg : t.fg) + ';' })) }));
   const moments = [
     { name: 'Running code', board: 'Main, step 6', tabs: 'All:8, Needs you, Changes, Problems' },
@@ -73,7 +73,7 @@ renderVals() {
     { name: 'Waiting for your Commit', board: 'Every scenario, L3', tabs: 'All:12, Needs you:1:warning, Changes:1, Problems' },
     { name: 'Stopped by you', board: 'Stopped', tabs: 'All:10, Needs you, Changes, Problems:1' },
     { name: 'Ended by Release', board: 'Released', tabs: 'All:8, Needs you, Changes, Problems:1' },
-    { name: 'Hold freed', board: 'Left', tabs: 'All:12, Needs you, Changes, Problems:1' }
+    { name: 'RaviBot left', board: 'Left', tabs:'All:12, Needs you, Changes, Problems:1' }
   ];
   const cell = 'padding: 8px 10px; text-align: left; border-top: 1px solid ' + t.border + ';';
   return {

@@ -47,30 +47,30 @@ renderVals() {
   const base = '0,0,1,0,2,1,0,0,3,1,0,0,0,1,2,0,1,0,0,2,1,0,0,1,0,3,1,0,1,2';
   // Each panel: the Agent activity header (StatusHeader), the terminal strip under it and the status bar pill.
   const P = (o, isNew) => Object.assign({ tone: 'success', ring: false, working: false, run: false, dot: true, sub: '', subLink: false, action: '', band: '', waits: '', live: false,
-    who: 'Claude Code', chip: '', pillDot: true, pillTone: 'success', pillRing: false, isNew: isNew || false }, o);
+    who: 'RaviBot', chip: '', pillDot: true, pillTone: 'success', pillRing: false, isNew: isNew || false }, o);
   const panels = [
-    P({ run: true, dot: false, pillDot: false, tone: 'agent', title: 'Claude Code is running code', sub: 'Step 6 · ' + R, action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), band: '27-29', live: true, railLabel: 'Running code 56 s',
-      strip: 'Running code: ' + R, chip: '6 steps · 56 s', pill: 'Claude Code · running code on shop-dev · 6 steps' }, true),
-    P({ run: true, dot: false, pillDot: false, tone: 'agent', title: 'Claude Code is running code', sub: 'Step 5 has run 25 s; the run goes on', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 4 }), band: '27-29', live: true, railLabel: 'No new step 25 s',
-      strip: 'Running code: ' + R, chip: '5 steps · 40 s', pill: 'Claude Code · running code on shop-dev · 5 steps' }, true),
-    P({ run: true, dot: false, pillDot: false, tone: 'warning', title: 'Claude Code is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), band: '22-29', waits: '25-29', live: true, railLabel: 'Waiting 1 min 30 s',
-      strip: 'Waiting for your OK · code run: ' + R, chip: '8 steps · 2 min 28 s', pill: 'Claude Code is waiting for your OK on shop-dev · code run' }, true),
-    P({ title: 'Claude Code is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), band: '20-29', waits: '23-29', railLabel: 'Stopped 15:14:05',
-      strip: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', pill: 'Claude Code · active on shop-dev' }, true),
+    P({ run: true, dot: false, pillDot: false, tone: 'agent', title: 'RaviBot is running code', sub: 'Step 6 · ' + R, action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), band: '27-29', live: true, railLabel: 'Running code 56 s',
+      strip: 'Running code: ' + R, chip: '6 steps · 56 s', pill: 'RaviBot · running code on shop-dev · 6 steps' }, true),
+    P({ run: true, dot: false, pillDot: false, tone: 'agent', title: 'RaviBot is running code', sub: 'Step 5 has run 25 s; the run goes on', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 4 }), band: '27-29', live: true, railLabel: 'No new step 25 s',
+      strip: 'Running code: ' + R, chip: '5 steps · 40 s', pill: 'RaviBot · running code on shop-dev · 5 steps' }, true),
+    P({ run: true, dot: false, pillDot: false, tone: 'warning', title: 'RaviBot is waiting for your OK · code run', sub: 'Step 8 · a write in Terminal 1', subLink: true, slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), band: '22-29', waits: '25-29', live: true, railLabel: 'Waiting 1 min 30 s',
+      strip: 'Waiting for your OK · code run: ' + R, chip: '8 steps · 2 min 28 s', pill: 'RaviBot is waiting for your OK on shop-dev · code run' }, true),
+    P({ title: 'RaviBot is active', sub: 'You stopped code run c4 at 15:14:05 · 7 steps ran', slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), band: '20-29', waits: '23-29', railLabel: 'Stopped 15:14:05',
+      strip: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', pill: 'RaviBot · active on shop-dev' }, true),
     P({ tone: 'muted', ring: true, title: 'No agent holds shop-dev', sub: 'You released it at 15:12:05. Code run c4 ended with it.', slots: z({ 23: 2, 27: 1, 28: 4 }), band: '27-29', railLabel: 'Ended 15:12:05',
-      who: 'Yours', strip: 'You released shop-dev at 15:12:05.', pill: 'Claude Code connected · holds no connection', pillTone: 'muted', pillRing: true }, true),
-    P({ tone: 'muted', ring: true, title: 'No agent holds shop-dev', sub: 'Claude Code left at 15:13:40; its hold freed at 15:28:40. Code run c4 ended then.', slots: z({}), band: '0-29', waits: '0-29', railLabel: 'Hold freed 15:28:40',
-      who: 'Yours', strip: 'Claude Code’s hold freed at 15:28:40.', pill: 'Claude Code not connected', pillTone: 'muted', pillRing: true }, true),
-    P({ title: 'Claude Code is active', sub: 'Code run c3 completed at 15:07:50 · 9 steps', slots: z({ 20: 2, 21: 3, 22: 2, 24: 2 }), band: '20-25', railLabel: 'Completed 15:07:50',
-      strip: 'is working in this terminal with you.', chip: 'Active · 6 s ago', pill: 'Claude Code · active on shop-dev' }, true),
-    P({ tone: 'warning', ring: true, title: 'Claude Code left; it still holds shop-dev', sub: 'Frees at 15:28:40 unless it comes back. A code run waits until then, then ends.', slots: z({}), railLabel: 'Left 15:13:40',
-      strip: 'left at 15:13:40.', chip: 'Left · frees at 15:28', pill: 'Claude Code not connected · holds shop-dev', pillTone: 'warning', pillRing: true }, 'changed'),
-    P({ working: true, dot: false, tone: 'agent', title: 'Claude Code is working', sub: 'Step 21 · Running statement 3 of retest.sql', slots: base, railLabel: '21 steps in 10 min',
-      strip: 'is working in this terminal with you.', chip: 'Working · step 21', pill: 'Claude Code · working on shop-dev', pillTone: 'agent' }),
-    P({ tone: 'warning', title: 'Claude Code is waiting for your Commit', sub: 'Step 15 · a DELETE in retest.sql', subLink: true, slots: base, railLabel: 'Waiting 1 min 10 s',
-      strip: 'is waiting for your Commit.', chip: 'Waiting for you', pill: 'Claude Code is waiting for your Commit on shop-dev', pillTone: 'warning' }),
-    P({ tone: 'muted', ring: true, title: 'Claude Code is idle', sub: 'No step since 15:02 · 20 steps this session', slots: z({}), railLabel: 'Quiet 6 min',
-      strip: 'is working in this terminal with you.', chip: 'Idle since 15:02', pill: 'Claude Code · idle on shop-dev', pillTone: 'muted', pillRing: true })
+      who: 'Yours', strip: 'You released shop-dev at 15:12:05.', pill: 'RaviBot connected · holds no connection', pillTone: 'muted', pillRing: true }, true),
+    P({ tone: 'muted', ring: true, title: 'No agent holds shop-dev', sub: 'RaviBot left at 15:13:40 and code run c4 stopped then. Its hold freed at 15:28:40.', slots: z({}), band: '', waits: '', railLabel: 'Hold freed 15:28:40',
+      who: 'Yours', strip: 'RaviBot’s hold freed at 15:28:40.', pill: 'RaviBot not connected', pillTone: 'muted', pillRing: true }, true),
+    P({ title: 'RaviBot is active', sub: 'Code run c3 completed at 15:07:50 · 9 steps', slots: z({ 20: 2, 21: 3, 22: 2, 24: 2 }), band: '20-25', railLabel: 'Completed 15:07:50',
+      strip: 'is working in this terminal with you.', chip: 'Active · 6 s ago', pill: 'RaviBot · active on shop-dev' }, true),
+    P({ tone: 'warning', ring: true, title: 'RaviBot left; it still holds shop-dev', sub: 'Frees at 15:28:40 unless it comes back. A code run it had stopped when it left.', slots: z({}), railLabel: 'Left 15:13:40',
+      strip: 'left at 15:13:40.', chip: 'Left · frees at 15:28', pill: 'RaviBot not connected · holds shop-dev', pillTone: 'warning', pillRing: true }, 'changed'),
+    P({ working: true, dot: false, tone: 'agent', title: 'RaviBot is working', sub: 'Step 21 · Running statement 3 of retest.sql', slots: base, railLabel: '21 steps in 10 min',
+      strip: 'is working in this terminal with you.', chip: 'Working · step 21', pill: 'RaviBot · working on shop-dev', pillTone: 'agent' }),
+    P({ tone: 'warning', title: 'RaviBot is waiting for your Commit', sub: 'Step 15 · a DELETE in retest.sql', subLink: true, slots: base, railLabel: 'Waiting 1 min 10 s',
+      strip: 'is waiting for your Commit.', chip: 'Waiting for you', pill: 'RaviBot is waiting for your Commit on shop-dev', pillTone: 'warning' }),
+    P({ tone: 'muted', ring: true, title: 'RaviBot is idle', sub: 'No step since 15:02 · 20 steps this session', slots: z({}), railLabel: 'Quiet 6 min',
+      strip: 'is working in this terminal with you.', chip: 'Idle since 15:02', pill: 'RaviBot · idle on shop-dev', pillTone: 'muted', pillRing: true })
   ];
   panels.forEach((p) => {
     p.tag = p.isNew === 'changed' ? 'Phase 16, its line changed for phase 17' : p.isNew ? 'New for phase 17' : 'Phase 16, unchanged';

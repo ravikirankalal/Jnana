@@ -53,7 +53,7 @@
       <section aria-label="Actual size" style="{{s.card}}">
         <div style="font-weight: 600">Actual size, in the Agent activity header</div>
         <div style="{{s.frame}}">
-          <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="agent" run="true" title="Claude Code is running code" sub="Step 6 · Expire stale pending orders that were never paid" sub-link="false" action="Stop code run" slots="{{runSlots}}" rail-label="Running code 56 s" rail-run="27-29" rail-run-waits="" rail-run-live="true" hold="" allow="" hint-size="360px,120px"></dc-import>
+          <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="agent" run="true" title="RaviBot is running code" sub="Step 6 · Expire stale pending orders that were never paid" sub-link="false" action="Stop code run" slots="{{runSlots}}" rail-label="Running code 56 s" rail-run="27-29" rail-run-waits="" rail-run-live="true" hold="" allow="" hint-size="360px,120px"></dc-import>
         </div>
         <div style="{{s.small}}">The RunMark before the title is the run’s mark everywhere: this header, the terminal strip’s chip and the status bar pill. Stop code run is this header’s action and the strip’s; the log holds no button that acts.</div>
       </section>
@@ -81,8 +81,8 @@ class Component extends DCLogic {
         caption: 'The band ends where the run ended, 15:14:05, and goes Muted, wait included. A run that completes, hits a limit or errors ends the same way.' }),
       run({ tone: 'muted', ended: true, name: 'Released', when: '15:12:10 · Released', slots: z({ 23: 2, 27: 1, 28: 4 }), band: '27-29',
         caption: 'You released shop-dev at 15:12:05; the run ended with the hold, step 5 cancelled after 25 s.' }),
-      run({ isRun: false, isDot: true, ring: true, tone: 'muted', name: 'Hold freed', when: '15:28:50 · Left', slots: z({}), band: '0-29', waits: '0-29',
-        caption: 'Claude Code left at 15:13:40 with step 8 waiting. The run waited out the 15-minute grace and ended when the hold freed at 15:28:40.' })
+      run({ tone: 'muted', ended: true, name: 'RaviBot left', when: '15:13:50 · Left', slots: z({ 17: 2, 21: 4, 22: 1, 24: 3 }), band: '21-29', waits: '24-29',
+        caption: 'RaviBot left at 15:13:40 with step 8 waiting. The run stopped at once: the band ends there and goes Muted, as when you stop it.' })
     ];
     const legend = [
       { name: 'Tick', text: 'A 20 s slot with steps; its height is how many.', slots: z({ 20: 1, 24: 2, 28: 3 }), band: '', waits: '', live: false },

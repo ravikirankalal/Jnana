@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Coverage: every code run scenario, and the board that shows it</title>
+<title>Coverage: every code run and agent name scenario, and the board that shows it</title>
 <script src="./support.js"></script>
 <script src="./lib/jn.js"></script>
 </head>
@@ -14,13 +14,12 @@
 </helmet>
 <div style="{{s.root}}">
   <div style="{{s.top}}">
-    <div style="{{s.h1}}">Coverage: every scenario of a code run, and the board that shows it</div>
-    <div style="{{s.muted}}">The scenarios come from docs/PHASE17.md and docs/AGENTS.md. Drawn before: on the Code mode page since the third pass. Drawn now: added in this review, on the Every scenario page, closing a gap. Proposed: drawn one way, with an orange note, waiting for your decision. Open: drawn, but the behaviour itself is still undecided (Still open note). No scenario is left without a board.</div>
+    <div style="{{s.h1}}">Coverage: every scenario of a code run and of agent names, and the board that shows it</div>
+    <div style="{{s.muted}}">The scenarios come from docs/PHASE17.md (decisions 1 to 38) and docs/AGENTS.md. Drawn before: on the Code mode page since the third pass. Drawn in review: added in the fourth pass, on this page. Drawn now: added or redrawn in this pass, for the owner’s answers of 11 Dec and for agent names. Every scenario has a board, and none waits for a decision.</div>
     <div style="{{s.counts}}">
       <span style="{{s.before}}">{{n.beforeL}}</span>
+      <span style="{{s.prop}}">{{n.reviewL}}</span>
       <span style="{{s.now}}">{{n.nowL}}</span>
-      <span style="{{s.prop}}">{{n.propL}}</span>
-      <span style="{{s.open}}">{{n.openL}}</span>
       <span style="{{s.mutedSm}}">{{n.line}}</span>
     </div>
   </div>
@@ -49,114 +48,124 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1560}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1760}}'>
 class Component extends DCLogic {
   renderVals() {
     const t = window.JN.theme('dark');
-    const B = 'Drawn before', N = 'Drawn now', P = 'Proposed', O = 'Open';
+    const B = 'Drawn before', R = 'Drawn in review', N = 'Drawn now';
     const data = [
       ['Lifecycle'],
-      ['The run starts; its first step opens a home terminal when none is open', 'Lifecycle · L1', N],
+      ['The run starts; its first step opens a home terminal when none is open', 'Lifecycle · L1', R],
       ['Running, with steps on the run’s line', 'Main; light: Running code, light check; Rail', B],
-      ['Quiet: the code runs, the agent isn’t calling (paused answer, nothing pending)', 'Lifecycle · L2; States (No new step)', P],
-      ['wait picks the run up again', 'Lifecycle · L3 (“picked code run c4 up again (wait)”)', N],
-      ['Completed', 'Saved code · S1, S2; States; Activity (c3)', N],
-      ['Completed with its transaction open: the Commit bar and the answer’s transaction', 'Lifecycle · L3', N],
-      ['Completed with no steps', 'Lifecycle · L4', N],
-      ['Error from the code itself before any step (a syntax error)', 'Lifecycle · L5', N],
+      ['Quiet: the code runs, the agent isn’t calling (paused answer, nothing pending)', 'Lifecycle · L2; States (No new step)', R],
+      ['wait picks the run up again', 'Lifecycle · L3 (“picked code run c4 up again (wait)”)', R],
+      ['Completed', 'Saved code · S1, S2; States; Activity (c3)', R],
+      ['Completed with its transaction open: the Commit bar and the answer’s transaction', 'Lifecycle · L3', R],
+      ['Completed with no steps', 'Lifecycle · L4', R],
+      ['Error from the code itself before any step (a syntax error)', 'Lifecycle · L5', R],
+      ['Compact or full (Phase 16’s rule): quick reads compact; slow steps, writes, waits, failed and refused full', 'Main, Waiting, Stopped, Left (step 7 now compact); At the same time · K3', N],
       ['Needs you inside a run'],
       ['Allow / Don’t run card; the log points to it', 'Waiting; light: Waiting, light check', B],
-      ['Production: Run it after the name is typed', 'Needs you · N1; light: Needs you, light check', N],
-      ['ask_user from inside the code', 'Needs you · N2; light check', N],
-      ['The Commit bar after the run', 'Lifecycle · L3', N],
-      ['Always allow covers a write: it runs with no card', 'Needs you · N3; light check', N],
+      ['Production: Run it after the name is typed', 'Needs you · N1; light: Needs you, light check', R],
+      ['ask_user from inside the code', 'Needs you · N2; light check', R],
+      ['The Commit bar after the run', 'Lifecycle · L3', R],
+      ['Always allow covers a write: it runs with no card', 'Needs you · N3; light check', R],
       ['Step outcomes, caught by the code (the run goes on) and not caught (the run ends Error)'],
-      ['Refused: Read only; Production with No access the same way', 'Step outcomes · O1, O5', N],
-      ['Declined by you (Don’t run)', 'Step outcomes · O2, O6', N],
-      ['dry_run_failed', 'Step outcomes · O3, O7', N],
-      ['db_error', 'Step outcomes · O4, O8', N],
+      ['Refused: Read only; Production with No access the same way', 'Step outcomes · O1, O5', R],
+      ['Declined by you (Don’t run)', 'Step outcomes · O2, O6', R],
+      ['dry_run_failed', 'Step outcomes · O3, O7', R],
+      ['db_error', 'Step outcomes · O4, O8', R],
       ['Not run: the step behind a cancelled card', 'Stopped; Activity (UPDATE “Not run”)', B],
       ['Endings'],
       ['Stopped by you while a card waits', 'Stopped; light: Stopped, light check; Activity', B],
-      ['Stopped by you while a step runs (statement cancelled)', 'More endings · E1', N],
-      ['Stopped by you between steps', 'More endings · E2', N],
+      ['Stopped by you while a step runs (statement cancelled)', 'More endings · E1', R],
+      ['Stopped by you between steps', 'More endings · E2', R],
       ['Ended by Release, a statement cancelled mid-run', 'Released', B],
-      ['The agent left and its hold freed', 'Left', B],
-      ['Jnana quit mid-run; the agent learns how it ended on resume', 'More endings · E3 (by “jnana”)', P]
+      ['The agent leaves: the run stops at once, “Stopped: RaviBot left”', 'Left; States; Rail', N],
+      ['Jnana quits: by “jnana”; after restart the results’ Activity marks “Stopped: Jnana quit”', 'More endings · E3', N],
+      ['Agent names'],
+      ['An agent registers its name first; the first-connection dialog names it', 'Agent names · A1; light check', N],
+      ['A tool called before a name: needs_name', 'Agent names · A2', N],
+      ['A name that breaks the rule: bad_args', 'Agent names · A3', N],
+      ['A name another session holds: name_taken, with a free one', 'Agent names · A4', N],
+      ['Resume keeps the name', 'Agent names · A5', N],
+      ['You rename it; it is told in its next answer', 'Agent names · A6; AgentDetails (shared)', N],
+      ['Its details, only when asked (program, path, folder read by Jnana)', 'Agent names · A7; Entry points', N],
+      ['Shown everywhere by its name alone', 'Every board (RaviBot)', N]
     ];
     const data2 = [
       ['Limits'],
-      ['Code time', 'The four limits · X1', N],
-      ['Whole run (not counting time waiting for you)', 'The four limits · X2', N],
+      ['Code time', 'The four limits · X1', R],
+      ['Whole run (not counting time waiting for you)', 'The four limits · X2', R],
       ['Steps, with the hint to split the work', 'The four limits · X3; Activity, ended runs (c2)', B],
-      ['Memory: Error as PHASE17 has it, or Stopped at a limit', 'The four limits · X4, X5; Activity, ended runs (c1)', O],
-      ['At the same time'],
-      ['A second codemode call while a run is alive: busy', 'At the same time · K1', P],
-      ['Two agents each running code (header, two threads, two pills)', 'At the same time · K2', P],
-      ['One run on two terminals and two connections', 'At the same time · K3', P],
+      ['Memory: Stopped at a limit, like the other three', 'The four limits · X4; Activity, ended runs (c1)', N],
+      ['At the same time (one agent connected, one per connection)'],
+      ['A second codemode call while a run is alive: busy, under All only', 'At the same time · K1', R],
+      ['One run on two terminals and two connections: one pointer line', 'At the same time · K3', N],
       ['Saved code'],
-      ['An agent saves code: “saved code “Table sizes” for reuse”', 'Saved code · S1', N],
-      ['A run calls saved code (codemode.run)', 'Saved code · S2', N],
+      ['An agent saves code: “saved code “Table sizes” for reuse”', 'Saved code · S1', R],
+      ['A run calls saved code (codemode.run)', 'Saved code · S2', R],
       ['Preferences line with its count; Clear and its confirmation', 'Prefs; light: Preferences, light check', B],
-      ['The line absent when nothing is saved', 'Preferences, other states · P1', N],
+      ['The line absent when nothing is saved', 'Preferences, other states · P1', R],
       ['Preferences › Agents › Code runs'],
-      ['All four limits at their defaults (Reset off)', 'Preferences, other states · P1; light check', N],
+      ['All four limits at their defaults (Reset off)', 'Preferences, other states · P1; light check', R],
       ['One changed, Reset to default on', 'Prefs', B],
-      ['A value out of range, with its message (NumberSetting error)', 'Preferences, other states · P2; light check', N],
-      ['Changed while a run is alive: “applies to the next run”', 'Prefs', P],
+      ['A value out of range, with its message (NumberSetting error)', 'Preferences, other states · P2; light check', R],
+      ['Changed while a run is alive: “applies to the next run”', 'Prefs', B],
       ['Long runs and counts'],
-      ['Over ten steps fold to the last five, “Steps 1 to N · Show N more”, in Agent activity', 'The four limits · X1 to X5', P],
+      ['Over ten steps fold to the last five, “Steps 1 to N · Show N more”, in Agent activity', 'The four limits · X1 to X4', R],
       ['The same fold in the results’ Activity', 'Activity, ended runs (c2, c1)', B],
-      ['How a run’s steps count in All, Needs you, Changes, Problems', 'Tabs and counts', P],
+      ['How a run’s steps count in All, Needs you, Changes, Problems', 'Tabs and counts', R],
       ['Everywhere else'],
       ['Header, strip and status bar pill for every moment', 'States; light: States, light check', B],
-      ['Where a code run shows and opens from', 'Entry points', B]
+      ['Where a code run shows and opens from, with the agent’s details and Rename…', 'Entry points', N]
     ];
     const vocab = [
-      ['Running code', 'header title “Claude Code is running code”, rail label, RunHead outcome, strip “Running code: <reason>”'],
+      ['RaviBot', 'the agent’s registered name, everywhere an agent shows; its program, path and folder only in its details'],
+      ['Running code', 'header title “RaviBot is running code”, rail label, RunHead outcome, strip “Running code: <reason>”'],
       ['Stop code run', 'header action and the strip only; never in the log'],
       ['code run c4 · steps 258–265', 'RunHead meta, Activity row, answers (“run”: “c4”)'],
       ['Waiting for your OK / your answer / your Commit', 'header “… · code run”, RunHead outcome, the pointer to the terminal'],
       ['Completed · 8 done', 'RunHead outcome; Error · …, Stopped by you · …, Stopped at a limit · …'],
-      ['Ended: you released shop-dev / Claude Code left and its hold freed', 'the two endings not chosen in the run'],
+      ['Ended: you released shop-dev / Stopped: RaviBot left / Stopped: Jnana quit', 'the endings not chosen in the run'],
       ['Rail labels: Running code 56 s, Waiting 1 min 30 s, No new step 25 s; Stopped, Completed, Error, Ended, Hold freed + time', 'the StepRail label in the header, one line at 370 px'],
       ['the rest not run; Not run', 'every ending with steps left; a step’s Result fact'],
       ['Steps 1 to N · Show N more', 'the fold, in Agent activity and in the results’ Activity'],
       ['Steps, never statements', 'counts everywhere (“8 steps”, “7 done”)'],
       ['Step 6 · <reason> in the header; Step 263 · code run c4, step 6 in the terminal', 'run step in the header, both numbers where a block shows'],
-      ['Run ids by start time; session steps never skip', 'c1 14:40 … c19 17:02; Codex counts its own session’s steps']
+      ['Run ids by start time; session steps never skip', 'c1 14:40 … c16 16:49']
     ];
     let num = 0;
     const tag = (st) => {
-      const tone = st === B ? t.tone.success : st === N ? t.tone.info : st === O ? t.tone.danger : t.tone.warning;
+      const tone = st === B ? t.tone.success : st === N ? t.tone.info : t.tone.agent;
       return 'justify-self: start; align-self: start; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; font-weight: 500; white-space: nowrap; color: ' + tone.fg + '; background: ' + tone.tint + ';';
     };
-    const cols = 'grid-template-columns: 24px minmax(0, 1.15fr) minmax(0, 1fr) 100px;';
-    const n = { before: 0, now: 0, prop: 0, open: 0 };
+    const cols = 'grid-template-columns: 24px minmax(0, 1.15fr) minmax(0, 1fr) 110px;';
+    const n = { before: 0, review: 0, now: 0 };
     const mk = (list) => list.map((r) => {
       if (r.length === 1) return { isGroup: true, isRow: false, group: r[0] };
       num += 1;
       const st = r[2];
-      if (st === B) n.before++; else if (st === N) n.now++; else if (st === O) n.open++; else n.prop++;
+      if (st === B) n.before++; else if (st === N) n.now++; else n.review++;
       return { isGroup: false, isRow: true, n: String(num), what: r[0], where: r[1], status: st, tag: tag(st),
         style: 'display: grid; ' + cols + ' column-gap: 12px; padding: 6px 12px; font-size: 12px; line-height: 17px; border-top: 1px solid ' + t.border + ';' + (num % 2 ? '' : ' background: ' + t.chrome + ';') };
     });
     const tables = [{ rows: mk(data), vocab: false }, { rows: mk(data2), vocab: true }];
-    n.beforeL = 'Drawn before ' + n.before; n.nowL = 'Drawn now ' + n.now; n.propL = 'Proposed ' + n.prop; n.openL = 'Open ' + n.open;
-    n.line = num + ' scenarios · every one has a board · ' + n.now + ' gaps closed in this review · light checks: running, waiting, stopped, Activity, Preferences, States, Rail, Needs you';
+    n.beforeL = 'Drawn before ' + n.before; n.reviewL = 'Drawn in review ' + n.review; n.nowL = 'Drawn now ' + n.now;
+    n.line = num + ' scenarios · every one has a board · none waits for a decision · light checks: running, waiting, stopped, Activity, Preferences, States, Rail, Needs you, Agent names';
     const badge = (tone) => 'display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 600; color: ' + tone.fg + '; background: ' + tone.tint + ';';
     return {
       tables, n,
       vocab: vocab.map(([word, use], i) => ({ word, use, style: 'display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 12px; padding: 6px 12px; font-size: 12px; line-height: 17px; border-top: 1px solid ' + t.border + ';' + (i % 2 ? ' background: ' + t.chrome + ';' : '') })),
       s: {
-        root: 'width: 1720px; height: 1560px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        root: 'width: 1720px; height: 1760px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
         top: 'display: flex; flex-direction: column; gap: 6px;',
         h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
         muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + '; max-width: 1400px;',
         mutedSm: 'font-size: 12px; color: ' + t.mutedFg + ';',
         mutedXs: 'color: ' + t.mutedFg + ';',
         counts: 'display: flex; align-items: center; gap: 10px; margin-top: 4px;',
-        before: badge(t.tone.success), now: badge(t.tone.info), prop: badge(t.tone.warning), open: badge(t.tone.danger),
+        before: badge(t.tone.success), now: badge(t.tone.info), prop: badge(t.tone.agent),
         cols: 'display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start;',
         table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
         headRow: 'display: grid; ' + cols + ' column-gap: 12px; padding: 8px 12px; font-size: 11.5px; font-weight: 600; color: ' + t.mutedFg + ';',
