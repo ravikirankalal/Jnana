@@ -11,7 +11,7 @@
 //!
 //! The same status shows in the Agent page header, the strips' state chip
 //! and the status bar pill; the step rail under the header has a tick for
-//! each step in the last 5 minutes. Pure: the workspace reads the facts
+//! each step in the last 10 minutes. Pure: the workspace reads the facts
 //! (`AgentSteps::facts`, the hub's hold) and draws what this returns.
 
 use chrono::{DateTime, Local};
@@ -23,9 +23,11 @@ use crate::agent_steps::{AgentState, StatusFacts};
 pub const ACTIVE_SECS: i64 = 60;
 /// A step shows Working at least this long.
 pub const WORKING_AT_LEAST_MS: i64 = 1000;
-/// The rail: 30 slots of 10 s, newest on the right.
-pub const RAIL_SLOTS: usize = 30;
-pub const SLOT_SECS: i64 = 10;
+/// The rail: 30 slots of 20 s (10 minutes), newest on the right, as the
+/// design system's StepRail draws it.
+pub use jnana_ui::{RAIL_SLOTS, SLOT_SECS};
+/// The minutes the rail covers.
+pub const RAIL_MINUTES: i64 = RAIL_SLOTS as i64 * SLOT_SECS / 60;
 
 /// Who holds the connection, from the agents hub.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,12 +49,12 @@ pub struct Status {
     pub chip: Option<AgentChip>,
     /// The status bar pill's words; empty with no agent.
     pub pill: String,
-    /// Waiting for you: the header offers Show it.
+    /// Waiting for you: the header's line links to where it waits.
     pub show_it: bool,
-    /// Beside the rail: "20 steps in 5 min", "Waiting 1 min 10 s",
+    /// Beside the rail: "20 steps in 10 min", "Waiting 1 min 10 s",
     /// "Quiet 6 min", "Left 14:59".
     pub rail_label: String,
-    /// The rail's accessible label: "20 steps in 5 minutes".
+    /// The rail's words for a status summary: "20 steps in 10 minutes".
     pub rail_aria: String,
 }
 
@@ -71,7 +73,7 @@ fn span(secs: i64) -> String {
     }
 }
 
-/// Steps per 10 s slot over the last 5 minutes, oldest first.
+/// Steps per 20 s slot over the last 10 minutes, oldest first.
 pub fn rail(step_times: &[DateTime<Local>], now: DateTime<Local>) -> [u8; RAIL_SLOTS] {
     let mut slots = [0u8; RAIL_SLOTS];
     for t in step_times {
@@ -85,16 +87,38 @@ pub fn rail(step_times: &[DateTime<Local>], now: DateTime<Local>) -> [u8; RAIL_S
     slots
 }
 
+/// The rail's slot that `at` falls in, seen at `now` (as [`rail`] counts
+/// it); `None` before the rail.
+pub fn slot_of(now: DateTime<Local>, at: DateTime<Local>) -> Option<usize> {
+    let back = (now.signed_duration_since(at).num_seconds().max(0) / SLOT_SECS) as usize;
+    (back < RAIL_SLOTS).then(|| RAIL_SLOTS - 1 - back)
+}
+
 fn steps_words(n: usize) -> (String, String) {
     match n {
-        0 => ("No steps in 5 min".into(), "No steps in the last 5 minutes".into()),
-        1 => ("1 step in 5 min".into(), "1 step in 5 minutes".into()),
-        n => (format!("{n} steps in 5 min"), format!("{n} steps in 5 minutes")),
+        0 => (format!("No steps in {RAIL_MINUTES} min"), format!("No steps in the last {RAIL_MINUTES} minutes")),
+        1 => (format!("1 step in {RAIL_MINUTES} min"), format!("1 step in {RAIL_MINUTES} minutes")),
+        n => (format!("{n} steps in {RAIL_MINUTES} min"), format!("{n} steps in {RAIL_MINUTES} minutes")),
     }
 }
 
 /// The status of the agent on `connection` (its display name) at `now`.
 pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime<Local>) -> Status {
+    // Agent mode is on, and no agent has come yet (QA D3: it said "Agent
+    // just connected" before any had): said so, never a made-up agent.
+    if f.agent.is_empty() && !hold.held && f.released.is_none() {
+        let (steps_label, steps_aria) = steps_words(0);
+        return Status {
+            tone: None,
+            title: "No agent connected".into(),
+            detail: format!("Agent mode is on for {connection}; an agent’s first call here connects it"),
+            chip: None,
+            pill: String::new(),
+            show_it: false,
+            rail_label: steps_label,
+            rail_aria: steps_aria,
+        };
+    }
     let agent = if f.agent.is_empty() { "Agent" } else { f.agent.as_str() };
     let recent = f.step_times.iter().filter(|t| now.signed_duration_since(**t).num_seconds() < RAIL_SLOTS as i64 * SLOT_SECS).count();
     let (steps_label, steps_aria) = steps_words(recent);
@@ -159,6 +183,9 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
     };
     if let Some(what) = working {
         let n = step_no.unwrap_or(0);
+        // The step's name when it has one ("Step 9 · Slow count"), else
+        // what it does (QA D5).
+        let what = f.last_name.clone().unwrap_or(what);
         return Status {
             tone: Some(AgentTone::Working),
             title: format!("{agent} is working"),
@@ -204,7 +231,9 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
         chip: chip(AgentTone::Idle, format!("Idle since {}", clock(at))),
         pill: format!("{agent} · idle on {connection}"),
         show_it: false,
-        rail_label: if recent == 0 { format!("Quiet {}", span(ago - ago % 60)) } else { steps_label },
+        // Idle is a minute's quiet at least: the rail shows its older steps,
+        // its label how long it has been quiet (canvas Header, Idle).
+        rail_label: format!("Quiet {}", span(ago - ago % 60)),
         rail_aria: steps_aria,
     }
 }
@@ -263,6 +292,16 @@ mod tests {
         Local.with_ymd_and_hms(2026, 12, 9, h, m, s).unwrap()
     }
 
+    /// QA D3: before any agent came, it says so; never "Agent just
+    /// connected".
+    #[test]
+    fn before_any_agent_it_says_none_is_connected() {
+        let s = status(&StatusFacts::default(), &HoldFacts::default(), "Shop", at(15, 0, 0));
+        assert_eq!((s.title.as_str(), s.tone, s.chip.is_none(), s.pill.as_str()), ("No agent connected", None, true, ""));
+        let came = StatusFacts { agent: "Claude Code".into(), ..Default::default() };
+        assert_eq!(status(&came, &HoldFacts::default(), "Shop", at(15, 0, 0)).title, "Claude Code just connected");
+    }
+
     fn facts(state: AgentState, steps: &[DateTime<Local>]) -> StatusFacts {
         StatusFacts {
             agent: "Claude Code".into(),
@@ -283,6 +322,9 @@ mod tests {
         assert_eq!(s.title, "Claude Code is working");
         assert_eq!(s.detail, "Step 1 · Running statement 3 of retest.sql");
         assert_eq!(s.chip.unwrap().text.as_ref(), "Working · step 1");
+        // QA D5: a named step says its name, not "Running a statement".
+        let named = StatusFacts { last_name: Some("Slow count".into()), ..f.clone() };
+        assert_eq!(status(&named, &held, "Local Postgres", start + chrono::Duration::milliseconds(400)).detail, "Step 1 · Slow count");
         let s = status(&f, &held, "Local Postgres", start + chrono::Duration::seconds(4));
         assert_eq!(s.title, "Claude Code is active");
         assert_eq!(s.detail, "Last step 4 s ago · Ran statement 2 of retest.sql");
@@ -331,12 +373,30 @@ mod tests {
     }
 
     #[test]
-    fn the_rail_counts_steps_per_ten_seconds_newest_right() {
+    fn the_rail_counts_steps_per_twenty_seconds_over_ten_minutes_newest_right() {
         let now = at(15, 0, 0);
-        let slots = rail(&[now - chrono::Duration::seconds(3), now - chrono::Duration::seconds(5), now - chrono::Duration::seconds(25), now - chrono::Duration::minutes(6)], now);
+        let ago = |s: i64| now - chrono::Duration::seconds(s);
+        let slots = rail(&[ago(3), ago(5), ago(25), ago(6 * 60), ago(11 * 60)], now);
         assert_eq!(slots[RAIL_SLOTS - 1], 2);
-        assert_eq!(slots[RAIL_SLOTS - 3], 1);
-        assert_eq!(slots.iter().map(|n| *n as usize).sum::<usize>(), 3);
+        assert_eq!(slots[RAIL_SLOTS - 2], 1);
+        assert_eq!(slots[RAIL_SLOTS - 19], 1, "6 minutes ago is still on the rail");
+        assert_eq!(slots.iter().map(|n| *n as usize).sum::<usize>(), 4, "11 minutes ago is off it");
+        let f = facts(AgentState::Idle, &[ago(30), ago(10)]);
+        let s = status(&f, &HoldFacts { held: true, left: None }, "Shop", now);
+        assert_eq!((s.rail_label.as_str(), s.rail_aria.as_str()), ("2 steps in 10 min", "2 steps in 10 minutes"));
+    }
+
+    #[test]
+    fn each_step_falls_in_one_slot_as_the_rail_counts_it() {
+        let now = at(15, 0, 0);
+        let ago = |s: i64| now - chrono::Duration::seconds(s);
+        let slots = rail(&[ago(25), ago(35)], now);
+        let picked = RAIL_SLOTS - 2;
+        assert_eq!(slots[picked], 2);
+        assert_eq!((slot_of(now, ago(25)), slot_of(now, ago(35)), slot_of(now, ago(5))), (Some(picked), Some(picked), Some(RAIL_SLOTS - 1)));
+        assert_eq!(slot_of(now, ago(11 * 60)), None, "off the rail");
+        let later = now + chrono::Duration::seconds(45);
+        assert_eq!(slot_of(later, ago(25)), Some(picked - 2), "the rail moves left as time goes");
     }
 
     #[test]

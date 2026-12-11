@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Activity, a session</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.side}}"><dc-import name="Activity" theme="{{theme}}" scene="session" open="{{open}}" height="{{h}}" hint-size="370px,1920px"></dc-import></div>
+  <section aria-label="Claude Code · Terminal 2" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    <div style="{{s.tabsRow}}"><span style="{{s.tab}}">Terminal 2</span><span style="{{s.tabOff}}">orders.sql</span></div>
+    <div style="{{s.thead}}"><span style="{{s.dot}}"></span><span style="{{s.fg}}">Connected</span><span>localhost:5432</span><span>pid 41830, own connection</span></div>
+    <div style="{{s.strip}}"><span style="{{s.who}}">Claude Code</span><span>&nbsp;is working in this tab with you · step 7</span></div>
+    <div style="{{s.term}}">
+      <div style="{{s.mutedLine}}">Claude Code · Count today’s orders</div>
+      <div>SELECT count(*) FROM orders WHERE created_at &gt;= current_date;</div>
+      <div style="{{s.mutedLine}}">(1 row)</div>
+      <div style="height: 10px"></div>
+      <div style="{{s.mutedLine}}">Claude Code · Mark paid · allowed by you 16:41:18</div>
+      <div>UPDATE orders SET status = 'paid' WHERE id IN (2, 7, 9);</div>
+      <div style="{{s.mutedLine}}">UPDATE 3</div>
+      <div style="{{s.greenLine}}">Committed automatically 16:41:20 · Always allow Claude Code’s commits</div>
+      <div style="height: 10px"></div>
+      <div style="{{s.greenLine}}">Reconnected by Claude Code 16:53:09 · own connection, pid 41830.</div>
+      <div style="{{s.selBlock}}">
+        <div style="{{s.mutedLine}}">Claude Code · Find late refunds · step 6</div>
+        <div>SELECT id, refund_at FROM refunds WHERE refund_at &lt; now() - interval '14 days' …</div>
+        <div style="{{s.redLine}}">ERROR:  column "refund_at" does not exist</div>
+      </div>
+      <div style="height: 10px"></div>
+      <div style="{{s.mutedLine}}">You</div>
+      <div>SELECT column_name FROM information_schema.columns WHERE table_name = 'refunds';</div>
+      <div style="{{s.mutedLine}}">(4 rows)</div>
+      <section aria-label="Claude Code asks you" style="{{s.qcard}}">
+        <div style="{{s.qhead}}"><span style="{{s.who}}">Claude Code</span><span style="{{s.mutedSans}}">asks you · step 7</span></div>
+        <div style="{{s.qtext}}">Should I also archive orders older than two years?</div>
+        <label style="{{s.opt}}"><input type="radio" name="q7" style="margin: 0"> Yes, archive them</label>
+        <label style="{{s.opt}}"><input type="radio" name="q7" style="margin: 0"> No, leave them</label>
+        <label style="{{s.opt}}"><input type="radio" name="q7" style="margin: 0"> Something else…</label>
+        <div style="display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px"><dc-import name="Button" theme="{{theme}}" label="Skip" variant="ghost" hint-size="44px,24px"></dc-import><dc-import name="Button" theme="{{theme}}" label="Answer ↵" variant="primary" hint-size="76px,24px"></dc-import></div>
+      </section>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"open":{"editor":"text","default":"error"},"$preview":{"width":1280,"height":1920}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    // Tokens from lib/jn.js only; the terminal fragment is context, not a component of this canvas.
+    const j = window.JN.theme(dark ? 'dark' : 'light');
+    const t = Object.assign({}, j, { agentTint: j.tone.agent.faint });
+    const mono = j.mono;
+    const s = {
+      root: 'width: 1280px; height: 1920px; display: flex; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px;',
+      side: 'flex: none; width: 370px; border-right: 1px solid ' + t.border + ';',
+      tabsRow: 'flex: none; display: flex; height: 36px; align-items: flex-end; gap: 2px; padding: 0 12px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      tab: 'height: 30px; display: inline-flex; align-items: center; padding: 0 14px; background: ' + t.bg + '; border: 1px solid ' + t.border + '; border-bottom: 0; border-radius: 6px 6px 0 0; margin-bottom: -1px; font-weight: 500;',
+      tabOff: 'height: 30px; display: inline-flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + ';',
+      thead: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      dot: 'width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';',
+      fg: 'color: ' + t.fg + '; font-weight: 500;',
+      strip: 'flex: none; display: flex; align-items: center; height: 32px; padding: 0 16px; background: ' + t.agentTint + '; border-bottom: 1px solid ' + t.border + ';',
+      who: 'font-weight: 500; color: ' + t.primary + ';',
+      term: 'flex: 1; padding: 14px 16px 14px 30px; font-family: ' + mono + '; font-size: 12.5px; line-height: 22px; color: ' + t.fg + '; font-variant-ligatures: none;',
+      mutedLine: 'color: ' + t.mutedFg + ';',
+      greenLine: 'color: ' + t.green + ';',
+      redLine: 'color: ' + t.red + ';',
+      qcard: 'margin: 16px 0 0 -14px; max-width: 560px; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px;',
+      qhead: 'display: flex; gap: 6px; align-items: baseline;',
+      mutedSans: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      qtext: 'font-weight: 500; margin-bottom: 2px;',
+      opt: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px;',
+      ghost: 'height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: ' + t.fg + '; font: 500 12px Inter, sans-serif;',
+      selBlock:'margin: 10px 0 0 -14px; padding: 4px 14px 6px 12px; border-left: 2px solid ' + t.primary + '; background: ' + t.sel + '; border-radius: 0 6px 6px 0;'
+    };
+    return { s, theme: dark ? 'dark' : 'light', open: this.props.open ?? 'error', h: 1920 };
+  }
+}
+</script>
+</body>
+</html>

@@ -1359,14 +1359,8 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
                         by: jnana_terminal::RunBy::Agent,
                         title: format!("select {i}"),
                         reason: format!("Step {i}"),
-                        tab: None,
-                        block: None,
-                        file: None,
                         outcome: Some("done".into()),
-                        name: None,
-                        sql: None,
-                        tag: None,
-                        queries: Vec::new(),
+                        ..Entry::default()
                     };
                     s.push(id, entry, cx);
                 }
@@ -1405,6 +1399,285 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
     assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
 }
 
+/// The Agent page's log (canvas agent activity): the agent's steps on one
+/// thread under its reason, the tabs' counts and filters, an exact answer
+/// opened in place, and a waiting step that only points (nothing to open).
+#[gpui_kit::test]
+fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry, Told};
+    let ui = boot(cx);
+    let id = profile().id;
+    let entry = |step: u32, title: &str, reason: &str, name: Option<&str>, outcome: Option<&str>, tag: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        title: title.into(),
+        reason: reason.into(),
+        outcome: outcome.map(str::to_string),
+        name: name.map(str::to_string),
+        tag: tag.map(str::to_string),
+        ..Entry::default()
+    };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, entry(1, "Opened Terminal 2", "find the late refunds", None, None, None), cx);
+            let told = Told { sub: "Shop answered on the second try.".into(), answer: r#"{"status":"connected","attempts":2}"#.into(), at: chrono::Local::now(), failed: false };
+            s.push_told(id, entry(2, "Reconnected Shop", "", None, Some("connected"), None), told, cx);
+            s.push(id, entry(3, "select refund_at from refunds", "", Some("Find late refunds"), Some("error"), None), cx);
+            s.push(id, entry(4, "insert into archive select 1", "", Some("Archive 2023"), None, Some("waiting")), cx);
+        });
+    });
+    cx.run_until_parked();
+    // Drawn, whether or not scrolled into view (the log follows its end).
+    let labels = |w: &gpui_kit::Window| w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect::<Vec<_>>();
+    ui.look(cx, |w, _| {
+        let all = labels(w);
+        assert!(all.iter().any(|l| l == "Why: “find the late refunds”"), "one thread under its reason: {all:?}");
+        assert!(all.iter().any(|l| l.starts_with("steps 1–4 · ")), "the thread's steps: {all:?}");
+        assert!(all.iter().any(|l| l == "ran “Find late refunds”"), "a named run says what it ran: {all:?}");
+        for ix in 0..4 {
+            assert!(shown(w, format!("agent-entry-{ix}")), "entry {ix} under All");
+        }
+        assert!(w.try_find("agent-entry-3-answer").is_none(), "a waiting step has nothing to open");
+        assert!(shown(w, "agent-entry-3-wait"), "it points to where it waits");
+        assert!(w.try_find("agent-entry-1-answer-lines").is_none(), "answers start closed");
+    });
+    // Problems: only the failed run, still under its thread's head.
+    // The test panel is narrower than the tabs: the last is reached with
+    // the keyboard (the tab list roves with the arrow keys, Return picks).
+    ui.click_label(cx, "Needs you");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Needs you", "a click picks a tab");
+    ui.press(cx, "end");
+    ui.press(cx, "enter");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems", "End, then Return, picks the last tab");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-2"), "the error is a problem");
+        assert!(!shown(w, "agent-entry-0") && !shown(w, "agent-entry-3"), "nothing else under Problems: {:?}", labels(w));
+        assert!(labels(w).iter().any(|l| l.starts_with("step 3 · ")), "its head names its step");
+    });
+    ui.press(cx, "left");
+    ui.press(cx, "left");
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what waits for you");
+    });
+    ui.press(cx, "home");
+    ui.press(cx, "enter");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "All");
+    // The exact answer opens in place.
+    ui.click(cx, "agent-entry-1-answer");
+    ui.look(cx, |w, _| assert!(shown(w, "agent-entry-1-answer-lines"), "the answer the agent got shows under its entry"));
+}
+
+/// QA crash (69162a6, 3 of 3): a log with two heads of one agent (its
+/// thread, another agent's refusal, its thread again; a presence line
+/// between) drew two a11y nodes with one id and panicked. Each head, mark,
+/// stamp and fact list now has its own id: the log draws, both heads and
+/// both refusals with their marks, same words and all.
+#[gpui_kit::test]
+fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let step = |step: u32, actor: &str, title: &str, tag: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        actor: Some(actor.into()),
+        title: title.into(),
+        reason: "find the late refunds".into(),
+        name: Some("Mark paid".into()),
+        outcome: Some("UPDATE 3".into()),
+        tag: tag.map(str::to_string),
+        queries: vec![("Mark paid".into(), "update orders set paid = true".into())],
+        ..Entry::default()
+    };
+    let refused = || Entry { by: jnana_terminal::RunBy::Agent, actor: Some("Codex".into()), title: "Was refused".into(), outcome: Some("not run: connection busy".into()), ..Entry::default() };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.push(id, step(1, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+            s.push(id, refused(), cx);
+            s.push(id, step(2, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+            s.push(id, refused(), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Jnana, None, "Turned agent mode on".into(), "At once, because you always allow Claude Code on Shop."), cx);
+            s.push(id, step(3, "Claude Code", "update orders set paid = true", Some("approved")), cx);
+        });
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        assert!(labels.iter().filter(|l| *l == "CC").count() >= 2, "a mark on each head of Claude Code: {labels:?}");
+        assert!(labels.iter().filter(|l| l.starts_with("You allowed it")).count() >= 2, "the same stamp on two steps: {labels:?}");
+        // Drawn, whether or not scrolled into view (the log follows its end).
+        for ix in 0..6 {
+            assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
+        }
+        assert!(w.try_find("agent-entry-1-mark").is_some() && w.try_find("agent-entry-3-mark").is_some(), "each refusal leads with its own mark");
+    });
+}
+
+/// QA crashes 4 and 5 (same duplicate id as 1–3, the same two heads of one
+/// agent): (4) the user's "Always allow Claude Code's edits" on the card is
+/// a line of theirs between the agent's thread and its approved run, with
+/// an async ask still waiting; (5) presence lines (mode on, it connected)
+/// then its thread, the user's line, its thread again. Each draws, a head
+/// per thread.
+#[gpui_kit::test]
+fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    let step = |step: u32, title: &str, tag: Option<&str>, outcome: Option<&str>| Entry {
+        step: Some(step),
+        by: jnana_terminal::RunBy::Agent,
+        actor: Some("Claude Code".into()),
+        title: title.into(),
+        reason: "test the approval".into(),
+        name: Some("Touch three".into()),
+        tag: tag.map(str::to_string),
+        outcome: outcome.map(str::to_string),
+        ..Entry::default()
+    };
+    let yours = |title: &str| Entry { by: jnana_terminal::RunBy::You, title: title.into(), ..Entry::default() };
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            // 5: presence first.
+            s.push(id, Entry::presence(jnana_terminal::RunBy::You, None, "You turned agent mode on".into(), ""), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code connected".into(), ""), cx);
+            s.push(id, step(1, "select count(*) from orders", None, Some("1 row")), cx);
+            s.push(id, step(2, "update orders set status = status", Some("dry run"), Some("UPDATE 3")), cx);
+            // 4: the user's Always allow, then the approved run and a
+            // question that still waits.
+            s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
+            s.push(id, step(3, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
+            s.push(id, Entry { tag: Some(jnana::agent_log::QUESTION.into()), name: None, outcome: None, ..step(4, "Asked: Keep going?", None, None) }, cx);
+            s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
+            s.push(id, step(5, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
+        });
+    });
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        assert!(labels.iter().filter(|l| *l == "CC").count() >= 3, "a head per thread of Claude Code: {labels:?}");
+        assert!(labels.iter().any(|l| l == "asks you a question"), "the waiting question: {labels:?}");
+        for ix in 0..9 {
+            assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
+        }
+    });
+}
+
+/// The Agent page's header (canvas Header): while the agent waits, its
+/// line is a link that brings the terminal forward; Stop shows only while
+/// it works; a rail slot picked selects its steps in the log; and Release
+/// opened from elsewhere (the strip's "Release connection…") puts the
+/// focus on Cancel, so Return never releases.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentState, AgentSteps, Entry};
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal in front");
+    ui.press(cx, "secondary-t");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), None, "a query tab in front of it");
+    let weak = terminal.downgrade();
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            let entry = Entry {
+                step: Some(1),
+                by: jnana_terminal::RunBy::Agent,
+                title: "Mark paid".into(),
+                reason: "mark the paid ones".into(),
+                tab: Some(weak),
+                ..Entry::default()
+            };
+            s.push(id, entry, cx);
+            s.set_state(id, AgentState::WaitingOk("Mark paid, in Terminal".into()), cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Waiting: the line is the link; no Stop.
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-waits-in"), "the waiting line links to where it waits");
+        assert!(!shown(w, "agent-stop-all"), "Stop only while it works");
+    });
+    ui.click(cx, "agent-waits-in");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminal.clone()), "the link brings its terminal forward");
+
+    // Working: Stop shows.
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_state(id, AgentState::Working("Running a statement".into()), cx)));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "agent-stop-all"), "Stop while it works"));
+    // Stop reaches the cancel: the statement running in its terminal (a
+    // simulated session that never answers) stops.
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_| None))));
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    assert!(terminal.read_with(cx, |t, _| t.is_running()), "a statement runs in its terminal");
+    ui.click(cx, "agent-stop-all");
+    assert!(!terminal.read_with(cx, |t, _| t.is_running()), "Stop cancelled it");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").label(), Some("Step 1: mark paid"), "its step number in its label"));
+
+    // The rail: the newest slot holds the step; picking it selects it.
+    let last = jnana::agent_status::RAIL_SLOTS - 1;
+    ui.act(cx, |w, cx| w.within("agent-rail").click(("tick", last), cx));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.rail_picked(id)), [0], "the slot's step is picked");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "and selected in the log"));
+
+    // Release from elsewhere: Cancel has the focus.
+    cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
+    cx.run_until_parked();
+    let ws = ui.workspace.clone();
+    ui.act(cx, |window, cx| ws.update(cx, |ws, cx| ws.request_release(id, window, cx)));
+    ui.look(cx, |_, _| ());
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-release-cancel"), "the confirmation is open");
+        assert_eq!(w.find("agent-release-cancel").focused(), Some(true), "Cancel has the focus");
+    });
+}
+
+/// Entry points (canvas agent activity, EntryPoints): "Show agent
+/// activity" brings the Agent page back from another view, only while the
+/// connection in front is in agent mode; a block's label opens the page
+/// with its step selected and its exact answer open.
+#[gpui_kit::test]
+fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppContext) {
+    use jnana::agent_steps::{AgentSteps, Entry, Told};
+    use jnana::workspace::{ShellCommand, SidebarView};
+    let ui = boot(cx);
+    let id = profile().id;
+    let run = |ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::ShowAgentActivity, window, cx)));
+    ui.press(cx, "secondary-shift-d");
+    run(&ui, cx);
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database, "not in agent mode: nothing to show");
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(id, "Claude Code", cx);
+            let told = Told { sub: String::new(), answer: r#"{"status":"done"}"#.into(), at: chrono::Local::now(), failed: false };
+            s.push_told(id, Entry { step: Some(1), by: jnana_terminal::RunBy::Agent, title: "Opened Terminal 2".into(), ..Entry::default() }, told, cx);
+        });
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    ui.press(cx, "secondary-shift-d");
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database);
+    run(&ui, cx);
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent, "the command brings the page back");
+    ui.press(cx, "secondary-shift-d");
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.show_agent_step_answer(id, 1, window, cx)));
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-entry-0").selected(), Some(true), "its step selected");
+        assert!(shown(w, "agent-entry-0-answer-lines"), "its exact answer open");
+    });
+}
+
 /// With a query tab in front, a file run grows its one Activity entry in
 /// place (its statements, then its outcome): the list still follows while
 /// the user is at the bottom, and keeps their place when scrolled up.
@@ -1421,14 +1694,8 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
         by: jnana_terminal::RunBy::Agent,
         title: format!("Ran file {i}"),
         reason: format!("Step {i}"),
-        tab: None,
-        block: None,
         file,
-        outcome: None,
-        name: None,
-        sql: None,
-        tag: None,
-        queries: Vec::new(),
+        ..Entry::default()
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));

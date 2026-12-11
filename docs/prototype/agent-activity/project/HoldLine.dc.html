@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HoldLine</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <span style="{{s.glyph}}"><dc-import name="Icon" icon="link" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></span>
+  <div style="{{s.text}}"><div style="{{s.line}}">{{line}}</div><div style="{{s.sub}}">{{sub}}</div></div>
+  <span style="{{s.btnCol}}">
+    <dc-import name="IconButton" icon="release" tone="danger" variant="outline" label="{{release}}" theme="{{theme}}" hint-size="26px,26px"></dc-import>
+    <sc-if value="{{confirm}}" hint-placeholder-val="{{ false }}">
+      <span style="{{s.pop}}"><dc-import name="ConfirmPopover" title="{{confirmTitle}}" lines="{{confirmLines}}" theme="{{theme}}" hint-size="288px,230px"></dc-import></span>
+    </sc-if>
+  </span>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"line":{"editor":"text","default":"Holds Shop since 16:40"},"sub":{"editor":"text","default":"1 terminal, nothing else open"},"release":{"editor":"text","default":"Release Shop from Claude Code"},"confirm":{"editor":"boolean","default":false},"confirmLines":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":342,"height":48}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const release = this.props.release ?? 'Release Shop from Claude Code';
+    const cl = this.props.confirmLines ?? '';
+    return {
+      theme, line: this.props.line ?? 'Holds Shop since 16:40', sub: this.props.sub ?? '1 terminal, nothing else open', release,
+      confirm: this.props.confirm === true || this.props.confirm === 'true', confirmTitle: release + '?', confirmLines: cl,
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid ' + t.border + '; font-family: ' + t.sans + ';',
+        glyph: 'flex: none; width: 12px; display: inline-flex; justify-content: center;',
+        text: 'flex: 1; min-width: 0;',
+        line: 'font-size: 13px; line-height: 20px; color: ' + t.fg + ';',
+        sub: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        btnCol: 'position: relative; flex: none; width: 26px; display: inline-flex; justify-content: center;',
+        pop: 'position: absolute; top: 32px; right: 0; z-index: 10;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

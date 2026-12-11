@@ -51,7 +51,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
+    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -111,6 +111,9 @@ pub enum ShellCommand {
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
+    /// Shows the Agent page of the connection in front, while it is in
+    /// agent mode (the palette's "Show agent activity"); nothing otherwise.
+    ShowAgentActivity,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
     /// Asks for folders of .sql files to add to the connection in front, in
@@ -231,10 +234,15 @@ pub struct Workspace {
     agent_activity_scroll: gpui_kit::ScrollHandle,
     agent_activity_seen: std::cell::Cell<Option<(Uuid, usize)>>,
     /// Canvas agent-status: the connection whose Release confirmation is
-    /// open, its Cancel (which keeps the focus), the 1 s status tick and
-    /// what it last drew.
+    /// open, the 1 s status tick and what it last drew.
     release_confirm: Option<Uuid>,
-    release_cancel_focus: FocusHandle,
+    /// The steps of the step rail's picked slot (canvas Header: a click or
+    /// ← → picks one; the log selects its steps), by entry index.
+    agent_rail_pick: Option<(Uuid, Vec<usize>)>,
+    /// A rail pick waits to bring its first step into view.
+    agent_scroll_to_pick: std::cell::Cell<bool>,
+    /// The log's tab in front and the exact answers open.
+    agent_log: agent_ui::LogState,
     agent_ticker: Option<gpui_kit::Task<()>>,
     agent_tick: agent_status_ui::StatusTick,
     /// Details of one table or view, at the window's right edge.
@@ -567,7 +575,9 @@ impl Workspace {
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
-            release_cancel_focus: cx.focus_handle(),
+            agent_rail_pick: None,
+            agent_scroll_to_pick: Default::default(),
+            agent_log: Default::default(),
             agent_ticker: None,
             agent_tick: Default::default(),
             inspector,
@@ -1273,6 +1283,11 @@ impl Workspace {
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
             ShellCommand::ShowScriptsView => self.show_sidebar_view(SidebarView::Scripts, cx),
+            ShellCommand::ShowAgentActivity => {
+                if self.agent_activity_available(cx) {
+                    self.show_sidebar_view(SidebarView::Agent, cx);
+                }
+            }
             ShellCommand::AddFolder => {
                 self.show_sidebar_view(SidebarView::Scripts, cx);
                 self.scripts_view.update(cx, |view, cx| view.add_folder(window, cx));
@@ -3561,6 +3576,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowScriptsView, window, cx| {
                 this.run_command(ShellCommand::ShowScriptsView, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowAgentActivity, window, cx| {
+                this.run_command(ShellCommand::ShowAgentActivity, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RefreshSidebar, window, cx| {
                 this.run_command(ShellCommand::RefreshSidebar, window, cx)

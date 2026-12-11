@@ -144,7 +144,8 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
     let dock = PaneLayout::global(cx).output_dock();
     let dark = cx.theme().is_dark();
     let terminal = front_terminal(&workspace, cx);
-    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx));
+    let agent_activity = workspace.upgrade().is_some_and(|ws| ws.read(cx).agent_activity_available(cx));
+    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref(), dbeaver_unread(cx), agent_activity);
     let view = cx.new(|cx| {
         let mut view = PaletteView::new(workspace, open, commands, scope, window, cx);
         view.set_for_terminal(for_terminal);

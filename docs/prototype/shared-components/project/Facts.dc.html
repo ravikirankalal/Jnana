@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FactList and Disclosure</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">FactList</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · FactList wraps DescriptionList::horizontal().label_width(px(90.)).bordered(false) · label column 6 rem (90 px) · 12 px · values wrap</div>
+    <div style="{{s.cap}}">Values: plain, a tone (Result only), mono for ids and pids</div>
+    <div style="{{s.panel}}"><dc-import name="FactList" items="Result=Connected=success; Attempts=2 of 3 (the first didn’t answer); Session=pid 41830=mono; Why=“the server restarted”" hint-size="320px,72px"></dc-import></div>
+    <div style="{{s.panel}}"><dc-import name="FactList" items="Result=Not run: connection busy=warning; Holder=Claude Code, since 16:40" hint-size="320px,36px"></dc-import></div>
+    <div style="{{s.panel}}"><dc-import name="FactList" items="Result=Error 42703=danger; Asked for=Shop copy; Used=Shop" hint-size="320px,54px"></dc-import></div>
+    <div style="{{s.rules}}">Rules: one label width everywhere in a panel (90 px); a longer label wraps, it never widens the column. Only the Result row takes a tone. No colons after labels.</div>
+    <div style="{{s.cap}}">Used in</div>
+    <div style="{{s.sm}}">Agent activity entries · palette connection preview · history facts · terminal approval · merge sheet</div>
+  </div>
+  <div style="{{s.col}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">Disclosure</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · Disclosure wraps Collapsible + Button::link().xsmall() · body mono 11 px on bg, one field per line</div>
+    <div style="{{s.cap}}">Closed (the default)</div>
+    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{no}}" hint-size="320px,20px"></dc-import></div>
+    <div style="{{s.cap}}">Open</div>
+    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{yes}}" lines="&quot;status&quot;:|&quot;error&quot;,; &quot;code&quot;:|&quot;connection_busy&quot;,; &quot;message&quot;:|&quot;Claude Code is working on Shop since 16:40.&quot;" hint-size="320px,84px"></dc-import></div>
+    <div style="{{s.rules}}">Rules: label is the thing inside (“Exact answer”), never “Details” or “More”. Opens in place; nothing else moves but what follows it.</div>
+    <div style="{{s.cap}}">Used in</div>
+    <div style="{{s.sm}}">Every Agent activity entry (the answer the agent got) · later: Messages’ raw server error</div>
+  </div>
+  <div style="{{s.today}}">
+    <div style="{{s.todayHead}}"><span style="font-weight: 600">Today: nine fact lists, eight label widths</span></div>
+    <sc-for list="{{widths}}" as="w" hint-placeholder-count="9">
+      <div style="{{s.wRow}}"><div style="{{w.bar}}"><span>{{w.label}}</span></div><span style="{{s.mutedSm}}">{{w.where}}</span></div>
+    </sc-for>
+    <div style="{{s.todayHead}}"><span style="font-weight: 600">Today: the exact answer</span></div>
+    <div style="{{s.sm}}">Kept only for a reconnect (push_told in reconnect.rs), drawn raw under the entry. Every other step keeps none.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const widths = [
+      [44, 'merge sheet “Now / After” (px 44)'], [60, 'terminal search (4 rem)'], [84, 'palette preview, query waiting list (5.6 rem)'], [90, 'terminal approval (6 rem): the rule'],
+      [120, 'palette conn preview, history facts (8 rem)'], [120, 'merge diff (px 120)'], [157, 'always allow (10.5 rem)'], [240, 'always allow (16 rem)']
+    ].map(([px, where]) => ({ label: px + ' px', where, bar: 'flex: none; width: ' + px + 'px; height: 20px; display: flex; align-items: center; padding-left: 6px; box-sizing: border-box; border-radius: 4px; font-size: 11px; color: ' + (px === 90 ? t.primary : t.mutedFg) + '; background: ' + (px === 90 ? t.tone.agent.tint : t.muted) + '; white-space: nowrap;' }));
+    return {
+      yes: true, no: false, widths,
+      s: {
+        root: 'width: 1440px; height: 720px; box-sizing: border-box; padding: 40px 48px; display: grid; grid-template-columns: 400px 400px minmax(0, 1fr); gap: 40px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        col: 'display: flex; flex-direction: column; gap: 10px; min-width: 0;',
+        head: 'display: flex; align-items: center; gap: 12px;', title: 'font-size: 22px; line-height: 28px; font-weight: 600;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500;',
+        code: 'font-family: ' + t.mono + '; font-size: 11.5px; line-height: 17px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        cap: 'margin-top: 6px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';',
+        panel: 'padding: 12px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        rules: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        sm: 'font-size: 12px; line-height: 17px;', mutedSm: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        today: 'display: flex; flex-direction: column; gap: 8px; padding-left: 32px; border-left: 1px dashed ' + t.border + ';',
+        todayHead: 'margin-top: 4px;',
+        wRow: 'display: flex; align-items: center; gap: 12px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

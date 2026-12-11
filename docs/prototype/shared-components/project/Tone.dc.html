@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tone</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.head}}"><div style="{{s.title}}">Tone</div><span style="{{s.badge}}">New, waiting for review</span><span style="{{s.code}}">jnana_ui::Tone { Muted, Normal, Success, Warning, Danger, Info, Agent } · fg() tint() faint() line() icon()</span></div>
+  <div style="{{s.muted}}">One list of meanings for every surface. A tone gives a text colour and three backgrounds at fixed strengths; nothing else may type an opacity.</div>
+  <div style="{{s.strengths}}">
+    <sc-for list="{{strengths}}" as="g" hint-placeholder-count="3"><div style="{{s.strength}}"><span style="font-weight: 600">{{g.name}}</span><span style="{{s.mutedSm}}">{{g.value}}</span><span style="{{s.mutedSm}}">{{g.use}}</span></div></sc-for>
+  </div>
+  <div style="{{s.table}}">
+    <div style="{{s.headRow}}"><span>Tone</span><span>Icon</span><span>fg</span><span>tint</span><span>faint</span><span>line</span><span>In use</span><span>Replaces</span></div>
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="7">
+      <div style="{{r.style}}">
+        <span style="font-weight: 500">{{r.name}}</span>
+        <span style="{{s.cellIcon}}"><dc-import name="Icon" icon="{{r.icon}}" tone="{{r.key}}" size="small" hint-size="14px,14px"></dc-import><span style="{{s.mutedSm}}">{{r.iconName}}</span></span>
+        <span style="{{r.fgStyle}}">{{r.fgText}}</span>
+        <span style="{{r.tintStyle}}">{{r.sample}}</span>
+        <span style="{{r.faintStyle}}">{{r.sample}}</span>
+        <span style="{{r.lineStyle}}">{{r.sample}}</span>
+        <span style="{{s.sm}}">{{r.use}}</span>
+        <span style="{{s.mutedSm}}">{{r.replaces}}</span>
+      </div>
+    </sc-for>
+  </div>
+  <div style="{{s.todayHead}}"><span style="font-weight: 600">Today</span><span style="{{s.mutedSm}}">Six tone enums and inline maps, and 20+ hand-typed tints. The primary hue alone is used at eight strengths:</span></div>
+  <div style="{{s.today}}">
+    <sc-for list="{{today}}" as="d" hint-placeholder-count="8"><div style="{{s.todayItem}}"><div style="{{d.style}}"></div><span style="font-weight: 500">{{d.a}}</span><span style="{{s.mutedSm}}">{{d.where}}</span></div></sc-for>
+  </div>
+  <div style="{{s.enums}}">
+    <sc-for list="{{enums}}" as="e" hint-placeholder-count="7"><div style="{{s.enum}}"><span style="{{s.code}}">{{e.name}}</span><span style="{{s.sm}}">{{e.vars}}</span></div></sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1060}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const A = window.JN.alpha;
+    const cols = 'grid-template-columns: 90px 120px 110px 120px 120px 120px minmax(0, 1fr) minmax(0, 1fr);';
+    const info = {
+      muted: ['Muted', 'none (ring)', 'Quiet lines, times, labels, Not connected', 'StatusTone::Muted, Tone::Muted, LabelTone::Detail'],
+      normal: ['Normal', '—', 'Body text, plain values', 'StatusTone::Normal'],
+      success: ['Success', 'AppIcon::Success', 'Ran, Committed, Connected', 'Tone::Success (palette, messages), StatusTone::Success'],
+      warning: ['Warning', 'AppIcon::Warning', 'Needs you, refused, Uncommitted, Staging', 'Tone::Warning, LabelTone::Warning, Txn, approval tone'],
+      danger: ['Danger', 'AppIcon::Error', 'Errors, Production, Release', 'Tone::Danger, Failed, Production, LabelTone::Error'],
+      info: ['Info', 'AppIcon::Info', 'News that isn’t a warning: Reconnected, a merge note', 'Tone::Info, LabelTone::Notice, primary_tint'],
+      agent: ['Agent', 'AppIcon::Agent', 'The agent’s name, its rail, strips and chips, selection', 'AgentTone::Working, agent_tint, agent_line, 0.07 strips']
+    };
+    const rows = window.JN.TONES.map((key, i) => {
+      const tn = t.tone[key];
+      const [name, iconName, use, replaces] = info[key];
+      const chip = (bg, border) => 'display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 6px; background: ' + bg + '; color: ' + tn.fg + '; font-size: 12px; font-weight: 500;' + (border ? ' box-shadow: inset 0 0 0 1px ' + border + ';' : '');
+      return {
+        key, name, icon: tn.icon === 'none' ? 'none' : tn.icon, iconName, use, replaces,
+        fgText: tn.fg.startsWith('#') ? tn.fg : 'fg', fgStyle: 'font-family: ' + t.mono + '; font-size: 11.5px; color: ' + tn.fg + ';',
+        sample: name, tintStyle: chip(tn.tint), faintStyle: chip(tn.faint), lineStyle: chip(tn.faint, tn.line),
+        style: 'display: grid; ' + cols + ' column-gap: 14px; align-items: center; padding: 8px 14px; font-size: 12.5px; line-height: 18px; border-top: 1px solid ' + t.border + ';' + (i % 2 ? ' background: ' + t.chrome + ';' : '')
+      };
+    });
+    const strengths = [
+      { name: 'tint', value: '16 % dark · 12 % light', use: 'Pills, notices, selection, the pointer row. Today’s warning_tint, primary_tint, danger_tint.' },
+      { name: 'faint', value: '8 % dark · 6 % light', use: 'Strips and boxes that sit under content: the agent strip, Always allow’s box. Today’s agent_tint.' },
+      { name: 'line', value: '35 % dark · 30 % light', use: 'A tinted box’s border. Today’s agent_line.' }
+    ];
+    const today = [
+      ['0.06', 'light agent_tint'], ['0.07', 'query, table, terminal agent strips, reconnect strip, block note'], ['0.08', 'dark agent_tint'], ['0.10', 'editor range tint'],
+      ['0.12', 'agent_chip, merge option, allow chip'], ['0.14', 'agent edit range'], ['0.16', 'edit strip (typed, not primary_tint)'], ['0.35–0.45', 'borders: agent_line, terminal view']
+    ].map(([a, where]) => ({ a, where, style: 'height: 36px; border-radius: 6px; background: ' + A(t.primary, parseFloat(a)) + '; box-shadow: inset 0 0 0 1px ' + t.border + ';' }));
+    const enums = [
+      ['AgentTone', 'Working · Active · Waiting · Idle · Left'], ['palette::conns::Tone', 'Success · Warning · Danger · Muted (+ ✓ ! ✕ ○ –)'],
+      ['terminal::prompt::Tone', 'Primary · Muted · Txn · Failed · Production'], ['block::LabelTone', 'Notice · Warning · Error · Detail'],
+      ['offline::StatusTone', 'Muted · Normal · Success'], ['query::messages::Tone', 'Success · Error · Info · Muted · Warning · Unknown'],
+      ['inline maps', 'approval tone, header_state: no enum']
+    ].map(([name, vars]) => ({ name, vars }));
+    return {
+      rows, strengths, today, enums,
+      s: {
+        root: 'width: 1440px; height: 1060px; box-sizing: border-box; padding: 40px 48px; display: flex; flex-direction: column; gap: 16px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        head: 'display: flex; align-items: center; gap: 14px;', title: 'font-size: 22px; line-height: 28px; font-weight: 600;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500;',
+        code: 'font-family: ' + t.mono + '; font-size: 11.5px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        muted: 'color: ' + t.mutedFg + ';', mutedSm: 'color: ' + t.mutedFg + '; font-size: 12px; line-height: 17px;', sm: 'font-size: 12px; line-height: 17px;',
+        strengths: 'display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;',
+        strength: 'display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
+        headRow: 'display: grid; ' + cols + ' column-gap: 14px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';',
+        cellIcon: 'display: inline-flex; align-items: center; gap: 6px;',
+        todayHead: 'display: flex; align-items: baseline; gap: 12px; margin-top: 8px; padding-top: 16px; border-top: 1px dashed ' + t.border + ';',
+        today: 'display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px;',
+        todayItem: 'display: flex; flex-direction: column; gap: 4px;',
+        enums: 'display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px;',
+        enum: 'display: flex; flex-direction: column; padding: 8px 12px; border-radius: 6px; background: ' + t.chrome + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent activity</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <aside aria-label="Agent" style="{{s.aside}}">
+    <sc-if value="{{chrome}}" hint-placeholder-val="{{ true }}">
+      <dc-import name="StatusHeader" theme="{{theme}}" tone="{{h.tone}}" ring="{{h.ring}}" working="{{h.working}}" title="{{h.title}}" sub="{{h.sub}}" sub-link="{{h.subLink}}" action="{{h.action}}" slots="{{h.slots}}" hot="{{h.hot}}" rail-label="{{h.railLabel}}" hold="{{h.hold}}" hold-sub="{{h.holdSub}}" allow="{{h.allow}}" hint-size="370px,170px"></dc-import>
+      <dc-import name="SectionHeader" theme="{{theme}}" label="Agent activity" hint-size="370px,28px"></dc-import>
+      <dc-import name="Tabs" theme="{{theme}}" items="{{tabs}}" value="{{tab}}" hint-size="370px,31px"></dc-import>
+    </sc-if>
+    <div style="{{s.list}}">
+      <sc-for list="{{items}}" as="it" hint-placeholder-count="8">
+        <sc-if value="{{it.isCap}}" hint-placeholder-val="{{ false }}"><div style="{{s.cap}}">{{it.cap}}</div></sc-if>
+        <sc-if value="{{it.isGap}}" hint-placeholder-val="{{ false }}"><div style="{{s.gap}}"><dc-import name="Divider" theme="{{theme}}" label="{{it.text}}" hint-size="346px,16px"></dc-import></div></sc-if>
+        <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}"><dc-import name="RailHead" theme="{{theme}}" actor="{{it.who}}" meta="{{it.meta}}" why="{{it.why}}" hint-size="358px,44px"></dc-import></div></sc-if>
+        <sc-if value="{{it.isEmpty}}" hint-placeholder-val="{{ false }}"><dc-import name="EmptyState" theme="{{theme}}" icon="agent" title="Nothing yet" body="{{it.text}}" hint-size="358px,150px"></dc-import></sc-if>
+        <sc-if value="{{it.isEntry}}" hint-placeholder-val="{{ true }}">
+          <dc-import name="EventRow" theme="{{theme}}" icon="{{it.icon}}" tone="{{it.tone}}" actor="{{it.actor}}" actor-kind="{{it.actorKind}}" mark="{{it.mark}}" text="{{it.text}}" time="{{it.time}}" link="{{it.link}}" link-icon="{{it.linkIcon}}" link-detail="{{it.linkDetail}}" sentence="{{it.sentence}}" quote="{{it.quote}}" stamp="{{it.stamp}}" facts="{{it.facts}}" pointer="{{it.pointer}}" answer="{{it.answer}}" answer-open="{{it.answerOpen}}" hover="{{it.hover}}" variant="{{it.variant}}" quiet="{{it.quiet}}" rail="{{it.rail}}" rail-end="{{it.railEnd}}" selected="{{it.selected}}" hint-size="358px,100px"></dc-import>
+        </sc-if>
+      </sc-for>
+    </div>
+    <sc-if value="{{chrome}}" hint-placeholder-val="{{ true }}"><dc-import name="Legend" theme="{{theme}}" agents="{{agents}}" hint-size="370px,36px"></dc-import></sc-if>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["session","problems","needs","empty","specA","specB","specC","specD"],"default":"session"},"open":{"editor":"text","default":"none"},"height":{"editor":"number","default":1920},"$preview":{"width":370,"height":1920}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const t = window.JN.theme(theme);
+    const scene = this.props.scene ?? 'session';
+    const open = this.props.open ?? 'none';
+    const height = this.props.height ?? 1920;
+    const T2 = 'Terminal 2';
+    const ans = pairs => pairs.map(([k, v], i) => '"' + k + '":|' + v + (i < pairs.length - 1 ? ',' : '')).join('; ');
+    // One entry, drawn by EventRow. In a thread (rail) the actor is left out: the thread head names the agent.
+    // Jnana keeps its name (another author); an agent outside a thread leads with its mark.
+    const E = (o) => ({
+      isEntry: true,
+      icon: o.icon || 'success', tone: o.tone || 'muted',
+      actor: o.label || (o.rail ? (o.by === 'jnana' ? 'Jnana' : (o.actor || '')) : (o.actor || '')),
+      actorKind: o.by === 'jnana' ? 'jnana' : (o.by === 'you' ? 'you' : 'agent'),
+      mark: !o.rail && o.by !== 'jnana' && o.by !== 'you' && o.actor ? o.actor : '',
+      text: o.text, time: o.time || '',
+      link: o.link || '', linkIcon: o.linkIcon || 'terminal', linkDetail: o.block ? '· ' + o.block : '',
+      sentence: o.sentence || '', quote: o.quote || '', stamp: o.stamp || '', facts: o.facts || '', pointer: o.pointer || '',
+      answer: o.answer ? ans(o.answer) : '', answerOpen: !!o.id && o.id === open,
+      hover: !!o.hover, variant: o.compact ? 'compact' : 'full', quiet: !!o.compact, rail: !!o.rail, railEnd: !!o.end,
+      selected: !!o.selected
+    });
+    const G = (who, meta, why) => ({ isGroup: true, who, meta, why: why ? 'Why: ' + why : '' });
+    const GAP = (text) => ({ isGap: true, text });
+    const CAP = (cap) => ({ isCap: true, cap });
+    const R = (v, tone) => 'Result=' + v + (tone ? '=' + tone : '');
+
+    const S = {
+      modeOn: E({ by: 'you', actor: 'You', compact: true, icon: 'power', tone: 'success', text: 'turned agent mode on', time: '16:39:02' }),
+      joined: E({ actor: 'Claude Code', compact: true, icon: 'plug', tone: 'success', text: 'connected', time: '16:39:02' }),
+      open: E({ id: 'open', rail: true, icon: 'terminal', tone: 'agent', text: 'opened Terminal 2', time: '16:40:02', link: T2,
+        sentence: 'Its own terminal on Shop, pid 41822.', answer: [['step', '1'], ['status', '"opened"'], ['terminal', '2'], ['pid', '41822']] }),
+      count: E({ id: 'count', rail: true, icon: 'success', tone: 'success', text: 'ran “Count today’s orders”', time: '16:40:05', link: T2, block: 'block 1',
+        sentence: '1 row: 142 orders so far today.', answer: [['step', '2'], ['status', '"done"'], ['rows', '1'], ['data', '[[142]]']] }),
+      reads: E({ rail: true, compact: true, icon: 'eye', tone: 'muted', text: '› read Terminal 2 twice', time: '16:40:30' }),
+      dry: E({ id: 'dry', rail: true, icon: 'flask', tone: 'agent', text: 'dry-ran “Mark paid”', time: '16:40:41', link: T2, block: 'block 2',
+        sentence: 'It would update 3 rows. Jnana rolled the dry run back; nothing was saved.', answer: [['step', '3'], ['status', '"dry_run"'], ['rows_affected', '3'], ['rolled_back', 'true']] }),
+      mark: E({ id: 'mark', rail: true, icon: 'success', tone: 'success', text: 'ran “Mark paid”', time: '16:41:19', link: T2, block: 'block 3',
+        stamp: 'You allowed it at 16:41:18, in Terminal 2.', sentence: 'Updated 3 rows, not yet committed.', answer: [['step', '4'], ['status', '"done"'], ['approved', '"user"'], ['rows_affected', '3'], ['transaction', '"open"']] }),
+      commit: E({ id: 'commit', rail: true, end: true, by: 'jnana', icon: 'database', tone: 'success', text: 'committed “Mark paid”', time: '16:41:20', link: T2, block: 'block 4',
+        sentence: 'Committed at once, because you always allow Claude Code’s commits on Shop. 3 rows saved.', facts: R('Committed automatically', 'success'),
+        answer: [['commit.status', '"committed"'], ['commit.by', '"always_allow"'], ['commit.ended_by', '"jnana"']] }),
+      busy: E({ id: 'busy', actor: 'Codex', icon: 'ban', tone: 'warning', text: 'was refused', time: '16:42:10',
+        sentence: 'Claude Code holds Shop since 16:40, so nothing Codex asked ran here.', facts: R('Not run: connection busy', 'warning'),
+        answer: [['status', '"error"'], ['code', '"connection_busy"'], ['message', '"Claude Code is working on Shop since 16:40."']] }),
+      merge: E({ id: 'merge', rail: true, by: 'jnana', label: 'Jnana:', icon: 'merge', tone: 'muted', text: 'Shop copy is now Shop', time: '16:53:02',
+        sentence: 'It asked for Shop copy, which you merged into Shop at 16:50; Jnana used Shop and said so.', facts: 'Asked for=Shop copy; Used=Shop',
+        answer: [['connection_merged.was', '"Shop copy"'], ['connection_merged.now', '"Shop"']] }),
+      reconnect: E({ id: 'reconnect', rail: true, icon: 'plug', tone: 'success', text: 'reconnected Shop', time: '16:53:09', link: T2,
+        sentence: 'Shop answered on the second try; Terminal 2 is connected again.', facts: R('Connected', 'success') + '; Attempts=2 of 3 (the first didn’t answer); Session=pid 41830=mono; Why=“the server restarted”',
+        answer: [['status', '"connected"'], ['connection', '"Shop"'], ['pid', '41830'], ['attempts', '2'], ['by', '"agent"']] }),
+      error: E({ id: 'error', rail: true, icon: 'error', tone: 'danger', text: 'ran “Find late refunds”', time: '16:53:15', link: T2, block: 'block 6', selected: scene === 'session',
+        sentence: 'The server refused it: column “refund_at” does not exist. Nothing changed.', facts: R('Error 42703', 'danger'),
+        answer: [['step', '6'], ['status', '"error"'], ['sqlstate', '"42703"'], ['message', '"column refund_at does not exist"']] }),
+      // Waiting: only the pointer. The question is quoted once, in its tab; the log quotes it after you answer.
+      ask: E({ id: 'ask', rail: true, end: true, icon: 'ask', tone: 'warning', text: 'asks you a question', time: '16:55:02', pointer: 'Answer in Terminal 2' })
+    };
+    const J = (o) => E(Object.assign({ by: 'jnana' }, o));
+
+    // The page header, per scene (StatusHeader). Rail: 30 slots of 20 s, the last 10 minutes, newest right.
+    const rail = (marks) => { const a = new Array(30).fill(0); Object.keys(marks).forEach(k => { a[Number(k)] = marks[k]; }); return a.join(','); };
+    let h = { tone: 'warning', ring: false, working: false, title: 'Claude Code is waiting for you', sub: 'Step 7 · a question in Terminal 2', subLink: true, action: '',
+      slots: rail({ 23: 2, 29: 1 }), hot: false, railLabel: 'Waiting 20 s', hold: 'Holds Shop since 16:40', holdSub: '1 terminal (Terminal 2), nothing else open', allow: 'commits' };
+    let items = [];
+    let tabs = 'All:13, Needs you:1:warning, Changes:2, Problems:2';
+    let tab = 'All';
+    if (scene === 'session') {
+      items = [S.modeOn, S.joined, G('Claude Code', 'steps 1–4 · 16:40', '“count today’s orders and mark the paid ones”'), S.open, S.count, S.reads, S.dry, S.mark, S.commit, S.busy, GAP('10 min later'),
+        G('Claude Code', 'steps 5–7 · 16:53', '“find the refunds that are late”'), S.merge, S.reconnect, S.error, S.ask];
+    } else if (scene === 'problems') {
+      tab = 'Problems';
+      items = [Object.assign({}, S.busy, { hover: true }), G('Claude Code', 'step 6 · 16:53', '“find the refunds that are late”'), Object.assign({}, S.error, { railEnd: true })];
+    } else if (scene === 'needs') {
+      tab = 'Needs you';
+      items = [G('Claude Code', 'step 7 · 16:55', '“find the refunds that are late”'), S.ask];
+    } else if (scene === 'empty') {
+      tabs = 'All, Needs you, Changes, Problems';
+      h = { tone: 'success', ring: false, working: false, title: 'Claude Code just connected', sub: 'It hasn’t done anything yet', subLink: false, action: '',
+        slots: rail({}), hot: false, railLabel: 'No steps in 10 min', hold: 'Holds Shop since 16:39', holdSub: 'Nothing open yet', allow: '' };
+      items = [S.modeOn, S.joined, { isEmpty: true, text: 'What Claude Code does on Shop shows here, step by step, with its reasons and where it happened.' }];
+    } else if (scene === 'specA') {
+      items = [
+        CAP('run · done'), S.count,
+        CAP('run · with your OK'), S.mark,
+        CAP('run · under Always allow'), E({ rail: true, icon: 'success', tone: 'success', text: 'ran “Fix Alice’s email”', time: '16:58:40', link: T2, block: 'block 7', stamp: 'Ran at once, because you always allow Claude Code’s edits on Shop.', sentence: 'Updated 1 row.', answer: [['status', '"done"']] }),
+        CAP('run · error (selected: answer button shown)'), Object.assign({}, S.error, { selected: true }),
+        CAP('run · stopped by you'), E({ rail: true, icon: 'stop', tone: 'muted', text: 'ran “Rebuild the totals”', time: '17:02:11', link: T2, block: 'block 8', stamp: 'You stopped it at 17:02:15, after 4 s.', sentence: 'Stopped before it finished. Nothing changed.', answer: [['status', '"cancelled"'], ['by', '"user"']] }),
+        CAP('dry_run'), S.dry,
+        CAP('explain'), E({ rail: true, icon: 'plan', tone: 'agent', text: 'explained “Count today’s orders”', time: '17:04:20', link: T2, block: 'block 9', sentence: 'Index Only Scan on orders_created_idx. Nothing ran.', answer: [['status', '"done"']] }),
+        CAP('held COMMIT · waits for you'), E({ rail: true, icon: 'clock', tone: 'warning', text: 'asked to commit “Mark paid”', time: '17:05:00', sentence: '3 updated rows stay uncommitted until you choose.', pointer: 'Commit or Roll back in Terminal 2' }),
+        CAP('automatic COMMIT · Jnana, in the thread'), S.commit,
+        CAP('automatic rollback · Jnana, in the thread'), J({ rail: true, end: true, icon: 'undo', tone: 'warning', text: 'rolled back “Mark paid”', time: '17:22:00', link: T2, block: 'block 3', sentence: 'Open 5 minutes with no Commit; its 3 updated rows were undone.', facts: R('Rolled back automatically', 'warning'), answer: [['status', '"rolled_back"'], ['by', '"jnana"']] })
+      ];
+    } else if (scene === 'specB') {
+      items = [
+        CAP('ask_to_run · waiting'), E({ rail: true, icon: 'clock', tone: 'warning', text: 'asks you to run “Archive 2023”', time: '17:06:00', pointer: 'Run it from your prompt in Terminal 2' }),
+        CAP('ask_to_run · you ran it'), E({ rail: true, icon: 'success', tone: 'success', text: 'asked you to run “Archive 2023”', time: '17:06:40', link: T2, block: 'block 10', stamp: 'You ran it at 17:06:40, as proposed.', sentence: 'Inserted 1,204 rows.', answer: [['status', '"ran"'], ['edited', 'false']] }),
+        CAP('ask_to_run · declined'), E({ rail: true, icon: 'ban', tone: 'muted', text: 'asked you to run “Drop the archive”', time: '17:07:10', stamp: 'You chose Don’t run at 17:07:10.', facts: R('Not run: you declined'), answer: [['status', '"declined"']] }),
+        CAP('ask_user · waiting (no quote, no answer button)'), S.ask,
+        CAP('ask_user · answered (quoted once, with your answer)'), E({ rail: true, icon: 'ask', tone: 'success', text: 'asked you a question', time: '17:08:00', quote: '“Should I also archive orders older than two years?”', stamp: 'You answered at 17:08:31: “Only the shipped ones.”', answer: [['status', '"answered"'], ['answer', '"Only the shipped ones."']] }),
+        CAP('a write waiting for your OK'), E({ rail: true, icon: 'clock', tone: 'warning', text: 'wants to run “Mark paid”', time: '17:09:00', sentence: 'An UPDATE of 3 rows. Nothing runs until you choose.', pointer: 'Allow or Don’t run in Terminal 2' }),
+        CAP('a write on Production'), E({ rail: true, icon: 'clock', tone: 'warning', text: 'wants to run “Void order 4”', time: '17:09:20', sentence: 'Production asks every time; no Always allow.', pointer: 'Type its name in Terminal 2' }),
+        CAP('wait_transaction · ended by you'), E({ rail: true, icon: 'success', tone: 'success', text: 'waited for your Commit', time: '17:09:30', link: T2, stamp: 'You committed at 17:09:44.', facts: R('Committed', 'success'), answer: [['status', '"committed"']] }),
+        CAP('table_review · waiting'), E({ rail: true, end: true, icon: 'clock', tone: 'warning', text: 'asks you to review 2 changes', time: '17:14:05', pointer: 'Review in the orders tab' }),
+        CAP('turn-on ask · waiting'), E({ actor: 'Claude Code', icon: 'clock', tone: 'warning', text: 'asks to connect', time: '16:38:50', facts: 'Why=“count today’s orders”', pointer: 'Turn on agent mode, in the dialog' }),
+        CAP('turn-on ask · answered'), E({ actor: 'Claude Code', icon: 'power', tone: 'success', text: 'asked to connect', time: '16:38:50', stamp: 'You turned agent mode on at 16:39:02.', answer: [['status', '"on"']] })
+      ];
+    } else if (scene === 'specC') {
+      items = [
+        CAP('open_terminal · opened / took over'), S.open,
+        CAP('edit_file'), E({ rail: true, icon: 'edit', tone: 'agent', text: 'edited lines 4–9 of refunds.sql', time: '17:11:05', link: 'refunds.sql', linkIcon: 'file', block: 'lines 4–9', sentence: '⌘Z in refunds.sql undoes it.', answer: [['status', '"edited"']] }),
+        CAP('run_file · each statement’s result'), E({ rail: true, icon: 'error', tone: 'danger', text: 'ran refunds.sql', time: '17:12:50', link: 'refunds.sql', linkIcon: 'file', sentence: '2 of 3 statements ran; the third failed, so nothing after it ran.', facts: '1 Late refunds=12 rows; 2 Refund total=1 row; 3 Close them=Error 23514=danger', answer: [['statements', '3'], ['failed_at', '3']] }),
+        CAP('run_file card · not run'), E({ rail: true, icon: 'ban', tone: 'muted', text: 'asked to run refunds.sql', time: '17:13:30', link: 'refunds.sql', linkIcon: 'file', stamp: 'You chose Don’t run at 17:13:41.', facts: R('Not run: none of its 3 statements'), answer: [['status', '"declined"']] }),
+        CAP('table_edit'), E({ rail: true, icon: 'table', tone: 'agent', text: 'edited 2 cells of orders', time: '17:14:02', link: 'orders', linkIcon: 'table', block: '2 rows', sentence: 'Not saved yet: they wait for your Review.', answer: [['status', '"pending"']] }),
+        CAP('export'), E({ rail: true, icon: 'download', tone: 'success', text: 'exported late-refunds.csv', time: '17:15:00', link: 'refunds.sql', linkIcon: 'file', block: 'result 1', sentence: '12 rows, 5 columns, into exports/.', answer: [['status', '"exported"']] }),
+        CAP('catalog steps · one quiet line each'),
+        E({ rail: true, compact: true, icon: 'search', tone: 'muted', text: 'searched for “refund”', time: '17:10:01' }),
+        E({ rail: true, compact: true, icon: 'table', tone: 'muted', text: 'described public.refunds', time: '17:10:02' }),
+        CAP('reads · one folded line per turn'), S.reads,
+        CAP('reconnect (exact answer open)'), Object.assign({}, S.reconnect, { answerOpen: true }),
+        CAP('reconnect · stopped by you'), E({ rail: true, end: true, icon: 'stop', tone: 'muted', text: 'reconnect stopped', time: '17:16:00', link: T2, stamp: 'You stopped it after attempt 1 of 3.', sentence: 'Nothing ran; Reconnect is yours.', answer: [['status', '"stopped"'], ['by', '"user"']] })
+      ];
+    } else if (scene === 'specD') {
+      items = [
+        CAP('connection_busy · another agent, outside the thread'), S.busy,
+        CAP('read_only (new in the log)'), E({ rail: true, icon: 'ban', tone: 'warning', text: 'was refused “Void order 4”', time: '17:31:00', link: T2, sentence: 'Shop is Read only for agents, so it wasn’t sent.', facts: R('Not run: read only', 'warning'), answer: [['code', '"read_only"']] }),
+        CAP('user_prompt_open (new)'), E({ rail: true, icon: 'ban', tone: 'warning', text: 'was refused in Terminal 2', time: '17:32:10', link: T2, sentence: 'You were typing in its prompt, so Jnana didn’t run over it.', facts: R('Not run: your prompt was open', 'warning'), answer: [['code', '"user_prompt_open"']] }),
+        CAP('transaction_open (new)'), E({ rail: true, icon: 'ban', tone: 'warning', text: 'was refused “Close the month”', time: '17:33:00', link: T2, sentence: 'A transaction is open in Terminal 2; it has to end first.', facts: R('Not run: transaction open', 'warning'), answer: [['code', '"transaction_open"']] }),
+        CAP('connection merged (new)'), Object.assign({}, S.merge, { railEnd: true }),
+        CAP('presence · you turned it on, it connected'), S.modeOn, S.joined,
+        CAP('presence · Always allow turned it on'), J({ actor: 'Jnana', icon: 'power', tone: 'success', text: 'turned agent mode on', time: '16:38:50', stamp: 'At once, because you always allow Claude Code on Shop.' }), Object.assign({}, S.joined, { time: '16:38:50' }),
+        CAP('presence · you turned agent mode off (new)'), E({ by: 'you', actor: 'You', compact: true, icon: 'power', tone: 'muted', text: 'turned agent mode off', time: '17:40:00' }), E({ actor: 'Claude Code', compact: true, icon: 'stop', tone: 'muted', text: 'stopped', time: '17:40:00' }),
+        CAP('presence · you released Shop'), E({ by: 'you', actor: 'You', compact: true, icon: 'release', tone: 'muted', text: 'released Shop; Terminal 2 is yours', time: '17:41:00' }),
+        CAP('presence · left (new)'), E({ actor: 'Claude Code', compact: true, icon: 'leave', tone: 'muted', text: 'left (its session ended)', time: '17:45:12' })
+      ];
+    }
+    return {
+      theme, h, items, tabs, tab, agents: scene === 'empty' || scene === 'needs' ? 'Claude Code' : 'Claude Code, Codex',
+      chrome: !scene.startsWith('spec'),
+      s: {
+        root: 'width: 370px; height: ' + height + 'px; display: flex; overflow: hidden; background: ' + t.chrome + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        aside: 'flex: none; width: 370px; display: flex; flex-direction: column; background: ' + t.chrome + ';',
+        list: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 1px; padding: 8px 6px 12px;',
+        cap: 'margin: 14px 2px 4px; font-family: ' + t.mono + '; font-size: 10.5px; line-height: 14px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        gap: 'margin: 4px 6px 10px;',
+        group: 'margin-top: 4px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

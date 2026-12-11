@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stamp</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.stamp}}"><dc-import name="Icon" icon="person" tone="normal" size="xsmall" theme="{{theme}}" hint-size="12px,12px" style="margin-top: 3px"></dc-import><span>{{text}}</span></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"text":{"editor":"text","default":"You allowed it at 16:41:18, in Terminal 2."},"theme":{"editor":"text","default":"dark"},"$preview":{"width":330,"height":26}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    return {
+      theme, text: this.props.text ?? 'You allowed it at 16:41:18, in Terminal 2.',
+      s: { stamp: 'display: flex; gap: 6px; align-items: flex-start; padding: 3px 8px; border-radius: 0 5px 5px 0; border-left: 2px solid ' + t.fg + '; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 12px; line-height: 18px;' }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -51,6 +51,7 @@ What each level means:
 - **No access:** agents don't see the connection at all.
 - **Read only:** the agent's terminal session is opened read-only, just like a read-only connection's. The server enforces it on PostgreSQL and MySQL; Jnana checks it on Oracle.
 - **Ask before writes (issue #85):** reads run at once. Each write the agent runs is first dry-run (rolled back, shown as a block) and waits in its terminal for the user's Run it or Don't run (Esc); on Production, Run it needs the connection's name typed. The agent hears `approved`, `declined` or `no_answer` (after 10 minutes). Saved preferences keep the levels they had.
+  - **A write that wasn't run has a step of its own.** When the user chooses Don't run, or doesn't answer in 10 minutes, the answer's `step` names a step of that question, shown in the Agent page as "asked you to run …", with the outcome `declined` or `not run: no answer`. The dry run's own step and block are still under `dry_run` (`dry_run.step`, `dry_run.block`; `null` when the user said no before a dry run). This holds for `declined` and `no_answer` only: an answer for a question that was cancelled (Stop, Release) keeps its own shape.
 - **Dry run vs real run:** a dry run is its own block, drawn dashed and grey with ↺, Jnana's added BEGIN/ROLLBACK lines faint ("added by Jnana"), ending "Rolled back. Nothing changed in X." The real run is tagged Ran in green and ends "Ran in X after your OK." (or "and committed."). Each answer stays as a line in the terminal.
 - **Production, two steps:** first "Try it first?" (a click: Dry run or Don't run), then "Run it for real on Production?", which needs the connection's name typed and commits in the same step (Run and commit; no Commit bar after) unless a transaction was already open.
 - **Every write dry-runs first,** at Read and write too: a write whose dry run fails is not run (`status: dry_run_failed`). Writes that run without a question still show the Ran tag, "· without asking · Read and write here".
@@ -241,7 +242,8 @@ When something only the user can do blocks a call, the tool answers instead of h
 The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal` takes `wait_ms` to block for that time instead (default 0).
 
 **Async requests.** The tools that can wait on the user (`ask_user`, `ask_to_run`, `run`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
-- `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once.
+- `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once. When it returns the request's final answer, it also carries `step` and `connection` (the connection id) of the step the request began, unless the tool's own answer already has them.
+- The immediate answer (`{request, status: "pending"}`) can't name the step, because the run hasn't begun one yet. The Agent page keeps both answers on the step, in order: the pending one first, then the one `wait` collected.
 - `requests {}` lists the open ones, with the tool and since when (IST).
 - Requests belong to the agent session, not the socket: they survive a dropped connection for the grace, and `resume` lists them. They go when the session expires, and are not saved across a Jnana restart.
 

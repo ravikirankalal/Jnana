@@ -50,6 +50,14 @@ pub(super) type Res = Result<Value, AgentError>;
 /// answer says so in `connection_merged`. It isn't an error and carries no
 /// hint to retry: the call ran on the kept connection.
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let mark = super::record::mark(cx);
+    let result = run_marked(client, tool, args, t, cx).await;
+    // The log shows what the agent was told (canvas agent activity).
+    super::record::after_call(client, tool, args, &result, mark, t, cx).await;
+    result
+}
+
+async fn run_marked(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let result = match cx.update(|cx| merged_connection_arg(args, cx)) {
         None => run_tool(client, tool, args, t, cx).await,
         Some((was, now, name)) => {
@@ -1242,6 +1250,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         // retest: the held COMMIT's answer had none).
         let reason = str_arg(args, "reason").unwrap_or("").to_string();
         let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, commit, &reason, crate::agent_steps::AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, entry, cx);
         let mut out = if let Some((agent, since)) = &commit_allowed {
             commit_now(&tab, commit, agent, since, Some(step), true, t, cx).await
         } else {
@@ -1372,7 +1381,29 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
                 }
             }
-            super::approval::Approval::Stopped(reply) => return Ok(reply),
+            super::approval::Approval::Stopped(mut reply) => {
+                // Asked on the card and not run (Don't run, or no answer):
+                // a step of its own, so the log keeps what was asked and
+                // what the user chose (QA D8: the entry vanished).
+                let outcome = match reply["status"].as_str() {
+                    Some("declined") => Some("declined"),
+                    Some("no_answer") => Some("not run: no answer"),
+                    _ => None,
+                };
+                if let Some(outcome) = outcome {
+                    let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, str_arg(args, "_title").unwrap_or(&sql), &reason, crate::agent_steps::AgentState::Idle, cx);
+                    super::record::claim_tab(args, &tab, entry, cx);
+                    let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
+                    super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), Some(crate::agent_log::ASKED), cx);
+                    cx.update(|cx| {
+                        let connection = tab.read(cx).connection();
+                        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx));
+                    });
+                    // Its own step: the dry run's stays under dry_run.
+                    reply["step"] = json!(step);
+                }
+                return Ok(reply);
+            }
         }
     }
     let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
@@ -1393,6 +1424,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         crate::agent_steps::AgentState::Working("Running a statement".into()),
         cx,
     );
+    super::record::claim_tab(args, &tab, entry, cx);
     // The step's header is the query's name (board AgentActivity); a dry
     // run or an approved write says so after it.
     let tag = if mark.dry_run {
@@ -1743,7 +1775,40 @@ async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since:
         },
     });
     v["transaction"] = txn.unwrap_or_else(|| json!({ "open": false, "ended": "committed", "ended_by": ended_by, "by": "always_allow" }));
+    if committed && !asked {
+        cx.update(|cx| note_jnana_commit(tab, connection, agent, step, &v, cx));
+    }
     v
+}
+
+/// Jnana's automatic COMMIT, on the agent's thread in the log (canvas
+/// agent activity, Spec (a)): what it committed, why it didn't ask, and
+/// what the agent was told.
+pub(super) fn note_jnana_commit(tab: &Entity<TerminalTab>, connection: Uuid, agent: &str, step: Option<u32>, answer: &Value, cx: &mut App) {
+    let steps = crate::agent_steps::AgentSteps::global(cx);
+    let name = step.and_then(|n| {
+        let s = steps.read(cx);
+        s.step_entry(connection, n).and_then(|ix| s.entries(connection).get(ix)).and_then(|e| e.name.clone())
+    });
+    let conn = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+    let block = tab.read(cx).blocks().last().map(|b| b.id);
+    let entry = crate::agent_steps::Entry {
+        by: jnana_terminal::RunBy::Jnana,
+        title: name.map_or_else(|| "Committed the open transaction".to_string(), |n| format!("Committed “{n}”")),
+        tab: Some(tab.downgrade()),
+        block,
+        outcome: Some("committed automatically".into()),
+        ..Default::default()
+    };
+    let told = crate::agent_steps::Told {
+        sub: format!("Committed at once, because you always allow {agent}’s commits on {conn}."),
+        answer: answer["commit"].to_string(),
+        at: chrono::Local::now(),
+        failed: false,
+    };
+    steps.update(cx, |s, cx| {
+        s.push_told(connection, entry, told, cx);
+    });
 }
 
 /// The gate's first question about the agent's `sql` in terminal `tab`
@@ -2085,6 +2150,12 @@ async fn run_within_wait(client: ClientId, tool: &str, args: &Value, t: &Target,
         })?;
         // Its own answer as it came: a timed_out here is this call's wait.
         if let super::requests::Found::Done(answer) = found {
+            // Its steps carry the answer this call gives.
+            let told = match &answer {
+                Ok(v) => v.clone(),
+                Err(e) => e.to_json(),
+            };
+            cx.update(|cx| super::record::collect(&id, &told, cx));
             return answer;
         }
         if begun.elapsed() > wait && cx.update(|cx| super::approval::request_awaits_user(&id, cx)) {

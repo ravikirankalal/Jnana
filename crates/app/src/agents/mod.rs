@@ -29,6 +29,7 @@ mod result_tools;
 mod table_tools;
 mod peer;
 mod prompts;
+mod record;
 pub mod reconnect;
 pub(crate) mod release;
 mod resume;
@@ -138,7 +139,7 @@ impl Hub {
         cx.global::<GlobalHub>().0.clone()
     }
 
-    fn try_global(cx: &App) -> Option<Entity<Hub>> {
+    pub(crate) fn try_global(cx: &App) -> Option<Entity<Hub>> {
         cx.try_global::<GlobalHub>().map(|g| g.0.clone())
     }
 
@@ -460,6 +461,7 @@ impl Hub {
         let tokens = self.sessions.release(connection);
         for token in &tokens {
             self.set_holds(token, connection, false, cx);
+            record::forget_session(token, cx);
         }
         if !tokens.is_empty() {
             sessions::save(&self.sessions);
@@ -595,6 +597,12 @@ impl Hub {
         let Some(at) = self.clients.iter().position(|c| c.id == id) else { return };
         let client = self.clients.remove(at);
         let _ = client.stream.shutdown(std::net::Shutdown::Both);
+        self.client_left(id, &client.name, cx);
+    }
+
+    /// Client `id` (agent `name`) is gone, its socket closed: what its
+    /// leaving does to its tabs, the log and its session.
+    fn client_left(&mut self, id: ClientId, name: &str, cx: &mut Context<Self>) {
         if let Some(live) = self.live_of(id) {
             let (terminals, files): (Vec<_>, Vec<_>) =
                 (live.terminals.iter().filter_map(WeakEntity::upgrade).collect(), live.files.iter().filter_map(WeakEntity::upgrade).collect());
@@ -608,7 +616,16 @@ impl Hub {
                 file.update(cx, |f, cx| f.set_agent_strip(None, cx));
             }
         }
+        // "Claude Code left (its session ended)" where it was working,
+        // unless another client of that name still is.
+        if !self.clients.iter().any(|c| c.name == name) {
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.left(name, cx));
+        }
         self.resumed.remove(&id);
+        // The answers kept for its uncollected requests go with it.
+        if let Some(token) = self.session_token(id) {
+            record::forget_session(&token, cx);
+        }
         self.sessions.detach(id, chrono::Utc::now());
         sessions::save(&self.sessions);
         self.recount();
@@ -625,6 +642,7 @@ impl Hub {
         }
         for s in &gone {
             self.requests.drop_session(&s.token);
+            record::forget_session(&s.token, cx);
             if let Some(live) = self.live.remove(&s.token) {
                 for tab in live.terminals.iter().filter_map(WeakEntity::upgrade) {
                     tab.update(cx, |t, cx| t.set_agent_holds(false, cx));
@@ -1071,6 +1089,96 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
 
+/// For the headless tests (QA round 2): terminal `tab` becomes the own
+/// terminal of [`hold_for_test`]'s agent, as `open_terminal` makes it (its
+/// session's, with the agent's name on it).
+#[doc(hidden)]
+pub fn give_terminal_for_test(tab: &Entity<TerminalTab>, cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let Some((name, token)) = hub.read(cx).sessions.of_client(TEST_CLIENT).map(|s| (s.name.clone(), s.token.clone())) else { return };
+    let agent = jnana_db::AgentSession { name: name.as_str().into(), read_only: false, ask_writes: false, environment: String::new() };
+    tab.update(cx, |t, cx| t.set_agent(agent, cx));
+    hub.update(cx, |h, cx| h.add_terminal(TEST_CLIENT, tab, cx));
+    tab.update(cx, |t, cx| t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx));
+}
+
+/// For the headless tests (QA round 2): [`hold_for_test`]'s agent's client
+/// goes, as when its socket closes: what Jnana does then (its terminals
+/// say it left, the log says "left", the session waits for the grace).
+#[doc(hidden)]
+pub fn leave_for_test(cx: &mut App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    hub.update(cx, |h, cx| {
+        let name = h.sessions.of_client(TEST_CLIENT).map(|s| s.name.clone()).unwrap_or_default();
+        h.client_left(TEST_CLIENT, &name, cx);
+    });
+}
+
+/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
+/// asks `question` in its terminal `tab` with `async: true`, as `ask_user`
+/// does: the request opens and its at-once answer (`pending`) is noted,
+/// then the request's run begins the question's step. The request id and
+/// the step's index in the log.
+#[doc(hidden)]
+pub async fn ask_async_for_test(tab: &Entity<TerminalTab>, question: &str, cx: &mut gpui_kit::AsyncApp) -> (String, usize) {
+    let (token, id) = cx.update(|cx| {
+        Hub::global(cx).update(cx, |h, _| {
+            let token = h.session_token(TEST_CLIENT).unwrap_or_default();
+            let id = h.requests.open(&token, "ask_user", chrono::Utc::now());
+            (token, id)
+        })
+    });
+    let pending = json!({ "request": id, "status": "pending" });
+    cx.update(|cx| record::answered_at_once(&token, &id, &pending, cx));
+    let (title, connection) = cx.update(|cx| (tab.read(cx).title().to_string(), tab.read(cx).connection()));
+    let waiting = crate::agent_steps::AgentState::Waiting(format!("It asked you a question in {title}"));
+    let (_, ix) = collab_tools::begin_step(tab, jnana_terminal::RunBy::Agent, &format!("Asked: {question}"), "", waiting, cx);
+    record::claim_tab(&json!({ "_request": id }), tab, ix, cx);
+    cx.update(|cx| {
+        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx));
+    });
+    (id, ix)
+}
+
+/// For the headless tests (QA round 2, item 6): the user answers the
+/// question of [`ask_async_for_test`] with `answer`; its run ends as
+/// `ask_user`'s does (the step answered, the agent idle) and the request
+/// is done, for `wait` to collect.
+#[doc(hidden)]
+pub fn answer_async_for_test(id: &str, connection: uuid::Uuid, ix: usize, answer: &str, cx: &mut App) {
+    let steps = crate::agent_steps::AgentSteps::global(cx);
+    let step = steps.read(cx).entries(connection).get(ix).and_then(|e| e.step);
+    steps.update(cx, |s, cx| {
+        s.update(connection, ix, |e| e.outcome = Some("answered".into()), cx);
+        s.set_state(connection, crate::agent_steps::AgentState::Idle, cx);
+    });
+    let result = json!({ "step": step, "status": "answered", "answer": answer });
+    Hub::global(cx).update(cx, |h, _| h.requests.finish(id, Ok(result)));
+}
+
+/// For the headless tests (QA round 2, item 6): [`hold_for_test`]'s agent
+/// calls `wait` on request `id` (no waiting): its answer, or its error as
+/// the agent gets it.
+#[doc(hidden)]
+pub async fn wait_for_test(id: &str, cx: &mut gpui_kit::AsyncApp) -> Value {
+    match wait_tools::wait(TEST_CLIENT, &json!({ "request": id, "wait_ms": 0 }), cx).await {
+        Ok(v) => v,
+        Err(e) => e.to_json(),
+    }
+}
+
+/// For the headless tests (QA round 2, item 5): Jnana commits by itself
+/// after step `step` of the agent in its terminal `tab` (Always allow
+/// commits), answering `answer` (JSON text): Jnana's line on the agent's
+/// thread.
+#[doc(hidden)]
+pub fn note_commit_for_test(tab: &Entity<TerminalTab>, step: Option<u32>, answer: &str, cx: &mut App) {
+    let connection = tab.read(cx).connection();
+    let agent = tab.read(cx).agent_name().unwrap_or("Agent").to_string();
+    let answer: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    tools::note_jnana_commit(tab, connection, &agent, step, &answer, cx);
+}
+
 /// For the headless tests (QA D-A2): the answer [`hold_for_test`]'s agent
 /// gets next for a call that ran to `result` with no connection argument
 /// (a terminal handle), as [`tools::run`] marks it.
@@ -1108,35 +1216,32 @@ pub fn holder(connection: uuid::Uuid, cx: &App) -> Option<(String, chrono::DateT
 }
 
 /// 14i: may `client` work on `connection`? A refusal (`connection_busy`)
-/// leaves the "busy" line in that connection's Activity (canvas Busy):
-/// "Codex was refused: Claude Code is working on Local Postgres since 16:52".
+/// leaves the refused agent's line in that connection's log (canvas agent
+/// activity, Spec (d)): "Codex was refused · Claude Code holds Local
+/// Postgres since 16:52, so nothing Codex asked ran here · Not run:
+/// connection busy", with the refusal it got.
 pub(crate) fn check_hold(client: ClientId, connection: uuid::Uuid, cx: &mut App) -> Result<(), AgentError> {
     let hub = Hub::global(cx);
     let refused = hub.read(cx).check_hold(client, connection, cx);
-    if refused.is_err() {
+    if let Err(e) = &refused {
         let who = hub.read(cx).client_name(client).unwrap_or_default();
         let holder = hub.read(cx).holder(Some(client), connection);
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         if let Some((by, since, _)) = holder {
             let left = hub.read(cx).holder_left(connection);
-            let title = busy_line(&who, &by, &conn, since, left);
-            let steps = crate::agent_steps::AgentSteps::global(cx);
-            steps.update(cx, |s, cx| {
-                let entry = crate::agent_steps::Entry {
-                    step: None,
-                    by: jnana_terminal::RunBy::Agent,
-                    title,
-                    reason: String::new(),
-                    tab: None,
-                    block: None,
-                    file: None,
-                    outcome: Some("refused".into()),
-                    name: None,
-                    sql: None,
-                    tag: None,
-                    queries: Vec::new(),
-                };
-                s.push(connection, entry, cx);
+            // Its own line, by the refused agent (never the holder's), with
+            // what it was told: nothing it asked ran here.
+            let sentence = busy_line(&who, &by, &conn, since, left);
+            let entry = crate::agent_steps::Entry {
+                by: jnana_terminal::RunBy::Agent,
+                actor: Some(who.clone()),
+                title: "Was refused".into(),
+                outcome: Some("not run: connection busy".into()),
+                ..Default::default()
+            };
+            let told = crate::agent_steps::Told { sub: sentence, answer: e.to_json().to_string(), at: chrono::Local::now(), failed: false };
+            crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| {
+                s.push_told(connection, entry, told, cx);
             });
         }
     }
@@ -1160,8 +1265,9 @@ pub(crate) fn claim_file(client: ClientId, file: &Entity<jnana_query::QueryTab>,
     Ok(())
 }
 
-/// The Activity line of a refused agent, the time local (IST here).
-/// `left`: when a holder that left did, and when its hold frees.
+/// What a refused agent's line says (canvas agent activity, Spec (d)), the
+/// time local (IST here). `left`: when a holder that left did, and when
+/// its hold frees.
 fn busy_line(
     who: &str,
     holder: &str,
@@ -1170,11 +1276,15 @@ fn busy_line(
     left: Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)>,
 ) -> String {
     if let Some((at, frees)) = left {
-        return format!("{who} was refused {connection}: held by a {holder} session that left at {} (frees {})", sessions::ist(at), sessions::ist(frees));
+        return format!(
+            "A {holder} session that left at {} still holds {connection} (it frees at {}), so nothing {who} asked ran here.",
+            sessions::ist(at),
+            sessions::ist(frees)
+        );
     }
     let at = sessions::ist(since);
     let at = at.trim_end_matches(" IST");
-    format!("{who} was refused: {holder} is working on {connection} since {at}")
+    format!("{holder} holds {connection} since {at}, so nothing {who} asked ran here.")
 }
 
 /// Release on terminal `tab`'s strip: the session no longer has it.
@@ -1533,12 +1643,12 @@ mod tests {
     #[test]
     fn a_refused_agent_leaves_the_busy_line() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-12-08T11:22:00Z").unwrap().with_timezone(&chrono::Utc);
-        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Codex was refused: Claude Code is working on Local Postgres since 16:52");
+        assert_eq!(super::busy_line("Codex", "Claude Code", "Local Postgres", since, None), "Claude Code holds Local Postgres since 16:52, so nothing Codex asked ran here.");
         // A holder that left: when it left and when it frees.
         let left = Some((since + chrono::Duration::minutes(1), since + chrono::Duration::minutes(16)));
         assert_eq!(
             super::busy_line("Claude Code", "Claude Code", "Local Oracle", since, left),
-            "Claude Code was refused Local Oracle: held by a Claude Code session that left at 16:53 IST (frees 17:08 IST)"
+            "A Claude Code session that left at 16:53 IST still holds Local Oracle (it frees at 17:08 IST), so nothing Claude Code asked ran here."
         );
     }
 }

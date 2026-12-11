@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tabs</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="tablist" style="{{s.bar}}">
+  <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="4">
+    <button type="button" role="tab" aria-selected="{{tb.sel}}" style="{{tb.style}}">{{tb.label}}<span style="{{tb.countStyle}}">{{tb.count}}</span></button>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"items":{"editor":"text","default":"All:12, Needs you:1:warning, Changes:2, Problems:2"},"value":{"editor":"text","default":"All"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":370,"height":31}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const value = this.props.value ?? 'All';
+    const raw = this.props.items ?? 'All:12, Needs you:1:warning, Changes:2, Problems:2';
+    const list = Array.isArray(raw) ? raw : String(raw).split(',').map(x => { const [label, count, tone] = x.trim().split(':'); return { label, count, tone }; });
+    const tabs = list.map(it => {
+      const sel = it.label === value;
+      const toneFg = it.tone ? t.tone[it.tone].fg : t.mutedFg;
+      return {
+        label: it.label, count: it.count ? String(it.count) : '', sel: sel ? 'true' : 'false',
+        style: 'display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0; margin-bottom: -1px; border: 0; border-bottom: 2px solid ' + (sel ? t.primary : 'transparent') + '; background: transparent; color: ' + (sel ? t.fg : t.mutedFg) + '; font: ' + (sel ? 500 : 400) + ' 13px ' + t.sans + '; cursor: pointer;',
+        countStyle: 'font-size: 11.5px; color: ' + toneFg + ';'
+      };
+    });
+    return { tabs, s: { bar: 'width: 100%; box-sizing: border-box; display: flex; gap: 14px; padding: 0 14px; border-bottom: 1px solid ' + t.border + ';' } };
+  }
+}
+</script>
+</body>
+</html>

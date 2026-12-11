@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Activity, every entry</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <sc-for list="{{cols}}" as="c" hint-placeholder-count="4">
+    <div style="{{s.col}}">
+      <div style="{{s.colHead}}">{{c.title}}</div>
+      <div style="{{s.panel}}"><dc-import name="Activity" theme="{{theme}}" scene="{{c.scene}}" open="{{c.open}}" height="{{h}}" hint-size="370px,1800px"></dc-import></div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1720,"height":1900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const t = window.JN.theme(dark ? 'dark' : 'light');
+    const s = {
+      root: 'width: 1720px; height: 1900px; display: flex; gap: 40px; padding: 28px 40px; box-sizing: border-box; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: Inter, sans-serif;',
+      col: 'flex: none; width: 370px; display: flex; flex-direction: column; gap: 10px;',
+      colHead: 'font-size: 15px; font-weight: 600; line-height: 22px;',
+      panel: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; height: 1800px;'
+    };
+    const cols = [
+      { title: 'Runs, and Jnana’s acts for them', scene: 'specA', open: 'none' },
+      { title: 'Asks: a pointer, then a quote and your stamp', scene: 'specB', open: 'none' },
+      { title: 'Tabs, files, reads, reconnects', scene: 'specC', open: 'none' },
+      { title: 'Refusals, merges, presence', scene: 'specD', open: 'none' }
+    ];
+    return { s, cols, theme: dark ? 'dark' : 'light', h: 1800 };
+  }
+}
+</script>
+</body>
+</html>

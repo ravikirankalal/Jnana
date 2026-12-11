@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana design system</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; align-items: flex-end; gap: 16px">
+    <dc-import name="Icon" icon="database" tone="agent" size="large" hint-size="20px,20px"></dc-import>
+    <div style="display: flex; flex-direction: column; gap: 2px">
+      <div style="font-size: 28px; line-height: 34px; font-weight: 600">Jnana design system</div>
+      <div style="{{s.muted}}">The components every Jnana mockup is built from. Dark first. First set: what the Agent page’s log needs.</div>
+    </div>
+  </div>
+  <div style="{{s.rules}}">
+    <div style="{{s.rule}}"><div style="{{s.ruleNum}}">1</div><div><b>Reuse, don’t redraw.</b> A mockup takes components from this canvas (copy the component file and <span style="{{s.code}}">lib/jn.js</span>, then <span style="{{s.code}}">&lt;dc-import&gt;</span> it). Colours, tones and icons come only from <span style="{{s.code}}">lib/jn.js</span>.</div></div>
+    <div style="{{s.rule}}"><div style="{{s.ruleNum}}">2</div><div><b>Missing one? Add it here first,</b> marked “New, waiting for review”, and list it in the report. A mockup relies on it as settled only after you approve it.</div></div>
+    <div style="{{s.rule}}"><div style="{{s.ruleNum}}">3</div><div><b>GPUI Kit first.</b> Each component names the kit component it wraps in crates/ui. Custom only where the kit has none or a custom one is clearly better; the reason is written on its board.</div></div>
+  </div>
+  <div style="{{s.table}}">
+    <div style="{{s.headRow}}"><span>Component</span><span>Kind</span><span>Code: Kit as is, or crates/ui: to build</span><span>What it is for</span><span>Status</span></div>
+    <sc-for list="{{rows}}" as="r" hint-placeholder-count="16">
+      <div style="{{r.style}}"><span style="font-weight: 500">{{r.name}}</span><span style="{{s.mutedSm}}">{{r.kind}}</span><span style="{{r.kitStyle}}">{{r.kit}}</span><span>{{r.purpose}}</span><span style="{{s.badge}}">New, waiting for review</span></div>
+    </sc-for>
+  </div>
+  <div style="{{s.muted}}">Primitives are single pieces; composites are fixed arrangements of primitives that every screen uses the same way. Each board shows variants, states and tones, where it will be used, and today’s copies it replaces.</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1400}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const data = [
+      ['Tone', 'token set', 'crates/ui: to build · enum Tone, wraps theme colours', 'The one list of meanings: Muted, Normal, Success, Warning, Danger, Info, Agent; fg, tint, faint, line and an icon each.'],
+      ['Icon', 'primitive', 'Kit as is · Icon::new(AppIcon::…)', 'Lucide icons by name, coloured by a tone.'],
+      ['StatusDot', 'primitive', 'crates/ui: to build · StatusDot', 'An 8 px state dot, filled or a ring.'],
+      ['Tabs', 'primitive', 'Kit as is · TabBar::underline(), Tab::suffix', 'Filter tabs with a count after each label.'],
+      ['SectionHeader', 'primitive', 'crates/ui: to build · SectionHeader', 'A panel section’s name, optional meta on the right.'],
+      ['LinkButton', 'primitive', 'crates/ui: to build · wraps Button::link()', 'Names a place and goes there: Terminal 2 · block 6 ›.'],
+      ['IconButton', 'primitive', 'crates/ui: to build · wraps Button::ghost/outline', 'An icon-only action; its label is required.'],
+      ['FactList', 'primitive', 'crates/ui: to build · wraps DescriptionList', 'Label and value pairs; one label width.'],
+      ['Disclosure', 'primitive', 'crates/ui: to build · wraps Collapsible', 'A closed “Exact answer”; opens the raw lines in place.'],
+      ['EmptyState', 'primitive', 'crates/ui: to build · wraps Empty', 'Nothing here yet: icon, title, one line, optional action.'],
+      ['Stamp', 'primitive', 'crates/ui: to build · no kit equivalent', 'Your answer to an agent’s step, in ink.'],
+      ['PointerRow', 'primitive', 'crates/ui: to build · custom row', 'Waiting for you in a tab; one click goes there. No decision buttons.'],
+      ['Divider', 'primitive', 'Kit as is · Separator::horizontal().label()', 'A labelled break in a log: 12 min later.'],
+      ['Button', 'primitive', 'Kit as is · Button::small().primary | outline | ghost | danger', 'Text buttons: Show it, Stop, Revoke, Cancel, Release connection. (New)'],
+      ['Spinner', 'primitive', 'Kit as is · Spinner::new().xsmall()', 'Working, in place of the state dot. (New)'],
+      ['AgentMark', 'primitive', 'crates/ui: to build · initials box', 'Tells agents apart: CC, Cx. Starts a thread, leads an entry outside one. (New)'],
+      ['StepRail', 'primitive', 'crates/ui: to build · ticks + label', 'Steps per 20 s slot over the last 10 minutes; hover and click a slot. (New)'],
+      ['ConfirmPopover', 'primitive', 'Kit as is · Popover + Button', 'Confirms a hard-to-undo action; lists what it does; Cancel holds focus. (New)'],
+      ['EventRow', 'composite', 'crates/ui: to build · Icon, AgentMark, IconButton, LinkButton, Stamp, FactList, PointerRow, Disclosure', 'One line of a log: who did what, when, where, and the result; Exact answer behind an icon. (Changed)'],
+      ['RailHead', 'composite', 'crates/ui: to build · AgentMark', 'Starts an agent’s thread on its line, with its mark and reason. (Changed)'],
+      ['HoldLine', 'composite', 'crates/ui: to build · Icon, IconButton, ConfirmPopover', 'What an agent holds, and Release with its confirmation. (New)'],
+      ['AllowChip', 'composite', 'crates/ui: to build · DropdownMenu, Button', 'Always allowed kinds, toggles, Preferences, Revoke. (New)'],
+      ['Legend', 'composite', 'crates/ui: to build · AgentMark, Icon', 'Who is who in a log. (New)'],
+      ['StatusHeader', 'composite', 'crates/ui: to build · StatusDot, Spinner, LinkButton, Button, StepRail, HoldLine, AllowChip', 'A panel’s heading with a live state, where it waits, one action, the rail, the hold. (Changed)']
+    ];
+    const cols = 'grid-template-columns: 150px 90px 360px minmax(0, 1fr) 170px;';
+    const rows = data.map(([name, kind, kit, purpose], i) => ({ name, kind, kit, purpose, kitStyle: 'font-family: ' + t.mono + '; font-size: 11.5px; font-variant-ligatures: none; color: ' + (kit.startsWith('Kit') ? t.green : t.mutedFg) + ';', style: 'display: grid; ' + cols + ' column-gap: 16px; align-items: center; padding: 8px 14px; font-size: 12.5px; line-height: 18px; border-top: 1px solid ' + t.border + ';' + (i % 2 ? ' background: ' + t.chrome + ';' : '') }));
+    return {
+      rows,
+      s: {
+        root: 'width: 1440px; height: 1400px; box-sizing: border-box; padding: 48px 56px; display: flex; flex-direction: column; gap: 24px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        muted: 'color: ' + t.mutedFg + '; font-size: 13px;',
+        mutedSm: 'color: ' + t.mutedFg + '; font-size: 12px;',
+        rules: 'display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;',
+        rule: 'display: flex; gap: 12px; padding: 14px 16px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        ruleNum: 'flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: ' + t.tone.agent.tint + '; color: ' + t.primary + '; font-size: 12px; font-weight: 600;',
+        code: 'font-family: ' + t.mono + '; font-size: 11.5px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
+        headRow: 'display: grid; grid-template-columns: 150px 90px 360px minmax(0, 1fr) 170px; column-gap: 16px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';',
+        badge: 'justify-self: start; display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500; white-space: nowrap;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

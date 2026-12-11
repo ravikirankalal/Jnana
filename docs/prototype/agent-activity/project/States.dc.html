@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>States</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <sc-for list="{{cols}}" as="c" hint-placeholder-count="3">
+    <div style="{{s.col}}">
+      <div style="{{s.colHead}}">{{c.title}}</div>
+      <div style="{{s.panel}}"><dc-import name="Activity" theme="dark" scene="{{c.scene}}" open="{{c.open}}" height="760" hint-size="370px,760px"></dc-import></div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    return {
+      cols: [
+        { title: 'Needs you: one pointer per wait', scene: 'needs', open: 'none' },
+        { title: 'Problems: refusals and errors (an answer open)', scene: 'problems', open: 'busy' },
+        { title: 'Empty: just connected, no steps yet', scene: 'empty', open: 'none' }
+      ],
+      s: {
+        root: 'width: 1280px; height: 860px; display: flex; gap: 40px; padding: 28px 40px; box-sizing: border-box; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        col: 'flex: none; width: 372px; display: flex; flex-direction: column; gap: 10px;',
+        colHead: 'font-size: 15px; font-weight: 600; line-height: 22px;',
+        panel: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; height: 760px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

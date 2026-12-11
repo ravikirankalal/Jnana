@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Activity, entry points</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="font-size: 20px; font-weight: 600">Where Agent activity opens from</div>
+  <div style="{{s.muted}}">{{sub}}</div>
+  <div style="{{s.table}}">
+    <div style="{{s.head}}"><span>Place</span><span>What it opens</span><span></span></div>
+    <sc-for list="{{ins}}" as="r" hint-placeholder-count="6"><div style="{{r.style}}"><span style="font-weight: 500">{{r.a}}</span><span>{{r.b}}</span><span style="{{r.tag}}">{{r.n}}</span></div></sc-for>
+  </div>
+  <div style="font-size: 20px; font-weight: 600; margin-top: 10px">Where each entry leads</div>
+  <div style="{{s.table}}">
+    <div style="{{s.head}}"><span>Entry, or the part of it</span><span>Click leads to</span><span></span></div>
+    <sc-for list="{{outs}}" as="r" hint-placeholder-count="8"><div style="{{r.style}}"><span style="font-weight: 500">{{r.a}}</span><span>{{r.b}}</span><span style="{{r.tag}}">{{r.n}}</span></div></sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1240}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const cols = 'grid-template-columns: 330px minmax(0, 1fr) 56px;';
+    const row = (i) => 'display: grid; ' + cols + ' column-gap: 16px; padding: 8px 14px; font-size: 13px; line-height: 19px; border-top: 1px solid ' + t.border + ';' + (i % 2 ? ' background: ' + t.chrome + ';' : '');
+    const mk = (list) => list.map(([a, b, isNew], i) => ({ a, b, n: isNew ? 'New' : '', style: row(i), tag: isNew ? 'justify-self: start; align-self: start; padding: 0 6px; border-radius: 4px; font-size: 11.5px; font-weight: 500; color: ' + t.primary + '; background: ' + t.sel + ';' : '' }));
+    const ins = mk([
+      ['The rail’s Agent button', 'The Agent page for the connection in front, while its agent mode is on.', false],
+      ['Turning on a terminal’s Agent mode switch', 'The Agent page, and it shows by default on that connection until you pick another view.', false],
+      ['A terminal’s or file’s agent strip: ⋯ › Show on the Agent page', 'The Agent page for that tab’s connection (with the strip’s step selected, in a file).', false],
+      ['A strip’s ⋯ › Release connection…', 'The Agent page with the Release confirmation open; nothing is released from the strip.', false],
+      ['“Step N” chips: a block’s header, an ask, a question, an approval card, a file’s strip', 'The Agent page with that step selected.', false],
+      ['A block’s label in a terminal (“Claude Code · Find late refunds · step 6”)', 'The Agent page with that step selected and its Exact answer open.', true],
+      ['Palette: “Show agent activity”', 'The Agent page for the connection in front.', true],
+      ['The tabs Needs you · Changes · Problems (inside the page)', 'The same list, filtered; All shows everything again.', true]
+    ]);
+    const outs = mk([
+      ['An entry (anywhere on it)', 'Selects it, brings its tab to the front and scrolls to its block, highlighted (select_agent_entry).', false],
+      ['Where: “Terminal 2 · block 6 ›”, “refunds.sql · lines 4–9 ›”, “orders · 2 rows ›”', 'The same, named, so the place is visible before the click. The SQL is in the block, not here.', true],
+      ['A pointer: “Answer in Terminal 2 ›”', 'The tab, with its prompt (question, approval, Commit or Roll back) in front. The only prompt is the tab’s; the log has no buttons that decide.', true],
+      ['The answer button { } beside the time (hover, selection or Tab)', 'Opens the answer the agent got, in place under the entry, one field per line. Closed by default; none on a question still waiting.', true],
+      ['The header’s waiting line: “Step 7 · a question in Terminal 2 ›”', 'What Show it did: selects that step and brings its tab forward with the prompt. Replaces the Show it button.', true],
+      ['A step rail tick (hover, click)', 'Hover names its 20 s and its steps; click selects them in the log and scrolls there. Proposed.', true],
+      ['Release (the hold line) · Stop · Always allowed chip · Revoke', 'The Release confirmation; Stop cancels in every terminal; the chip’s menu; Revoke at once.', false],
+      ['The status bar’s agent pill', 'Unchanged: it doesn’t open the page (Disconnect only).', false],
+      ['Codex was refused, presence lines', 'Select only: no tab to show.', false]
+    ]);
+    const s = {
+      root: 'width: 1280px; height: 1240px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; background: ' + t.bg + '; color: ' + t.fg + '; font-family: Inter, sans-serif; overflow: hidden;',
+      muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
+      table: 'border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.popover + ';',
+      head: 'display: grid; ' + cols + ' column-gap: 16px; padding: 8px 14px; font-size: 12px; font-weight: 600; color: ' + t.mutedFg + ';'
+    };
+    const sub = 'No new shortcut. ⌘J is taken (a query tab’s own Activity output), so the Agent page keeps no key of its own; the palette command is new. The page is per connection, so there is no connection filter.';
+    return { s, ins, outs, sub };
+  }
+}
+</script>
+</body>
+</html>

@@ -8,7 +8,8 @@ use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
-    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowConnectionsView, ShowDatabaseView, ShowHistory, ShowScriptsView,
+    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowHistory,
+    ShowScriptsView,
     ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_db::ThemeMode;
@@ -101,17 +102,20 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// `dbeaver_unread`: the last scan found DBeaver but could not read it, so
 /// Import from DBeaver… is offered (phase 11d: the dialog is only the
 /// fallback when the scan's own import could not happen).
+/// `agent_activity`: the connection in front is in agent mode, so Show agent
+/// activity is offered (never a command that would do nothing).
 pub fn all(
     connection: Option<&str>,
     dock: OutputDock,
     dark: bool,
     terminal: Option<&FrontTerminal>,
     dbeaver_unread: bool,
+    agent_activity: bool,
 ) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
     out.extend(import_commands(dbeaver_unread));
     out.extend(terminal_commands(terminal));
-    out.extend(pane_commands(dock));
+    out.extend(pane_commands(dock, agent_activity));
     out
 }
 
@@ -269,14 +273,19 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
 }
 
 /// The pane commands (the Panes group), each with its shortcut. The dock
-/// command names the side it moves the output panel to.
-pub fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
+/// command names the side it moves the output panel to. Show agent activity
+/// (the Agent page; no key, ⌘J is a query tab's Activity) is there only
+/// while `agent_activity`: the connection in front is in agent mode.
+pub fn pane_commands(dock: OutputDock, agent_activity: bool) -> Vec<PaletteCommand> {
     use ShellCommand as C;
     let dock_label = match dock {
         OutputDock::Bottom => "Dock output panel right",
         OutputDock::Right => "Dock output panel at the bottom",
     };
-    vec![
+    let agent = agent_activity.then(|| {
+        pane("agent-activity", "Show agent activity", AppIcon::Agent, Route::Shell(C::ShowAgentActivity), Box::new(ShowAgentActivity))
+    });
+    let mut out = vec![
         pane("toggle-output", "Toggle output panel", AppIcon::OutputPanel, Route::Shell(C::ToggleOutput), Box::new(ToggleOutput)),
         pane("maximize-output", "Maximize output panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Box::new(MaximizeOutput)),
         pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
@@ -286,9 +295,11 @@ pub fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
         pane("connections-view", "Show Connections page", AppIcon::Connections, Route::Dispatch, Box::new(ShowConnectionsView)),
         pane("database-view", "Show Database view", AppIcon::Database, Route::Shell(C::ShowDatabaseView), Box::new(ShowDatabaseView)),
         pane("scripts-view", "Show Scripts view", AppIcon::Scripts, Route::Shell(C::ShowScriptsView), Box::new(ShowScriptsView)),
-        pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)),
-        pane("toggle-activity", "Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Box::new(ToggleActivity)),
-    ]
+    ];
+    out.extend(agent);
+    out.push(pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)));
+    out.push(pane("toggle-activity", "Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Box::new(ToggleActivity)));
+    out
 }
 
 #[cfg(test)]
@@ -302,13 +313,13 @@ mod tests {
         let mut all: Vec<PaletteCommand> = commands(Some("nfs-prod"), true);
         all.extend(import_commands(true));
         all.extend(terminal_commands(Some(&terminal)));
-        all.extend(pane_commands(OutputDock::Bottom));
+        all.extend(pane_commands(OutputDock::Bottom, true));
         let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), all.len(), "ids are unique");
         assert!(ids.contains(&"connections-view"), "Show Connections page (⌘⇧O)");
-        for entry in pane_commands(OutputDock::Bottom) {
+        for entry in pane_commands(OutputDock::Bottom, true) {
             assert!(entry.pane);
             assert!(entry.action.is_some(), "{} has no shortcut", entry.label);
             // Show Connections page goes to the workspace root as its action.
@@ -324,8 +335,20 @@ mod tests {
         assert!(labels.iter().any(|l| l == "Switch to light theme"), "in the dark theme");
         let light: Vec<String> = commands(None, false).iter().map(|c| c.label.to_string()).collect();
         assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
-        assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
-        assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+        assert_eq!(pane_commands(OutputDock::Bottom, false)[2].label, "Dock output panel right");
+        assert_eq!(pane_commands(OutputDock::Right, false)[2].label, "Dock output panel at the bottom");
+    }
+
+    #[test]
+    fn show_agent_activity_only_while_the_front_connection_is_in_agent_mode() {
+        let ids = |available| pane_commands(OutputDock::Bottom, available).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert!(!ids(false).contains(&"agent-activity"), "never a command that does nothing");
+        let on = ids(true);
+        let at = on.iter().position(|id| *id == "agent-activity").expect("offered in agent mode");
+        assert_eq!(on[at - 1], "scripts-view", "next to the Scripts view");
+        let entry = pane_commands(OutputDock::Bottom, true).into_iter().find(|c| c.id == "agent-activity").unwrap();
+        assert_eq!(entry.label, "Show agent activity");
+        assert!(matches!(entry.route, Route::Shell(ShellCommand::ShowAgentActivity)));
     }
 
     #[test]
@@ -335,7 +358,7 @@ mod tests {
         assert_eq!(cmds.len(), 1);
         assert_eq!(cmds[0].label, "Import from DBeaver…");
         assert!(matches!(cmds[0].route, Route::ImportDbeaver));
-        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
+        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread, false).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
         assert!(labels(true).contains(&"Import from DBeaver…".to_string()));
         assert!(!labels(false).contains(&"Import from DBeaver…".to_string()));
     }

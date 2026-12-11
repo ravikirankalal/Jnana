@@ -297,17 +297,24 @@ impl Workspace {
                 let engine = tab.read(cx).engine();
                 crate::preferences::open_terminal_preferences_for(engine, window, cx);
             }
-            // Phase 9: a block's Step chip, the header's Agent mode switch,
-            // and the user's own runs in an agent's terminal.
+            // Phase 9: a block's Step chip and the header's Agent mode
+            // switch. The user's own runs aren't the agent log's (canvas
+            // agent activity): they stay in the terminal and the results'
+            // Activity.
             TerminalEvent::ShowStep(step) => {
                 let connection = tab.read(cx).connection();
                 self.show_agent_step(connection, *step, window, cx);
+            }
+            // A block's agent label: the step selected, its exact answer open.
+            TerminalEvent::ShowStepAnswer(step) => {
+                let connection = tab.read(cx).connection();
+                self.show_agent_step_answer(connection, *step, window, cx);
             }
             TerminalEvent::SetAgentMode(on) => {
                 let connection = tab.read(cx).connection();
                 self.set_agent_mode(connection, *on, cx);
             }
-            TerminalEvent::RunningChanged => self.note_user_run(tab, cx),
+            TerminalEvent::RunningChanged => {}
             // 14l: the user released the agent on the strip; session.txt
             // follows. 14i: the agent loses its hold on the connection and
             // the terminal is the user's (canvas decision 2).

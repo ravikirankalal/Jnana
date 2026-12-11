@@ -10,6 +10,7 @@
 
 mod common;
 
+mod agent_page;
 mod batch_c;
 mod clear_history;
 mod cli;

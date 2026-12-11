@@ -256,9 +256,10 @@ fn lost_json(where_: &str, handle: Option<String>, why: &str, e: &Ended, at: &st
     })
 }
 
-/// A rollback Jnana did on session `key`: an Activity line on its
-/// connection ("Rolled back automatically · the connection's session ended
-/// · 1 row change undone · 15:58") and, when the session was an agent's
+/// A rollback Jnana did on session `key`: Jnana's line in its connection's
+/// log ("rolled back the open transaction · In Terminal 2, the
+/// connection's session ended: 1 row change undone · Rolled back
+/// automatically", with what the agent is told) and, when the session was an agent's
 /// terminal or file, its `transaction_lost` for the agent's next answer.
 fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &mut App) {
     let at = chrono::Local::now().format("%H:%M").to_string();
@@ -283,28 +284,26 @@ fn note_lost(key: SessionKey, cause: RollbackCause, e: &Ended, t: &Target, cx: &
     }
     let limit = ConnectionRegistry::global(cx).read(cx).profile(key.connection).and_then(|p| p.auto_rollback);
     let why = rollback_why_with(cause, limit);
+    let lost = lost_json(&where_, handle, &why, e, &at);
     if let Some(connection) = connection {
+        // Jnana's, on the agent's thread (canvas agent activity, Spec (a)):
+        // what it undid and why, and what the agent is told.
         let steps = AgentSteps::global(cx);
         let entry = crate::agent_steps::Entry {
-            step: None,
             by: RunBy::Jnana,
-            title: "Rolled back automatically".into(),
-            reason: format!("{} · {} · {} · {at}", where_, why, undone_words(e.writes, e.rows_changed)),
+            title: "Rolled back the open transaction".into(),
             tab: terminal.as_ref().map(Entity::downgrade),
-            block: None,
             file: file.as_ref().map(Entity::downgrade),
-            outcome: Some("rolled back".into()),
-            name: None,
-            sql: None,
-            tag: None,
-            queries: Vec::new(),
+            outcome: Some("rolled back automatically".into()),
+            ..Default::default()
         };
+        let sentence = format!("In {where_}, {why}: {}.", undone_words(e.writes, e.rows_changed));
+        let told = crate::agent_steps::Told { sub: sentence, answer: lost.to_string(), at: chrono::Local::now(), failed: false };
         steps.update(cx, |s, cx| {
-            s.push(connection, entry, cx);
+            s.push_told(connection, entry, told, cx);
         });
     }
     if let Some(token) = token {
-        let lost = lost_json(&where_, handle, &why, e, &at);
         cx.default_global::<LostTxns>().0.entry(token).or_default().push(lost);
     }
 }
@@ -486,6 +485,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     // Nothing open: still a step of its own (live retest 2).
     let none_open = |last: Option<Ended>, cx: &mut AsyncApp| -> Res {
         let (step, ix) = super::file_tools::begin_step(client, &file, "Checked for an open transaction", reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        super::record::claim_file(args, &file, ix, cx);
         super::file_tools::finish(&file, ix, Some("none open".into()), cx);
         let mut v = no_transaction(last, 0, WATCHING_SINCE.get().copied());
         v["step"] = json!(step);
@@ -504,6 +504,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::file_tools::begin_step(client, &file, what, reason, "is working in this file with you.", AgentState::Idle, cx)?;
+        super::record::claim_file(args, &file, ix, cx);
         let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
         super::file_tools::finish(&file, ix, Some(outcome.into()), cx);
         out["step"] = json!(step);
@@ -525,6 +526,7 @@ async fn wait_file_transaction(client: ClientId, args: &Value, reason: &str, wai
         AgentState::WaitingCommit(title),
         cx,
     )?;
+    super::record::claim_file(args, &file, ix, cx);
     let mut out = watch_transaction(client, key, txn, wait, cx).await;
     let outcome = match out["status"].as_str() {
         Some("still_open") => "still open",
@@ -550,6 +552,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // Nothing open: still a step of its own (live retest 2: it had none).
     let none_open = |last: Option<Ended>, cx: &mut AsyncApp| {
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Checked for an open transaction", &reason, AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, ix, cx);
         let connection = cx.update(|cx| tab.read(cx).connection());
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some("none open".into()), cx)));
         let saved = cx.update(|cx| writes_after(&tab, last.as_ref().map(|l| l.at), cx));
@@ -573,6 +576,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     if let Some(why) = cx.update(|cx| holds_nothing(key, cx)) {
         let what = if rollback { "Rolled back a transaction that held nothing to save" } else { "Checked the open transaction" };
         let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, what, &reason, AgentState::Idle, cx);
+        super::record::claim_tab(args, &tab, ix, cx);
         let (mut out, outcome) = end_empty(key, txn, why, rollback, client, cx).await;
         cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.into()), cx)));
         out["step"] = json!(step);
@@ -582,6 +586,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
         return Err(bad_args("rollback", "rollback: true is only for a transaction that holds nothing to save (0 writes, or aborted); this one holds writes the user commits or rolls back"));
     }
     let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
+    super::record::claim_tab(args, &tab, ix, cx);
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits.
     let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
@@ -734,7 +739,7 @@ pub(super) fn start_request(client: ClientId, tool: &str, args: &Value, t: &Targ
 
 /// `wait { request, wait_ms? }`: the request's normal answer, or
 /// `{ status: "pending" }` after `wait_ms`.
-async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+pub(super) async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
     let id = str_arg(args, "request").ok_or_else(|| bad_args("request", "\"request\" is required: the id a tool gave with async: true"))?.to_string();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(REQUEST_WAIT_MS));
     let begun = Instant::now();
@@ -747,7 +752,29 @@ async fn wait(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
         match found {
             // A run that answered timed_out is read again: never a stale
             // copy of a run stopped or ended since.
-            Found::Done(answer) => return answer.map(|a| cx.update(|cx| super::tools::refreshed(client, a, cx))),
+            Found::Done(answer) => {
+                // It names the step it belongs to (connection and step),
+                // as the Agent page shows it.
+                let answer = answer.map(|a| {
+                    cx.update(|cx| {
+                        let mut a = super::tools::refreshed(client, a, cx);
+                        if let (Some((connection, step)), Some(o)) = (super::record::step_of_request(&id, cx), a.as_object_mut()) {
+                            o.entry("step").or_insert(json!(step));
+                            o.entry("connection").or_insert(json!(connection.to_string()));
+                        }
+                        a
+                    })
+                });
+                // Its steps carry the answer collected here, and only here:
+                // a wait that finds nothing (already collected, unknown)
+                // never replaces it (QA D9).
+                let told = match &answer {
+                    Ok(v) => v.clone(),
+                    Err(e) => e.to_json(),
+                };
+                cx.update(|cx| super::record::collect(&id, &told, cx));
+                return answer;
+            }
             Found::Pending if begun.elapsed() > wait => {
                 return Ok(json!({ "request": id, "status": "pending", "hint": "still waiting for the user; call wait again" }));
             }
@@ -803,6 +830,38 @@ pub fn tool_list() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA D9: `wait` collects a request's answer onto its step once; a
+    /// second `wait` on it (already collected: an error) never replaces it.
+    #[gpui_kit::test]
+    fn a_second_wait_never_replaces_the_collected_answer(cx: &mut gpui_kit::TestAppContext) {
+        let client: ClientId = 7;
+        let connection = uuid::Uuid::new_v4();
+        let (id, ix) = cx.update(|cx| {
+            let hub = cx.new(|_| Hub::default());
+            cx.set_global(super::super::GlobalHub(hub.clone()));
+            let id = hub.update(cx, |h, _| {
+                let token = h.sessions.issue("Claude Code", "/tmp/p", client, chrono::Utc::now());
+                h.requests.open(&token, "ask_user", chrono::Utc::now())
+            });
+            // The request's run began its step, and ended.
+            let ix = AgentSteps::global(cx).update(cx, |s, cx| {
+                s.push(connection, crate::agent_steps::Entry { step: Some(1), actor: Some("Claude Code".into()), title: "Asked: Go on?".into(), ..Default::default() }, cx)
+            });
+            super::super::record::claim(&json!({ "_request": id }), connection, ix, cx);
+            hub.update(cx, |h, _| h.requests.finish(&id, Ok(json!({ "status": "answered", "answer": "yes" }))));
+            (id, ix)
+        });
+        let told = |cx: &mut gpui_kit::TestAppContext| cx.update(|cx| AgentSteps::global(cx).read(cx).told(connection, ix).map(|t| t.answer.clone()));
+        let mut acx = cx.to_async();
+        let first = futures::executor::block_on(wait(client, &json!({ "request": id, "wait_ms": 0 }), &mut acx));
+        assert_eq!(first.as_ref().ok().and_then(|v| v["answer"].as_str()), Some("yes"));
+        let collected = told(cx).expect("the step carries what wait collected");
+        assert!(collected.contains("\"answered\""), "{collected}");
+        let second = futures::executor::block_on(wait(client, &json!({ "request": id, "wait_ms": 0 }), &mut acx));
+        assert!(second.is_err(), "already collected: {second:?}");
+        assert_eq!(told(cx), Some(collected), "the failed wait changed nothing");
+    }
 
     #[test]
     fn who_ended_it() {

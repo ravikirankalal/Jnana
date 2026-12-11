@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Legend</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.wrap}}">
+  <sc-for list="{{agents}}" as="a" hint-placeholder-count="2">
+    <span style="{{s.item}}"><dc-import name="AgentMark" agent="{{a.name}}" theme="{{theme}}" hint-size="16px,16px"></dc-import>{{a.name}}</span>
+  </sc-for>
+  <span style="{{s.item}}"><span style="{{s.stamp}}"></span>Your answer</span>
+  <span style="{{s.item}}"><dc-import name="Icon" icon="database" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>Jnana, for the agent</span>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"agents":{"editor":"text","default":"Claude Code, Codex"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":370,"height":36}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const agents = String(this.props.agents ?? 'Claude Code, Codex').split(',').map(x => x.trim()).filter(Boolean).map(name => ({ name }));
+    return {
+      theme, agents,
+      s: {
+        wrap: 'width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 8px 14px; border-top: 1px solid ' + t.border + '; font-family: ' + t.sans + '; font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+        item: 'display: inline-flex; align-items: center; gap: 6px;',
+        stamp: 'display: inline-block; width: 10px; height: 12px; background: ' + t.bg + '; border-left: 2px solid ' + t.fg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

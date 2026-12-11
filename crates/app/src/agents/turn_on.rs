@@ -198,7 +198,7 @@ pub(crate) fn turn_on_if_always(always: bool, agent: &str, profile: &ConnectionP
         return false;
     }
     AgentMode::turn_on_by(profile.id, crate::agent_mode::TurnedOnBy::AlwaysAllow { agent: agent.to_string() }, cx);
-    note_always_allowed(agent, profile.id, cx);
+    note_always_allowed(agent, profile, cx);
     true
 }
 
@@ -214,26 +214,13 @@ pub(crate) fn set_always_allow(prefs: &mut AgentPrefs, name: &str, program: &str
     }
 }
 
-/// Activity's line when Always allow turned agent mode on: Jnana's, with
-/// no step number, and the time.
-fn note_always_allowed(agent: &str, connection: uuid::Uuid, cx: &mut gpui_kit::App) {
+/// The log's presence line when Always allow turned agent mode on:
+/// Jnana's, saying why (canvas agent activity, Spec (d)).
+fn note_always_allowed(agent: &str, profile: &ConnectionProfile, cx: &mut gpui_kit::App) {
+    let stamp = format!("At once, because you always allow {agent} on {}.", profile.display_name());
     AgentSteps::global(cx).update(cx, |s, cx| {
-        s.set_agent(connection, agent, cx);
-        let entry = Entry {
-            step: None,
-            by: RunBy::Jnana,
-            title: format!("{agent} is always allowed"),
-            reason: "Agent mode turned on without asking".into(),
-            tab: None,
-            block: None,
-            file: None,
-            outcome: Some(chrono::Local::now().format("%H:%M").to_string()),
-            name: None,
-            sql: None,
-            tag: None,
-            queries: Vec::new(),
-        };
-        s.push(connection, entry, cx);
+        s.set_agent(profile.id, agent, cx);
+        s.push(profile.id, Entry::presence(RunBy::Jnana, None, "Turned agent mode on".into(), &stamp), cx);
     });
 }
 
@@ -456,16 +443,11 @@ fn show(
             let entry = Entry {
                 step: Some(step),
                 by: RunBy::Agent,
+                actor: Some(name.clone()),
                 title: "Waiting for you to turn on agent mode".into(),
                 reason: reason.clone(),
-                tab: None,
-                block: None,
-                file: None,
-                outcome: None,
-                name: None,
-                sql: None,
                 tag: Some("waiting".into()),
-                queries: Vec::new(),
+                ..Entry::default()
             };
             s.push(id, entry, cx)
         })

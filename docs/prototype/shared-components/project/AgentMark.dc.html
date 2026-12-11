@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AgentMark</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<span role="img" aria-label="{{agent}}" title="{{agent}}" style="{{s.mark}}">{{initials}}</span>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"agent":{"editor":"text","default":"Claude Code"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":16,"height":16}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const agent = this.props.agent ?? 'Claude Code';
+    // Initials tell agents apart without a second colour: the first letter of each word
+    // (Claude Code → CC), or the first two letters of a one-word name (Codex → Cx).
+    const words = agent.trim().split(/\s+/);
+    const initials = words.length > 1 ? (words[0][0] + words[1][0]).toUpperCase() : (words[0][0].toUpperCase() + (words[0][1] || '').toLowerCase());
+    return {
+      agent, initials,
+      s: { mark: 'flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; box-sizing: border-box; border-radius: 4px; border: 1px solid ' + t.tone.agent.line + '; background: ' + t.chrome + '; color: ' + t.primary + '; font: 600 8.5px/1 ' + t.sans + '; letter-spacing: 0.02em;' }
+    };
+  }
+}
+</script>
+</body>
+</html>

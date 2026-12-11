@@ -202,8 +202,9 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
         let steps = AgentSteps::global(cx);
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
+            s.arrive(connection, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
+            let entry = Entry { step: Some(step), by, actor: Some(agent.clone()), title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), ..Entry::default() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -612,6 +613,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         }
         None => {
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
+            super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
             cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), window, cx)))
                 .map_err(window_gone)?
@@ -761,6 +763,9 @@ async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         }
         _ => {
             let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", waiting, cx);
+            super::record::claim_tab(args, &tab, ix, cx);
+            // The log: "asks you a question" while it waits (QA D11).
+            cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx)));
             let replaced = cx
                 .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
                 .map_err(window_gone)?

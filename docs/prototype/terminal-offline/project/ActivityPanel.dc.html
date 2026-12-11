@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Activity, reconnects</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <aside aria-label="Agent" style="{{s.aside}}">
+    <div style="{{s.head}}">
+      <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 600">Agent</span><span style="{{s.muted}}">Shop Bad</span></div>
+      <div style="display: flex; align-items: flex-start; gap: 10px"><span style="{{s.activeDot}}"></span><div style="min-width: 0"><div style="font-weight: 500">Claude Code is active</div><div style="{{s.muted}}">Last step 3 s ago · Checked Shop Bad</div></div></div>
+    </div>
+    <div style="{{s.actHead}}"><span style="font-weight: 600">Activity</span><span style="{{s.muted}}">by who ran it</span></div>
+    <div style="{{s.list}}">
+      <sc-for list="{{acts}}" as="a" hint-placeholder-count="6">
+        <article aria-label="{{a.head}}" style="{{a.style}}">
+          <div style="display: flex; align-items: flex-start; gap: 8px">
+            <span style="{{a.iconBox}}">
+              <sc-if value="{{a.isPlug}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"></path><path d="M9 8V2"></path><path d="M15 8V2"></path><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path></svg></sc-if>
+              <sc-if value="{{a.isCheck}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg></sc-if>
+              <sc-if value="{{a.isRing}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.1 2.18a9.93 9.93 0 0 1 3.8 0"></path><path d="M17.6 3.71a9.95 9.95 0 0 1 2.69 2.7"></path><path d="M21.82 10.1a9.93 9.93 0 0 1 0 3.8"></path><path d="M20.29 17.6a9.95 9.95 0 0 1-2.7 2.69"></path><path d="M13.9 21.82a9.94 9.94 0 0 1-3.8 0"></path><path d="M6.4 20.29a9.95 9.95 0 0 1-2.69-2.7"></path><path d="M2.18 13.9a9.93 9.93 0 0 1 0-3.8"></path><path d="M3.71 6.4a9.95 9.95 0 0 1 2.7-2.69"></path></svg></sc-if>
+              <sc-if value="{{a.isClock}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg></sc-if>
+              <sc-if value="{{a.isStop}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><rect x="9" y="9" width="6" height="6" rx="1"></rect></svg></sc-if>
+              <sc-if value="{{a.isLock}}" hint-placeholder-val="{{ false }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg></sc-if>
+            </span>
+            <div style="flex: 1; min-width: 0"><span style="{{a.whoStyle}}">{{a.who}}</span>{{a.rest}}</div>
+            <time style="{{s.time}}">{{a.time}}</time>
+          </div>
+          <div style="{{s.sentence}}">{{a.sentence}}</div>
+          <dl style="{{s.dl}}">
+            <sc-for list="{{a.facts}}" as="f" hint-placeholder-count="4">
+              <dt style="{{s.dt}}">{{f.k}}</dt><dd style="{{f.style}}">{{f.v}}</dd>
+            </sc-for>
+          </dl>
+          <div style="padding-left: 22px">
+            <button type="button" aria-expanded="{{a.openAttr}}" style="{{s.disclose}}"><span style="{{a.chev}}">›</span>Exact answer</button>
+            <sc-if value="{{a.open}}" hint-placeholder-val="{{ false }}">
+              <div role="region" aria-label="Exact answer sent to Claude Code" style="{{s.answer}}"><sc-for list="{{a.lines}}" as="l" hint-placeholder-count="5"><div style="{{s.ansLine}}"><span style="{{s.ansKey}}">{{l.k}}</span><span style="{{s.ansVal}}">{{l.v}}</span></div></sc-for></div>
+            </sc-if>
+          </div>
+        </article>
+      </sc-for>
+    </div>
+  </aside>
+  <section aria-label="Claude Code · Terminal" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+    <div style="{{s.thead}}"><span style="{{s.headDot}}"></span><span style="{{s.fg}}">Connected</span><span>localhost:5432</span><span>pid 41822, own connection</span></div>
+    <div style="{{s.strip}}"><span style="{{s.who}}">Claude Code</span><span>&nbsp;is working in this tab.</span></div>
+    <div style="{{s.term}}">
+      <div>Claude Code reconnecting, attempt 1 of 3 · 16:45:02 · Connection refused</div>
+      <div style="{{s.green}}">Reconnected by Claude Code 16:45:09 · own connection, pid 41822.</div>
+      <div style="display: flex; align-items: center; gap: 1px; margin-top: 10px"><span style="{{s.pillA}}">pg</span><span style="{{s.pillB}}">postgres@shop</span><span style="{{s.caret}}">❯</span></div>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"open":{"editor":"enum","options":["connected","already","notAnswering","notTried","stopped","refused","none"],"default":"connected"},"$preview":{"width":1280,"height":1440}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const open = this.props.open ?? 'connected';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', popover: '#1E2128',
+      primary: '#7D9BF0', sel: 'rgba(125,155,240,0.16)', agentTint: 'rgba(125,155,240,0.07)', green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72', hover: '#20232A'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', popover: '#FBFBF9',
+      primary: '#2D56C8', sel: 'rgba(45,86,200,0.12)', agentTint: 'rgba(45,86,200,0.07)', green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F', hover: '#E8E8E2'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const why = (w) => ({ k: 'Why', v: '“' + w + '”' });
+    const res = (v, c) => ({ k: 'Result', v, c });
+    const icon = (kind) => ({ isPlug: kind === 'plug', isCheck: kind === 'check', isRing: kind === 'ring', isClock: kind === 'clock', isStop: kind === 'stop', isLock: kind === 'lock' });
+    // Newest first. Each sentence says only what its result says.
+    const raw = [
+      { id: 'already', ic: 'check', c: t.green, head: 'Claude Code checked Shop Bad', time: '16:47:30',
+        sentence: 'Shop Bad was already connected and answered at once, so nothing was tried.',
+        facts: [res('Connected, already', t.green), { k: 'Attempts', v: 'None needed' }, { k: 'Session', v: 'pid 41822' }, why('make sure the session survived the deploy')],
+        lines: [['status', '"connected"'], ['connection', '"Shop Bad"'], ['pid', '41822'], ['attempts', '0'], ['note', '"Shop Bad is connected: it answered just now. Nothing was tried."']] },
+      { id: 'connected', ic: 'plug', c: t.green, head: 'Claude Code reconnected Shop Bad', time: '16:45:09',
+        sentence: 'Shop Bad answered on the second try; the terminal is connected again.',
+        facts: [res('Connected', t.green), { k: 'Attempts', v: '2 of 3 (the first didn’t answer)' }, { k: 'Session', v: 'pid 41822' }, why('check the orders count again after the restart')],
+        lines: [['status', '"connected"'], ['connection', '"Shop Bad"'], ['pid', '41822'], ['attempts', '2'], ['by', '"agent"']] },
+      { id: 'notTried', ic: 'clock', c: t.mutedFg, head: 'Claude Code’s reconnect wasn’t tried', time: '16:44:30',
+        sentence: 'It asked again before 16:44:51, when it may try next, so Jnana didn’t try. Nothing ran.',
+        facts: [res('Not tried', t.fg), { k: 'Attempts', v: 'None (all 3 used at 16:44:21)' }, { k: 'Try again after', v: '16:44:51' }, why('see if the server is back')],
+        lines: [['status', '"not_connected"'], ['reason', '"not_answering"'], ['detail', '"Not tried again yet"'], ['attempts', '0'], ['retry_after', '"16:44:51"'], ['note', '"Not tried: your last reconnect of Shop Bad used its 3 attempts. Nothing ran. Try again after 16:44:51, or ask the user to start the server."']] },
+      { id: 'notAnswering', ic: 'ring', c: t.ochre, head: 'Claude Code couldn’t reconnect Shop Bad', time: '16:44:21',
+        sentence: 'Shop Bad didn’t answer any of 3 tries, 2 s and 5 s apart. Nothing ran.',
+        facts: [res('Not answering', t.ochre), { k: 'Attempts', v: '3 of 3' }, { k: 'Server said', v: 'Connection refused' }, { k: 'Try again after', v: '16:44:51' }, why('check the orders count again after the restart')],
+        lines: [['status', '"not_connected"'], ['reason', '"not_answering"'], ['detail', '"Connection refused"'], ['attempts', '3'], ['retry_after', '"16:44:51"'], ['note', '"Shop Bad is not answering. Nothing ran. Try again after 16:44:51, or ask the user to start the server."']] },
+      { id: 'stopped', ic: 'stop', c: t.mutedFg, head: 'You stopped Claude Code’s reconnect', time: '16:44:05',
+        sentence: 'You stopped it after the first try. Nothing ran; Try again is yours.',
+        facts: [res('Stopped by you', t.fg), { k: 'Attempts', v: '1 of 3' }],
+        lines: [['status', '"stopped"'], ['by', '"user"'], ['attempts', '1'], ['note', '"The user stopped your reconnect. Nothing ran."']] },
+      { id: 'refused', ic: 'lock', c: t.red, head: 'Claude Code’s reconnect didn’t run', time: '16:43:00',
+        sentence: 'The password was refused at 16:42 and hasn’t changed since, so Jnana didn’t send it again.',
+        facts: [res('Not run: password refused', t.red), { k: 'Attempts', v: 'None' }, { k: 'Refused at', v: '16:42' }, { k: 'Next', v: 'Enter password… is yours' }],
+        lines: [['status', '"not_run"'], ['reason', '"password_refused"'], ['refused_at', '"16:42"'], ['note', '"Not run: the password was refused and hasn\'t changed since. The user has to choose Enter password…; you can\'t enter or see it."']] }
+    ];
+    // A log, as the built page is: oldest at the top, new steps at the bottom
+    // (the agent-activity canvas uses the same order and grammar).
+    const acts = raw.slice().reverse().map((a) => {
+      const isOpen = a.id === open;
+      const who = a.head.startsWith('You') ? 'You' : 'Claude Code';
+      return {
+        ...icon(a.ic), head: a.head, who, rest: a.head.slice(who.length), whoStyle: 'font-weight: 600; color: ' + (who === 'You' ? t.fg : t.primary) + ';', time: a.time, sentence: a.sentence,
+        iconBox: 'flex: none; display: inline-flex; width: 14px; height: 20px; align-items: center; color: ' + a.c + ';',
+        style: 'display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 6px; border-radius: 6px;' + (isOpen ? ' background: ' + t.sel + ';' : '') + (who === 'You' ? ' background: ' + t.bg + '; border-left: 2px solid ' + t.fg + '; border-radius: 0 6px 6px 0;' : ''),
+        facts: a.facts.map((f) => ({ k: f.k, v: f.v, style: 'margin: 0; min-width: 0; color: ' + (f.c || t.fg) + ';' + (f.k === 'Result' ? ' font-weight: 500;' : '') })),
+        open: isOpen, openAttr: isOpen ? 'true' : 'false',
+        chev: 'display: inline-block; width: 10px; transform: rotate(' + (isOpen ? 90 : 0) + 'deg); transform-origin: 3px 50%;',
+        lines: a.lines.map(([k, v], i) => ({ k: '"' + k + '":', v: v + (i < a.lines.length - 1 ? ',' : '') }))
+      };
+    });
+    const s = {
+      root: 'width: 1280px; height: 1440px; display: flex; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      aside: 'flex: none; width: 370px; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      head: 'flex: none; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-bottom: 1px solid ' + t.border + ';',
+      muted: 'font-size: 12.5px; color: ' + t.mutedFg + ';',
+      activeDot: 'flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: ' + t.green + ';',
+      actHead: 'flex: none; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px;',
+      list: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 4px; padding: 0 6px 12px;',
+      time: 'flex: none; font-size: 12px; color: ' + t.mutedFg + '; font-variant-numeric: tabular-nums;',
+      sentence: 'padding-left: 22px; font-size: 12.5px; line-height: 18px; color: ' + t.fg + ';',
+      dl: 'margin: 2px 0 0 22px; display: grid; grid-template-columns: 92px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; font-size: 12px; line-height: 17px;',
+      dt: 'color: ' + t.mutedFg + ';',
+      disclose: 'display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 4px 0 0; border: 0; background: transparent; color: ' + t.mutedFg + '; font: 400 12px ' + sans + '; cursor: pointer;',
+      answer: 'margin-top: 2px; padding: 6px 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; font-family: ' + mono + '; font-size: 11.5px; line-height: 17px;',
+      ansLine: 'display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 6px;',
+      ansKey: 'color: ' + t.mutedFg + ';',
+      ansVal: 'color: ' + t.fg + '; overflow-wrap: anywhere;',
+      thead: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      fg: 'color: ' + t.fg + '; font-weight: 500;',
+      strip: 'flex: none; display: flex; align-items: center; height: 32px; padding: 0 16px; background: ' + t.agentTint + '; border-bottom: 1px solid ' + t.border + ';',
+      who: 'font-weight: 500; color: ' + t.primary + ';',
+      term: 'flex: 1; padding: 12px 16px 12px 30px; font-family: ' + mono + '; font-size: 12.5px; line-height: 22px; color: ' + t.mutedFg + ';',
+      green: 'color: ' + t.green + ';',
+      pillA: 'display: inline-flex; height: 22px; align-items: center; padding: 0 8px; border-radius: 5px 0 0 5px; background: ' + t.sel + '; color: ' + t.primary + ';',
+      pillB: 'display: inline-flex; height: 22px; align-items: center; padding: 0 8px; border-radius: 0 5px 5px 0; background: ' + t.muted + '; color: ' + t.fg + ';',
+      caret: 'margin-left: 8px; color: ' + t.primary + '; font-weight: 600;'
+    };
+    s.headDot = 'flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';';
+    return { s, acts };
+  }
+}
+</script>
+</body>
+</html>

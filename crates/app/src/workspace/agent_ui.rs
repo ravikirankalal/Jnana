@@ -1,24 +1,33 @@
 //! Agent mode in the window (phase 9, docs/PHASE9.md): the Agent page in
-//! the side panel, the terminals' Agent mode switch, Step chips, and the
-//! user's own runs in an agent's terminal listed in Activity. It draws and
-//! routes; the record is `AgentSteps`, the mode is `AgentMode`.
+//! the side panel, the terminals' Agent mode switch and Step chips. It
+//! draws and routes; the record is `AgentSteps`, the mode is `AgentMode`,
+//! and the log's words, threads and filters are `crate::agent_log`.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::assets::IconName;
+use std::collections::HashSet;
+
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
 };
-use jnana_connections::ConnectionRegistry;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::AppIcon;
+use jnana_ui::{AppIcon, EmptyState, EventRow, FactList, Legend, LinkButton, PointerRow, RailHead, SectionHeader, Stamp, Tone, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
+use crate::agent_log::{self, Facts, Filter, Item, Kind, Line, Place, View, Who};
 use crate::agent_mode::AgentMode;
 use crate::agent_steps::{AgentSteps, Entry};
+
+/// The page's log state: the tab in front and the exact answers open.
+#[derive(Default)]
+pub(super) struct LogState {
+    pub filter: Filter,
+    pub answers_open: HashSet<(Uuid, usize)>,
+}
 
 impl Workspace {
     /// Agent mode, Preferences or the record changed: every terminal's
@@ -38,6 +47,10 @@ impl Workspace {
 
     /// The header switch of a terminal on `connection`.
     pub(super) fn set_agent_mode(&mut self, connection: Uuid, on: bool, cx: &mut Context<Self>) {
+        if on != AgentMode::is_on(connection, cx) {
+            let title = format!("You turned agent mode {}", if on { "on" } else { "off" });
+            AgentSteps::global(cx).update(cx, |s, cx| s.push(connection, Entry::presence(RunBy::You, None, title, ""), cx));
+        }
         if on {
             AgentMode::set(connection, true, cx);
         } else {
@@ -64,30 +77,12 @@ impl Workspace {
                 }
             });
         }
+        // "Claude Code stopped", after "You turned agent mode off".
         let steps = AgentSteps::global(cx);
-        steps.update(cx, |s, cx| s.end(connection, cx));
-    }
-
-    /// A run started in a terminal an agent works in: the user's own runs
-    /// are listed in Activity too, unnumbered (decision 3).
-    pub(super) fn note_user_run(&mut self, tab: &Entity<TerminalTab>, cx: &mut Context<Self>) {
-        let t = tab.read(cx);
-        if t.agent().is_none() {
-            return;
-        }
-        let connection = t.connection();
-        let Some(block) = t.blocks().last() else { return };
-        let by = block.by();
-        if by != RunBy::You {
-            return;
-        }
-        let (id, title) = (block.id, block.input.clone());
-        let steps = AgentSteps::global(cx);
-        if steps.read(cx).has_block(connection, tab, id) {
-            return;
-        }
-        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), file: None, outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
-        steps.update(cx, |s, cx| s.push(connection, entry, cx));
+        steps.update(cx, |s, cx| {
+            s.stopped(connection, cx);
+            s.end(connection, cx);
+        });
     }
 
     /// The tab an agent acts in comes to the front, every time: an agent
@@ -133,10 +128,27 @@ impl Workspace {
         self.select_agent_entry(connection, ix, window, cx);
     }
 
+    /// A block's label in a terminal ("Claude Code · Find late refunds ·
+    /// step 6", canvas agent activity, EntryPoints): the Agent page with
+    /// that step selected and its exact answer open.
+    pub fn show_agent_step_answer(&mut self, connection: Uuid, step: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = AgentSteps::global(cx).read(cx).step_entry(connection, step) else { return };
+        self.agent_log.filter = Filter::All;
+        self.agent_log.answers_open.insert((connection, ix));
+        self.show_agent_step(connection, step, window, cx);
+    }
+
+    /// Whether "Show agent activity" has a page to show: the connection in
+    /// front is in agent mode (the palette offers the command only then).
+    pub fn agent_activity_available(&self, cx: &App) -> bool {
+        self.conns.active_id().is_some_and(|c| AgentMode::is_on(c, cx))
+    }
+
     /// Selecting an entry brings up its tab and scrolls to its block.
     fn select_agent_entry(&mut self, connection: Uuid, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let steps = AgentSteps::global(cx);
         let entry = steps.read(cx).entries(connection).get(ix).cloned();
+        self.agent_rail_pick = None;
         steps.update(cx, |s, cx| {
             s.selected = Some((connection, ix));
             cx.notify();
@@ -156,83 +168,207 @@ impl Workspace {
         }
     }
 
-    /// The Agent page (decision 3): status with Stop, and Activity. The
-    /// agent's questions are asked in its terminal.
+    /// The log's tab in front ("All", "Needs you", "Changes", "Problems").
+    pub fn agent_log_tab(&self) -> &'static str {
+        self.agent_log.filter.label()
+    }
+
+    /// The log's lines for `connection`: each entry read once into what it
+    /// shows (`agent_log::view`). The user's own runs are left out: they
+    /// are in the results' Activity and the terminal itself (canvas move).
+    fn agent_lines(&self, connection: Uuid, agent: &str, entries: &[Entry], cx: &App) -> Vec<Line> {
+        let record = AgentSteps::try_global(cx);
+        let now = chrono::Local::now();
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !(e.by == RunBy::You && e.block.is_some()))
+            .map(|(ix, e)| {
+                let tab = e.tab.as_ref().and_then(|t| t.upgrade());
+                let block = tab.as_ref().and_then(|t| e.block.and_then(|id| t.read(cx).blocks().iter().position(|b| b.id == id).map(|at| (at, t.read(cx).blocks()[at].clone()))));
+                let outcome = e.outcome.clone().or_else(|| block.as_ref().map(|(_, b)| b.outcome_word())).unwrap_or_default();
+                let sql = e.sql.clone().or_else(|| block.as_ref().map(|(_, b)| b.input.clone())).unwrap_or_default();
+                let writes = matches!(
+                    jnana_db::sql::first_keyword(&sql).to_uppercase().as_str(),
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "COMMIT"
+                );
+                let file = e.file.as_ref().and_then(|f| f.upgrade());
+                // "Terminal 2", not "Claude Code · Terminal 2": the agent
+                // leads the line already.
+                let actor = e.actor.as_deref().unwrap_or(agent);
+                let tab_title = tab.as_ref().map(|t| agent_log::tab_label(t.read(cx).title().as_ref(), actor));
+                let place = match (&file, &tab_title) {
+                    (Some(file), _) => Some(Place { icon: AppIcon::Query, label: file_label(file, cx), detail: None }),
+                    (None, Some(title)) => Some(Place { icon: AppIcon::Terminal, label: title.clone(), detail: block.as_ref().map(|(at, _)| format!("· block {}", at + 1)) }),
+                    _ => None,
+                };
+                let who = match e.by {
+                    RunBy::Agent | RunBy::Assisted => Who::Agent(e.actor.clone().unwrap_or_else(|| agent.to_string())),
+                    RunBy::You => Who::You,
+                    RunBy::Jnana => Who::Jnana,
+                };
+                let told = record.as_ref().and_then(|s| s.read(cx).told(connection, ix).map(|t| (t.sub.clone(), t.answer.clone(), t.failed)));
+                let at = record.as_ref().and_then(|s| s.read(cx).entry_time(connection, ix)).unwrap_or(now);
+                let facts = Facts {
+                    who,
+                    step: e.step,
+                    reason: e.reason.clone(),
+                    title: e.title.clone(),
+                    name: e.name.clone(),
+                    tag: e.tag.clone(),
+                    outcome,
+                    writes,
+                    place,
+                    queries: e.queries.clone(),
+                    repeat: e.repeat,
+                    told,
+                    waiting_in: tab_title.or_else(|| file.as_ref().map(|f| file_label(f, cx))),
+                    clock: at.format("%H:%M:%S").to_string(),
+                };
+                Line::new(ix, at, facts)
+            })
+            .collect()
+    }
+
+    /// A write of the agent's waiting for the user's OK: one line pointing
+    /// to its terminal's approval card, where it is answered (canvas move:
+    /// the card and its buttons stay there).
+    fn waiting_write_line(&self, connection: Uuid, agent: &str, ix: usize, cx: &App) -> Option<(Line, Entity<TerminalTab>)> {
+        self.terminals_of(connection).into_iter().find_map(|tab| {
+            let w = tab.read(cx).approval_summary()?;
+            let title = agent_log::tab_label(tab.read(cx).title().as_ref(), agent);
+            let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
+            let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
+            let text = if dry { format!("asks to dry-run {verb}") } else { format!("wants to {verb}") };
+            let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
+            let pointer = if w.needs_name && !dry { format!("Type its name in {title}") } else { format!("Allow or Don’t run in {title}") };
+            let view = View {
+                icon: AppIcon::Lasts,
+                tone: Tone::Warning,
+                text,
+                place: None,
+                sentence: Some(sentence).filter(|s| !s.trim().is_empty()),
+                quote: None,
+                stamp: None,
+                facts: Vec::new(),
+                pointer: Some(pointer),
+                answer: Vec::new(),
+                compact: false,
+                kind: Kind::Waiting,
+            };
+            // When it began to wait (the card came), not now (QA D6).
+            let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
+            Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at, presence: false, view }, tab))
+        })
+    }
+
+    /// The Agent page (canvas Session): the header, "Agent activity" with
+    /// its tabs, the log in threads, and the legend.
     pub(super) fn render_agent_page(&self, connection: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
         // What the page shows, read once: the listeners below need `cx`.
-        let (agent_name, selected, entries) = {
+        let (selected, entries) = {
             let record = steps.read(cx);
-            (
-                record.agent(connection).map(str::to_string),
-                record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix),
-                record.entries(connection).to_vec(),
-            )
+            (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
         };
-        let name: SharedString = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default().into();
-        let agent = agent_name.unwrap_or_else(|| "Agent".to_string());
-        // Canvas agent-status: the status follows the session (Working at
-        // least 1 s, Active 60 s after a step, Waiting, Idle, Left), with
-        // the step rail and the hold line (Release, confirmed).
-        let status_rows = self.render_agent_status(connection, cx);
-        // 14k (canvas decision 5): under the status, only when there are some.
-        let finished = self.finished_agent_terminals(connection, cx).len();
-        let finished_row = (finished > 0).then(|| {
-            let text = if finished == 1 { "1 agent terminal is finished".to_string() } else { format!("{finished} agent terminals are finished") };
-            v_flex()
-                .items_start()
-                .gap_1p5()
-                .pt_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
-                .child(Button::new("agent-close-finished").outline().small().label("Close finished agent terminals").on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.close_finished_agent_terminals(connection, window, cx);
-                    },
-                )))
-        });
-        let header = v_flex()
-            .flex_none()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap(rems(0.375))
-                    .items_baseline()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agent"))
-                    .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(name)),
-            )
-            .children(status_rows)
-            .children(self.render_allow_chip(connection, &agent, cx))
-            .children(finished_row);
-        let empty = entries.is_empty();
-        // What the list holds, to know it grew: a file run adds its
-        // statements (queries) and outcome to its one entry, so counting
-        // entries alone missed them with a query tab in front.
-        let mut size = activity_size(&entries);
-        let entries_len = entries.len();
-        let mut rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
-        // A write waiting for the user's OK (phase 10): answered here, or,
-        // when it needs the connection's name, in its terminal.
-        rows.extend(self.terminals_of(connection).into_iter().find_map(|tab| {
-            let summary = tab.read(cx).approval_summary()?;
-            Some(self.render_waiting_write(tab, summary, cx))
-        }));
-        let legend = self.render_kind_legend(&agent, cx);
+        let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
+        // The agent by its name once one is known (QA D3: "What Agent
+        // does…" before and after Claude Code connected).
+        let agent_name = super::agent_status_ui::connected_agent(connection, cx);
+        let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
+        // Canvas Header: the status follows the session (Working at least
+        // 1 s, Active 60 s after a step, Waiting, Idle, Left), with the step
+        // rail, the hold line (Release, confirmed), the Always allowed chip
+        // and the finished terminals.
+        let header = div().flex_none().child(self.render_agent_header(connection, &agent, cx));
+        let mut lines = self.agent_lines(connection, &agent, &entries, cx);
+        let waiting = self.waiting_write_line(connection, &agent, entries.len(), cx);
+        let waiting_tab = waiting.as_ref().map(|(_, tab)| tab.clone());
+        lines.extend(waiting.map(|(line, _)| line));
+        let filter = self.agent_log.filter;
+        let counts = agent_log::counts(&lines);
+        let items = agent_log::layout(&lines, filter);
+
         // Like a log: new rows come into view while the user is at the
         // bottom (or on first showing it); scrolled up to read, their
         // place is kept.
-        size += rows.len().saturating_sub(entries_len);
+        let size = activity_size(&entries) + usize::from(waiting_tab.is_some());
         let scroll = &self.agent_activity_scroll;
         let before = self.agent_activity_seen.replace(Some((connection, size)));
         if follows_new_rows(before, connection, size, scroll.offset().y, scroll.max_offset().y) {
             scroll.scroll_to_bottom();
         }
+
+        let tabs = TabBar::new("agent-filter")
+            .underline()
+            .small()
+            .w_full()
+            .flex_none()
+            .selected_index(Filter::ALL.iter().position(|f| *f == filter).unwrap_or(0))
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.agent_log.filter = Filter::ALL.get(*ix).copied().unwrap_or_default();
+                cx.notify();
+            }))
+            .children(Filter::ALL.iter().zip(counts).map(|(f, n)| {
+                let tone = if *f == Filter::NeedsYou && n > 0 { Tone::Warning.fg(cx) } else { theme.muted_foreground };
+                // A count only above 0; All always says how many. Too narrow
+                // for all four, the kit's tab bar scrolls: no label is cut.
+                Tab::new().label(f.label()).when(n > 0 || *f == Filter::All, |t| t.suffix(Label::new(n.to_string()).text_xs().text_color(tone)))
+            }));
+
+        // A rail pick: its steps are selected, the first brought into view.
+        let picked = self.rail_picked(connection);
+        if self.agent_scroll_to_pick.take()
+            && let Some(row) = items.iter().position(|i| matches!(i, Item::Entry { ix, .. } if picked.contains(ix)))
+        {
+            scroll.scroll_to_item(row);
+        }
+        let rows: Vec<AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, item)| match item {
+                // Its place in the log keeps it apart from the agent's other
+                // heads (QA: two heads of one agent shared an id).
+                Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
+                // Named for a screen reader ("12 min later"), as it reads.
+                Item::Break(text) => Some(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
+                Item::Entry { ix, rail, end, why } => {
+                    let line = lines.iter().find(|l| l.ix == ix)?;
+                    let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();
+                    Some(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx))
+                }
+            })
+            .collect();
+        // Only presence so far (mode on, it connected): those lines, then
+        // what will show here.
+        let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
+            let who = agent_name.clone().unwrap_or_else(|| "an agent".to_string());
+            EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What {who} does on {name} shows here, step by step, with its reasons and where it happened."))
+        });
+        let none_here = (empty.is_none() && rows.is_empty()).then(|| {
+            let what = match filter {
+                Filter::NeedsYou => "Nothing waits for you.",
+                Filter::Changes => "No changes yet.",
+                Filter::Problems => "No problems.",
+                Filter::All => "Nothing yet.",
+            };
+            EmptyState::new("agent-none-here", AppIcon::Agent, what).inline()
+        });
+        let mut agents: Vec<String> = Vec::new();
+        for l in &lines {
+            if let Who::Agent(n) = &l.who
+                && !agents.contains(n)
+            {
+                agents.push(n.clone());
+            }
+        }
+        if agents.is_empty()
+            && let Some(a) = &agent_name
+        {
+            agents.push(a.clone());
+        }
+
         v_flex()
             .id("agent-page")
             .test_support()
@@ -240,392 +376,129 @@ impl Workspace {
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(jnana_ui::BAR_HEIGHT)
-                    .px_3()
-                    .gap_2()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Activity"))
-                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child("by who ran it")),
-            )
+            .child(div().flex_none().child(SectionHeader::new("agent-activity-section", "Agent activity")))
+            // The section's 14 px inset, as its header has (QA D2).
+            .child(div().flex_none().w_full().min_w_0().px(gpui_kit::rems(0.875)).child(tabs))
             .child(
                 v_flex()
                     .id("agent-activity")
                     .test_support()
                     .flex_1()
                     .min_h_0()
-                    .px_1()
+                    .px_1p5()
+                    .pt_2()
+                    .pb_3()
                     .gap_px()
                     .overflow_y_scroll()
                     .track_scroll(&self.agent_activity_scroll)
                     .children(rows)
-                    .when(empty, |d| {
-                        d.child(div().p_3().text_sm().text_color(theme.muted_foreground).child(format!("What {agent} does on this connection shows here, step by step, with its reasons.")))
-                    }),
+                    // Right under the presence lines, as the canvas's Empty
+                    // board has it, not centred in the panel's height.
+                    .children(empty.map(|e| div().flex_none().w_full().pt_4().child(e)))
+                    .children(none_here),
             )
-            .child(legend)
+            .child(div().flex_none().child(Legend::new("agent-legend", agents)))
             .into_any_element()
     }
 
-    /// Canvas agent-allow (Scene): what the agent may run without asking
-    /// here, as the agent's blue chip ("Always allowed: edits, commits")
-    /// with Revoke. The chip opens the same switches as the strip's,
-    /// and Preferences › Agents. None when nothing is allowed (and never
-    /// on Production: the stored check says no there).
-    fn render_allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-        let theme = cx.theme().clone();
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
-        let prefs = jnana_ui::AppPrefs::global(cx).prefs().agents.clone();
-        let on: Vec<jnana_db::AllowKind> = jnana_db::AllowKind::ALL.into_iter().filter(|k| prefs.allowed(agent, &profile, *k).is_some()).collect();
-        if on.is_empty() {
-            return None;
-        }
-        let words = on.iter().map(|k| k.word()).collect::<Vec<_>>().join(", ");
-        let (menu_agent, back_agent) = (agent.to_string(), agent.to_string());
-        let since: Vec<(jnana_db::AllowKind, Option<String>)> =
-            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
-        let chip = Button::new("agent-allow-chip")
-            .ghost()
-            .xsmall()
-            .label(format!("Always allowed: {words}"))
-            .text_color(theme.primary)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (kind, at) in since.clone() {
-                    let label = match &at {
-                        Some(at) => format!("{} without asking · {} · since {at}", capitalized(kind.word()), kind.verbs()),
-                        None => format!("{} without asking · {} · asks each time", capitalized(kind.word()), kind.verbs()),
-                    };
-                    let agent = menu_agent.clone();
-                    let was = at.is_some();
-                    menu = menu.item(PopupMenuItem::new(label).checked(was).on_click(move |_, _, cx| {
-                        crate::agents::allow::set_agent_kind(&agent, connection, kind, !was, cx);
-                    }));
-                }
-                menu.separator().item(PopupMenuItem::new("Preferences › Agents…").on_click(|_, window, cx| crate::preferences::open_agent_preferences(window, cx)))
-            });
-        Some(
-            h_flex()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(jnana_ui::tokens::agent_line(cx))
-                .bg(jnana_ui::tokens::agent_tint(cx))
-                .child(chip)
-                .child(div().flex_1())
-                .child(Button::new("agent-allow-take-back").outline().xsmall().label("Revoke").on_click(move |_, _, cx| {
-                    crate::agents::allow::take_back_agent(&back_agent, connection, cx);
-                }))
-                .into_any_element(),
-        )
-    }
-
-    /// The waiting write's Activity line: the step, "Wants to update",
-    /// the statement, its dry run, and Don't run / Run it (or Go to it,
-    /// where the name must be typed in the terminal).
-    fn render_waiting_write(&self, tab: Entity<TerminalTab>, w: jnana_terminal::ApprovalSummary, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let dry_ask = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
-        let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
-        // Jnana's own question on the card (no WHERE, DROP, a commit by
-        // itself): the same words here, answered with Run anyway, never
-        // Always allow (board GateAsk).
-        let question = w.question.clone().filter(|_| !dry_ask);
-        let title = if dry_ask { format!("Asks to dry-run {verb}") } else { format!("Wants to {verb}") };
-        let heading = question.as_ref().map(|q| q.title.clone());
-        let sub = w.step.map_or_else(|| title.clone(), |n| format!("Step {n} · {title}"));
-        let line = question.as_ref().map_or_else(|| w.line.clone(), |q| q.description.clone());
-        let run_label: SharedString = match &question {
-            Some(q) => q.ok.clone().into(),
-            None if dry_ask => "Dry run".into(),
-            None => "Allow".into(),
+    /// One entry (EventRow): in its thread or on its own, its place, what
+    /// happened, the user's part, the facts, where it waits, and its exact
+    /// answer behind `{ }`. A click selects it (its tab forward, its block
+    /// shown); the place does the same; a pointer brings up where it waits.
+    /// `(rail, end, why)`: on its thread's line, the last of it, its own
+    /// reason when not the thread's.
+    fn render_line(
+        &self,
+        connection: Uuid,
+        line: &Line,
+        (rail, end, why): (bool, bool, Option<String>),
+        selected: bool,
+        waiting_tab: Option<Entity<TerminalTab>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ix = line.ix;
+        let id = format!("agent-entry-{ix}");
+        let v = &line.view;
+        let (actor, actor_tone, mark) = match (&line.who, rail) {
+            (Who::Jnana, _) => ("Jnana".to_string(), Tone::Muted, None),
+            (_, true) => (String::new(), Tone::Agent, None),
+            (Who::Agent(name), false) => (name.clone(), Tone::Agent, Some(name.clone())),
+            (Who::You, false) => ("You".to_string(), Tone::Normal, None),
         };
-        let asks_question = question.is_some();
-        // Canvas agent-allow: the card's Always allow, here too, exactly
-        // when the card offers it (`offers_always`, the card's own rule).
-        let agent = tab.read(cx).agent_name().unwrap_or("The agent").to_string();
-        let always_kind = w.offers_always;
-        let production_note = (w.needs_name && !dry_ask).then_some("Production asks every time; no Always allow.");
-        let (decline, run, go, always_tab) = (tab.clone(), tab.clone(), tab.clone(), tab);
-        let buttons = h_flex()
-            .gap_1p5()
-            .pt_1()
-            .flex_wrap()
-            .child(Button::new("agent-write-decline").outline().xsmall().label("Don't run").on_click(cx.listener(move |_, _, _, cx| {
-                decline.update(cx, |t, cx| t.answer_approval(false, cx));
-            })))
-            .children(always_kind.map(|kind| {
-                let button = Button::new("agent-write-always")
-                    .outline()
-                    .xsmall()
-                    .label(format!("Always allow {}", crate::agents::allow::owned_kind(Some(&agent), kind)));
-                // Live retest 2: say where it's chosen what commits being
-                // allowed means (one line of copy).
-                let button = if kind == jnana_db::AllowKind::Commits {
-                    button.tooltip(format!("{agent}’s writes here then commit as soon as they run; Jnana’s 5-minute automatic rollback no longer applies to them."))
-                } else {
-                    button
-                };
-                button
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        always_tab.update(cx, |t, cx| t.answer_always(cx));
-                    }))
-            }))
-            .map(|d| {
-                if w.needs_name && !dry_ask {
-                    d.child(Button::new("agent-write-go").primary().xsmall().label("Type its name in the terminal").on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_terminal(&go, window, cx);
-                    })))
-                } else {
-                    let button = Button::new("agent-write-run").xsmall().label(run_label.clone());
-                    let button = if asks_question { button.warning() } else { button.primary() };
-                    d.child(button.on_click(cx.listener(move |_, _, _, cx| {
-                        run.update(cx, |t, cx| t.answer_approval(true, cx));
-                    })))
+        let mut row = EventRow::new(id.clone(), v.icon, v.tone, actor, v.text.clone()).actor_tone(actor_tone).time(line.at.format("%H:%M:%S").to_string());
+        if let Some(step) = line.step {
+            row = row.step(step);
+        }
+        if let Some(agent) = mark {
+            row = row.mark(agent);
+        }
+        if let Some(p) = &v.place {
+            row = row.place(LinkButton::new(format!("{id}-where"), p.icon, p.label.clone()).detail(p.detail.clone().unwrap_or_default()).on_click(cx.listener(
+                move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx),
+            )));
+        }
+        if let Some(s) = &v.sentence {
+            row = row.sentence(s.clone());
+        }
+        if let Some(why) = why {
+            row = row.why(why);
+        }
+        if let Some(q) = &v.quote {
+            row = row.quote(q.clone());
+        }
+        if let Some(s) = &v.stamp {
+            row = row.stamp(Stamp::new(format!("{id}-stamp"), s.clone()));
+        }
+        let mut facts = FactList::new(format!("{id}-facts"));
+        for f in &v.facts {
+            facts = if f.mono {
+                facts.fact_mono(f.label.clone(), f.value.clone())
+            } else if f.tone == Tone::Normal {
+                facts.fact(f.label.clone(), f.value.clone())
+            } else {
+                facts.fact_tone(f.label.clone(), f.value.clone(), f.tone)
+            };
+        }
+        row = row.facts(facts);
+        if let Some(p) = &v.pointer {
+            let pointer = PointerRow::new(format!("{id}-wait"), p.clone());
+            row = row.pointer(match waiting_tab {
+                Some(tab) => pointer.on_click(cx.listener(move |this, _, window, cx| this.select_terminal(&tab, window, cx))),
+                None => pointer.on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx))),
+            });
+        }
+        if !v.answer.is_empty() {
+            let open = self.agent_log.answers_open.contains(&(connection, ix));
+            row = row.answer(v.answer.clone()).answer_open(open).on_answer({
+                let me = cx.entity().downgrade();
+                move |to, _, cx| {
+                    _ = me.update(cx, |this, cx| {
+                        if to {
+                            this.agent_log.answers_open.insert((connection, ix));
+                        } else {
+                            this.agent_log.answers_open.remove(&(connection, ix));
+                        }
+                        cx.notify();
+                    });
                 }
             });
-        h_flex()
-            .id("agent-waiting-write")
-            .items_start()
-            .gap_2()
-            .mx_1()
-            .px_2()
-            .py_1p5()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.warning.opacity(0.45))
-            .bg(theme.warning.opacity(0.06))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .w(rems(1.75))
-                    .h(rems(1.125))
-                    .items_center()
-                    .child(div().size(rems(0.625)).rounded_full().border_2().border_color(theme.warning)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .children(heading.map(|h| div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(h)))
-                    .child(div().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(w.sql.split_whitespace().collect::<Vec<_>>().join(" ")))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(sub))
-                    .child(div().text_xs().text_color(theme.foreground).child(line))
-                    .child(buttons)
-                    .children(production_note.map(|n| div().pt_1().text_xs().text_color(theme.muted_foreground).child(n))),
-            )
-            .child(div().flex_none().text_xs().text_color(theme.warning).child("waiting"))
-            .into_any_element()
-    }
-
-    /// One Activity line (board AgentActivity): who (icons); a header —
-    /// the query's name for a step that runs or hands over SQL, with a word
-    /// after it (dry run, waiting, approved) and the SQL under it, or the
-    /// action for a step on a file or tab, with the queries it touched by
-    /// name; the outcome; and the agent's reason in italics, hidden when it
-    /// says what the name says.
-    fn render_entry(&self, connection: Uuid, ix: usize, e: &Entry, selected: bool, agent: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        let mono = theme.mono_font_family.clone();
-        let block = e.tab.as_ref().and_then(|t| t.upgrade()).and_then(|t| e.block.and_then(|id| t.read(cx).blocks().iter().find(|b| b.id == id).cloned()));
-        let outcome = e.outcome.clone().or_else(|| block.as_ref().map(|b| b.outcome_word())).unwrap_or_default();
-        let failed = matches!(outcome.as_str(), "error" | "not sent");
-        // The user's own runs (and steps from before names): the block's name.
-        let name = e.name.clone().or_else(|| block.as_ref().and_then(|b| b.name().map(str::to_string)));
-        let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let reason = (!e.reason.is_empty() && !name.as_deref().is_some_and(|n| jnana_terminal::names::reason_repeats_name(n, &e.reason))).then(|| e.reason.clone());
-        let _ = agent;
-
-        let header: AnyElement = match &name {
-            Some(name) => h_flex()
-                .min_w_0()
-                .gap_2()
-                .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(name.clone()))
-                .children(e.tag.clone().map(|tag| div().flex_none().text_xs().text_color(muted).child(tag)))
-                .into_any_element(),
-            None => {
-                let sql_like = e.block.is_some() && e.queries.is_empty();
-                // SQL stays on one line (cut, as the canvas draws it); a
-                // sentence such as "Claude Code is always allowed" wraps
-                // (live retest 4: cut to "Claude Code is alway…").
-                div()
-                    .w_full()
-                    .text_sm()
-                    .when(sql_like, |d| d.truncate().font_family(mono.clone()).text_xs())
-                    .child(one_line(&e.title))
-                    .into_any_element()
-            }
-        };
-        let sql = name.as_ref().and(e.sql.clone().or_else(|| (e.block.is_some()).then(|| e.title.clone()))).map(|sql| {
-            div().truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(&sql))
-        });
-        let queries = e.queries.iter().map(|(label, sql)| {
-            v_flex()
-                .min_w_0()
-                .pt_0p5()
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_1p5()
-                        .child(div().flex_none().size(rems(0.375)).rounded_full().bg(muted))
-                        .child(div().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).child(label.clone())),
-                )
-                .child(div().pl(rems(0.875)).truncate().font_family(mono.clone()).text_xs().text_color(muted).child(one_line(sql)))
-        });
-        // Board f4 (terminal-offline): a reconnect says how it went, why,
-        // and the exact answer the agent got, at its time.
-        let told = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).told(connection, ix).cloned());
-        if let Some(told) = told {
-            // Board f4: the header row (who, what, when) across the panel,
-            // the line under it, then the answer in a block the panel's
-            // width, wrapping between its fields (last QA D5: it was a
-            // narrow column wrapping every few characters).
-            let time = told.at.format("%H:%M:%S").to_string();
-            let indent = rems(2.25);
-            return v_flex()
-                .id(("agent-entry", ix))
-                .w_full()
-                .gap_1()
-                .px_2()
-                .py_1p5()
-                .rounded(theme.radius)
-                .when(selected, |d| d.bg(theme.list_active))
-                .hover(|d| d.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx)))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap_2()
-                        .child(h_flex().flex_none().w(rems(1.75)).h(rems(1.125)).items_center().gap_px().children(kind_icons(e.by, cx)))
-                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).child(one_line(&e.title)))
-                        .child(div().flex_none().text_xs().text_color(if told.failed { theme.danger } else { muted }).child(time)),
-                )
-                .child(div().pl(indent).text_xs().text_color(muted).child(told.sub.clone()))
-                .child(
-                    div()
-                        .id(("agent-entry-told", ix))
-                        .test_support()
-                        .aria_label(SharedString::from(told.answer.clone()))
-                        // QA recheck 3: the panel's full width (no indent),
-                        // and a field never breaks: lines end at a comma.
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x_1()
-                        .px_2()
-                        .py_1p5()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .text_color(theme.foreground)
-                        .children(answer_fields(&told.answer).into_iter().map(|f| div().max_w_full().child(f))),
-                )
-                .into_any_element();
         }
-        let sub = match (e.step, reason) {
-            // One line, cut at the panel's edge as the canvas draws it: the
-            // reason fills what is left of the row (flex_1), so it is cut
-            // there and not at a short measured width (live retest 4).
-            (Some(n), Some(r)) => Some(h_flex().w_full().gap_1().min_w_0().child(div().flex_none().child(format!("Step {n} ·"))).child(div().flex_1().min_w_0().truncate().italic().child(r))),
-            (Some(n), None) => Some(h_flex().child(format!("Step {n}"))),
-            (None, Some(r)) => Some(h_flex().w_full().min_w_0().child(div().flex_1().min_w_0().truncate().italic().child(r))),
-            (None, None) => None,
-        };
-        h_flex()
-            .id(("agent-entry", ix))
-            .items_start()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded(theme.radius)
-            .when(selected, |d| d.bg(theme.list_active))
-            .hover(|d| d.bg(theme.list_hover))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx)))
-            .child(h_flex().flex_none().w(rems(1.75)).h(rems(1.125)).items_center().gap_px().children(kind_icons(e.by, cx)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(header)
-                    .children(sql)
-                    .children(queries)
-                    .children(sub.map(|s| s.text_xs().text_color(muted))),
-            )
-            .child(div().flex_none().text_xs().text_color(if failed { theme.danger } else { muted }).child(outcome))
-            .into_any_element()
-    }
-
-    /// The key under Activity: the four kinds of run (decision 5).
-    fn render_kind_legend(&self, agent: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let item = |by: RunBy, label: String, cx: &mut Context<Self>| h_flex().gap_1().children(kind_icons(by, cx)).child(label);
-        h_flex()
-            .flex_none()
-            .flex_wrap()
-            .gap_x_3()
-            .gap_y_1()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(theme.border)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(item(RunBy::You, "You".into(), cx))
-            .child(item(RunBy::Agent, agent.to_string(), cx))
-            .child(item(RunBy::Assisted, format!("You, assisted by {agent}"), cx))
-            .child(item(RunBy::Jnana, "Jnana".into(), cx))
-            .into_any_element()
+        if v.compact {
+            row = row.compact().quiet();
+        }
+        if end {
+            row = row.rail_end();
+        } else if rail {
+            row = row.rail();
+        }
+        row.selected(selected).on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx))).into_any_element()
     }
 }
 
-/// The answer an agent got, as Activity shows it: the same JSON with a
-/// space after each `,` and `:` between fields, so it wraps between them
-/// (board f4). Not JSON: as it is.
-#[cfg(test)]
-fn readable_answer(answer: &str) -> String {
-    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(answer) else { return answer.to_string() };
-    let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{}: {v}", serde_json::Value::from(k.as_str()))).collect();
-    format!("{{{}}}", parts.join(", "))
-}
-
-/// [`readable_answer`] in pieces that are never broken: one per field,
-/// each but the last ending with its comma, so a line ends only at a
-/// comma (QA recheck 3). A field longer than the line (a long note) wraps
-/// within itself.
-fn answer_fields(answer: &str) -> Vec<String> {
-    let Ok(serde_json::Value::Object(fields)) = serde_json::from_str::<serde_json::Value>(answer) else { return vec![answer.to_string()] };
-    let n = fields.len();
-    fields
-        .iter()
-        .enumerate()
-        .map(|(i, (k, v))| {
-            let open = if i == 0 { "{" } else { "" };
-            let end = if i + 1 == n { "}" } else { "," };
-            format!("{open}{}: {v}{end}", serde_json::Value::from(k.as_str()))
-        })
-        .collect()
-}
-
-/// The icons of a kind of run: person, bot, both, or the app's mark.
-fn kind_icons(by: RunBy, cx: &Context<Workspace>) -> Vec<AnyElement> {
-    let theme = cx.theme();
-    let person = || Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground).into_any_element();
-    let bot = || Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary).into_any_element();
-    match by {
-        RunBy::You => vec![person()],
-        RunBy::Agent => vec![bot()],
-        RunBy::Assisted => vec![person(), bot()],
-        RunBy::Jnana => vec![Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element()],
-    }
+/// A file tab as the log names it: its file, else its title.
+fn file_label(file: &Entity<jnana_query::QueryTab>, cx: &App) -> String {
+    let tab = file.read(cx);
+    tab.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title().to_string())
 }
 
 /// Whether the Activity list scrolls to its end on this render: on first
@@ -645,35 +518,14 @@ const AT_BOTTOM_SLACK: f32 = 48.;
 
 /// How much the Activity list holds: an entry, and each line it grows by
 /// in place (a file run's statements, its outcome, its SQL).
-/// "edits" → "Edits".
-fn capitalized(word: &str) -> String {
-    let mut c = word.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
 fn activity_size(entries: &[Entry]) -> usize {
-    entries.iter().map(|e| 1 + e.queries.len() + usize::from(e.outcome.is_some()) + usize::from(e.sql.is_some())).sum()
+    entries.iter().map(|e| 1 + e.queries.len() + usize::from(e.outcome.is_some()) + usize::from(e.sql.is_some()) + usize::from(e.tag.is_some())).sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::px;
-
-    /// Last QA D5: the answer wraps between its fields, unchanged otherwise.
-    #[test]
-    fn an_answer_reads_with_spaces_between_its_fields() {
-        let sent = r#"{"attempts":2,"by":"agent","connection":"Shop Bad","pid":41822,"status":"connected"}"#;
-        assert_eq!(readable_answer(sent), r#"{"attempts": 2, "by": "agent", "connection": "Shop Bad", "pid": 41822, "status": "connected"}"#);
-        assert_eq!(readable_answer("not json"), "not json");
-        // QA recheck 3: shown as unbreakable fields, each line ending at a
-        // comma; together they read as the line above.
-        let fields = answer_fields(sent);
-        assert_eq!(fields.first().map(String::as_str), Some(r#"{"attempts": 2,"#));
-        assert_eq!(fields.last().map(String::as_str), Some(r#""status": "connected"}"#));
-        assert_eq!(fields.join(" "), readable_answer(sent));
-        assert_eq!(answer_fields("not json"), ["not json"]);
-    }
 
     #[test]
     fn new_activity_follows_only_from_the_bottom() {

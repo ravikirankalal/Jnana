@@ -124,6 +124,23 @@ fn past_pills(pills: &[Pill], ch: Pixels, theme: &Theme) -> gpui_kit::Div {
 
 /// `❯` and a space: the live prompt's in primary (danger when the
 /// transaction is aborted), semibold; continuation lines' faint.
+/// The agent's name on a block of a step, as a link (the kit's link
+/// button): it opens that step on the Agent page with its exact answer open
+/// (canvas agent activity, EntryPoints). None for a block of no step.
+fn step_link(block: &Block, name: &str, cx: &Context<TerminalTab>) -> Option<AnyElement> {
+    let step = block.agent.as_ref()?.step?;
+    let theme = cx.theme();
+    Some(
+        Button::new(("terminal-step-answer", block.id as usize))
+            .link()
+            .xsmall()
+            .accessibility_label(format!("Show step {step} on the Agent page"))
+            .child(div().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.to_string()))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStepAnswer(step))))
+            .into_any_element(),
+    )
+}
+
 fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
     div().flex_none().whitespace_nowrap().text_color(color).when(strong, |d| d.font_weight(FontWeight::SEMIBOLD)).child(format!("{} ", prompt::CURSOR))
 }
@@ -1197,16 +1214,19 @@ impl TerminalTab {
                 parts.push(icon(IconName::User, theme.muted_foreground));
                 parts.push(strong("You".into(), theme.foreground));
             }
+            // Canvas agent activity (EntryPoints, New): the agent's label on a
+            // block of a step is a link to that step on the Agent page, its
+            // exact answer open. The Step chip keeps selecting the step only.
             RunBy::Agent => {
                 parts.push(bot());
-                parts.push(strong(name, theme.primary));
+                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
             }
             RunBy::Assisted => {
                 parts.push(icon(IconName::User, theme.muted_foreground));
                 parts.push(bot());
                 parts.push(strong("You".into(), theme.foreground));
                 parts.push(div().flex_none().child("assisted by").into_any_element());
-                parts.push(strong(name, theme.primary));
+                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
             }
             RunBy::Jnana => {
                 parts.push(Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element());
@@ -1829,6 +1849,105 @@ mod tests {
         assert_eq!(line(Engine::Oracle, "Oracle 19.3.0.0.0"), "Oracle Database 19c");
         assert_eq!(line(Engine::Oracle, "Oracle"), "Oracle Database");
         assert_eq!((pid_word(Engine::Postgres), pid_word(Engine::MySql), pid_word(Engine::Oracle)), ("pid", "id", "sid"));
+    }
+}
+
+/// Headless: the agent's name on a block of a step opens that step's
+/// answer on the Agent page. No test reaches a server.
+#[cfg(test)]
+mod ui_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use uuid::Uuid;
+
+    use super::{TerminalEvent, TerminalTab};
+    use crate::block::{Block, BlockAgent, Mark, RunBy};
+
+    fn agent_block(id: u64, step: Option<u32>) -> Block {
+        let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());
+        b.mark = Mark::Ok;
+        b.finished = Some(chrono::Local::now());
+        b.run_by = RunBy::Agent;
+        b.agent = Some(BlockAgent {
+            name: "Claude Code".into(),
+            reason: "Check the server answers".into(),
+            step,
+            from_history: false,
+            dry_run: false,
+            approved: None,
+            added: Vec::new(),
+            always_allowed: None,
+            sent_by: None,
+            confirmed: None,
+        });
+        b
+    }
+
+    #[gpui_kit::test]
+    fn the_agent_s_name_opens_its_step_s_answer(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create a temp folder");
+        // SAFETY: set before this test's App reads them; the crate's only
+        // headless test.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            std::env::set_var("JNANA_NO_SESSION", "1");
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
+            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
+        }
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            jnana_connections::init(cx);
+            crate::init(cx);
+            crate::store::set_dir(dir.join("terminals"), cx);
+            cx.set_reduce_motion(true);
+        });
+        // A restored terminal on no saved connection: nothing opens.
+        let (window, tab) = cx.update(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1440.), px(900.))))),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)))
+                .expect("open the test window")
+        });
+        let window: gpui_kit::AnyWindowHandle = window.into();
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let seen = shown.clone();
+        let _watch = cx.update(|cx| {
+            cx.subscribe(&tab, move |_, e: &TerminalEvent, _| {
+                if let TerminalEvent::ShowStepAnswer(n) = e {
+                    seen.borrow_mut().push(*n);
+                }
+            })
+        });
+        tab.update(cx, |t, cx| {
+            t.blocks.push(agent_block(1, Some(6)));
+            t.blocks.push(agent_block(2, None));
+            t.next_block = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let link = ElementId::from(("terminal-step-answer", 1usize));
+        let none = ElementId::from(("terminal-step-answer", 2usize));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(link.clone()).label(), Some("Show step 6 on the Agent page"));
+            // A block without a step keeps its plain name: no link.
+            assert!(window.try_find(none).is_none(), "a block without a step has no step link");
+        })
+        .expect("the test window is open");
+
+        cx.update_window(window, |_, window, cx| window.click(link, cx)).expect("the test window is open");
+        cx.run_until_parked();
+        assert_eq!(*shown.borrow(), [6]);
     }
 }
 

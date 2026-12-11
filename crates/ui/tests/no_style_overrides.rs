@@ -1,0 +1,230 @@
+//! The design system's rule, checked over the whole workspace: a
+//! component's look is its own (canvas "Jnana: shared components"). A call
+//! site passes meaning and content through the component's builders and
+//! nothing else; it never chains a style onto it, and no component
+//! implements `Styled`. Change the component, and every screen follows.
+//!
+//! Run with the crate's tests (QA runs them all). A failure names the file,
+//! the line and the method that was chained.
+
+use std::path::{Path, PathBuf};
+
+/// Each component, with the builders a call site may chain (its API). A
+/// method outside its list is a style override (or an API the canvas
+/// doesn't have): add it to the component first, then here.
+const COMPONENTS: &[(&str, &[&str])] = &[
+    ("StatusDot::new", &["ring"]),
+    ("SectionHeader::new", &["meta"]),
+    ("LinkButton::new", &["detail", "on_click"]),
+    ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
+    ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),
+    ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
+    ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle"]),
+    ("EmptyState::new", &["description", "action", "inline"]),
+    ("Stamp::new", &["text"]),
+    ("PointerRow::new", &["icon", "tone", "on_click"]),
+    ("AgentMark::new", &[]),
+    ("StepRail::new", &["label", "hot", "picked", "on_pick"]),
+    ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
+    ("HoldLine::new", &["release"]),
+    ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
+    ("Legend::new", &[]),
+    (
+        "EventRow::new",
+        &[
+            "actor_tone", "time", "place", "sentence", "why", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
+            "rail_end", "selected", "step", "on_click",
+        ],
+    ),
+    ("RailHead::new", &["meta", "why"]),
+    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished"]),
+    // The kit's Separator, as Jnana draws it: nothing to chain.
+    ("divider", &[]),
+];
+
+/// Chaining these is always fine: they turn the component into an element.
+const CONVERSIONS: &[&str] = &["into_any_element", "into_element", "into_any"];
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|n| n == "target" || n == "vendor") {
+                continue;
+            }
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// The index just past the bracket group that opens at `open` (`(`, `[`
+/// or `{`), skipping string and char literals.
+fn close_of(src: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < src.len() {
+        match src[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            b'"' => {
+                i += 1;
+                while i < src.len() && src[i] != b'"' {
+                    if src[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' if i + 2 < src.len() && (src[i + 2] == b'\'' || src[i + 1] == b'\\') => {
+                // A char literal ('x' or '\n'); a lifetime has no closing quote.
+                i += 1;
+                while i < src.len() && src[i] != b'\'' {
+                    if src[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_space(src: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < src.len() && src[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        // A line comment between links of the chain.
+        if src[i..].starts_with(b"//") {
+            while i < src.len() && src[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        return i;
+    }
+}
+
+/// The methods chained onto the call whose arguments open at `open`.
+fn chain(src: &[u8], open: usize) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let Some(mut i) = close_of(src, open) else { return out };
+    loop {
+        i = skip_space(src, i);
+        // `?` or `.await` end what we can follow.
+        if i >= src.len() || src[i] != b'.' {
+            return out;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < src.len() && (src[end].is_ascii_alphanumeric() || src[end] == b'_') {
+            end += 1;
+        }
+        let name = String::from_utf8_lossy(&src[start..end]).into_owned();
+        // Turbofish or plain call.
+        let mut j = end;
+        if src[j..].starts_with(b"::<") {
+            j = close_of(src, j + 2).unwrap_or(j);
+        }
+        if j >= src.len() || src[j] != b'(' {
+            return out; // a field, not a call
+        }
+        out.push((start, name));
+        match close_of(src, j) {
+            Some(next) => i = next,
+            None => return out,
+        }
+    }
+}
+
+fn line_of(src: &[u8], at: usize) -> usize {
+    src[..at].iter().filter(|b| **b == b'\n').count() + 1
+}
+
+/// Whether the match at `at` is a whole path, not the end of a longer name
+/// (`MyStamp::new`) or a definition (`fn divider`).
+fn starts_a_call(src: &[u8], at: usize, name: &str) -> bool {
+    let before = at.checked_sub(1).map(|i| src[i]);
+    if before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return false;
+    }
+    let head = &src[at.saturating_sub(3)..at];
+    !(name == "divider" && head.ends_with(b"fn "))
+}
+
+#[test]
+fn no_call_site_restyles_a_design_system_component() {
+    let mut files = Vec::new();
+    rust_files(&workspace().join("crates"), &mut files);
+    assert!(files.len() > 50, "found the workspace's sources ({} files)", files.len());
+    let mut found = Vec::new();
+    for file in &files {
+        // This file's own samples are strings, not call sites; the
+        // components' own files read their internals in their tests.
+        if file.ends_with("tests/no_style_overrides.rs") || file.to_string_lossy().contains("crates/ui/src/system/") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let src = text.as_bytes();
+        for (name, allowed) in COMPONENTS {
+            let call = format!("{name}(");
+            let mut from = 0;
+            while let Some(pos) = text[from..].find(&call) {
+                let at = from + pos;
+                from = at + call.len();
+                if !starts_a_call(src, at, name) {
+                    continue;
+                }
+                let open = at + call.len() - 1;
+                for (where_, method) in chain(src, open) {
+                    if !allowed.contains(&method.as_str()) && !CONVERSIONS.contains(&method.as_str()) {
+                        found.push(format!("{}:{}: .{method}() chained on {name}", file.display(), line_of(src, where_)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "style chained on a design-system component (the component owns its look):\n{}", found.join("\n"));
+}
+
+#[test]
+fn no_component_exposes_a_style_api() {
+    let mut files = Vec::new();
+    rust_files(&workspace().join("crates/ui/src/system"), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for forbidden in ["impl Styled for", "impl gpui_kit::Styled for", "impl ParentElement for", "refine_style("] {
+            assert!(!text.contains(forbidden), "{}: `{forbidden}` would let a call site restyle the component", file.display());
+        }
+    }
+}
+
+/// The checker itself: it sees a chained style, follows a chain over
+/// lines and comments, and leaves the component's own builders alone.
+#[test]
+fn the_check_finds_chained_styles() {
+    let src = b"Stamp::new(\"a (b)\")\n    // why\n    .text_xs()\n    .into_any_element()";
+    let names: Vec<String> = chain(src, 10).into_iter().map(|(_, n)| n).collect();
+    assert_eq!(names, ["text_xs", "into_any_element"]);
+    let src = b"PointerRow::new(id, t).tone(Tone::Warning).on_click(move |_, w, cx| f(w, cx))?";
+    let names: Vec<String> = chain(src, 15).into_iter().map(|(_, n)| n).collect();
+    assert_eq!(names, ["tone", "on_click"]);
+    assert!(!starts_a_call(b"MyStamp::new(", 2, "Stamp::new"));
+    assert!(!starts_a_call(b"pub fn divider(", 7, "divider"));
+}

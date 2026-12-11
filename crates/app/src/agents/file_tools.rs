@@ -128,8 +128,9 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
         let agent = Hub::global(cx).read(cx).client_name(client).ok_or_else(client_gone)?;
         let (step, ix) = AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
+            s.arrive(connection, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by: RunBy::Agent, title: title.to_string(), reason: reason.to_string(), tab: None, block: None, file: Some(file.downgrade()), outcome: None, name: None, sql: None, tag: None, queries: Vec::new() };
+            let entry = Entry { step: Some(step), by: RunBy::Agent, actor: Some(agent.clone()), title: title.to_string(), reason: reason.to_string(), file: Some(file.downgrade()), ..Entry::default() };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -817,7 +818,7 @@ fn statement_json(n: usize, sql: &str, engine: jnana_db::Engine) -> Value {
 /// chosen statement listed as not run (one entry each), and which ones the
 /// card covered (live Oracle retest: step null, one joined string, the
 /// count missing).
-fn file_stopped(client: ClientId, file: &Entity<QueryTab>, mut reply: Value, covered: &[Value], chosen: Vec<Value>, reason: &str, cx: &mut AsyncApp) -> Value {
+fn file_stopped(client: ClientId, args: &Value, file: &Entity<QueryTab>, mut reply: Value, covered: &[Value], chosen: Vec<Value>, reason: &str, cx: &mut AsyncApp) -> Value {
     let name = cx.update(|cx| name_of(file, cx));
     let status = reply["status"].as_str().unwrap_or("stopped").to_string();
     let outcome = match status.as_str() {
@@ -826,6 +827,7 @@ fn file_stopped(client: ClientId, file: &Entity<QueryTab>, mut reply: Value, cov
         _ => "not run",
     };
     if let Ok((step, ix)) = begin_step(client, file, &format!("Asked to run {name}"), reason, "asked the user on the approval card.", AgentState::Idle, cx) {
+        super::record::claim_file(args, file, ix, cx);
         finish(file, ix, Some(outcome.into()), cx);
         reply["step"] = json!(step);
     }
@@ -992,7 +994,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
                                 v
                             })
                             .collect();
-                        return Ok(file_stopped(client, &file, reply, &covered, all_chosen, &reason, cx));
+                        return Ok(file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx));
                     }
                     FileApproval::Approved { question, kind, always_since } => {
                         // The user's Run anyway on the card that showed the
@@ -1073,6 +1075,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         None => format!("Ran {name}"),
     };
     let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results and Messages show below.", AgentState::Working("Running a file".into()), cx)?;
+    super::record::claim_file(args, &file, ix, cx);
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     set_queries(&file, ix, super::names::listed(&named_text, engine, Some(&chosen)), cx);
     cx.update_window(t.window, |_, window, cx| {

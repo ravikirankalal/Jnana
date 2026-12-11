@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Button</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<button type="button" style="{{s.btn}}"><sc-if value="{{hasIcon}}" hint-placeholder-val="{{ false }}"><dc-import name="Icon" icon="{{icon}}" tone="inherit" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import></sc-if><span>{{label}}</span></button>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"label":{"editor":"text","default":"Stop"},"variant":{"editor":"enum","options":["primary","outline","ghost","danger","dangerOutline"],"default":"outline"},"icon":{"editor":"text","default":""},"focus":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":80,"height":24}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const v = this.props.variant ?? 'outline';
+    const icon = this.props.icon ?? '';
+    const focus = this.props.focus === true || this.props.focus === 'true';
+    // Kit Button, small: primary, outline, ghost, danger (filled), danger outline.
+    const look = {
+      primary: 'background: ' + t.primary + '; color: ' + t.onPrimary + '; border: 1px solid ' + t.primary + ';',
+      outline: 'background: transparent; color: ' + t.fg + '; border: 1px solid ' + t.border + ';',
+      ghost: 'background: transparent; color: ' + t.fg + '; border: 1px solid transparent;',
+      danger: 'background: ' + t.red + '; color: ' + t.onPrimary + '; border: 1px solid ' + t.red + ';',
+      dangerOutline: 'background: transparent; color: ' + t.red + '; border: 1px solid ' + t.border + ';'
+    }[v] || '';
+    return {
+      theme, label: this.props.label ?? 'Stop', icon, hasIcon: icon !== '',
+      s: { btn: 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; font: 500 12px ' + t.sans + '; white-space: nowrap; cursor: pointer; ' + look + (focus ? ' box-shadow: 0 0 0 2px ' + t.chrome + ', 0 0 0 4px ' + t.tone.agent.line + ';' : '') }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent page header: every state</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.top}}"><div style="{{s.h1}}">The page header in every state (dark)</div><div style="{{s.muted}}">From agent_status.rs and workspace/agent_status_ui.rs: the status row, the step rail, the hold line and Release, the Always allowed chip, the finished-terminals row. The rail now covers the last 10 minutes: 30 slots of 20 s.</div></div>
+  <div style="{{s.grid}}">
+    <sc-for list="{{tiles}}" as="c" hint-placeholder-count="8">
+      <div style="{{s.tile}}">
+        <div style="{{s.cap}}">{{c.cap}}</div>
+        <div style="{{s.note}}">{{c.note}}</div>
+        <div style="{{s.panel}}"><dc-import name="StatusHeader" theme="dark" tone="{{c.tone}}" ring="{{c.ring}}" working="{{c.working}}" title="{{c.title}}" sub="{{c.sub}}" sub-link="{{c.subLink}}" action="{{c.action}}" slots="{{c.slots}}" hot="{{c.hot}}" rail-label="{{c.railLabel}}" pick="{{c.pick}}" pick-text="{{c.pickText}}" hold="{{c.hold}}" hold-sub="{{c.holdSub}}" release="Release Shop from Claude Code" confirm="{{c.confirm}}" confirm-lines="{{c.lines}}" allow="{{c.allow}}" allow-open="{{c.allowOpen}}" finished="{{c.finished}}" hint-size="370px,200px"></dc-import></div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const rail = (m) => { const a = new Array(30).fill(0); Object.keys(m).forEach(k => { a[Number(k)] = m[k]; }); return a.join(','); };
+    const busy = rail({ 18: 1, 21: 1, 24: 2, 26: 1, 27: 3, 28: 2, 29: 1 });
+    const base = { tone: 'agent', ring: false, working: false, subLink: false, action: '', hot: false, pick: -1, pickText: '', confirm: false, lines: '', allow: '', allowOpen: false, finished: '',
+      hold: 'Holds Shop since 16:40', holdSub: '1 terminal, nothing else open' };
+    const T = (o) => Object.assign({}, base, o);
+    const tiles = [
+      T({ cap: 'Working (shown for at least 1 s)', working: true, title: 'Claude Code is working', sub: 'Step 4 · Mark paid', action: 'Stop', slots: busy, hot: true, railLabel: '11 steps in 10 min',
+        holdSub: '1 terminal, a transaction open (UPDATE, 3 rows)', allow: 'commits', note: 'Spinner for the dot. Stop cancels the running statement in every terminal on Shop (the strip’s Stop statement cancels one). The two newest slots are blue while it works.' }),
+      T({ cap: 'Active (60 s after a step)', tone: 'success', title: 'Claude Code is active', sub: 'Last step 4 s ago · Count today’s orders', slots: busy, hot: true, railLabel: '11 steps in 10 min',
+        note: 'Green dot. The rail is one tab stop; ← → move between slots that have steps.' }),
+      T({ cap: 'Just connected', tone: 'success', title: 'Claude Code just connected', sub: 'It hasn’t done anything yet', slots: rail({}), railLabel: 'No steps in 10 min', hold: 'Holds Shop since 16:39', holdSub: 'Nothing open yet',
+        note: 'An empty rail is a row of 2 px dashes, so its place doesn’t jump when steps come.' }),
+      T({ cap: 'Waiting for your OK · a slot hovered', tone: 'warning', title: 'Claude Code is waiting for your OK', sub: 'Step 16 · Mark paid, in Terminal 2', subLink: true, slots: busy, railLabel: 'Waiting 1 min 10 s', pick: 27, pickText: '16:54:00 – 16:54:20 · 3 steps',
+        note: 'The waiting line is a link: it does what Show it did (selects the step, brings Terminal 2 forward with its prompt). Hovering a tick names its 20 s and its steps; a click selects them in the log.' }),
+      T({ cap: 'Waiting for your Commit', tone: 'warning', title: 'Claude Code is waiting for your Commit', sub: 'Step 12 · Commit or Roll back in Terminal 2', subLink: true, slots: busy, railLabel: 'Waiting 40 s',
+        holdSub: '1 terminal, a transaction open (UPDATE, 3 rows)', note: 'The open transaction shows in the hold line; Commit and Roll back stay in the terminal’s commit gate.' }),
+      T({ cap: 'Idle · the Always allowed menu open', tone: 'muted', ring: true, title: 'Claude Code is idle', sub: 'No step since 15:02 · 20 steps this session', slots: rail({}), railLabel: 'Quiet 6 min', hold: 'Holds Shop since 14:31', holdSub: 'Nothing open yet', allow: 'commits', allowOpen: true,
+        note: 'One item per kind, checked when allowed (with since when), else “asks each time”; Preferences › Agents…; Revoke takes back every Always allow of this agent on Shop.' }),
+      T({ cap: 'Left, still holding · Release confirmation open', tone: 'warning', ring: true, title: 'Claude Code left; it still holds Shop', sub: 'Frees at 15:17 unless it comes back', slots: rail({ 2: 1, 5: 2 }), railLabel: 'Left 14:59',
+        hold: 'Holds Shop until 15:17', holdSub: 'Its terminals wait for it; release them now if you want them', confirm: true, finished: '1 agent terminal is finished',
+        lines: 'Its 2 terminals become yours. Nothing in them is closed.|strong § The open transaction stays open, now yours: Commit or Roll back it in Terminal 2.|strong § Claude Code is told you released it; its next call has to ask for the connection again.',
+        note: 'Cancel holds focus, so Return never releases; Esc or a click outside closes. The strip’s ⋯ › Release connection… opens this same confirmation.' }),
+      T({ cap: 'Released', tone: 'muted', ring: true, title: 'No agent holds Shop', sub: 'You released it at 15:20. Claude Code’s next call asks again.', slots: rail({ 2: 1, 5: 2 }), railLabel: '3 steps in 10 min', hold: '',
+        note: 'No hold line and no chip. The log gets one line: “You released Shop; Terminal 2 is yours”.' })
+    ];
+    return {
+      tiles,
+      s: {
+        root: 'width: 1720px; height: 1000px; box-sizing: border-box; padding: 32px 40px; display: flex; flex-direction: column; gap: 20px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        top: 'display: flex; flex-direction: column; gap: 4px;',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + '; max-width: 1200px;',
+        grid: 'display: grid; grid-template-columns: repeat(4, 372px); gap: 28px 40px; align-items: start;',
+        tile: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        cap: 'font-size: 14px; font-weight: 600; line-height: 20px;',
+        panel: 'border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

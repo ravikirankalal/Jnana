@@ -160,10 +160,34 @@ pub enum AppIcon {
     ResultsOff,
     /// A statement that writes (DML or DDL).
     Write,
+
+    // Agent activity (canvas "Jnana: shared components", 11 Dec 2026).
+    /// The user, on a Stamp ("You allowed it at 16:41:18"): Lucide user.
+    You,
+    /// The exact answer an agent got (the `{ }` button): Lucide braces,
+    /// the same glyph as [`AppIcon::RawText`] (both are "the text as it is").
+    Answer,
+    /// What an agent holds (the hold line): Lucide link.
+    Hold,
+    /// A kind that is always allowed (the Always allowed chip and its
+    /// menu): Lucide check, the same glyph as [`AppIcon::Copied`].
+    Allowed,
+    /// An agent's question to the user: Lucide message-circle-question.
+    Ask,
+    /// A connection merged into another: Lucide git-merge.
+    Merged,
+    /// Refused or not run: Lucide ban.
+    Refused,
+    /// A dry run (rolled back by Jnana): Lucide flask.
+    DryRun,
+    /// An agent left (its session ended): Lucide log-out.
+    Left,
+    /// A transaction rolled back: Lucide undo.
+    RolledBack,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 76] = [
+    pub const ALL: [AppIcon; 86] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -240,6 +264,16 @@ impl AppIcon {
         Self::Collapsed,
         Self::ResultsOff,
         Self::Write,
+        Self::You,
+        Self::Answer,
+        Self::Hold,
+        Self::Allowed,
+        Self::Ask,
+        Self::Merged,
+        Self::Refused,
+        Self::DryRun,
+        Self::Left,
+        Self::RolledBack,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -392,6 +426,16 @@ impl IconNamed for AppIcon {
             Self::Collapsed => Lucide::ChevronRight,
             Self::ResultsOff => Lucide::EyeOff,
             Self::Write => Lucide::Pencil,
+            Self::You => Lucide::User,
+            Self::Answer => Lucide::Braces,
+            Self::Hold => Lucide::Link,
+            Self::Allowed => Lucide::Check,
+            Self::Ask => Lucide::MessageCircleQuestionMark,
+            Self::Merged => Lucide::GitMerge,
+            Self::Refused => Lucide::Ban,
+            Self::DryRun => Lucide::FlaskConical,
+            Self::Left => Lucide::LogOut,
+            Self::RolledBack => Lucide::Undo,
         };
         lucide.path()
     }
@@ -419,12 +463,16 @@ mod tests {
 
     #[test]
     fn no_glyph_means_two_things() {
-        // A closed disclosure and Forward are the same chevron by design.
-        let shared = [AppIcon::Collapsed];
+        // By design: a closed disclosure and Forward are the same chevron;
+        // the exact answer and Raw are the text as it is; Allowed and
+        // Copied are the same check.
+        let shared = [AppIcon::Collapsed, AppIcon::Answer, AppIcon::Allowed];
         let paths: HashSet<SharedString> =
             AppIcon::ALL.iter().filter(|icon| !shared.contains(icon)).map(|icon| icon.path()).collect();
         assert_eq!(paths.len(), AppIcon::ALL.len() - shared.len());
         assert_eq!(AppIcon::Collapsed.path(), AppIcon::Forward.path());
+        assert_eq!(AppIcon::Answer.path(), AppIcon::RawText.path());
+        assert_eq!(AppIcon::Allowed.path(), AppIcon::Copied.path());
     }
 
     #[test]

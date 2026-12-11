@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent page pieces</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.wide}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">StepRail</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · StepRail::new(slots: &amp;[u8]).hot(bool).label("Waiting 20 s").aria("6 steps in the last 10 minutes") · one tick per slot, newest right · height = steps (cap 3) · on_pick(slot) for hover and click</div>
+    <div style="{{s.pair}}">
+      <div style="{{s.col}}">
+        <div style="{{s.sub}}">A · 30 slots of 20 s = the last 10 minutes <span style="{{s.rec}}">Recommended</span></div>
+        <div style="{{s.panelPad}}"><dc-import name="StepRail" slots="{{r30}}" label="7 steps in 10 min" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.panelPad}}"><dc-import name="StepRail" slots="{{r30hot}}" hot="{{yes}}" label="9 steps in 10 min" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.panelTip}}"><dc-import name="StepRail" slots="{{r30}}" label="7 steps in 10 min" pick="26" pick-text="16:51:40 – 16:52:00 · 2 steps · click to show them" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.note}}">Same size and tick count as today (30 ticks, 4 px wide, 2 px apart, 178 px), so it fits the 370 px header unchanged. Each tick is a 6 px hit column: hover shows the slot’s time and count; click selects that slot’s first step in the log and scrolls to it (Shift-click: all of them). Keyboard: the rail is one stop; ← → move between slots that have steps, Return selects.</div>
+      </div>
+      <div style="{{s.col}}">
+        <div style="{{s.sub}}">B · 60 slots of 10 s = the last 10 minutes</div>
+        <div style="{{s.panelPad}}"><dc-import name="StepRail" slots="{{r60}}" label="7 steps in 10 min" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.panelPad}}"><dc-import name="StepRail" slots="{{r60hot}}" hot="{{yes}}" label="9 steps in 10 min" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.panelTip}}"><dc-import name="StepRail" slots="{{r60}}" label="7 steps in 10 min" pick="53" pick-text="16:51:50 – 16:52:00 · 1 step · click to show it" hint-size="342px,16px"></dc-import></div>
+        <div style="{{s.note}}">Same overall width with 2 px ticks, 1 px apart. Finer, but a slot is a 3 px target (too small to hover or click), and single steps read as hairlines. Recommend A; B only if the rail stays display-only.</div>
+      </div>
+    </div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">Button · Spinner</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">Kit as is · Button::new(id).small().primary() | outline() | ghost() | danger() | danger().outline() · Spinner::new().xsmall().color(Tone::Agent)</div>
+    <div style="{{s.panelRow}}">
+      <dc-import name="Button" label="Show it" variant="primary" hint-size="64px,24px"></dc-import>
+      <dc-import name="Button" label="Stop" variant="outline" hint-size="52px,24px"></dc-import>
+      <dc-import name="Button" label="Skip" variant="ghost" hint-size="44px,24px"></dc-import>
+      <dc-import name="Button" label="Release connection" variant="danger" icon="release" hint-size="150px,24px"></dc-import>
+    </div>
+    <div style="{{s.panelRow}}">
+      <dc-import name="Button" label="Cancel" variant="outline" focus="{{yes}}" hint-size="64px,24px"></dc-import><span style="{{s.mutedSm}}">focused (holds focus in a confirm)</span>
+      <dc-import name="Spinner" hint-size="12px,12px"></dc-import><span style="{{s.mutedSm}}">Working</span>
+    </div>
+    <div style="{{s.note}}">Kit buttons as they are; the board names the variants the Agent page uses so mockups stop hand-drawing them.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">AgentMark</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · AgentMark::new("Codex") · 16 px · initials (Claude Code → CC, Codex → Cx) · Tone::Agent line, chrome fill · tooltip = name</div>
+    <div style="{{s.panelRow}}">
+      <dc-import name="AgentMark" agent="Claude Code" hint-size="16px,16px"></dc-import><span>Claude Code</span>
+      <dc-import name="AgentMark" agent="Codex" hint-size="16px,16px"></dc-import><span>Codex</span>
+      <dc-import name="AgentMark" agent="Gemini CLI" hint-size="16px,16px"></dc-import><span>Gemini CLI</span>
+    </div>
+    <div style="{{s.panel}}">
+      <dc-import name="RailHead" actor="Claude Code" meta="steps 1–4 · 16:40" why="Why: “count today’s orders and mark the paid ones”" hint-size="358px,44px"></dc-import>
+      <dc-import name="EventRow" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="success" tone="success" text="ran “Count today’s orders”" time="16:40:05" link-detail="· block 1" sentence="1 row: 142 orders so far today." facts="" answer="&quot;status&quot;:|&quot;done&quot;" hint-size="358px,90px"></dc-import>
+      <dc-import name="EventRow" mark="Codex" actor="Codex" icon="ban" tone="warning" text="was refused" time="16:44:10" link="" sentence="Claude Code holds Shop since 16:40, so nothing Codex asked ran here." facts="Result=Not run: connection busy=warning" answer="&quot;code&quot;:|&quot;connection_busy&quot;" hint-size="358px,100px"></dc-import>
+      <dc-import name="Legend" agents="Claude Code, Codex" hint-size="370px,36px"></dc-import>
+    </div>
+    <div style="{{s.note}}">Same blue for every agent (Jnana has one agent colour); the initials tell them apart. The mark starts each thread on its line and leads an entry outside any thread. A thread ends with a rounded line end and 12 px of space (EventRow.rail_end), so the next entry visibly isn’t part of it.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">EventRow · answer button</div><span style="{{s.badge}}">Changed, waiting for review</span></div>
+    <div style="{{s.code}}">EventRow.answer(lines) · IconButton::new("answer-6", AppIcon::Braces, "Exact answer").ghost().xsmall() before the time · aria-expanded · opens in place under the entry</div>
+    <div style="{{s.panel}}">
+      <dc-import name="EventRow" rail="{{yes}}" actor="" icon="success" tone="success" text="ran “Count today’s orders”" time="16:40:05" link-detail="· block 1" sentence="Resting: the button is there, invisible." facts="" answer="&quot;status&quot;:|&quot;done&quot;" hint-size="358px,70px"></dc-import>
+      <dc-import name="EventRow" rail="{{yes}}" hover="{{yes}}" actor="" icon="success" tone="success" text="ran “Count today’s orders”" time="16:40:05" link-detail="· block 1" sentence="Hover or keyboard focus: it shows." facts="" answer="&quot;status&quot;:|&quot;done&quot;" hint-size="358px,70px"></dc-import>
+      <dc-import name="EventRow" rail="{{yes}}" selected="{{yes}}" answer-open="{{yes}}" actor="" hint-size="358px,170px"></dc-import>
+      <dc-import name="EventRow" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="ask" tone="warning" text="asks you a question" time="16:55:02" link="" sentence="" facts="" answer="" pointer="Answer in Terminal 2" hint-size="358px,60px"></dc-import>
+    </div>
+    <div style="{{s.note}}">Tab reaches it on every entry (it is never removed, only hidden), with the label “Exact answer”. No button on a question still waiting: there is no answer yet. Inside a thread the actor is left out (actor “”); the thread head names it.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">HoldLine · ConfirmPopover</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · HoldLine::new("Holds Shop since 16:40").sub(..).release(IconButton) · ConfirmPopover = kit Popover (anchor top right) + lines + Cancel (focused) + danger action</div>
+    <div style="{{s.panelTall}}"><dc-import name="HoldLine" confirm="{{yes}}" confirm-lines="{{lines}}" hint-size="342px,48px"></dc-import></div>
+    <div style="{{s.note}}">Today’s ReleaseButton and its confirmation, as one piece. The lines are the ones that apply (terminals, an open transaction, a question or a waiting write to cancel, a running statement); the last is always what the agent is told.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">AllowChip</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · AllowChip::new(kinds).items(..).on_toggle(kind) · kit DropdownMenu with menu_element_with_check · Revoke = Button::outline()</div>
+    <div style="{{s.panelMenu}}"><dc-import name="AllowChip" kinds="commits" hint-size="342px,24px"></dc-import></div>
+    <div style="{{s.panelMenuTall}}"><dc-import name="AllowChip" kinds="commits" open="{{yes}}" hint-size="342px,24px"></dc-import></div>
+    <div style="{{s.note}}">Today’s chip on the Agent page: one checkable item per kind (since when, or “asks each time”), Preferences › Agents…, and Revoke for every Always allow of this agent here. Hidden when nothing is allowed; never on Production.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const r30 = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,2,1,0,2];
+    const r30hot = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,1,0,2,1,2,2];
+    const split = a => a.flatMap(n => n >= 2 ? [n - 1, 1] : [0, n]);
+    const lines = 'Its terminal, Terminal 2, becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s question in Terminal 2; it is told no answer will come.|strong § Claude Code is told you released it; its next call has to ask for the connection again.';
+    const panel = 'border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';';
+    return {
+      yes: true, lines,
+      r30: r30.join(','), r30hot: r30hot.join(','), r60: split(r30).join(','), r60hot: split(r30hot).join(','),
+      s: {
+        root: 'width: 1440px; height: 1640px; box-sizing: border-box; padding: 40px 48px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px 32px; align-content: start; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        wide: 'grid-column: span 2; display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        card: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        pair: 'display: grid; grid-template-columns: 1fr 1fr; gap: 24px;',
+        col: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        sub: 'display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500;',
+        rec: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.success.tint + '; color: ' + t.green + '; font-size: 11.5px; font-weight: 500;',
+        head: 'display: flex; align-items: center; gap: 12px;', title: 'font-size: 18px; line-height: 24px; font-weight: 600;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500;',
+        code: 'font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        panel: panel + ' overflow: hidden; padding: 4px 6px; width: 370px; box-sizing: border-box;',
+        panelPad: panel + ' padding: 10px 14px; width: 370px; box-sizing: border-box;',
+        panelTip: panel + ' padding: 40px 14px 10px; width: 370px; box-sizing: border-box;',
+        panelRow: panel + ' display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;',
+        panelTall: panel + ' padding: 10px 14px 250px; width: 370px; box-sizing: border-box;',
+        panelMenu: panel + ' padding: 10px 14px; width: 370px; box-sizing: border-box;',
+        panelMenuTall: panel + ' padding: 10px 14px 170px; width: 370px; box-sizing: border-box;',
+        mutedSm: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FactList</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<dl style="{{s.dl}}">
+  <sc-for list="{{rows}}" as="r" hint-placeholder-count="3">
+    <dt style="{{s.dt}}">{{r.label}}</dt><dd style="{{r.style}}">{{r.value}}</dd>
+  </sc-for>
+</dl>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"items":{"editor":"text","default":"Result=Connected=success; Attempts=2 of 3 (the first didn’t answer); Session=pid 41830=mono"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":300,"height":54}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const raw = this.props.items ?? 'Result=Connected=success; Attempts=2 of 3 (the first didn’t answer); Session=pid 41830=mono';
+    const list = Array.isArray(raw) ? raw : String(raw).split(';').map(x => { const [label, value, tone] = x.trim().split('='); return { label, value, tone }; });
+    const rows = list.map(r => {
+      let style = 'margin: 0; min-width: 0; overflow-wrap: anywhere; color: ' + t.fg + ';';
+      if (r.tone === 'mono') style += ' font-family: ' + t.mono + '; font-size: 11.5px; font-variant-ligatures: none;';
+      else if (r.tone && t.tone[r.tone]) style += ' color: ' + t.tone[r.tone].fg + '; font-weight: 500;';
+      return { label: r.label, value: r.value, style };
+    });
+    return {
+      rows,
+      s: {
+        dl: 'width: 100%; margin: 0; display: grid; grid-template-columns: 90px minmax(0, 1fr); column-gap: 8px; row-gap: 1px; font-family: ' + t.sans + '; font-size: 12px; line-height: 17px;',
+        dt: 'color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

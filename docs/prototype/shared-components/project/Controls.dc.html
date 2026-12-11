@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Small primitives</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">Tabs</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">Kit as is · TabBar::underline() · Tab::new().label(..).suffix(count) · count 11.5 px, tone only when it needs you</div>
+    <div style="{{s.panel}}"><dc-import name="Tabs" items="All:12, Needs you:1:warning, Changes:2, Problems:2" value="All" hint-size="370px,31px"></dc-import></div>
+    <div style="{{s.panel}}"><dc-import name="Tabs" items="All:12, Needs you:1:warning, Changes:2, Problems:2" value="Needs you" hint-size="370px,31px"></dc-import></div>
+    <div style="{{s.panel}}"><dc-import name="Tabs" items="All, Needs you, Changes, Problems" value="All" hint-size="370px,31px"></dc-import></div>
+    <div style="{{s.note}}">States: selected (fg, 500, primary underline), rest (muted). No count when zero. Used in: Agent activity filters.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">SectionHeader · Panel</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · SectionHeader: h_flex · text_sm semibold fg · meta 12 px muted, right · padding 8 14 0</div>
+    <div style="{{s.panel}}"><dc-import name="SectionHeader" label="Agent activity" hint-size="370px,28px"></dc-import></div>
+    <div style="{{s.panel}}"><dc-import name="SectionHeader" label="Agent activity" meta="since 16:39" hint-size="370px,28px"></dc-import></div>
+    <div style="{{s.note}}">Only the Panel variant now. The List variant (Connections page, palette) is in “later”.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">StatusDot</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · StatusDot::new(Tone).ring() · 8 px · filled = live state, ring = not live</div>
+    <div style="{{s.dots}}">
+      <sc-for list="{{dots}}" as="d" hint-placeholder-count="5"><div style="{{s.dot}}"><dc-import name="StatusDot" tone="{{d.tone}}" ring="{{d.ring}}" hint-size="8px,8px"></dc-import><span>{{d.label}}</span><span style="{{s.mutedSm}}">{{d.tone}}{{d.ringText}}</span></div></sc-for>
+    </div>
+    <div style="{{s.note}}">Replaces AgentTone’s dot. Used in: StatusHeader, the agent chip (later).</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">LinkButton</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · LinkButton wraps Button::link().xsmall().icon(..) · primary label · muted detail · trailing ›</div>
+    <div style="{{s.panelCol}}">
+      <dc-import name="LinkButton" icon="terminal" label="Terminal 2" detail="· block 6" hint-size="160px,20px"></dc-import>
+      <dc-import name="LinkButton" icon="file" label="refunds.sql" detail="· lines 4–9" hint-size="160px,20px"></dc-import>
+      <dc-import name="LinkButton" icon="table" label="orders" detail="· 2 rows" hint-size="160px,20px"></dc-import>
+    </div>
+    <div style="{{s.note}}">Names where something happened and goes there (tab to the front, block selected). Used in: every Agent activity step.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">IconButton</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · IconButton wraps Button::outline() | ghost().icon(..).xsmall().tooltip(label) · label required · 26 px</div>
+    <div style="{{s.dots}}">
+      <div style="{{s.dot}}"><dc-import name="IconButton" icon="release" tone="danger" variant="outline" label="Release Shop from Claude Code" hint-size="26px,26px"></dc-import><span style="{{s.mutedSm}}">outline · danger · “Release Shop from Claude Code”</span></div>
+      <div style="{{s.dot}}"><dc-import name="IconButton" icon="close" tone="muted" variant="ghost" label="Dismiss" hint-size="26px,26px"></dc-import><span style="{{s.mutedSm}}">ghost · muted · “Dismiss”</span></div>
+    </div>
+    <div style="{{s.note}}">The label is required: it is the tooltip and the accessible name. Today Close is AppIcon::Close xsmall in some places and IconName::Close small in others, and three have no label.</div>
+  </div>
+  <div style="{{s.card}}">
+    <div style="{{s.head}}"><div style="{{s.title}}">Divider</div><span style="{{s.badge}}">New, waiting for review</span></div>
+    <div style="{{s.code}}">Kit as is: Separator::horizontal().label("12 min later") · 11.5 px muted label</div>
+    <div style="{{s.panel}}"><dc-import name="Divider" label="12 min later" hint-size="370px,16px"></dc-import></div>
+    <div style="{{s.note}}">A gap of 10 minutes or more in a log. Used in: Agent activity.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme('dark');
+    const dots = [
+      { tone: 'agent', ring: false, label: 'Working', ringText: '' }, { tone: 'success', ring: false, label: 'Connected', ringText: '' },
+      { tone: 'warning', ring: false, label: 'Waiting for you', ringText: '' }, { tone: 'muted', ring: true, label: 'Idle', ringText: ' · ring' },
+      { tone: 'warning', ring: true, label: 'Left, frees at 15:17', ringText: ' · ring' }
+    ];
+    return {
+      dots,
+      s: {
+        root: 'width: 1440px; height: 760px; box-sizing: border-box; padding: 40px 48px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 32px; align-content: start; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        card: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;',
+        head: 'display: flex; align-items: center; gap: 12px;', title: 'font-size: 18px; line-height: 24px; font-weight: 600;',
+        badge: 'display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 4px; background: ' + t.tone.warning.tint + '; color: ' + t.ochre + '; font-size: 11.5px; font-weight: 500;',
+        code: 'font-family: ' + t.mono + '; font-size: 11px; line-height: 16px; color: ' + t.mutedFg + '; font-variant-ligatures: none;',
+        panel: 'border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; overflow: hidden; padding: 4px 0;',
+        panelCol: 'display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        dots: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        dot: 'display: flex; align-items: center; gap: 10px;',
+        mutedSm: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
