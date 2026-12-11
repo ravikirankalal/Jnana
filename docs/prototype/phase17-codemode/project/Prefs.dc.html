@@ -59,11 +59,10 @@ renderVals() {
   const nav = navs.map((label) => ({ label, style: 'text-align: left; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; font: 400 13px ' + t.sans + '; ' + (label === 'Agents' ? 'background: ' + t.sel + '; color: ' + t.fg + '; font-weight: 500;' : 'background: transparent; color: ' + t.mutedFg + ';') }));
   const sep = 'border-top: 1px solid ' + t.border + ';';
   const row = 'display: flex; align-items: center; gap: 16px; padding: 8px 12px;';
-  // Today's switches (kit Switch, unchanged by this phase).
+  // Today's switches (kit Switch). "One agent per connection" is removed in phase 17: the rule is always on.
   const existing = [
-    { label: 'Let agents connect', note: 'Agents on connections, within each connection’s access.' },
-    { label: 'Bring Jnana to the front', note: 'When an agent asks you to run something or asks a question.' },
-    { label: 'One agent per connection', note: 'While one agent works on a connection, others are refused.' }
+    { label: 'Let agents connect', note: 'Agents on connections, within each connection’s access. One agent per connection: while one works on a connection, others are refused.' },
+    { label: 'Bring Jnana to the front', note: 'When an agent’s step waits for you: a write to allow, a statement to run, a Commit.' }
   ].map((e, i) => Object.assign({}, e, { style: row + (i ? ' ' + sep : '') }));
   const limits = [
     { label: 'Code time', note: 'JavaScript running, not counting waits for the database or for you.', value: '30', unit: 's', def: '30', focus: false },

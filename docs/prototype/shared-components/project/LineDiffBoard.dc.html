@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Line diff</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.h1}}">LineDiff: the lines an agent changed in a file</div>
+  <div style="{{s.muted}}">New for phase 17, waiting for review. Shown inside a full EventRow when an agent edits a file (edit_file), so you see what changed and that the agent changed it: added lines carry the agent’s tint and its 2 px Agent bar, as in the file’s tab; removed lines are muted and struck through; context lines are plain. Line numbers are the file’s after the edit. Long edits show their first lines and “N more lines”, which opens the file. Proposed API in docs/PHASE17.md.</div>
+  <div style="{{s.row}}">
+    <sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+      <div style="{{th.panel}}">
+        <div style="{{th.cap}}">{{th.label}}</div>
+        <div style="{{s.grid}}">
+          <div style="{{s.cell}}"><div style="{{th.sub}}">One line replaced by two</div>
+            <dc-import name="LineDiff" theme="{{th.theme}}" lines="{{d1}}" hint-size="320px,80px"></dc-import>
+            <div style="{{th.sub}}">A long edit, folded</div>
+            <dc-import name="LineDiff" theme="{{th.theme}}" lines="{{d2}}" more="9 more lines" hint-size="320px,90px"></dc-import></div>
+          <div style="{{s.cell}}"><div style="{{th.sub}}">Inside an entry (EventRow’s diff slot)</div>
+            <dc-import name="EventRow" theme="{{th.theme}}" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="edit" tone="agent" text="edited lines 3–4 of monthly_revenue.sql" time="17:16:10" link="monthly_revenue.sql" link-icon="file" link-detail="· unsaved" sentence="" facts="" stamp="" pointer="" answer="" diff="{{d1}}" hint-size="358px,150px"></dc-import></div>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":480}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const d = window.JN.theme('dark');
+    const themes = ['dark', 'light'].map(name => {
+      const t = window.JN.theme(name);
+      return { theme: name, label: name === 'dark' ? 'Dark' : 'Light check',
+        panel: 'flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+        cap: 'font-size: 13px; font-weight: 600; color: ' + t.fg + ';',
+        sub: 'font-size: 12px; color: ' + t.mutedFg + ';' };
+    });
+    return {
+      themes, yes: true,
+      d1: [{ n: 3, sign: '-', text: '       sum(total) as revenue' }, { n: 3, sign: '+', text: "       sum(total) filter (where status <> 'cancelled') as revenue," }, { n: 4, sign: '+', text: '       count(*) as orders' }],
+      d2: [{ n: 1, sign: '+', text: '-- jnana: Unpaid for 90 days' }, { n: 2, sign: '+', text: "select count(*) from orders where status = 'pending'" }, { n: 3, sign: '+', text: "   and placed_at < now() - interval '90 days';" }],
+      s: {
+        root: 'width: 1440px; height: 480px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; background: ' + d.bg + '; color: ' + d.fg + '; font-family: ' + d.sans + ';',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'font-size: 13px; line-height: 19px; color: ' + d.mutedFg + '; max-width: 1200px;',
+        row: 'display: flex; gap: 24px; margin-top: 8px;',
+        grid: 'display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start;',
+        cell: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

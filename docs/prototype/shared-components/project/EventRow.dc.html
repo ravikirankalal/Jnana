@@ -19,7 +19,7 @@
       <sc-if value="{{hasMark}}" hint-placeholder-val="{{ false }}"><span style="{{s.markBox}}"><dc-import name="AgentMark" agent="{{mark}}" theme="{{theme}}" hint-size="16px,16px"></dc-import></span></sc-if>
       <sc-if value="{{hasActor}}" hint-placeholder-val="{{ true }}"><span style="{{s.actor}}">{{actor}} </span></sc-if>{{text}}
     </div>
-    <sc-if value="{{hasAnswer}}" hint-placeholder-val="{{ true }}"><span style="{{s.ansBtn}}"><dc-import name="IconButton" icon="braces" tone="muted" variant="ghost" size="xsmall" pressed="{{answerOpen}}" expanded="{{expanded}}" label="Exact answer" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></sc-if>
+    <sc-if value="{{hasAnswer}}" hint-placeholder-val="{{ true }}"><span style="{{s.ansBtn}}"><dc-import name="IconButton" icon="message" tone="muted" variant="ghost" size="xsmall" pressed="{{answerOpen}}" expanded="{{expanded}}" label="{{told}}" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></sc-if>
     <span style="{{s.time}}">{{time}}</span>
   </div>
   <sc-if value="{{full}}" hint-placeholder-val="{{ true }}">
@@ -27,15 +27,16 @@
       <sc-if value="{{hasLink}}" hint-placeholder-val="{{ true }}"><dc-import name="LinkButton" icon="{{linkIcon}}" label="{{link}}" detail="{{linkDetail}}" theme="{{theme}}" hint-size="160px,20px"></dc-import></sc-if>
       <sc-if value="{{hasSentence}}" hint-placeholder-val="{{ true }}"><div style="{{s.sentence}}">{{sentence}}</div></sc-if>
       <sc-if value="{{hasQuote}}" hint-placeholder-val="{{ false }}"><div style="{{s.quote}}">{{quote}}</div></sc-if>
+      <sc-if value="{{hasDiff}}" hint-placeholder-val="{{ false }}"><dc-import name="LineDiff" lines="{{diff}}" agent="{{agent}}" more="{{diffMore}}" theme="{{theme}}" hint-size="300px,90px"></dc-import></sc-if>
       <sc-if value="{{hasStamp}}" hint-placeholder-val="{{ false }}"><dc-import name="Stamp" text="{{stamp}}" theme="{{theme}}" hint-size="300px,24px"></dc-import></sc-if>
       <sc-if value="{{hasFacts}}" hint-placeholder-val="{{ false }}"><dc-import name="FactList" items="{{facts}}" theme="{{theme}}" hint-size="300px,36px"></dc-import></sc-if>
       <sc-if value="{{hasPointer}}" hint-placeholder-val="{{ false }}"><dc-import name="PointerRow" text="{{pointer}}" theme="{{theme}}" hint-size="300px,26px"></dc-import></sc-if>
     </div>
   </sc-if>
-  <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="Exact answer the agent got" style="{{s.answer}}"><dc-import name="Disclosure" trigger="external" label="Exact answer" open="{{yes}}" lines="{{answer}}" theme="{{theme}}" hint-size="300px,60px"></dc-import></div></sc-if>
+  <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="{{told}}" style="{{s.answer}}"><dc-import name="AnswerFacts" answer="{{answer}}" agent="{{agent}}" theme="{{theme}}" hint-size="300px,90px"></dc-import></div></sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"error"},"tone":{"editor":"text","default":"danger"},"actor":{"editor":"text","default":"Claude Code"},"actorKind":{"editor":"text","default":"agent"},"mark":{"editor":"text","default":""},"text":{"editor":"text","default":"ran “Find late refunds”"},"time":{"editor":"text","default":"16:53:15"},"link":{"editor":"text","default":"Terminal 2"},"linkIcon":{"editor":"text","default":"terminal"},"linkDetail":{"editor":"text","default":"· block 6"},"sentence":{"editor":"text","default":"The server refused it: column “refund_at” does not exist. Nothing changed."},"quote":{"editor":"text","default":""},"stamp":{"editor":"text","default":""},"facts":{"editor":"text","default":"Result=Error 42703=danger"},"pointer":{"editor":"text","default":""},"answer":{"editor":"text","default":"\"step\":|6,; \"status\":|\"error\",; \"sqlstate\":|\"42703\""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"variant":{"editor":"text","default":"full"},"quiet":{"editor":"boolean","default":false},"rail":{"editor":"boolean","default":false},"railEnd":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"run":{"editor":"text","default":""},"runEnd":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":130}}'>
+<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"error"},"tone":{"editor":"text","default":"danger"},"actor":{"editor":"text","default":"Claude Code"},"actorKind":{"editor":"text","default":"agent"},"agent":{"editor":"text","default":""},"diff":{"editor":null,"default":""},"diffMore":{"editor":"text","default":""},"mark":{"editor":"text","default":""},"text":{"editor":"text","default":"ran “Find late refunds”"},"time":{"editor":"text","default":"16:53:15"},"link":{"editor":"text","default":"Terminal 2"},"linkIcon":{"editor":"text","default":"terminal"},"linkDetail":{"editor":"text","default":"· block 6"},"sentence":{"editor":"text","default":"The server refused it: column “refund_at” does not exist. Nothing changed."},"quote":{"editor":"text","default":""},"stamp":{"editor":"text","default":""},"facts":{"editor":"text","default":"Result=Error 42703=danger"},"pointer":{"editor":"text","default":""},"answer":{"editor":"text","default":"\"step\":|6,; \"status\":|\"error\",; \"sqlstate\":|\"42703\""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"variant":{"editor":"text","default":"full"},"quiet":{"editor":"boolean","default":false},"rail":{"editor":"boolean","default":false},"railEnd":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"run":{"editor":"text","default":""},"runEnd":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":130}}'>
 class Component extends DCLogic {
   renderVals() {
     const p = this.props;
@@ -71,14 +72,19 @@ class Component extends DCLogic {
     const iconBg = selected ? 'linear-gradient(' + t.tone.agent.tint + ', ' + t.tone.agent.tint + '), ' + t.chrome : (hover ? 'linear-gradient(' + t.tone.agent.faint + ', ' + t.tone.agent.faint + '), ' + t.chrome : t.chrome);
     // Inside a thread whose head names the agent, pass actor = '' (the head already says who).
     const actor = p.actor ?? 'Claude Code';
+    // Who the answer went to: agent, else the named actor, else RaviBot (the thread's agent).
+    const agent = p.agent || (actorKind === 'agent' && s(actor) ? actor : 'RaviBot');
+    const told = agent === 'the agent' ? 'What the agent was told' : 'What ' + agent + ' was told';
     const mark = p.mark ?? '';
     return {
-      theme, yes: true, icon: p.icon ?? 'error', tone: p.tone ?? 'danger', actor, hasActor: s(actor), mark, hasMark: s(mark),
+      theme, yes: true, agent, told, icon: p.icon ?? 'error', tone: p.tone ?? 'danger', actor, hasActor: s(actor), mark, hasMark: s(mark),
       text: p.text ?? 'ran “Find late refunds”', time: p.time ?? '16:53:15',
       full: !compact,
       link: p.link ?? 'Terminal 2', linkIcon: p.linkIcon ?? 'terminal', linkDetail: p.linkDetail ?? '· block 6', hasLink: s(p.link ?? 'Terminal 2'),
       sentence: p.sentence ?? 'The server refused it: column “refund_at” does not exist. Nothing changed.', hasSentence: s(p.sentence ?? 'x'),
       quote: p.quote ?? '', hasQuote: s(p.quote),
+      // Phase 17: what an agent changed in a file (LineDiff), under the sentence.
+      diff: p.diff ?? '', hasDiff: Array.isArray(p.diff) ? p.diff.length > 0 : s(p.diff), diffMore: p.diffMore ?? '',
       stamp: p.stamp ?? '', hasStamp: s(p.stamp),
       facts: p.facts ?? 'Result=Error 42703=danger', hasFacts: s(p.facts ?? 'x'),
       pointer: p.pointer ?? '', hasPointer: s(p.pointer),

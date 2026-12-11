@@ -28,7 +28,7 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"group":{"editor":"enum","options":["lifecycle","needs","outcomes","endings","limits","concurrency","saved","names"],"default":"lifecycle"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"height":{"editor":"number","default":1100},"$preview":{"width":1314,"height":1100}}'>
+<script type="text/x-dc" data-dc-script data-props='{"group":{"editor":"enum","options":["lifecycle","needs","outcomes","endings","limits","concurrency","saved","names","files","tables"],"default":"lifecycle"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"height":{"editor":"number","default":1100},"$preview":{"width":1314,"height":1100}}'>
 class Component extends DCLogic {
   renderVals() {
     const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
@@ -39,8 +39,10 @@ class Component extends DCLogic {
       outcomes: { title: 'Step outcomes inside a run: caught by the code, or not', sub: 'A refused, declined or failed step throws a JnanaError in the code. One column per outcome. Top: the code catches it and goes on. Below: it doesn’t, and the run ends Error. The answer is never silent about the step.', columns: [['O1', 'O5'], ['O2', 'O6'], ['O3', 'O7'], ['O4', 'O8']] },
       endings: { title: 'More endings', sub: 'Stopped while a card waits is Stopped; Release and the agent leaving are Released and Left. These are Stop at the two other moments, and a run Jnana’s quit stopped.', columns: [['E1'], ['E2'], ['E3']] },
       limits: { title: 'The four limits', sub: 'Each of the four stops a run “at a limit” (Warning, by “limit”). Runs over ten steps fold to their last five, here and in the results’ Activity.', columns: [['X1', 'X3'], ['X2', 'X4']] },
-      concurrency: { title: 'At the same time', sub: 'One agent connects at a time, one per connection, so at most one run is alive. A second call is busy; one run can still span terminals and connections.', columns: [['K1'], ['K3']] },
+      concurrency: { title: 'At the same time', sub: 'Several agents connect at once, one per connection: each runs code on its own connections, with its own Stop. A connection another agent holds is refused (connection_busy). One run per agent: a second call is busy.', columns: [['K2', 'K4'], ['K5', 'K6'], ['K1', 'K3']] },
       saved: { title: 'Saved code', sub: 'Saving is a step; running saved code is steps like any. The code is never shown, and the only place saved code is counted or cleared is the Preferences line (Prefs, Preferences states).', columns: [['S1'], ['S2']] },
+      files: { title: 'Query and file tabs: what RaviBot does in them', sub: 'Each action shows in the tab where it happens (the strip, its lines tinted as the agent’s), in Agent activity (compact when quick and done, full when it changed something or waits for you) and in the results’ Activity. Inside a code run the same step reads “code run cN, step N” on the strip (F5). Proposed tools are marked.', columns: [['F9', 'F1', 'F3'], ['F4', 'F2', 'F5'], ['F6', 'F7', 'F8']] },
+      tables: { title: 'Table tabs: what RaviBot does in them', sub: 'Filter pills it set, rows it marked and cells it edited carry the agent’s tint; edits wait unsaved until you apply them in Review. Inside a code run each step reads “code run cN, step N” on the strip (T2). Proposed tools are marked.', columns: [['T1', 'T5'], ['T2'], ['T6', 'T7']] },
       names: { title: 'Agent names: one name per session, details only when asked', sub: 'Every agent session registers a name before any other tool: a proper noun ending in Bot (RaviBot). It is shown everywhere by that name alone. Its program, path and folder, which Jnana reads from its process, show only in its details, opened from the name.', columns: [['A1', 'A5'], ['A2', 'A6'], ['A3', 'A7'], ['A4']] }
     };
     const g = G[this.props.group ?? 'lifecycle'] || G.lifecycle;

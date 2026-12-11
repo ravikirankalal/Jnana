@@ -16,7 +16,7 @@
   <div style="{{s.head}}">
     <span style="{{s.markBox}}"><dc-import name="RunMark" tone="{{tone}}" ended="{{ended}}" label="{{markLabel}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></span>
     <div style="{{s.reason}}">{{reason}}</div>
-    <sc-if value="{{hasAnswer}}" hint-placeholder-val="{{ true }}"><span style="{{s.ansBtn}}"><dc-import name="IconButton" icon="braces" tone="muted" variant="ghost" size="xsmall" pressed="{{answerOpen}}" expanded="{{expanded}}" label="Exact answer" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></sc-if>
+    <sc-if value="{{hasAnswer}}" hint-placeholder-val="{{ true }}"><span style="{{s.ansBtn}}"><dc-import name="IconButton" icon="message" tone="muted" variant="ghost" size="xsmall" pressed="{{answerOpen}}" expanded="{{expanded}}" label="{{told}}" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></sc-if>
     <span style="{{s.time}}">{{time}}</span>
   </div>
   <div style="{{s.body}}">
@@ -24,10 +24,10 @@
     <div style="{{s.outcome}}">{{outcome}}</div>
     <sc-if value="{{hasPointer}}" hint-placeholder-val="{{ false }}"><dc-import name="PointerRow" text="{{pointer}}" theme="{{theme}}" hint-size="300px,26px"></dc-import></sc-if>
   </div>
-  <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="Exact answer the agent got" style="{{s.answer}}"><dc-import name="Disclosure" trigger="external" label="Exact answer" open="{{yes}}" lines="{{answer}}" theme="{{theme}}" hint-size="300px,60px"></dc-import></div></sc-if>
+  <sc-if value="{{answerOpen}}" hint-placeholder-val="{{ false }}"><div role="region" aria-label="{{told}}" style="{{s.answer}}"><dc-import name="AnswerFacts" answer="{{answer}}" agent="{{agent}}" theme="{{theme}}" hint-size="300px,90px"></dc-import></div></sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"reason":{"editor":"text","default":"Expire stale pending orders that were never paid"},"meta":{"editor":"text","default":"code run c4 · steps 258–263 · 56 s"},"tone":{"editor":"text","default":"agent"},"ended":{"editor":"boolean","default":false},"outcome":{"editor":"text","default":"Running code · step 6"},"pointer":{"editor":"text","default":""},"time":{"editor":"text","default":"15:11:25"},"answer":{"editor":"text","default":""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":84}}'>
+<script type="text/x-dc" data-dc-script data-props='{"reason":{"editor":"text","default":"Expire stale pending orders that were never paid"},"agent":{"editor":"text","default":"RaviBot"},"meta":{"editor":"text","default":"code run c4 · steps 258–263 · 56 s"},"tone":{"editor":"text","default":"agent"},"ended":{"editor":"boolean","default":false},"outcome":{"editor":"text","default":"Running code · step 6"},"pointer":{"editor":"text","default":""},"time":{"editor":"text","default":"15:11:25"},"answer":{"editor":"text","default":""},"answerOpen":{"editor":"boolean","default":false},"hover":{"editor":"boolean","default":false},"selected":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":358,"height":84}}'>
 class Component extends DCLogic {
   renderVals() {
     const p = this.props;
@@ -52,8 +52,10 @@ class Component extends DCLogic {
     else if (hover) wrap += ' background: ' + t.tone.agent.faint + ';';
     const markBg = ended && !selected && !hover ? t.chrome : 'linear-gradient(' + (selected ? t.tone.agent.tint : (ended ? t.tone.agent.faint : tone.faint)) + ', ' + (selected ? t.tone.agent.tint : (ended ? t.tone.agent.faint : tone.faint)) + '), ' + t.chrome;
     const showAnswer = hover || selected || answerOpen;
+    const agent = p.agent || 'RaviBot';
+    const told = 'What ' + agent + ' was told';
     return {
-      theme, yes: true, reason, meta: p.meta ?? 'code run c4 · steps 258–263 · 56 s', tone: toneName, ended,
+      theme, yes: true, agent, told, reason, meta: p.meta ?? 'code run c4 · steps 258–263 · 56 s', tone: toneName, ended,
       markLabel: ended ? 'Code run, ended' : 'Code run, live',
       aria: 'Code run: ' + reason,
       outcome: p.outcome ?? 'Running code · step 6',

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LineDiff</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="group" aria-label="{{aria}}" style="{{s.box}}">
+  <sc-for list="{{rows}}" as="r" hint-placeholder-count="4">
+    <div style="{{r.style}}"><span style="{{s.n}}">{{r.n}}</span><span style="{{r.signStyle}}">{{r.sign}}</span><span style="{{r.textStyle}}">{{r.text}}</span></div>
+  </sc-for>
+  <sc-if value="{{hasMore}}" hint-placeholder-val="{{ false }}"><div style="{{s.more}}">{{more}}</div></sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lines":{"editor":"text","default":"4| |select date_trunc(&#39;month&#39;, placed_at) as month,; 5|-|       sum(total) as revenue; 5|+|       sum(total) filter (where status &lt;&gt; &#39;cancelled&#39;) as revenue,; 6|+|       count(*) as orders"},"agent":{"editor":"text","default":"RaviBot"},"more":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":320,"height":90}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const agent = this.props.agent || 'RaviBot';
+    // LineDiff: what an agent changed in a file, as lines. “+” lines are the agent’s (Agent tint, the one who
+    // changed them); “−” lines are what they replaced (muted, struck through); “ ” lines are context. Line
+    // numbers are the file’s. It shows only; ⌘Z in the tab undoes the edit.
+    const raw = this.props.lines ?? "4| |select date_trunc('month', placed_at) as month,; 5|-|       sum(total) as revenue; 5|+|       sum(total) filter (where status <> 'cancelled') as revenue,; 6|+|       count(*) as orders";
+    const list = Array.isArray(raw) ? raw : String(raw).split(';').map(x => { const p = x.replace(/^\s/, '').split('|'); return { n: p[0], sign: p[1], text: p.slice(2).join('|') }; });
+    const rows = list.map(r => {
+      const add = r.sign === '+', del = r.sign === '-';
+      const bg = add ? t.tone.agent.tint : del ? t.tone.muted.faint : 'transparent';
+      return {
+        n: del ? '' : r.n, sign: add ? '+' : del ? '−' : '', text: r.text,
+        style: 'display: grid; grid-template-columns: 24px 12px minmax(0, 1fr); column-gap: 4px; padding: 0 6px; background: ' + bg + ';' + (add ? ' box-shadow: inset 2px 0 0 ' + t.primary + ';' : ''),
+        signStyle: 'color: ' + (add ? t.primary : t.mutedFg) + ';',
+        textStyle: 'white-space: pre; overflow: hidden; text-overflow: ellipsis; color: ' + (del ? t.mutedFg : t.fg) + ';' + (del ? ' text-decoration: line-through; text-decoration-color: ' + t.faint + ';' : '')
+      };
+    });
+    const more = this.props.more || '';
+    const adds = list.filter(r => r.sign === '+').length, dels = list.filter(r => r.sign === '-').length;
+    return {
+      rows, more, hasMore: !!more, aria: agent + ' changed ' + adds + ' lines, replacing ' + dels,
+      s: {
+        box: 'width: 100%; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px 0; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; font-family: ' + t.mono + '; font-size: 11px; line-height: 17px; font-variant-ligatures: none; overflow: hidden;',
+        n: 'text-align: right; color: ' + t.faint + ';',
+        more: 'padding: 2px 8px 0 46px; font-family: ' + t.sans + '; font-size: 11.5px; color: ' + t.mutedFg + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

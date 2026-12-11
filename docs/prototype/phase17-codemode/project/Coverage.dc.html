@@ -15,7 +15,7 @@
 <div style="{{s.root}}">
   <div style="{{s.top}}">
     <div style="{{s.h1}}">Coverage: every scenario of a code run and of agent names, and the board that shows it</div>
-    <div style="{{s.muted}}">The scenarios come from docs/PHASE17.md (decisions 1 to 38) and docs/AGENTS.md. Drawn before: on the Code mode page since the third pass. Drawn in review: added in the fourth pass, on this page. Drawn now: added or redrawn in this pass, for the owner’s answers of 11 Dec and for agent names. Every scenario has a board, and none waits for a decision.</div>
+    <div style="{{s.muted}}">The scenarios come from docs/PHASE17.md (decisions 1 to 38) and docs/AGENTS.md. Drawn before: on the Code mode page since the third pass. Drawn in review: added in the fourth pass, on this page. Drawn now: added or redrawn in this pass, for the owner’s answers of 11 Dec, agent names, one agent per connection, answers as plain facts and agent work in query, table and file tabs. Every scenario has a board; only the three proposed tools (open_file with no path, open_table, delete_file) wait for a decision.</div>
     <div style="{{s.counts}}">
       <span style="{{s.before}}">{{n.beforeL}}</span>
       <span style="{{s.prop}}">{{n.reviewL}}</span>
@@ -48,7 +48,7 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":1760}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1720,"height":2400}}'>
 class Component extends DCLogic {
   renderVals() {
     const t = window.JN.theme('dark');
@@ -67,7 +67,7 @@ class Component extends DCLogic {
       ['Needs you inside a run'],
       ['Allow / Don’t run card; the log points to it', 'Waiting; light: Waiting, light check', B],
       ['Production: Run it after the name is typed', 'Needs you · N1; light: Needs you, light check', R],
-      ['ask_user from inside the code', 'Needs you · N2; light check', R],
+      ['ask_to_run from inside the code: the statement waits in the prompt for you (the agent’s own questions stay in its client, 17-0)', 'Needs you · N2; light check', N],
       ['The Commit bar after the run', 'Lifecycle · L3', R],
       ['Always allow covers a write: it runs with no card', 'Needs you · N3; light check', R],
       ['Step outcomes, caught by the code (the run goes on) and not caught (the run ends Error)'],
@@ -91,7 +91,17 @@ class Component extends DCLogic {
       ['Resume keeps the name', 'Agent names · A5', N],
       ['You rename it; it is told in its next answer', 'Agent names · A6; AgentDetails (shared)', N],
       ['Its details, only when asked (program, path, folder read by Jnana)', 'Agent names · A7; Entry points', N],
-      ['Shown everywhere by its name alone', 'Every board (RaviBot)', N]
+      ['Shown everywhere by its name alone', 'Every board (RaviBot)', N],
+      ['Query and file tabs (page “Query, table and file tabs”)'],
+      ['Opens a new untitled query tab (open_file with no path, proposed)', 'Query and file tabs · F9; light check', N],
+      ['Opens a file you keep (open_file): the strip in its tab, compact in the log', 'Query and file tabs · F1; light check', N],
+      ['Edits lines (edit_file): its lines tinted in the tab, the change shown in the log (LineDiff)', 'Query and file tabs · F3; light check', N],
+      ['Saves (save_file); the results’ Activity row', 'Query and file tabs · F4; light check', N],
+      ['Creates a file (open_file with a new path and text)', 'Query and file tabs · F2; light check', N],
+      ['A code run runs one statement of a file: “Code run c20, step 3” on the strip', 'Query and file tabs · F5; light check', N],
+      ['Runs the file (run_file): its write waits for Run it on the approval card', 'Query and file tabs · F6; light check', N],
+      ['Deletes a file (delete_file, proposed): it asks you in the file’s tab; Delete moves it to the Trash', 'Query and file tabs · F7; light check', N],
+      ['Releases the file (release_file): the strip goes, the tab is yours alone', 'Query and file tabs · F8; light check', N]
     ];
     const data2 = [
       ['Limits'],
@@ -99,8 +109,11 @@ class Component extends DCLogic {
       ['Whole run (not counting time waiting for you)', 'The four limits · X2', R],
       ['Steps, with the hint to split the work', 'The four limits · X3; Activity, ended runs (c2)', B],
       ['Memory: Stopped at a limit, like the other three', 'The four limits · X4; Activity, ended runs (c1)', N],
-      ['At the same time (one agent connected, one per connection)'],
+      ['At the same time (several agents, one per connection; one run per agent)'],
       ['A second codemode call while a run is alive: busy, under All only', 'At the same time · K1', R],
+      ['Two agents running code, each on its own connection: two pills, each header and strip with its own Stop', 'At the same time · K2, K4', N],
+      ['A step on a connection another agent holds: connection_busy, not caught, the run ends Error', 'At the same time · K5', N],
+      ['The holder’s connection shows the refusal as today’s busy line, under All only', 'At the same time · K6', N],
       ['One run on two terminals and two connections: one pointer line', 'At the same time · K3', N],
       ['Saved code'],
       ['An agent saves code: “saved code “Table sizes” for reuse”', 'Saved code · S1', R],
@@ -118,14 +131,22 @@ class Component extends DCLogic {
       ['How a run’s steps count in All, Needs you, Changes, Problems', 'Tabs and counts', R],
       ['Everywhere else'],
       ['Header, strip and status bar pill for every moment', 'States; light: States, light check', B],
-      ['Where a code run shows and opens from, with the agent’s details and Rename…', 'Entry points', N]
+      ['Where a code run shows and opens from, with the agent’s details and Rename…', 'Entry points', N],
+      ['What the agent was told, as plain facts with Copy exact answer; the JSON never drawn', 'Every answer on every board; Activity; AnswerFacts (shared)', N],
+      ['Preferences without “One agent per connection”: the rule is always on', 'Prefs; light: Preferences, light check', N],
+      ['Table tabs (page “Query, table and file tabs”)'],
+      ['Opens a table tab (open_table, proposed)', 'Table tabs · T1; light check', N],
+      ['A code run filters (table_query, the pills tinted), reads (table_read) and marks rows (table_mark, with its note)', 'Table tabs · T2; light check', N],
+      ['Edits cells (table_edit): pending, tinted, nothing written; asks for your Review (table_review)', 'Table tabs · T5; light check', N],
+      ['You review and apply: your stamp, 3 rows written, the results’ Activity row', 'Table tabs · T6; light check', N],
+      ['Exports what the tab shows (export) to the exports folder', 'Table tabs · T7; light check', N]
     ];
     const vocab = [
       ['RaviBot', 'the agent’s registered name, everywhere an agent shows; its program, path and folder only in its details'],
       ['Running code', 'header title “RaviBot is running code”, rail label, RunHead outcome, strip “Running code: <reason>”'],
       ['Stop code run', 'header action and the strip only; never in the log'],
       ['code run c4 · steps 258–265', 'RunHead meta, Activity row, answers (“run”: “c4”)'],
-      ['Waiting for your OK / your answer / your Commit', 'header “… · code run”, RunHead outcome, the pointer to the terminal'],
+      ['Waiting for your OK / for you (a statement to run) / your Commit', 'header “… · code run”, RunHead outcome, the pointer to the terminal; no “Waiting for your answer” (17-0)'],
       ['Completed · 8 done', 'RunHead outcome; Error · …, Stopped by you · …, Stopped at a limit · …'],
       ['Ended: you released shop-dev / Stopped: RaviBot left / Stopped: Jnana quit', 'the endings not chosen in the run'],
       ['Rail labels: Running code 56 s, Waiting 1 min 30 s, No new step 25 s; Stopped, Completed, Error, Ended, Hold freed + time', 'the StepRail label in the header, one line at 370 px'],
@@ -133,7 +154,10 @@ class Component extends DCLogic {
       ['Steps 1 to N · Show N more', 'the fold, in Agent activity and in the results’ Activity'],
       ['Steps, never statements', 'counts everywhere (“8 steps”, “7 done”)'],
       ['Step 6 · <reason> in the header; Step 263 · code run c4, step 6 in the terminal', 'run step in the header, both numbers where a block shows'],
-      ['Run ids by start time; session steps never skip', 'c1 14:40 … c16 16:49']
+      ['What RaviBot was told', 'the answer, as plain facts, behind every entry’s and run head’s answer button and in Activity; Copy exact answer for the verbatim text'],
+      ['Run ids by start time; session steps never skip', 'c1 14:40 … c21 17:31, counted across agents'],
+      ['Code run c20, step 3: <what the strip says>', 'a tab’s strip during a run’s step; the agent’s own strip words otherwise'],
+      ['Proposed (in a scenario’s title)', 'a tool that doesn’t exist yet, drawn for the owner to decide']
     ];
     let num = 0;
     const tag = (st) => {
@@ -152,13 +176,13 @@ class Component extends DCLogic {
     });
     const tables = [{ rows: mk(data), vocab: false }, { rows: mk(data2), vocab: true }];
     n.beforeL = 'Drawn before ' + n.before; n.reviewL = 'Drawn in review ' + n.review; n.nowL = 'Drawn now ' + n.now;
-    n.line = num + ' scenarios · every one has a board · none waits for a decision · light checks: running, waiting, stopped, Activity, Preferences, States, Rail, Needs you, Agent names';
+    n.line = num + ' scenarios · every one has a board · 3 proposed tools wait for the owner · light checks: running, waiting, stopped, Activity, Preferences, States, Rail, Needs you, Agent names, tabs';
     const badge = (tone) => 'display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 600; color: ' + tone.fg + '; background: ' + tone.tint + ';';
     return {
       tables, n,
       vocab: vocab.map(([word, use], i) => ({ word, use, style: 'display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 12px; padding: 6px 12px; font-size: 12px; line-height: 17px; border-top: 1px solid ' + t.border + ';' + (i % 2 ? ' background: ' + t.chrome + ';' : '') })),
       s: {
-        root: 'width: 1720px; height: 1760px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
+        root: 'width: 1720px; height: 2400px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 18px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + ';',
         top: 'display: flex; flex-direction: column; gap: 6px;',
         h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
         muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + '; max-width: 1400px;',

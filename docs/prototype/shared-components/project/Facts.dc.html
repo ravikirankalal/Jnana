@@ -25,15 +25,15 @@
     <div style="{{s.sm}}">Agent activity entries · palette connection preview · history facts · terminal approval · merge sheet</div>
   </div>
   <div style="{{s.col}}">
-    <div style="{{s.head}}"><div style="{{s.title}}">Disclosure</div><span style="{{s.badge}}">New, waiting for review</span></div>
-    <div style="{{s.code}}">crates/ui: to build · Disclosure wraps Collapsible + Button::link().xsmall() · body mono 11 px on bg, one field per line</div>
+    <div style="{{s.head}}"><div style="{{s.title}}">Disclosure</div><span style="{{s.badge}}">Changed in phase 17, waiting for review</span></div>
+    <div style="{{s.code}}">crates/ui: to build · Disclosure wraps Collapsible + Button::link().xsmall() · its content is AnswerFacts: FactList + IconButton Copy, on bg, never the JSON</div>
     <div style="{{s.cap}}">Closed (the default)</div>
-    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{no}}" hint-size="320px,20px"></dc-import></div>
-    <div style="{{s.cap}}">Open</div>
-    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{yes}}" lines="&quot;status&quot;:|&quot;error&quot;,; &quot;code&quot;:|&quot;connection_busy&quot;,; &quot;message&quot;:|&quot;Claude Code is working on Shop since 16:40.&quot;" hint-size="320px,84px"></dc-import></div>
-    <div style="{{s.rules}}">Rules: label is the thing inside (“Exact answer”), never “Details” or “More”. Opens in place; nothing else moves but what follows it.</div>
+    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{no}}" agent="RaviBot" hint-size="320px,20px"></dc-import></div>
+    <div style="{{s.cap}}">Open: what the agent was told, as plain facts</div>
+    <div style="{{s.panel}}"><dc-import name="Disclosure" open="{{yes}}" agent="OrdersBot" lines="&quot;status&quot;:|&quot;error&quot;,; &quot;code&quot;:|&quot;connection_busy&quot;,; &quot;message&quot;:|&quot;RaviBot is working on shop-dev since 14:31 IST&quot;,; &quot;hint&quot;:|&quot;ask the user to release it, or wait&quot;" hint-size="320px,120px"></dc-import></div>
+    <div style="{{s.rules}}">Rules: label is the thing inside (“What RaviBot was told”), never “Details” or “More”. Opens in place. The answer reads as facts in the order the agent got them, nothing dropped or invented; no braces, quotes or snake_case keys; SQL and database messages mono. The verbatim answer is never drawn: Copy exact answer copies it, and the Activity export keeps it.</div>
     <div style="{{s.cap}}">Used in</div>
-    <div style="{{s.sm}}">Every Agent activity entry (the answer the agent got) · later: Messages’ raw server error</div>
+    <div style="{{s.sm}}">Every Agent activity entry and run head (the answer the agent got) · the results’ Activity detail pane · later: Messages’ raw server error</div>
   </div>
   <div style="{{s.today}}">
     <div style="{{s.todayHead}}"><span style="font-weight: 600">Today: nine fact lists, eight label widths</span></div>
@@ -41,7 +41,7 @@
       <div style="{{s.wRow}}"><div style="{{w.bar}}"><span>{{w.label}}</span></div><span style="{{s.mutedSm}}">{{w.where}}</span></div>
     </sc-for>
     <div style="{{s.todayHead}}"><span style="font-weight: 600">Today: the exact answer</span></div>
-    <div style="{{s.sm}}">Kept only for a reconnect (push_told in reconnect.rs), drawn raw under the entry. Every other step keeps none.</div>
+    <div style="{{s.sm}}">Kept only for a reconnect (push_told in reconnect.rs), drawn raw under the entry. Every other step keeps none. Phase 16’s built Agent activity draws the answer as JSON lines; phase 17 moves it to AnswerFacts.</div>
   </div>
 </div>
 </x-dc>

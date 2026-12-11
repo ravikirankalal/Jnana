@@ -24,13 +24,13 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"title":{"editor":"text","default":"Release Shop from Claude Code?"},"lines":{"editor":"text","default":"Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s question in Terminal 2: “Should I also archive orders older than two years?”; it is told no answer will come.|strong § Claude Code is told you released it; its next call has to ask for the connection again."},"cancel":{"editor":"text","default":"Cancel"},"confirm":{"editor":"text","default":"Release connection"},"confirmIcon":{"editor":"text","default":"release"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":288,"height":230}}'>
+<script type="text/x-dc" data-dc-script data-props='{"title":{"editor":"text","default":"Release Shop from Claude Code?"},"lines":{"editor":"text","default":"Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s waiting write in Terminal 2: “Archive old orders”; it is told it didn’t run.|strong § Claude Code is told you released it; its next call has to ask for the connection again."},"cancel":{"editor":"text","default":"Cancel"},"confirm":{"editor":"text","default":"Release connection"},"confirmIcon":{"editor":"text","default":"release"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":288,"height":230}}'>
 class Component extends DCLogic {
   renderVals() {
     const theme = this.props.theme ?? 'dark';
     const t = window.JN.theme(theme);
     // Lines are separated by §; a line ending in |strong is drawn in the foreground colour.
-    const raw = this.props.lines || 'Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s question in Terminal 2: “Should I also archive orders older than two years?”; it is told no answer will come.|strong § Claude Code is told you released it; its next call has to ask for the connection again.';
+    const raw = this.props.lines || 'Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s waiting write in Terminal 2: “Archive old orders”; it is told it didn’t run.|strong § Claude Code is told you released it; its next call has to ask for the connection again.';
     const list = Array.isArray(raw) ? raw : String(raw).split('§').map(x => { const [text, w] = x.trim().split('|'); return { text, strong: w === 'strong' }; });
     const lines = list.map(l => ({ text: l.text, style: 'flex: 1; min-width: 0; color: ' + (l.strong ? t.fg : t.mutedFg) + ';' }));
     // Kit Popover (anchor top right) with two kit Buttons. Cancel holds focus, so Return never confirms.

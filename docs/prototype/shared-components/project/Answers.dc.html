@@ -19,13 +19,13 @@
     <div style="{{s.why}}">Why custom: a kit Button centres a short label and sizes to it; this is a full-width row that names a place and truncates.</div>
     <div style="{{s.cap}}">States</div>
     <div style="{{s.panel}}">
-      <dc-import name="PointerRow" text="Answer in Terminal 2" hint-size="320px,26px"></dc-import>
       <dc-import name="PointerRow" text="Allow or Don’t run in Terminal 2" hint-size="320px,26px"></dc-import>
+      <dc-import name="PointerRow" text="Run it in Terminal 2" hint-size="320px,26px"></dc-import>
       <dc-import name="PointerRow" text="Commit or Roll back in Terminal 2" hint-size="320px,26px"></dc-import>
       <dc-import name="PointerRow" text="Review in the orders tab" icon="table" hint-size="320px,26px"></dc-import>
     </div>
-    <div style="{{s.rules}}">Rules: one pointer per wait; the words say what you do and where. It holds no buttons and never copies the prompt: the one prompt is in the tab. Gone once you answer; your answer becomes a Stamp.</div>
-    <div style="{{s.sm}}"><b>Used in</b> · Agent activity entries that wait for you (ask, ask_to_run, a write for your OK, a held COMMIT, a table review, the turn-on ask)</div>
+    <div style="{{s.rules}}">Rules: one pointer per wait; the words say what you do and where. It holds no buttons and never copies the prompt: the one prompt is in the tab. Gone once you act; what you chose becomes a Stamp.</div>
+    <div style="{{s.sm}}"><b>Used in</b> · Agent activity entries that wait for you (ask_to_run, a write for your OK, a held COMMIT, a table review, the turn-on ask). Phase 17 (17-0): “Answer in Terminal 2” goes with ask_user; agents ask their questions in their own client.</div>
   </div>
   <div style="{{s.col}}">
     <div style="{{s.head}}"><div style="{{s.title}}">Stamp</div><span style="{{s.badge}}">New, waiting for review</span></div>
@@ -34,12 +34,12 @@
     <div style="{{s.cap}}">Examples</div>
     <div style="{{s.panel}}">
       <dc-import name="Stamp" text="You allowed it at 16:41:18, in Terminal 2." hint-size="320px,24px"></dc-import>
-      <dc-import name="Stamp" text="You answered at 17:08:31: “Only the shipped ones.”" hint-size="320px,24px"></dc-import>
+      <dc-import name="Stamp" text="You ran it at 17:08:31, as handed to you." hint-size="320px,24px"></dc-import>
       <dc-import name="Stamp" text="You chose Don’t run at 17:07:10." hint-size="320px,24px"></dc-import>
       <dc-import name="Stamp" text="You stopped it after attempt 1 of 3." hint-size="320px,24px"></dc-import>
     </div>
     <div style="{{s.rules}}">Rules: starts with “You”, says what and when, and where if not obvious. Only inside an entry; never its own entry.</div>
-    <div style="{{s.sm}}"><b>Used in</b> · Agent activity, on the step you answered</div>
+    <div style="{{s.sm}}"><b>Used in</b> · Agent activity, on the step you acted on</div>
   </div>
   <div style="{{s.today}}">
     <div style="font-weight: 600">Today</div>

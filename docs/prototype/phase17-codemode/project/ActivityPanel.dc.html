@@ -54,8 +54,7 @@
         <div style="min-width: 0"><div style="font-weight: 600">{{d.reason}}</div><div style="{{s.small}}">{{d.by}}</div></div>
       </div>
       <dc-import name="FactList" theme="{{theme}}" items="{{d.facts}}" hint-size="312px,110px"></dc-import>
-      <div style="{{s.small}}">{{d.toldLabel}}</div>
-      <dc-import name="Disclosure" theme="{{theme}}" label="Exact answer" open="true" lines="{{d.told}}" hint-size="312px,200px"></dc-import>
+      <dc-import name="AnswerFacts" theme="{{theme}}" caption="{{d.toldLabel}}" answer="{{d.told}}" hint-size="312px,200px"></dc-import>
     </aside>
   </div>
 </div>
@@ -89,7 +88,7 @@ renderVals() {
   const c3 = group(false, '15:06:02', 'c3', 'Find tables over a million rows and their largest indexes', 9, '1 min 48 s', 'Completed', 'success');
   const c2 = (open) => group(open, '14:52:10', 'c2', 'Weekly revenue by country for the last 8 weeks', 200, '52 s', 'Stopped at a limit · Steps, 200', 'warning');
   const c1 = (open) => group(open, '14:40:31', 'c1', 'Check every order total against its items', 41, '44 s', 'Stopped at a limit · Memory, 64 MB', 'warning');
-  // The exact answer as Disclosure lines: key | value.
+  // The answer as key | value lines; AnswerFacts draws them as plain facts.
   const ans = pairs => pairs.map(([k, v], i) => ({ key: '"' + k + '":', val: v + (i < pairs.length - 1 ? ',' : '') }));
   const F = (label, value, tone) => ({ label, value, tone: tone || '' });
   let rows, d;
@@ -112,7 +111,7 @@ renderVals() {
       facts: [F('Outcome', 'Stopped by you at 15:14:05'), F('Ran', '15:11:25 to 15:14:05 · 2 min 40 s, 1 min 42 s of it waiting for you'),
         F('Steps', '7 done, 0 refused, 0 declined, 0 failed, 1 not run'), F('Not run', 'Step 8, the UPDATE behind Allow: its card was cancelled. The code after it didn’t run.'),
         F('Changed', 'Nothing. Every step that ran only read.')],
-      toldLabel: 'What RaviBot is told on its next call, word for word.',
+      toldLabel: 'What RaviBot is told on its next call',
       told: ans([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', '{"done":7, "refused":0, "declined":0, "failed":0}'],
         ['not_run', '["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]']]) };
   } else if (which === 'limit') {
@@ -127,7 +126,7 @@ renderVals() {
     d = { aria: 'Code run c2', tone: 'warning', reason: 'Weekly revenue by country for the last 8 weeks', by: 'Code run c2 · steps 45–244',
       facts: [F('Outcome', 'Stopped at the Steps limit, 200', 'warning'), F('Ran', '14:52:10 to 14:53:02 · 52 s'),
         F('Steps', '200 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 200.'), F('Changed', 'Nothing. Every step only read.')],
-      toldLabel: 'What RaviBot was told, word for word.',
+      toldLabel: 'What RaviBot was told',
       told: ans([['status', '"stopped"'], ['run', '"c2"'], ['by', '"limit"'], ['message', '"Steps limit reached: 200 calls of jnana.* in one run"'], ['hint', '"split the work into smaller runs"'],
         ['steps', '{"done":200, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 200 did not run"]']]) };
   } else {
@@ -141,7 +140,7 @@ renderVals() {
     d = { aria: 'Code run c1', tone: 'warning', reason: 'Check every order total against its items', by: 'Code run c1 · steps 3–43',
       facts: [F('Outcome', 'Stopped at the Memory limit, 64 MB', 'warning'), F('Ran', '14:40:31 to 14:41:15 · 44 s'),
         F('Steps', '41 done, 0 refused, 0 declined, 0 failed'), F('Not run', 'The code after step 41: the run’s memory reached its 64 MB ceiling holding step 41’s rows.'), F('Changed', 'Nothing. Every step only read.')],
-      toldLabel: 'What RaviBot was told, word for word.',
+      toldLabel: 'What RaviBot was told',
       told: ans([['status', '"stopped"'], ['run', '"c1"'], ['by', '"limit"'], ['message', '"Memory limit reached: the run\'s memory hit its 64 MB ceiling"'],
         ['steps', '{"done":41, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 41 did not run"]']]) };
   }

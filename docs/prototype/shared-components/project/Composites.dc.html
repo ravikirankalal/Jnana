@@ -18,12 +18,12 @@
     <div style="{{s.code}}">crates/ui: to build · Icon + (mark) actor + text + answer button + time; then optional slots in a fixed order: place, sentence, quote, stamp, facts, pointer; the answer opens under them</div>
     <div style="{{s.cap}}">Full, with a result, in a thread (no actor: the head names it)</div>
     <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="success" tone="success" text="ran “Count today’s orders”" time="16:40:05" link-detail="· block 1" sentence="1 row: 142 orders so far today." facts="" hint-size="358px,90px"></dc-import></div>
-    <div style="{{s.cap}}">With your answer (Stamp)</div>
+    <div style="{{s.cap}}">With your choice (Stamp)</div>
     <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="success" tone="success" text="ran “Mark paid”" time="16:41:19" link-detail="· block 3" sentence="Updated 3 rows, not yet committed." stamp="You allowed it at 16:41:18, in Terminal 2." facts="" hint-size="358px,114px"></dc-import></div>
-    <div style="{{s.cap}}">Waiting for you (PointerRow): no quote, no answer button</div>
-    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="ask" tone="warning" text="asks you a question" time="16:55:02" link="" sentence="" facts="" answer="" pointer="Answer in Terminal 2" hint-size="358px,80px"></dc-import></div>
-    <div style="{{s.cap}}">Answered: the question quoted once, with your answer</div>
-    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="ask" tone="success" text="asked you a question" time="16:55:02" link="" sentence="" quote="“Should I also archive orders older than two years?”" stamp="You answered at 16:55:31: “Only the shipped ones.”" facts="" answer="&quot;status&quot;:|&quot;answered&quot;" hint-size="358px,100px"></dc-import></div>
+    <div style="{{s.cap}}">Waiting for you (PointerRow): no answer button yet</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" rail-end="{{yes}}" actor="" icon="clock" tone="warning" text="wants to run “Archive old orders”" time="16:55:02" link="" sentence="An UPDATE of 212 rows (dry run)." facts="" answer="" pointer="Allow or Don’t run in Terminal 2" hint-size="358px,80px"></dc-import></div>
+    <div style="{{s.cap}}">Handed to you (ask_to_run), and you ran it</div>
+    <div style="{{s.panel}}"><dc-import name="EventRow" theme="{{theme}}" rail="{{yes}}" actor="" icon="terminal" tone="success" text="asked you to run “Vacuum the archive”" time="16:55:02" link="" sentence="" quote="vacuum (analyze) orders_archive;" stamp="You ran it at 16:55:31, as handed to you." facts="" answer="&quot;status&quot;:|&quot;ran&quot;,; &quot;edited&quot;:|false" hint-size="358px,100px"></dc-import></div>
   </div>
   <div style="{{s.col}}">
     <div style="{{s.cap}}">Variants</div>

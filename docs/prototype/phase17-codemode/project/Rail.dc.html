@@ -87,7 +87,7 @@ class Component extends DCLogic {
     const legend = [
       { name: 'Tick', text: 'A 20 s slot with steps; its height is how many.', slots: z({ 20: 1, 24: 2, 28: 3 }), band: '', waits: '', live: false },
       { name: 'Band', text: 'A code run from its start; ticks on it are its steps, bare stretches are the run alive with no new step.', slots: z({ 23: 1, 26: 2, 28: 1 }), band: '22-29', waits: '', live: true },
-      { name: 'Warning', text: 'A card or question of the run waits for you.', slots: z({ 23: 2 }), band: '22-29', waits: '25-29', live: true },
+      { name: 'Warning', text: 'A card or a statement of the run waits for you.', slots: z({ 23: 2 }), band: '22-29', waits: '25-29', live: true },
       { name: 'Bright edge', text: 'Now: the run is still alive (2 px right edge while live, 1 px once ended).', slots: z({ 28: 1 }), band: '26-29', waits: '', live: true },
       { name: 'Muted', text: 'The run has ended, however it ended.', slots: z({ 23: 1, 25: 2 }), band: '22-28', waits: '', live: false }
     ];

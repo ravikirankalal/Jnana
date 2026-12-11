@@ -4,7 +4,7 @@ Today an agent works Jnana through 39 MCP tools, one round trip each, and every 
 
 The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
 
-Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day. **Canvas ready for approval**; nothing is built yet.
+Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day; then one agent per connection always on (decision 29 corrected), answers as plain facts (AnswerFacts), agents' questions leaving Jnana (17-0, decisions 39 to 43) and agent work in query, table and file tabs (three tools there proposed, not yet decided). **Canvas ready for approval**; nothing is built yet.
 
 ## The rule this phase must keep
 
@@ -52,8 +52,8 @@ The owner's answers of 11 Dec, on the canvas's open items and proposed notes:
 | 26 | `busy` (a second `codemode` call while the agent's run is alive) is an entry under All only. |
 | 27 | An out-of-range limit: a red message under the field; the value is not saved until it is in range. |
 | 28 | The other notes drawn are accepted as drawn: `by: "jnana"` (decision 13) and the pointer line (decision 14). |
-| 29 | **One agent at a time.** Only one agent can connect at a time for now, and only one agent per connection. So at most one code run is alive in Jnana. |
-| 30 | What stays of concurrency is one agent's: a second `codemode` call while its run is alive answers `busy` (decision 26), and one run may touch two connections (decision 14). No case of two agents running code is drawn. |
+| 29 | **One agent per connection** (corrected 11 Dec). Several agents may be connected to Jnana at once, each on its own connections. A connection one agent holds refuses the others with `connection_busy`, as today (14i), naming who holds it and since when. There is no limit of one agent at a time. The Preferences switch "One agent per connection", which turned the rule off, is removed: the rule is always on. |
+| 30 | At most one code run per agent session: a second `codemode` call while its run is alive answers `busy` (decision 26). Several agents may each have one run alive at once, on different connections; each run has its own Stop on its connection's header and strip, and the status bar shows each. One run may touch two connections (decision 14), and a step on a connection another agent holds is refused with `connection_busy` like any refused step. Both are drawn (K2, K4, K5, K6). |
 
 The owner's decision on agent names (11 Dec): "agents should register themselves with a name apart from just Claude, because different sessions may connect and we will not know the difference"; "a proper noun with bot suffix … details about agent connected should be available only when details are asked … like RaviBot". The agent names itself; Jnana adds the folder. See Agent names.
 
@@ -67,6 +67,20 @@ The owner's decision on agent names (11 Dec): "agents should register themselves
 | 36 | **Answers.** A tool before `register` answers `needs_name`; a name that breaks the rule `bad_args`; a name another live or held session has `name_taken`, with a free one suggested ("OrdersBot2"). `resume` keeps the session's name. |
 | 37 | **Entry points.** The name opens AgentDetails wherever it shows; Rename… is in AgentDetails only. No shortcut or palette command. |
 | 38 | The first-connection dialog shows the name when the agent's first call was `register` (the bridge sends it with its hello), with the program and folder, because the user is deciding whether to let it in. Otherwise it says "An agent" with the program, and the name comes on the agent's first step. |
+
+## 17-0: agents' questions leave Jnana
+
+The owner (11 Dec): "Just get rid of agent prompts. Like an agent giving options in the terminal for user to make a decision, which is not part of the app. Other prompts like commit, rollback, run, allow, etc stay the same, both for agent and user." Agents ask their questions in their own client (Claude Code's chat, say), not in Jnana.
+
+| # | Decision |
+|---|---|
+| 39 | **`ask_user` is removed**: from the tools offered, and from the `jnana.*` API in code mode. |
+| 40 | **What goes with it:** the terminal's question block and its options, its pointer in Agent activity ("Answer in Terminal 2"), the "Waiting for your answer" status (and "Waiting for your answer · code run"), its notification and Bring Jnana to the front for it, and the "You answered …" stamp. In `docs/AGENTS.md`: the `ask_user` tool and its sections, and `waits_for: "question"`. |
+| 41 | **Every confirm stays, for agents and the user, exactly as today:** Allow / Always allow / Don't run, Run it with the typed name on Production, Run anyway, Commit / Roll back, and the table's Review. |
+| 42 | **`ask_to_run` stays** (owner, 11 Dec): it hands the user a statement to run in the terminal's prompt; it offers no options. |
+| 43 | **`annotate` stays** (owner, 11 Dec). |
+
+Owners: shell-owner removes the tool (`agents/collab_tools.rs`, the tool list, the code-mode API and `.d.ts`), the waiting status, the notification and Agent activity's question entries and pointer; terminal-owner removes the terminal's question block and its keys. Old Activity and history rows of `ask_user` stay readable as they were.
 
 ## What the agent sees
 
@@ -120,13 +134,13 @@ console.log(...)                                   // comes back as logs
 - Functions keep the MCP tool names (`jnana.search_columns`), arguments and answers, so `docs/AGENTS.md` stays the one reference. The `.d.ts` is generated from the tools' JSON schemas.
 - Not available in code: `codemode` itself (no nesting), `wait` and `requests` (code simply awaits), `resume`.
 - A tool's error answer becomes a thrown `JnanaError` with the usual `code`, `message` and `hint`. A refused or declined write throws too, so code can catch it or let it end the run.
-- `ask_user` and `ask_to_run` work in code and pause it until the user answers.
+- `ask_to_run` works in code and pauses it until the user runs the statement or clears it. `ask_user` is not in the API (17-0).
 
 ### Answers
 
 ```
 { status: "completed", run: "c3", result, logs?, steps }
-{ status: "paused",    run: "c3", pending: [{ step, tool, waits_for: "approval"|"question"|"commit", request }], steps }
+{ status: "paused",    run: "c3", pending: [{ step, tool, waits_for: "approval"|"ask_to_run"|"commit", request }], steps }
 { status: "error",     run: "c3", error, logs?, steps, not_run }
 { status: "stopped",   run: "c3", by: "user"|"agent"|"limit"|"jnana", logs?, steps, not_run }
 ```
@@ -138,10 +152,10 @@ console.log(...)                                   // comes back as logs
 
 ### Paused runs (decision 3)
 
-- When a step needs the user (an approval card, `ask_user`, a Commit) the code waits inside the app. If the call's `wait_s` passes first, the agent gets `paused`; the run stays alive.
+- When a step needs the user, the code waits inside the app. It waits only at the existing confirms: Allow / Don't run, Run it with the typed name, Run anyway, a Commit, the table's Review, or a statement handed over with `ask_to_run` (never at a question: 17-0). If the call's `wait_s` passes first, the agent gets `paused`; the run stays alive.
 - `wait({ run: "c3" })` waits again and answers like `codemode`.
 - A run lasts as long as the agent is there. If the agent leaves, the run stops at once (`by: "agent"`, "Stopped: Claude Code left"; decision 11): the running statement is cancelled and the step that waited is cancelled (its card closes, "Cancelled: the agent's code run ended"). It does not wait for the hold to free. If the connection is released, the run ends the same way. If Jnana quits, the run ends `stopped`, `by: "jnana"`, and after restart the results' Activity marks it "Stopped: Jnana quit" (decision 13). The agent learns it on `resume` or its next call.
-- One run at a time. Only one agent connects at a time (decision 29), so at most one code run is alive in Jnana. A second `codemode` while one is alive answers `busy` with the hint "wait for run c3, or stop it"; it is an entry under All only (decision 26).
+- One run per agent session (decision 30). Several agents may each run code at once, each on its own connections (decision 29). A second `codemode` from the same session while its run is alive answers `busy` with the hint "wait for run c3, or stop it"; it is an entry under All only (decision 26).
 - Waiting for the user does not count toward Whole run; the elapsed time shown is wall time (decision 17).
 
 ### Limits
@@ -165,12 +179,13 @@ Disk is not a setting: code can't write files. What Jnana itself stores for code
 
 A code run is never shown as code. It is shown as what it is to the user: the agent working in one go, with every statement visible.
 
-- **Status.** The agent status (14r) gains **Running code**. It holds for the whole run, between steps too, even while the agent itself is not calling (paused). Waiting for you still takes priority while a card or question of the run is open, and names what it waits for: "Waiting for your OK · code run", "Waiting for your answer · code run" (and, once a run has ended with its transaction open, "Waiting for your Commit" as today). The chip shows the steps so far: "Running code · 7 steps".
+- **Status.** The agent status (14r) gains **Running code**. It holds for the whole run, between steps too, even while the agent itself is not calling (paused). Waiting for you still takes priority while a card or handed statement of the run is open, and names what it waits for: "Waiting for your OK · code run", "Waiting for you · code run" for a statement handed over with `ask_to_run` (and, once a run has ended with its transaction open, "Waiting for your Commit" as today). The chip shows the steps so far: "Running code · 7 steps".
 - **Strip.** The agent's strip reads "Running code: <reason>" with the step count and how long it has run. Its Stop says **Stop code run**.
 - **Step rail (the live graph).** A code run draws as one band across the slots it covers, from start to end. Its steps are ticks on the band. Slots where it waited for the user take the waiting colour. A paused run's band keeps growing while it lives, so a quiet run never looks idle.
-- **Agent page.** The header shows the run's state and reason. Its steps are grouped under the reason, in order, each a normal step row linking to its block. Stop code run is the header's action and the strip's, nowhere else; the run's head in the log only selects and opens its exact answer (decision 22). Finished quick reads are compact; slow steps, writes, waits for you, failed and refused steps are full (decision 15). Up to 10 steps show; a longer run folds to its last five with "Show N more" (decision 24). Steps on another connection are one pointer line in the run's thread (decision 14). The tab counts count the entries shown (decision 23).
+- **Agent page.** The header shows the run's state and reason. Its steps are grouped under the reason, in order, each a normal step row linking to its block. Stop code run is the header's action and the strip's, nowhere else; the run's head in the log only selects and opens what the agent was told, as plain facts (decision 22). Finished quick reads are compact; slow steps, writes, waits for you, failed and refused steps are full (decision 15). Up to 10 steps show; a longer run folds to its last five with "Show N more" (decision 24). Steps on another connection are one pointer line in the run's thread (decision 14). The tab counts count the entries shown (decision 23).
 - **Terminal.** Steps are ordinary agent blocks. Each one's agent line ends "· code run c3, step 4"; on the Agent page a step carries both numbers, "Step 263 · code run c4, step 6" (decision 16).
 - **Activity.** Rows of one run are grouped under the reason, with a count of steps and the outcome (Completed, Stopped by you, Stopped at a limit, Stopped: Claude Code left, Stopped: Jnana quit, Ended: you released the connection, Error). A write that never ran stays as a Not run row (decision 21).
+- **Answers as plain facts** (the owner, 11 Dec: "Why are we still showing raw json in the activity panel?"). Wherever an answer is shown (Agent activity's entries and run heads, the results' Activity detail pane, the case boards), it is "What RaviBot was told" as plain facts (`AnswerFacts`), e.g. Status: Stopped · Run: c4 · By: You · Steps: 7 done, 0 refused, 0 declined, 0 failed · Not run: The code after step 7 did not run. No braces, quotes or snake_case keys; SQL and database messages stay mono. The verbatim JSON is never drawn: Copy exact answer copies it, and the Activity export keeps it, so the user can still check exactly what the agent was told. Phase 16's built Agent activity shows the JSON today; shell-owner moves it to AnswerFacts in this phase (17k).
 - **Stop.** One confirmation-free click, as today. The statement that is running is cancelled ("Cancelled. · code run stopped", decision 19), a waiting card closes, and the group says "Stopped by you · 7 done, the rest not run". The agent stays Active for 60 s with "You stopped code run c4" (decision 18).
 - **Preferences › Agents.**
   - "Agents saved 4 pieces of code for reuse · Clear" (decision 5). Shown only when there is any. Clear asks once, then deletes all of it.
@@ -225,6 +240,39 @@ register({ name: string, purpose?: string })
 - Before a session has registered, the few lines about it say "An agent" (the `needs_name` answer, the dialog without a name).
 - **AgentDetails** (new, design system): a kit Popover from the name or AgentMark, click or hover after a delay; Esc or a click outside closes it. Name; Program and Path (as Jnana checked them); Folder (read by Jnana); Purpose; Started; Session id; Holds; a line saying which facts Jnana read and which the agent gave; **Rename…** (a field with the rule under it; Rename saves only a name that follows the rule, the field takes Danger with the message otherwise).
 
+## Agent work in query, table and file tabs
+
+The owner asked (11 Dec) to see how each agent action in a query, file or table tab shows. Canvas page "Query, table and file tabs" (cases F1 to F9, T1 to T7), one story: RaviBot on shop-dev, session steps 397 to 414, code runs c20 and c21. Each action shows in three places, the same whether the agent calls the tool directly or a code run makes it a step:
+
+- **In the tab where it happens**: the strip names the agent and what it is doing in the agent's own words (today's strings: "is working in this file with you. Its edits are undone with ⌘Z.", "is editing this file with you. ⌘Z undoes its edit.", "is working in this table. You can filter, sort and edit too."). During a code run's step the strip reads "Code run c20, step 3: …" with Stop code run. Lines the agent added or changed, filter pills it set, rows it marked and cells it edited carry `Tone::Agent.tint` with a 2 px Agent bar until a save (lines) or Review (cells).
+- **In Agent activity**: an EventRow, compact when quick and done (open, read, save, release, filter, read rows, export), full when it changed something or waits for you (edit with its LineDiff, create, mark, edit cells, run the file, delete, Review), with a pointer to the tab's own prompt; answers as plain facts (AnswerFacts).
+- **In the results' Activity**: one row per step, as today, with the agent's name.
+
+| Action | Tool | Shown |
+|---|---|---|
+| Open a new untitled query tab | `open_file` with no path (**proposed**) | F9 |
+| Open a file the user keeps | `open_file` (path) | F1 |
+| Edit lines | `edit_file` | F3: the lines tinted in the tab; LineDiff in the log; ⌘Z undoes |
+| Save | `save_file` | F4 |
+| Create a file | `open_file` (new path and text) | F2 |
+| Run one statement, as a code run's step | `run_file` (statement) | F5 |
+| Run the file | `run_file` | F6: its write waits for Run it on the approval card in the agent's terminal; files can't be dry-run yet |
+| Delete a file | `delete_file` (**proposed**) | F7: asks the user in the file's tab |
+| Release the file | `release_file` | F8 |
+| Open a table tab | `open_table` (**proposed**) | T1 |
+| Filter, read rows, mark rows, as a code run's steps | `table_query`, `table_read`, `table_mark` | T2 |
+| Edit cells (pending), ask for Review | `table_edit`, `table_review` | T5 |
+| The user's Review and Apply | (the user) | T6: the user's stamp; `applied`, `rows_written` |
+| Export | `export` | T7 |
+
+### Proposed tools (Proposed, not yet decided)
+
+Drawn so the owner can decide; nothing is built for them. Each takes `reason` (one sentence the user reads in Activity), as every tool does, and goes through the same gates and Activity rows.
+
+- **`open_file` with no path**: `{reason, connection?}` opens a new untitled query tab on the agent's connection (as ⌘T does), held by the agent. Answer: today's `open_file` answer with `path: null`, `title` ("Query 3"), `lines: 0`. No gate: nothing is read or written. The user sees the tab with the strip; `save_file` later needs a path. Today `open_file` needs `path` or a tab the user opened.
+- **`open_table`**: `{table, connection?, reason}` opens that table's tab (as the sidebar does), held by the agent, then `table_query`/`table_read`/`table_mark`/`table_edit` work in it as in a user's table tab. Answer: `{step, handle, table, rows, columns}`. Gate: the agent's access on the connection (No access refuses). Today an agent can only work in a table tab the user opened (`open_file` with `file`).
+- **`delete_file`**: `{file | path, reason}` asks to delete a file the user keeps. **It asks the user, like a write**: a card in the file's tab (opened to ask when it isn't open), "RaviBot wants to delete reports/old_totals.sql", with Don't delete (focused; Esc) and Delete; Always allow never covers it. Delete moves the file to the system Trash, so the user can take it back. Answer: `{step, status: "deleted" | "declined" | "no_answer", path}`; while the card waits, the call (or the code run's step) waits as for a write, and Needs you counts it. Agent activity shows "wants to delete old_totals.sql" with the pointer "Delete or Don't delete in old_totals.sql", then the user's stamp. A file with unsaved changes, or one the user has open and is typing in, is refused (`unsaved_changes`), nothing asked.
+
 ## How it works
 
 ```
@@ -241,6 +289,7 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 
 | Part | Owner | What |
 |---|---|---|
+| 17-0 | shell-owner + terminal-owner | Agents' questions leave Jnana (decisions 39 to 43): remove `ask_user` from the tools and the code-mode API, its waiting status, notification, Agent activity entry and pointer (shell-owner); the terminal's question block (terminal-owner). Every confirm stays. `docs/AGENTS.md` drops `ask_user` and `waits_for: "question"` when this is built |
 | 17a | shell-owner | Sandbox: `rquickjs` in `crates/app` (agents/code/), limits, interrupt, the bridge from `jnana.*` to the dispatcher, the `.d.ts` and `codemode.search`/`describe` from the tool schemas |
 | 17b | shell-owner | The `codemode` tool, `wait` on runs, the answers, paused runs and the session's `code_runs`, the tools offered (decision 8), saved code and its store |
 | 17c | shell-owner | Running code status, strip, Agent page group, Stop code run, Preferences line |
@@ -250,12 +299,15 @@ agent ──MCP── jnana --mcp ──agent.sock── Jnana
 | 17g | shell-owner | Agent names: `register`, `needs_name`, `name_taken`, the name in the bridge hello, the folder from the peer, the session's name, purpose and folder, `renamed` in the next answer, the name shown everywhere, AgentDetails and Rename…, the first-connection dialog with the name |
 | 17h | db-owner | `agent_name` on Activity and history rows (with 17f's schema bump) |
 | 17i | terminal-owner + query-owner | The terminal block's agent label, cards and the results' Activity rows show the name and open AgentDetails |
+| 17j | shell-owner + db-owner | One agent per connection always on (decision 29): remove the Preferences › Agents switch "One agent per connection" and stop reading `AgentPrefs.one_per_connection` (db-owner retires the field, reading old files without error); keep `connection_busy` as today, with the holder's name. `docs/AGENTS.md` 14i ("Preferences › Agents › One agent per connection … turns the rule off") is updated when this is built |
+| 17k | shell-owner | Answers as plain facts: `AnswerFacts` in place of the JSON lines wherever an answer is shown (Agent activity's entries and run heads, the results' Activity detail pane), with Copy exact answer; Phase 16's built Agent activity shows the JSON today |
+| 17l | query-owner + shell-owner | Agent work in tabs: the strip's "Code run cN, step N: …" during a run's step (query-owner, file and table tabs); the agent's tint on lines it changed until a save, on filter pills it set, marked rows and pending cells (query-owner); LineDiff on edit_file entries (shell-owner). The three proposed tools (`open_file` with no path, `open_table`, `delete_file`) only if the owner approves them |
 
 Root `Cargo.toml` (the orchestrator): `rquickjs` with its `futures` and `macro` features, pinned.
 
 ## Entry points
 
-Code mode has no entry point of its own for the user. The canvas board lists where its state shows and where it opens from, on Agent activity's entry points: the terminal block's agent name (Agent activity with that step selected and its exact answer open, `show_agent_step_answer`), the palette's "Show agent activity", the rail's Agent button, the strip (⋯ › Show on the Agent page, Release…, Stop code run), the status bar pill, the step rail, the results' Activity (⌘J), and Preferences › Agents. Every one of them exists today; only the Preferences lines (saved code, Code runs limits) are new, and, with agent names, AgentDetails (from any agent name or AgentMark) and its Rename…. The first-connection dialog changes to show the registered name. No shortcut or palette command is added, so nothing clashes.
+Code mode has no entry point of its own for the user. The canvas board lists where its state shows and where it opens from, on Agent activity's entry points: the terminal block's agent name (Agent activity with that step selected and what the agent was told open, `show_agent_step_answer`), the palette's "Show agent activity", the rail's Agent button, the strip (⋯ › Show on the Agent page, Release…, Stop code run), the status bar pill, the step rail, the results' Activity (⌘J), and Preferences › Agents. Every one of them exists today; only the Preferences lines (saved code, Code runs limits) are new, and, with agent names, AgentDetails (from any agent name or AgentMark) and its Rename…. The first-connection dialog changes to show the registered name. No shortcut or palette command is added, so nothing clashes. Agent work in tabs adds no entry point either: a file or table step's link brings its tab forward, an edit's LineDiff opens the file at those lines, and the proposed delete card and pointer live in the file's tab; ⌘T, the sidebar's tables and File › Open are unchanged.
 
 ## Design system additions
 
@@ -264,7 +316,11 @@ New for phase 17, waiting for review. Drawn on the shared-components canvas (`do
 | Component | Kind | Proposed Rust API | Tone use |
 |---|---|---|---|
 | **RunMark** | new | `RunMark::new(id, tone: Tone).ended(bool)` | 12 × 6 pill in `tone.fg`: filled while the run lives, a 1.5 px ring once ended. Agent running, Warning waiting for you; ended: Success completed, Muted stopped (by you, the agent leaving or Jnana quitting) or released, Warning a limit (memory included), Danger an error. Used by StatusHeader, the strip's chip, the status bar pill and the results' Activity |
-| **RunHead** | new | `RunHead::new(id, reason, tone: Tone).ended(bool).meta(text).outcome(text).pointer(PointerRow).time(text).answer(lines).answer_open(bool).selected(bool).on_click(..)` | Sits on the thread line: `Tone::Agent.tint` left border; background `tone.faint` while live, `Tone::Agent.tint` when selected; outcome in `tone.fg`. The exact answer opens through `Disclosure` (trigger external) from an `IconButton` (Braces). No action: like every log entry it holds no button that acts |
+| **RunHead** | new | `RunHead::new(id, reason, tone: Tone).ended(bool).meta(text).outcome(text).pointer(PointerRow).time(text).answer(lines).answer_open(bool).selected(bool).on_click(..)` | Sits on the thread line: `Tone::Agent.tint` left border; background `tone.faint` while live, `Tone::Agent.tint` when selected; outcome in `tone.fg`. What the agent was told opens as `AnswerFacts` from an `IconButton` (Message, labelled "What RaviBot was told"). No action: like every log entry it holds no button that acts |
+| **AnswerFacts** | new | `AnswerFacts::new(id, agent: &str, answer: &serde_json::Value).caption(Option<text>).on_copy(..)` | Replaces the JSON lines wherever an answer is shown (EventRow's and RunHead's answer, Disclosure's content, the results' Activity detail pane). A bordered box on `bg`: caption "What RaviBot was told" in muted text, an `IconButton` (Copy, `Tone::Muted`, ghost, xsmall) "Copy exact answer" that copies the verbatim JSON, and a `FactList` of the answer's fields in plain words, in the order the agent got them, nothing dropped or invented: labels in sentence case (`not_run` → "Not run", `sqlstate` → "SQLSTATE"); `status` and error codes in words (`connection_busy` → "Connection busy"); `by` as who ("You", "A limit", "Jnana"); `steps` as "7 done, 0 refused, 0 declined, 0 failed" with a "Not done" row when some did not end done; `transaction` as "Open, 1 write, 1,284 rows changed, waiting for your Commit"; lists joined; nested objects as one phrase; numbers grouped. Status takes `Tone::Success` or `Tone::Danger`, errors `Tone::Danger`; SQL, SQLSTATEs, database messages and tool names stay mono. The JSON itself is never drawn; it is reachable only by Copy exact answer and in the Activity export |
+| **Disclosure** | changed | the open content is `AnswerFacts` | The toggle reads "What RaviBot was told"; no JSON lines |
+| **LineDiff** | new | `LineDiff::new(id, lines: Vec<DiffLine { n: Option<u32>, sign: Added \| Removed \| Context, text }>).more(Option<usize>).on_open(..)` | The lines an agent changed in a file, in mono: added lines on `Tone::Agent.tint` with a 2 px `Tone::Agent` bar (as the tab shows them) and a "+" in `Tone::Agent.fg`; removed lines muted and struck through, with no number; context plain. Line numbers are the file's after the edit. "N more lines" when folded; a click opens the file at those lines |
+| **EventRow** | changed | `.diff(LineDiff)` | A full entry for `edit_file` shows its LineDiff under the sentence, in the entry's indent |
 | **NumberSetting** | new | `NumberSetting::new(id, label, value, unit).note(text).range(min, max).default_value(v).on_change(..).error(text)` | Wraps the kit `NumberInput`. Note gets "Default X unit."; Reset to default is enabled only off the default. `error` (a value out of range, not saved): the field's border and focus ring in `Tone::Danger`, the message under the note in `Tone::Danger.fg`, `aria-invalid` |
 | **AgentDetails** | new | `AgentDetails::new(id, name).program(name, path).folder(Option<path>).purpose(Option<text>).started(DateTime).session(id).holds(text).renaming(bool).rename_error(Option<text>).on_rename(..)` | A kit `Popover` holding an `AgentMark`, a `FactList` and a `Button` "Rename…"; renaming adds a kit `Input` whose border and ring take `Tone::Danger` with the message in `Tone::Danger.fg` when the name breaks the rule, `Tone::Agent` while focused otherwise. Opened from every agent name and AgentMark |
 | **StepRail** | changed | `.run(RunBand { start: DateTime, end: Option<DateTime>, waits: Vec<(DateTime, Option<DateTime>)> })` | In-band slots: `Tone::Agent` tint and 2 px bottom line while live, `Tone::Warning` for the slots it waited for you, `Tone::Muted` throughout once ended; the last slot's right edge 2 px live, 1 px ended. Zero-step slots in the band draw no tick |
@@ -273,7 +329,7 @@ New for phase 17, waiting for review. Drawn on the shared-components canvas (`do
 
 Not added: a switch row for Preferences' existing switches (kit `Switch`, drawn as context). If Preferences rows join the system, NumberSetting and a SwitchSetting should share one row shape.
 
-The shared-components canvas has no published link recorded; its owner session republishes it.
+The shared-components canvas is published as "Jnana: shared components" (https://claude.ai/artifact/BPKEPBqNgDhrE9V1iN4uGG).
 
 ## Tests
 
@@ -287,10 +343,10 @@ The shared-components canvas has no published link recorded; its owner session r
 
 ## Open questions
 
-None for the design. O1 (a way back to all the tools) was answered no, and O2 (limits) as settings (decisions 8 and 10). The canvas's open items and proposed notes were answered on 11 Dec (decisions 11 to 30), and agent names were added the same day (decisions 31 to 38).
+O1 (a way back to all the tools) was answered no, and O2 (limits) as settings (decisions 8 and 10). The canvas's open items and proposed notes were answered on 11 Dec (decisions 11 to 30), and agent names were added the same day (decisions 31 to 38).
+
+- **O3, the proposed tools** (Proposed, not yet decided): `open_file` with no path, `open_table` and `delete_file` ("Agent work in query, table and file tabs"). The rest of that page uses today's tools.
 
 ## Still open
 
-- **One agent at a time differs from today (shell-owner).** Decision 29 says only one agent connects at a time and one per connection. Today (14i, `docs/AGENTS.md` "One agent per connection", PHASE14 decision 7) Jnana allows several agent sessions at once (two Claude Code sessions are two agents) and only refuses a second one on a held connection with `connection_busy`; Preferences › Agents › "One agent per connection" (`AgentPrefs.one_per_connection`, on by default) can turn even that off. To follow decision 29, shell-owner refuses a second agent session while one is connected (with an answer that says who is connected and since when) and drops or locks the preference; db-owner keeps or retires the field. No new UI is drawn for it.
-- **Shared components.** The additions above (AgentDetails included, board "AgentDetails" at the end of the Design system page) are drawn on the shared-components canvas, which its owner session republishes.
-- **AGENTS.md.** When 17g is built: `register` in the tools, `needs_name` and `name_taken` in the error codes, `name` in the hello and in `resume`'s answer.
+- **AGENTS.md.** When 17g is built: `register` in the tools, `needs_name` and `name_taken` in the error codes, `name` in the hello and in `resume`'s answer. When 17j is built: 14i's line about the "One agent per connection" preference goes (the rule is always on).

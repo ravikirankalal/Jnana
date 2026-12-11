@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AnswerFacts</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="group" aria-label="{{caption}}" style="{{s.box}}">
+  <div style="{{s.top}}"><span style="{{s.caption}}">{{caption}}</span><span style="{{s.copy}}"><dc-import name="IconButton" icon="copy" tone="muted" variant="ghost" size="xsmall" label="Copy exact answer" theme="{{theme}}" hint-size="20px,20px"></dc-import></span></div>
+  <dc-import name="FactList" items="{{rows}}" theme="{{theme}}" hint-size="300px,54px"></dc-import>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"answer":{"editor":"text","default":"\"status\":|\"stopped\",; \"run\":|\"c4\",; \"by\":|\"user\",; \"steps\":|{\"done\":7, \"refused\":0, \"declined\":0, \"failed\":0},; \"not_run\":|[\"The code after step 7 did not run\"],; \"transaction\":|{\"open\":true, \"writes\":1, \"rows_changed\":1284, \"waits_for_user\":true}"},"agent":{"editor":"text","default":"RaviBot"},"caption":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":340,"height":150}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const agent = this.props.agent || 'RaviBot';
+    // AnswerFacts: the answer the agent got, as plain facts. One row per field, in the order the agent got them;
+    // nothing dropped or invented. The verbatim answer is never drawn: Copy exact answer puts it on the clipboard,
+    // and the Activity export keeps it. Values that are SQL, SQLSTATEs, database messages or tool names stay mono.
+    const raw = this.props.answer ?? '"status":|"stopped",; "run":|"c4",; "by":|"user",; "steps":|{"done":7, "refused":0, "declined":0, "failed":0},; "not_run":|["The code after step 7 did not run"],; "transaction":|{"open":true, "writes":1, "rows_changed":1284, "waits_for_user":true}';
+    const lines = Array.isArray(raw) ? raw : String(raw).split(';').map(x => { const [key, val] = x.trim().split('|'); return { key, val: val ?? '' }; });
+    const pairs = lines.map(l => [String(l.key || '').replace(/["\s]/g, '').replace(/:$/, ''), String(l.val || '').trim().replace(/,$/, '')]).filter(p => p[0]);
+
+    const LABEL = { ok: 'OK', sqlstate: 'SQLSTATE', not_run: 'Not run', not_done: 'Not done', frees_at: 'Frees at', saved_code: 'Saved code', code_runs: 'Code runs',
+      always_allowed: 'Always allowed', rows_changed: 'rows changed', waits_for_user: 'Waits for you' };
+    const CODE = { busy: 'Busy', connection_busy: 'Connection busy', read_only: 'Read only', declined: 'Declined by you', dry_run_failed: 'Dry run failed', db_error: 'Database error',
+      syntax_error: 'Syntax error', needs_name: 'Needs a name', bad_args: 'Bad arguments', name_taken: 'Name taken' };
+    const BY = { user: 'You', limit: 'A limit', jnana: 'Jnana', agent: 'The agent', always_allow: 'Always allow' };
+    const MONO = { sqlstate: 1, tool: 1, next: 1, session: 1, sql: 1 };
+    const cap = (x) => x ? x.charAt(0).toUpperCase() + x.slice(1) : x;
+    const label = (k) => LABEL[k] || cap(k.replace(/_/g, ' '));
+    const num = (n) => Number(n).toLocaleString('en-US');
+    const parse = (v) => {
+      let more = '';
+      const m = v.match(/,?\s*…(\d+) more/);
+      if (m) { more = ' and ' + m[1] + ' more'; v = v.replace(m[0], ''); }
+      try { return { ok: true, v: JSON.parse(v), more }; } catch (e) { return { ok: false, v: v.replace(/[{}\[\]"]/g, ''), more }; }
+    };
+    const steps = (o) => num(o.done || 0) + ' done, ' + num(o.refused || 0) + ' refused, ' + num(o.declined || 0) + ' declined, ' + num(o.failed || 0) + ' failed';
+    const word = (k, v) => {
+      if (v === null) return 'None';
+      if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+      if (typeof v === 'number') return num(v);
+      if (typeof v === 'string') {
+        if (k === 'status') return cap(v.replace(/_/g, ' '));
+        if (k === 'by') return BY[v] || v;
+        if (k === 'code' || k === 'error') return CODE[v] || cap(v.replace(/_/g, ' '));
+        if (k === 'message' && monoMsg(v)) return v;
+        if (k === 'message' || k === 'hint') return cap(v);
+        return v;
+      }
+      if (Array.isArray(v)) return v.length ? v.map(e => (e && typeof e === 'object') ? phrase(e) : cap(String(e))).join('. ') : 'None';
+      if (k === 'steps') return steps(v);
+      if (k === 'transaction') return [v.open ? 'Open' : 'Closed', num(v.writes || 0) + (v.writes === 1 ? ' write' : ' writes'),
+        v.rows_changed !== undefined ? num(v.rows_changed) + ' rows changed' : '', v.waits_for_user ? 'waiting for your Commit' : ''].filter(Boolean).join(', ');
+      return phrase(v);
+    };
+    // A nested object reads as one phrase: "run c4, status Stopped, by Jnana, …".
+    const phrase = (o) => Object.keys(o).map(k => {
+      if (k === 'steps' && o[k] && typeof o[k] === 'object') return steps(o[k]) + (o[k].not_done ? ', not done: ' + word('not_done', o[k].not_done) : '');
+      if (k === 'not_run') return 'not run: ' + word(k, o[k]);
+      return label(k).toLowerCase() + ' ' + word(k, o[k]);
+    }).join(', ');
+    const toneOf = (k, v) => {
+      if (k === 'status') return { completed: 'success', done: 'success', registered: 'success', resumed: 'success', saved: 'success', error: 'danger', refused: 'danger', dry_run_failed: 'danger' }[v] || '';
+      if (k === 'ok' && v === false) return 'warning';
+      if (k === 'code' || k === 'error') return 'danger';
+      return '';
+    };
+    const monoMsg = (v) => typeof v === 'string' && /^[A-Z][A-Za-z]*Error:|^(column|relation) /.test(v);
+    const rows = [];
+    const push = (k, v, more) => {
+      const tone = MONO[k] || (k === 'message' && monoMsg(v)) ? 'mono' : toneOf(k, v);
+      rows.push({ label: label(k), value: word(k, v) + (more || ''), tone });
+    };
+    pairs.forEach(([k, text]) => {
+      const p = parse(text);
+      if (!p.ok) { rows.push({ label: label(k), value: p.v + p.more, tone: MONO[k] ? 'mono' : '' }); return; }
+      const v = p.v;
+      if (k === 'error' && v && typeof v === 'object' && !Array.isArray(v)) {
+        // An error object reads as its own rows: the error in words (and its step), then its message and hint.
+        rows.push({ label: 'Error', value: (CODE[v.code] || cap(String(v.code || '').replace(/_/g, ' '))) + (v.step !== undefined ? ', at step ' + v.step : ''), tone: 'danger' });
+        Object.keys(v).filter(x => x !== 'code' && x !== 'step').forEach(x => push(x, v[x]));
+        return;
+      }
+      if (k === 'steps' && v && typeof v === 'object' && !Array.isArray(v)) {
+        rows.push({ label: 'Steps', value: steps(v), tone: '' });
+        if (v.not_done) push('not_done', v.not_done);
+        return;
+      }
+      push(k, v, p.more);
+    });
+    return {
+      theme, rows, caption: this.props.caption || (agent === 'the agent' ? 'What the agent was told' : 'What ' + agent + ' was told'),
+      s: {
+        box: 'width: 100%; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 6px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+        top: 'display: flex; align-items: center; gap: 8px; min-height: 24px;',
+        caption: 'flex: 1; min-width: 0; font: 500 11.5px ' + t.sans + '; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+        copy: 'flex: none; display: inline-flex; margin-right: -4px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
