@@ -1,0 +1,680 @@
+//! Code mode in the app (docs/PHASE17.md, 17a and 17b): the `codemode`
+//! tool, the tools offered beside it (decision 8), `wait` and `stop` on
+//! runs, paused runs kept alive, the answers, and saved code. The sandbox
+//! is `jnana-codemode`; its `jnana.*` calls go to the same dispatcher as
+//! MCP calls ([`host`]); a run's live state is [`run::CodeRuns`].
+
+mod host;
+pub mod run;
+
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use chrono::{Local, Utc};
+use gpui_kit::{App, AppContext as _, AsyncApp};
+use jnana_codemode::{Api, Engine, Finished, LimitKind, Limits, RunOutcome as Outcome, StopBy, ToolSpec};
+use jnana_db::agents::code_runs::{CodeStore, NewRun, RunOutcome, StoppedBy};
+use jnana_db::{CodeLimit, CodeRunId};
+use jnana_ui::AppPrefs;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::errors::{AgentError, Code, bad_args, client_gone, err};
+use super::tools::{Res, sleep, str_arg};
+use super::{ClientId, Hub, Target};
+use run::{CodeRuns, Ended, Run, RunsEvent};
+
+/// The tool this module adds.
+pub const TOOLS: [&str; 1] = ["codemode"];
+
+/// What `tools/list` offers (decision 8): `codemode` and a few direct
+/// tools. Every other tool is a `jnana.*` function inside code.
+pub const OFFERED: [&str; 7] = ["codemode", "register", "list_connections", "describe", "wait", "stop", "resume"];
+
+/// Tools that are not `jnana.*` functions: `codemode` itself (no nesting),
+/// `wait` and `requests` (code simply awaits), `resume`, `register` (a run
+/// belongs to a session that has a name) and `batch` (code is the batch).
+const NOT_IN_CODE: [&str; 6] = ["codemode", "wait", "requests", "resume", "register", "batch"];
+
+/// How long `codemode` waits before answering `paused`, by default.
+const WAIT_S: u64 = 120;
+const MAX_WAIT_S: u64 = 3_600;
+
+/// Whether the bridge offers `name` (and lets an agent call it).
+pub fn is_offered(name: &str) -> bool {
+    OFFERED.contains(&name) || super::catalog_tools::RESOURCE_CALLS.contains(&name)
+}
+
+/// `codemode`'s schema.
+fn schema() -> Value {
+    json!({
+        "name": "codemode",
+        "description": "Runs JavaScript in Jnana's sandbox: write an async arrow function, `async () => { …; return value; }`. Globals: `jnana` (one function per Jnana tool: jnana.run, jnana.search_objects, …, same arguments and answers; a refusal throws JnanaError with code, message and hint) and `codemode` (codemode.search(words) finds functions, codemode.describe(\"jnana.run\") gives their TypeScript types; codemode.save/run/list keep code for reuse). Every SQL statement shows in the user's terminal with your reason and goes through their approvals; a step that waits for the user pauses the code. No network, files or timers. Answers completed (result, the value you return), paused (the run goes on: wait { run }), error or stopped, with steps counted and what did not run.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": { "type": "string", "description": "An async arrow function in plain JavaScript (not TypeScript)." },
+                "reason": { "type": "string", "description": "One sentence the user reads on the strip, the Agent page and Activity; every step of the run carries it." },
+                "terminal": { "type": ["integer", "string"], "description": "The run's home terminal (t1), where its state shows. Default: your terminal in front." },
+                "wait_s": { "type": "integer", "description": "How long to wait before answering paused (default 120). The run goes on after that." },
+            },
+            "required": ["code", "reason"],
+        },
+    })
+}
+
+/// `tools/list` in code mode.
+pub fn offered_tools() -> Vec<Value> {
+    let mut out = vec![schema()];
+    for mut t in super::tools::tool_list() {
+        let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        if name == "codemode" || !OFFERED.contains(&name.as_str()) {
+            continue;
+        }
+        // wait and stop also take a code run.
+        if matches!(name.as_str(), "wait" | "stop")
+            && let Some(props) = t.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut)
+        {
+            let what = if name == "wait" { "A code run (c3) to wait for again: answers like codemode." } else { "A code run (c3) to stop: its running statement is cancelled and the rest does not run." };
+            props.insert("run".into(), json!({ "type": "string", "description": what }));
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// The `jnana.*` API: every tool but those not in code, from their schemas.
+fn api() -> &'static Api {
+    static API: OnceLock<Api> = OnceLock::new();
+    API.get_or_init(|| {
+        let specs = super::tools::tool_list()
+            .into_iter()
+            .filter_map(|t| {
+                let name = t.get("name")?.as_str()?.to_string();
+                if NOT_IN_CODE.contains(&name.as_str()) {
+                    return None;
+                }
+                let description = t.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+                let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" }));
+                Some(ToolSpec::new(name, description, schema))
+            })
+            .collect();
+        Api::new(specs)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The store
+// ---------------------------------------------------------------------------
+
+struct Store(Option<CodeStore>);
+impl gpui_kit::Global for Store {}
+
+/// Code mode's store (`<config dir>/agent-code/`), opened once.
+pub(crate) fn store(cx: &mut App) -> Option<CodeStore> {
+    if let Some(s) = cx.try_global::<Store>() {
+        return s.0.clone();
+    }
+    let opened = jnana_db::Store::default_dir().ok().and_then(|dir| match CodeStore::in_config_dir(&dir) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("agents: code store: {e:#}");
+            None
+        }
+    });
+    cx.set_global(Store(opened.clone()));
+    opened
+}
+
+/// At start: runs left open by a quit end as stopped by Jnana (decision
+/// 13), and run records past Activity's retention go (never one a kept row
+/// points to).
+pub(crate) fn start(cx: &mut App) {
+    let Some(store) = store(cx) else { return };
+    match store.end_unfinished(Utc::now()) {
+        Ok(ended) if !ended.is_empty() => log::info!("agents: {} code run(s) left by a quit marked stopped by Jnana", ended.len()),
+        Ok(_) => {}
+        Err(e) => log::warn!("agents: code runs: {e}"),
+    }
+    let history = jnana_connections::StatementLog::try_global(cx).and_then(|l| l.read(cx).history());
+    if let Some(history) = history {
+        let _ = std::thread::Builder::new().name("code-prune".into()).spawn(move || {
+            let (Ok(refs), Ok(oldest)) = (history.code_refs(), history.oldest_run_at()) else { return };
+            // Records older than the oldest row kept go, except those a kept
+            // row points to; with no rows, nothing is pruned by age.
+            let Some(oldest) = oldest else { return };
+            if let Err(e) = store.prune(oldest.with_timezone(&Utc), &refs) {
+                log::warn!("agents: code prune: {e}");
+            }
+        });
+    }
+}
+
+/// How many pieces of saved code there are (Preferences › Agents), once
+/// the store is open.
+pub fn saved_count(cx: &App) -> usize {
+    cx.try_global::<Store>().and_then(|s| s.0.as_ref()).map_or(0, |s| s.count())
+}
+
+/// Whether a code run is alive now (a limit shows "Applies to the next
+/// run" only then, decision 20).
+pub fn any_live(cx: &App) -> bool {
+    CodeRuns::try_global(cx).is_some_and(|r| r.read(cx).live().next().is_some())
+}
+
+/// Clear in Preferences: removes saved code only, never run records.
+pub fn clear_saved_now(cx: &mut App) -> usize {
+    store(cx).map_or(0, |s| s.clear_saved())
+}
+
+// ---------------------------------------------------------------------------
+// The tools
+// ---------------------------------------------------------------------------
+
+/// `codemode`, and `wait`/`stop` given a `run`; `None` for every other call.
+pub(super) async fn intercept(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    match tool {
+        "codemode" => Some(codemode(client, args, t, cx).await),
+        "wait" | "stop" if args.get("run").is_some() => {
+            let id = match run_arg(client, args, cx) {
+                Ok(id) => id,
+                Err(e) => return Some(Err(e)),
+            };
+            if tool == "stop" {
+                cx.update(|cx| stop_run(id, StoppedBy::Agent, cx));
+                Some(Ok(wait_answer(id, Duration::from_secs(5), cx).await))
+            } else {
+                let wait = Duration::from_secs(args.get("wait_s").and_then(Value::as_u64).unwrap_or(WAIT_S).min(MAX_WAIT_S));
+                Some(Ok(wait_answer(id, wait, cx).await))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The run `args.run` names, one of this session's.
+fn run_arg(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<CodeRunId, AgentError> {
+    let text = match args.get("run") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err(bad_args("run", "run is a code run's id, like c3")),
+    };
+    let id = CodeRunId::parse(&text).ok_or_else(|| bad_args("run", format!("{text:?} is not a code run's id (c3)")))?;
+    cx.update(|cx| {
+        let token = Hub::try_global(cx).and_then(|h| h.read(cx).session_token(client)).ok_or_else(client_gone)?;
+        let runs = CodeRuns::global(cx);
+        match runs.read(cx).get(id) {
+            Some(r) if r.session == token => Ok(id),
+            Some(_) => Err(err(Code::NotYours, format!("Code run {id} is another agent session's"))),
+            None => Err(err(Code::NoSession, format!("No code run {id} in this Jnana")).hint("a run ended before Jnana restarted is gone; its rows stay in Activity")),
+        }
+    })
+}
+
+async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let code = str_arg(args, "code").map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| bad_args("code", "code is required: an async arrow function, async () => { … }"))?.to_string();
+    let reason = str_arg(args, "reason").map(str::trim).filter(|r| !r.is_empty()).ok_or_else(|| bad_args("reason", "reason is required: one sentence the user reads"))?.to_string();
+    let wait = Duration::from_secs(args.get("wait_s").and_then(Value::as_u64).unwrap_or(WAIT_S).min(MAX_WAIT_S));
+    let (token, client_name, agent) = cx.update(|cx| {
+        let hub = Hub::try_global(cx).ok_or_else(client_gone)?;
+        let h = hub.read(cx);
+        let token = h.session_token(client).ok_or_else(client_gone)?;
+        let name = h.client_name(client).ok_or_else(client_gone)?;
+        let label = h.agent_label(client).unwrap_or_else(|| name.clone());
+        Ok::<_, AgentError>((token, name, label))
+    })?;
+    // One run per session (decision 30): `busy`, under All only (26).
+    if let Some(live) = cx.update(|cx| CodeRuns::global(cx).read(cx).live_of_session(&token).map(|r| r.id)) {
+        return Err(super::errors::busy(format!("Code run {live} is still running")).hint(format!("wait for run {live}, or stop it")).with(json!({ "run": live.to_string() })));
+    }
+    let limits = cx.update(|cx| {
+        let l = AppPrefs::global(cx).prefs().agents.code_runs;
+        Limits {
+            code_time: Duration::from_secs(l.effective(CodeLimit::CodeTime) as u64),
+            whole_run: Duration::from_secs(l.effective(CodeLimit::WholeRun) as u64 * 60),
+            memory_bytes: l.effective(CodeLimit::Memory) as usize * 1024 * 1024,
+            steps: l.effective(CodeLimit::Steps),
+        }
+    });
+    let store = cx.update(store).ok_or_else(|| err(Code::Internal, "Jnana could not open its store of agents' code"))?;
+    let entry = store
+        .begin_run(NewRun { session: &token, client: &client_name, agent_name: Some(agent.as_str()), reason: &reason, code: &code, start: Utc::now() })
+        .map_err(|e| err(Code::BadArgs, e.to_string()).hint("code is at most 64 KB"))?;
+    let id = entry.run;
+    // Its home terminal: the one named, else the agent's in front.
+    let home = cx.update(|cx| {
+        if args.get("terminal").is_some() {
+            super::tools::own_terminal(client, args, cx).ok()
+        } else {
+            Hub::try_global(cx).and_then(|h| h.read(cx).terminals(client).last().cloned())
+        }
+    });
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    let engine = Engine::new(api().clone(), limits);
+    let handle = engine.start(code, Box::new(host::BridgeHost { tx }));
+    cx.update(|cx| {
+        cx.set_global(CodeTarget(t.window));
+        let connections: Vec<Uuid> = home.iter().map(|h| h.read(cx).connection()).collect();
+        let run = Run {
+            id,
+            client,
+            session: token.clone(),
+            client_name: client_name.clone(),
+            agent: agent.clone(),
+            reason: reason.clone(),
+            sha: entry.sha.to_string(),
+            started: Local::now(),
+            started_at: Instant::now(),
+            steps: Vec::new(),
+            waits: Vec::new(),
+            ended: None,
+            stopping: None,
+            connections,
+            home: home.as_ref().map(|h| h.downgrade()),
+            terminals: Vec::new(),
+            files: Vec::new(),
+            limits_whole_run: limits.whole_run,
+            handle: Some(handle),
+            saved: Vec::new(),
+        };
+        CodeRuns::global(cx).update(cx, |r, cx| r.add(run, cx));
+        push_summary(id, cx);
+        let pump_target = t.clone();
+        cx.spawn(async move |cx| host::pump(client, id, rx, pump_target, cx).await).detach();
+        let watch_target = t.clone();
+        cx.spawn(async move |cx| watch(id, watch_target, cx).await).detach();
+    });
+    Ok(wait_answer(id, wait, cx).await)
+}
+
+/// Waits up to `wait` for run `id` to end: its answer, else `paused`.
+async fn wait_answer(id: CodeRunId, wait: Duration, cx: &mut AsyncApp) -> Value {
+    let begun = Instant::now();
+    loop {
+        let now = cx.update(|cx| {
+            let runs = CodeRuns::global(cx);
+            let r = runs.read(cx);
+            r.get(id).map(|run| match &run.ended {
+                Some(e) => (true, e.answer.clone()),
+                None => (false, paused(run)),
+            })
+        });
+        match now {
+            None => return json!({ "status": "error", "run": id.to_string(), "error": { "code": "no_session", "message": format!("No code run {id} in this Jnana") } }),
+            Some((true, answer)) => return answer,
+            Some((false, answer)) if begun.elapsed() >= wait => return answer,
+            Some(_) => sleep(cx, host::TICK).await,
+        }
+    }
+}
+
+/// `paused`: the run goes on; what it waits for.
+fn paused(run: &Run) -> Value {
+    let pending: Vec<Value> = run
+        .current()
+        .filter(|s| s.waits_for.is_some())
+        .map(|s| json!({ "step": s.n, "tool": s.tool, "waits_for": s.waits_for, "request": Value::Null }))
+        .into_iter()
+        .collect();
+    let message = match run.current() {
+        Some(s) if s.waits_for.is_some() => format!("Step {} ({}) waits for the user in Jnana; the run goes on there.", s.n, s.tool),
+        Some(s) => format!("Step {} ({}) is still running; the run goes on in Jnana.", s.n, s.tool),
+        None => "The code is still running in Jnana.".to_string(),
+    };
+    json!({
+        "status": "paused",
+        "run": run.id.to_string(),
+        "pending": pending,
+        "steps": run.steps_json(),
+        "message": message,
+        "next": format!("wait {{ run: \"{}\" }} picks it up; stop {{ run: \"{}\" }} ends it", run.id, run.id),
+    })
+}
+
+/// Follows run `id` until it ends: what it waits for (paused code time,
+/// the band's Warning slots), then its end.
+async fn watch(id: CodeRunId, t: Target, cx: &mut AsyncApp) {
+    loop {
+        let finished = cx.update(|cx| {
+            tick_waits(id, cx);
+            CodeRuns::global(cx).update(cx, |r, _| r.get_mut(id).and_then(|run| run.handle.as_mut().and_then(|h| h.try_finished())))
+        });
+        if let Some(f) = finished {
+            cx.update(|cx| finish(id, f, &t, cx));
+            return;
+        }
+        sleep(cx, host::TICK).await;
+    }
+}
+
+/// What the step running now waits for, if it waits for the user.
+fn tick_waits(id: CodeRunId, cx: &mut App) {
+    let waiting = super::prompts::waiting_connections(cx);
+    CodeRuns::global(cx).update(cx, |r, cx| {
+        let Some(run) = r.get_mut(id) else { return };
+        let on_card = run.connections.iter().any(|c| waiting.contains(c));
+        let waits_for = run.steps.last().filter(|s| s.ended.is_none()).and_then(|s| match s.tool.as_str() {
+            "ask_to_run" => Some("ask_to_run"),
+            "wait_transaction" => Some("commit"),
+            _ if on_card => Some("approval"),
+            _ => None,
+        });
+        let was = run.waiting();
+        if let Some(s) = run.steps.last_mut().filter(|s| s.ended.is_none()) {
+            s.waits_for = waits_for;
+        }
+        let now = waits_for.is_some();
+        if now != was {
+            if now {
+                run.waits.push((Local::now(), None));
+            } else if let Some(w) = run.waits.last_mut() {
+                w.1 = Some(Local::now());
+            }
+            if let Some(h) = &run.handle {
+                h.interrupt().set_waiting_for_user(now);
+            }
+            cx.emit(RunsEvent::Step(id));
+            cx.notify();
+        }
+    });
+}
+
+/// Stops run `id` (`by`): the sandbox stops at once; in its terminals the
+/// running statement is cancelled and what waits for the user closes; in
+/// its tabs the strip and a delete card go.
+pub fn stop_run(id: CodeRunId, by: StoppedBy, cx: &mut App) {
+    let stop = CodeRuns::global(cx).update(cx, |r, _| {
+        let run = r.get_mut(id)?;
+        if !run.is_live() || run.stopping.is_some() {
+            return None;
+        }
+        run.stopping = Some(by);
+        let sandbox = match by {
+            StoppedBy::User | StoppedBy::Released => StopBy::User,
+            StoppedBy::Agent => StopBy::Agent,
+            StoppedBy::Jnana => StopBy::Jnana,
+            StoppedBy::Limit => StopBy::Limit(LimitKind::WholeRun),
+        };
+        if let Some(h) = &run.handle {
+            h.stop(sandbox);
+        }
+        Some(())
+    });
+    if stop.is_some() {
+        end_in_tabs(id, true, cx);
+    }
+}
+
+/// The run's tags come off its terminals and tabs; `cancel`: what of it
+/// runs or waits there ends too (Stop, a leave, a limit, a release).
+fn end_in_tabs(id: CodeRunId, cancel: bool, cx: &mut App) {
+    let (terminals, files) = CodeRuns::global(cx).read(cx).get(id).map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>())).unwrap_or_default();
+    let run = id.to_string();
+    let window = cx.try_global::<CodeTarget>().map(|t| t.0);
+    for tab in terminals {
+        if cancel && let Some(window) = window {
+            let tab2 = tab.clone();
+            let run = run.clone();
+            let _ = cx.update_window(window, move |_, window, cx| {
+                tab2.update(cx, |t, cx| {
+                    t.end_code_run(&run, window, cx);
+                });
+            });
+        }
+        tab.update(cx, |t, _| {
+            t.set_code_run_step(None);
+            t.set_code_step_ref(None);
+        });
+    }
+    for f in files {
+        f.update(cx, |f, cx| {
+            f.set_agent_note(None);
+            f.set_code_run_step(None, cx);
+            if cancel {
+                f.cancel_delete_ask(cx);
+            }
+        });
+    }
+}
+
+/// The window code runs act in, for ending them in their terminals.
+struct CodeTarget(gpui_kit::AnyWindowHandle);
+impl gpui_kit::Global for CodeTarget {}
+
+/// The sandbox ended run `id`: its answer, its record, its tabs.
+fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
+    let connected = |client: ClientId, cx: &App| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some());
+    let Some((answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
+    let at = Local::now();
+    CodeRuns::global(cx).update(cx, |r, cx| {
+        if let Some(run) = r.get_mut(id) {
+            if let Some(w) = run.waits.last_mut().filter(|w| w.1.is_none()) {
+                w.1 = Some(at);
+            }
+            for s in run.steps.iter_mut().filter(|s| s.ended.is_none()) {
+                s.ended = Some(at);
+                s.waits_for = None;
+            }
+            run.ended = Some(Ended { at, answer, stopped_by: by, outcome });
+            run.handle = None;
+        }
+        cx.emit(RunsEvent::Ended(id));
+        cx.notify();
+    });
+    end_in_tabs(id, cancel, cx);
+    if let Some(store) = store(cx)
+        && let Err(e) = store.end_run(id, record, Utc::now())
+    {
+        log::warn!("agents: code run {id}: {e}");
+    }
+    push_summary(id, cx);
+    cx.refresh_windows();
+}
+
+/// The answer for a run the sandbox ended, who stopped it, its outcome in
+/// words, its record, and whether what is left of it must be cancelled.
+fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>, String, RunOutcome, bool) {
+    let mut answer = serde_json::Map::new();
+    answer.insert("run".into(), json!(run.id.to_string()));
+    let logs = f.outcome.logs();
+    let last = run.steps.len();
+    let after = |n: usize| if n == 0 { "None of the code's steps ran.".to_string() } else { format!("The code after step {n} did not run.") };
+    let (by, outcome, record, cancel) = match &f.outcome {
+        Outcome::Completed { result, result_note, .. } => {
+            answer.insert("status".into(), json!("completed"));
+            answer.insert("result".into(), result.clone());
+            if let Some(note) = result_note {
+                answer.insert("result_note".into(), json!(note));
+            }
+            (None, "Completed".to_string(), RunOutcome::Completed, false)
+        }
+        Outcome::Error { error, .. } => {
+            answer.insert("status".into(), json!("error"));
+            answer.insert("error".into(), serde_json::to_value(error).unwrap_or(Value::Null));
+            answer.insert("not_run".into(), json!([after(last)]));
+            (None, "Error".to_string(), RunOutcome::Error { message: Some(error.message.clone()) }, true)
+        }
+        Outcome::Stopped { by, message, hint, during, .. } => {
+            let app_by = run.stopping.unwrap_or(match by {
+                StopBy::User => StoppedBy::User,
+                StopBy::Agent => StoppedBy::Agent,
+                StopBy::Limit(_) => StoppedBy::Limit,
+                StopBy::Jnana => StoppedBy::Jnana,
+            });
+            let (word, words, said) = match app_by {
+                StoppedBy::User => ("user", "Stopped by you".to_string(), format!("The user stopped code run {}", run.id)),
+                StoppedBy::Released => ("user", "Ended: you released the connection".to_string(), "The user released the connection; the code run ended".to_string()),
+                StoppedBy::Agent if connected => ("agent", format!("Stopped by {}", run.agent), format!("You stopped code run {}", run.id)),
+                StoppedBy::Agent => ("agent", format!("Stopped: {} left", run.agent), format!("Code run {} stopped: you left", run.id)),
+                StoppedBy::Limit => ("limit", "Stopped at a limit".to_string(), message.clone().unwrap_or_else(|| "A limit stopped the code run".to_string())),
+                StoppedBy::Jnana => ("jnana", "Stopped: Jnana quit".to_string(), "Jnana quit while the code ran".to_string()),
+            };
+            answer.insert("status".into(), json!("stopped"));
+            answer.insert("by".into(), json!(word));
+            answer.insert("message".into(), json!(said));
+            if let Some(h) = hint {
+                answer.insert("hint".into(), json!(h));
+            }
+            let mut not_run = Vec::new();
+            match during {
+                Some(d) => {
+                    not_run.push(json!(format!("Step {} ({}) was cancelled; nothing of it ran unless its block says so.", d.step, d.tool)));
+                    not_run.push(json!(after(d.step as usize)));
+                }
+                None => not_run.push(json!(after(last))),
+            }
+            answer.insert("not_run".into(), Value::Array(not_run));
+            let detail = message.clone().filter(|_| app_by == StoppedBy::Limit);
+            (Some(app_by), words, RunOutcome::Stopped { by: app_by, detail }, true)
+        }
+    };
+    if !logs.is_empty() {
+        answer.insert("logs".into(), json!(logs));
+    }
+    answer.insert("steps".into(), run.steps_json());
+    (Value::Object(answer), by, outcome, record, cancel)
+}
+
+/// The agent's client left: its run stops at once (decision 11).
+pub(super) fn client_left(client: ClientId, cx: &mut App) {
+    let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live().filter(|r| r.client == client).map(|r| r.id).collect()).unwrap_or_default();
+    for id in ids {
+        stop_run(id, StoppedBy::Agent, cx);
+    }
+}
+
+/// The user released `connection`: runs working there end.
+pub(super) fn connection_released(connection: Uuid, cx: &mut App) {
+    let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live_on(connection).iter().map(|r| r.id).collect()).unwrap_or_default();
+    for id in ids {
+        stop_run(id, StoppedBy::Released, cx);
+    }
+}
+
+/// Stop code run (the strip, the Agent page's header): the user stops the
+/// live runs on `connection`.
+pub fn stop_on_connection(connection: Uuid, cx: &mut App) {
+    let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live_on(connection).iter().map(|r| r.id).collect()).unwrap_or_default();
+    for id in ids {
+        stop_run(id, StoppedBy::User, cx);
+    }
+}
+
+/// Jnana quits: every live run ends `stopped`, `by: "jnana"` (decision 13).
+pub fn quit(cx: &mut App) {
+    let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live().map(|r| r.id).collect()).unwrap_or_default();
+    let store = store(cx);
+    for id in ids {
+        stop_run(id, StoppedBy::Jnana, cx);
+        if let Some(store) = &store {
+            let _ = store.end_run(id, RunOutcome::Stopped { by: StoppedBy::Jnana, detail: None }, Utc::now());
+        }
+    }
+}
+
+/// The code run the status shows on `connection` (live, else the last one
+/// there), with its band for the step rail.
+pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFacts, jnana_ui::RunBand)> {
+    let runs = CodeRuns::try_global(cx)?;
+    let r = runs.read(cx);
+    let run = r.latest_on(connection)?;
+    let facts = crate::agent_status::RunFacts {
+        id: run.id.to_string(),
+        reason: run.reason.clone(),
+        steps: run.steps.len(),
+        waiting: run.current().and_then(|s| s.waits_for),
+        live: run.is_live(),
+        stopped_by_you: run.ended.as_ref().filter(|e| e.stopped_by == Some(StoppedBy::User)).map(|e| e.at),
+    };
+    Some((facts, run.band()))
+}
+
+/// A run's head in Agent activity (17c): its id, reason, tone, whether it
+/// ended, its meta line, its outcome and what the agent was told.
+pub struct RunHeadFacts {
+    pub id: CodeRunId,
+    pub reason: String,
+    pub tone: jnana_ui::Tone,
+    pub ended: bool,
+    pub meta: String,
+    pub outcome: Option<String>,
+    pub agent: String,
+    pub told: Option<Value>,
+}
+
+/// The run that made the Agent page's step `page_step` on `connection`,
+/// with its head's facts.
+pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHeadFacts> {
+    let runs = CodeRuns::try_global(cx)?;
+    let r = runs.read(cx);
+    let run = r.runs.iter().find(|run| run.connections.contains(&connection) && run.steps.iter().any(|s| s.page_step == Some(page_step)))?;
+    use jnana_ui::Tone;
+    let tone = match &run.ended {
+        None if run.waiting() => Tone::Warning,
+        None => Tone::Agent,
+        Some(e) => match (e.stopped_by, e.answer.get("status").and_then(Value::as_str)) {
+            (Some(StoppedBy::Limit), _) => Tone::Warning,
+            (Some(_), _) => Tone::Muted,
+            (None, Some("error")) => Tone::Danger,
+            _ => Tone::Success,
+        },
+    };
+    let (done, refused, declined, failed) = run.counts();
+    let mut meta = format!("Code run {} · {}", run.id, run.chip());
+    if refused + declined + failed > 0 {
+        meta.push_str(&format!(" · {done} done"));
+    }
+    Some(RunHeadFacts {
+        id: run.id,
+        reason: run.reason.clone(),
+        tone,
+        ended: !run.is_live(),
+        meta,
+        outcome: run.ended.as_ref().map(|e| e.outcome.clone()),
+        agent: run.agent.clone(),
+        told: run.ended.as_ref().map(|e| e.answer.clone()),
+    })
+}
+
+/// The run's facts for the results' Activity (17e): at its start, after
+/// each step and at its end.
+pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
+    use jnana_activity::runs::{ActivityRuns, RunSummary, StepCounts};
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let summary = {
+        let r = runs.read(cx);
+        let Some(run) = r.get(id) else { return };
+        let (done, refused, declined, failed) = run.counts();
+        let waited: Duration = run
+            .waits
+            .iter()
+            .map(|(a, b)| (b.unwrap_or_else(Local::now) - *a).to_std().unwrap_or_default())
+            .sum();
+        let not_run: Vec<String> = run
+            .ended
+            .as_ref()
+            .and_then(|e| e.answer.get("not_run").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let outcome = run.ended.as_ref().map(|e| match (&e.stopped_by, e.answer.get("status").and_then(Value::as_str)) {
+            (Some(by), _) => RunOutcome::Stopped { by: *by, detail: e.answer.get("message").and_then(Value::as_str).map(str::to_string).filter(|_| *by == StoppedBy::Limit) },
+            (None, Some("error")) => RunOutcome::Error { message: e.answer.pointer("/error/message").and_then(Value::as_str).map(str::to_string) },
+            _ => RunOutcome::Completed,
+        });
+        RunSummary {
+            agent: run.agent.clone(),
+            reason: run.reason.clone(),
+            start: Some(run.started),
+            end: run.ended.as_ref().map(|e| e.at),
+            outcome,
+            waiting: run.waiting(),
+            waited,
+            counts: Some(StepCounts { done, refused, declined, failed, not_run: not_run.iter().filter(|l| l.starts_with("Step ")).count() as u32 }),
+            not_run,
+            told: run.ended.as_ref().map(|e| e.answer.clone()),
+        }
+    };
+    ActivityRuns::set(cx, id, summary);
+}

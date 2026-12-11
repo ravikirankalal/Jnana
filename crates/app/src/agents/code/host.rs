@@ -1,0 +1,348 @@
+//! The bridge from the sandbox's `jnana.*` calls to the tool dispatcher
+//! (17a). The sandbox runs on its own thread; each call it makes is sent
+//! here, to the UI thread, and run by [`super::super::tools::run`] with the
+//! agent's session, the run's reason and the run and step ids, so every
+//! gate, block and Activity row is the one a direct call makes.
+
+use std::time::Duration;
+
+use chrono::Local;
+use futures::FutureExt as _;
+use futures::StreamExt as _;
+use futures::channel::{mpsc, oneshot};
+use futures::future::LocalBoxFuture;
+use gpui_kit::AsyncApp;
+use jnana_codemode::{Host, HostError};
+use jnana_db::agents::code_runs::{CodeSha, CodeStepRef, Saved};
+use jnana_db::CodeRunId;
+use serde_json::{Value, json};
+
+use super::super::errors::{AgentError, Code};
+use super::super::{ClientId, Hub, Target};
+use super::run::{CodeRuns, Step, StepEnd};
+
+/// One call from the sandbox.
+pub(super) struct HostCall {
+    step: u32,
+    tool: String,
+    args: Value,
+    saved: Option<String>,
+    reply: oneshot::Sender<Result<Value, HostError>>,
+}
+
+/// The sandbox's end: sends each call to the UI thread and waits for its
+/// answer there.
+pub(super) struct BridgeHost {
+    pub(super) tx: mpsc::UnboundedSender<HostCall>,
+}
+
+impl Host for BridgeHost {
+    fn call(&self, step: u32, tool: &str, args: Value) -> LocalBoxFuture<'_, Result<Value, HostError>> {
+        self.call_in(step, tool, args, None)
+    }
+
+    fn call_in(&self, step: u32, tool: &str, args: Value, saved: Option<&str>) -> LocalBoxFuture<'_, Result<Value, HostError>> {
+        let (reply, answer) = oneshot::channel();
+        let sent = self.tx.unbounded_send(HostCall { step, tool: tool.to_string(), args, saved: saved.map(str::to_string), reply });
+        async move {
+            if sent.is_err() {
+                return Err(HostError::new("jnana_gone", "Jnana stopped this run's calls"));
+            }
+            answer.await.unwrap_or_else(|_| Err(HostError::new("jnana_gone", "Jnana stopped this run's calls")))
+        }
+        .boxed_local()
+    }
+}
+
+/// Tools whose call waits for the user (a Run it card, a handed-over
+/// statement, a Commit): in code they wait as long as the run may.
+const WAITING_TOOLS: [&str; 5] = ["run", "run_file", "ask_to_run", "wait_transaction", "delete_file"];
+
+/// Refusals counted as `refused` (the connection's safety said no).
+const REFUSED: [Code; 8] =
+    [Code::ReadOnly, Code::NoAccess, Code::ConnectionBusy, Code::UserPromptOpen, Code::TransactionOpen, Code::NeedsUser, Code::NotYours, Code::Busy];
+
+/// Runs run `id`'s calls, one at a time as the sandbox makes them, until
+/// the sandbox ends (its sender drops).
+pub(super) async fn pump(client: ClientId, id: CodeRunId, mut rx: mpsc::UnboundedReceiver<HostCall>, t: Target, cx: &mut AsyncApp) {
+    while let Some(call) = rx.next().await {
+        let HostCall { step, tool, args, saved, reply } = call;
+        let live = cx.update(|cx| CodeRuns::try_global(cx).is_some_and(|r| r.read(cx).get(id).is_some_and(|r| r.is_live() && r.stopping.is_none())));
+        if !live {
+            let _ = reply.send(Err(HostError::new("stopped", "The code run is ending; this call did not run")));
+            continue;
+        }
+        let answer = one_step(client, id, step, &tool, args, saved, &t, cx).await;
+        let _ = reply.send(answer);
+    }
+}
+
+async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args: Value, saved: Option<String>, t: &Target, cx: &mut AsyncApp) -> Result<Value, HostError> {
+    if !args.is_object() {
+        args = json!({});
+    }
+    let step_reason = super::super::tools::str_arg(&args, "reason").map(str::to_string);
+    // The run's reason carries every step; a step's own reason follows it.
+    let (run_reason, whole_run, sha) = cx.update(|cx| {
+        CodeRuns::try_global(cx)
+            .and_then(|r| r.read(cx).get(id).map(|r| (r.reason.clone(), r.limits_whole_run, saved_sha(r, saved.as_deref()))))
+            .unwrap_or_default()
+    });
+    args["reason"] = json!(match &step_reason {
+        Some(s) if !s.trim().is_empty() && s.trim() != run_reason => format!("{run_reason} · {}", s.trim()),
+        _ => run_reason.clone(),
+    });
+    if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
+        args["wait_ms"] = json!(whole_run.as_millis() as u64);
+    }
+    // The step begins: in the run, and tagged in the session's tabs.
+    cx.update(|cx| {
+        let step = Step {
+            n,
+            tool: tool.to_string(),
+            reason: step_reason.clone(),
+            started: Local::now(),
+            ended: None,
+            end: None,
+            error: None,
+            block: None,
+            page_step: None,
+            waits_for: None,
+        };
+        let runs = CodeRuns::global(cx);
+        runs.update(cx, |r, cx| {
+            if let Some(run) = r.get_mut(id) {
+                run.steps.push(step);
+            }
+            cx.emit(super::run::RunsEvent::Step(id));
+            cx.notify();
+        });
+        tag_tabs(client, id, n, tool, sha.clone(), saved.clone(), cx);
+    });
+    let result = match tool {
+        "codemode.save" | "codemode.list" | "codemode.get" | "codemode.remove" | "codemode.run" => cx.update(|cx| saved_code(client, id, tool, &args, cx)),
+        _ => super::super::tools::run(client, tool, &args, t, cx).await,
+    };
+    // The step ends.
+    let (end, error, block) = match &result {
+        Ok(v) => {
+            let failed = v.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "cancelled" | "failed" | "error"));
+            let declined = v.get("status").and_then(Value::as_str) == Some("declined");
+            let end = if declined {
+                StepEnd::Declined
+            } else if failed {
+                StepEnd::Failed
+            } else {
+                StepEnd::Done
+            };
+            (end, (end != StepEnd::Done).then(|| v.clone()), v.get("block").and_then(Value::as_u64))
+        }
+        Err(e) => {
+            let end = if e.code == Code::Declined {
+                StepEnd::Declined
+            } else if REFUSED.contains(&e.code) {
+                StepEnd::Refused
+            } else {
+                StepEnd::Failed
+            };
+            (end, Some(e.to_json()), e.extra.as_ref().and_then(|x| x.get("block")).and_then(Value::as_u64))
+        }
+    };
+    let page_step = match &result {
+        Ok(v) => v.get("step").and_then(Value::as_u64),
+        Err(e) => e.extra.as_ref().and_then(|x| x.get("step")).and_then(Value::as_u64),
+    }
+    .map(|s| s as u32);
+    cx.update(|cx| {
+        let runs = CodeRuns::global(cx);
+        runs.update(cx, |r, cx| {
+            if let Some(run) = r.get_mut(id)
+                && let Some(s) = run.steps.iter_mut().find(|s| s.n == n)
+            {
+                s.ended = Some(Local::now());
+                s.end = Some(end);
+                s.error = error;
+                s.block = block;
+                s.page_step = page_step;
+                s.waits_for = None;
+            }
+            cx.emit(super::run::RunsEvent::Step(id));
+            cx.notify();
+        });
+        untag_files(id, cx);
+        // A terminal it opened in this step joins the run.
+        tag_tabs_quietly(client, id, cx);
+        super::push_summary(id, cx);
+    });
+    result.map_err(host_error)
+}
+
+/// The hash a step points at: the saved code it was made in, else the run's.
+fn saved_sha(run: &super::run::Run, saved: Option<&str>) -> String {
+    saved.and_then(|name| run.saved.iter().rev().find(|(n, _)| n == name).map(|(_, sha)| sha.clone())).unwrap_or_else(|| run.sha.clone())
+}
+
+/// Tags the session's terminals (every block and card of the step says
+/// "code run c3, step 4", and its rows carry the step) and, for a step in
+/// a file or table tab, the session's tabs (their strip reads "Code run c3,
+/// step 4: …").
+fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, saved: Option<String>, cx: &mut gpui_kit::App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let (terminals, files) = {
+        let h = hub.read(cx);
+        (h.terminals(client), h.files(client))
+    };
+    let tag = jnana_terminal::CodeRunStep::new(id.to_string(), n);
+    let step_ref = CodeSha::parse(&sha).map(|sha| CodeStepRef { run: id, step: n, sha, saved: saved.clone() });
+    let mut connections = Vec::new();
+    for tab in &terminals {
+        tab.update(cx, |t, _| {
+            t.set_code_run_step(Some(tag.clone()));
+            t.set_code_step_ref(step_ref.clone());
+        });
+        connections.push(tab.read(cx).connection());
+    }
+    let in_tab = super::super::file_tools::TOOLS.contains(&tool) || super::super::table_tools::TOOLS.contains(&tool) || super::super::result_tools::TOOLS.contains(&tool);
+    let chip = CodeRuns::try_global(cx).and_then(|r| r.read(cx).get(id).map(|r| r.chip()));
+    if in_tab {
+        // The rows its runs make there carry the step (17f) and the name (17h).
+        let note = CodeRuns::try_global(cx).and_then(|r| {
+            r.read(cx).get(id).map(|run| jnana_db::AgentNote {
+                name: run.client_name.as_str().into(),
+                reason: Some(run.reason.as_str().into()),
+                agent_name: Some(run.agent.as_str().into()),
+                code: step_ref.clone(),
+            })
+        });
+        for f in &files {
+            f.update(cx, |f, cx| {
+                f.set_agent_note(note.clone());
+                f.set_code_run_step(Some(jnana_query::CodeRunStep { run: id.to_string(), step: n, chip: chip.clone() }), cx)
+            });
+        }
+    }
+    let runs = CodeRuns::global(cx);
+    runs.update(cx, |r, _| {
+        if let Some(run) = r.get_mut(id) {
+            for tab in &terminals {
+                if !run.terminals.iter().any(|w| w.entity_id() == tab.entity_id()) {
+                    run.terminals.push(tab.downgrade());
+                }
+            }
+            if in_tab {
+                for f in &files {
+                    if !run.files.iter().any(|w| w.entity_id() == f.entity_id()) {
+                        run.files.push(f.downgrade());
+                    }
+                }
+            }
+            for c in connections {
+                if !run.connections.contains(&c) {
+                    run.connections.push(c);
+                }
+            }
+            if run.home.as_ref().and_then(|h| h.upgrade()).is_none() {
+                run.home = terminals.last().map(|t| t.downgrade());
+            }
+        }
+    });
+}
+
+/// After a step: terminals it opened join the run (connections, home).
+fn tag_tabs_quietly(client: ClientId, id: CodeRunId, cx: &mut gpui_kit::App) {
+    let Some(hub) = Hub::try_global(cx) else { return };
+    let terminals = hub.read(cx).terminals(client);
+    let connections: Vec<_> = terminals.iter().map(|t| t.read(cx).connection()).collect();
+    let runs = CodeRuns::global(cx);
+    runs.update(cx, |r, cx| {
+        if let Some(run) = r.get_mut(id) {
+            for tab in &terminals {
+                if !run.terminals.iter().any(|w| w.entity_id() == tab.entity_id()) {
+                    run.terminals.push(tab.downgrade());
+                }
+            }
+            for c in connections {
+                if !run.connections.contains(&c) {
+                    run.connections.push(c);
+                }
+            }
+            if run.home.as_ref().and_then(|h| h.upgrade()).is_none() {
+                run.home = terminals.last().map(|t| t.downgrade());
+            }
+            cx.notify();
+        }
+    });
+}
+
+/// A step in a file or table tab is over: its strip no longer names it.
+fn untag_files(id: CodeRunId, cx: &mut gpui_kit::App) {
+    let files: Vec<_> = CodeRuns::try_global(cx).map(|r| r.read(cx).get(id).map(|r| r.files.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default()).unwrap_or_default();
+    for f in files {
+        f.update(cx, |f, cx| {
+            f.set_agent_note(None);
+            f.set_code_run_step(None, cx)
+        });
+    }
+}
+
+/// A tool's refusal as the error the code catches (`JnanaError`).
+fn host_error(e: AgentError) -> HostError {
+    let mut h = HostError::new(e.code.word(), e.message.clone());
+    if let Some(hint) = &e.hint {
+        h = h.hint(hint.clone());
+    }
+    if let Some(extra) = &e.extra {
+        h = h.data(extra.clone());
+    }
+    h
+}
+
+/// `codemode.save`, `.list`, `.get`, `.remove` and `.run` (saved code,
+/// decision 4): never shown in the UI.
+fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mut gpui_kit::App) -> Result<Value, AgentError> {
+    let store = super::store(cx).ok_or_else(|| super::super::errors::err(Code::Internal, "Jnana could not open its store of agents' code"))?;
+    let name = super::super::tools::str_arg(args, "name").unwrap_or("").trim().to_string();
+    let not_found = |name: &str| {
+        super::super::errors::err(Code::NoFile, format!("No saved code is called {name:?}")).hint("codemode.list() gives the names saved")
+    };
+    match tool {
+        "codemode.save" => {
+            let (code, saved_by) = {
+                let runs = CodeRuns::global(cx);
+                let r = runs.read(cx);
+                let run = r.get(id).ok_or_else(|| super::super::errors::err(Code::Internal, "The run is gone"))?;
+                let code = CodeSha::parse(&run.sha).and_then(|sha| store.code(&sha)).unwrap_or_default();
+                (code, run.client_name.clone())
+            };
+            let description = super::super::tools::str_arg(args, "description").unwrap_or("");
+            let _ = client;
+            match store.save(&name, description, &code, &saved_by, chrono::Utc::now()) {
+                Ok(how) => Ok(json!({ "status": if how == Saved::Replaced { "replaced" } else { "saved" }, "name": name })),
+                Err(e) => Err(super::super::errors::err(Code::BadArgs, e.to_string())),
+            }
+        }
+        "codemode.list" => Ok(Value::Array(
+            store.list().into_iter().map(|s| json!({ "name": s.name, "description": s.description, "saved_by": s.saved_by })).collect(),
+        )),
+        "codemode.get" => {
+            let s = store.get(&name).ok_or_else(|| not_found(&name))?;
+            Ok(json!({ "name": s.name, "description": s.description, "code": s.code, "saved_by": s.saved_by }))
+        }
+        "codemode.remove" => Ok(json!({ "removed": store.remove(&name) })),
+        "codemode.run" => {
+            let s = store.mark_used(&name).ok_or_else(|| not_found(&name))?;
+            let sha = s.sha().to_string();
+            let runs = CodeRuns::global(cx);
+            runs.update(cx, |r, _| {
+                if let Some(run) = r.get_mut(id) {
+                    run.saved.push((s.name.clone(), sha.clone()));
+                }
+            });
+            Ok(json!({ "name": s.name, "code": s.code, "sha": sha }))
+        }
+        _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
+    }
+}
+
+/// How long the waits tick looks again.
+pub(super) const TICK: Duration = Duration::from_millis(100);

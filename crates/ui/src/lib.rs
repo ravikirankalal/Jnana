@@ -3,6 +3,7 @@
 //! bridge from GPUI tasks to the database runtime, and small domain components.
 
 pub mod actions;
+mod agent_source;
 pub mod agent_status;
 pub mod intent;
 pub mod panes;
@@ -27,6 +28,7 @@ use std::future::Future;
 
 use gpui_kit::App;
 
+pub use agent_source::{agent_details, set_agent_details_source};
 pub use agent_status::{AgentChip, AgentTone};
 pub use assets::JnanaAssets;
 pub use brand::{BrandMark, LOADING_TURN};

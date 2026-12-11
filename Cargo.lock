@@ -4497,6 +4497,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "jnana-activity",
+ "jnana-codemode",
  "jnana-connections",
  "jnana-db",
  "jnana-explorer",

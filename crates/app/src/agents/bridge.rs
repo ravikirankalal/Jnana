@@ -13,7 +13,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::errors::{AgentError, Code, err};
-use super::tools::{is_tool, tool_list};
+#[cfg(test)]
+use super::tools::is_tool;
 
 /// The MCP protocol version this server speaks.
 pub const PROTOCOL: &str = "2025-06-18";
@@ -25,8 +26,12 @@ pub fn not_running() -> AgentError {
 }
 const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. \
 First call register { name } with a name for this session: one word ending in Bot (letters and digits, up to 20), e.g. RaviBot; every other tool answers needs_name until you do, and the user sees you by that name. \
-Ask the user your questions in your own chat, not in Jnana. You work in terminal tabs the user can watch: \
-list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement). \
+Ask the user your questions in your own chat, not in Jnana. \
+You work through codemode: write an async arrow function in plain JavaScript; every tool named below is a function of the global jnana with the same arguments and answer (jnana.open_terminal, jnana.run, jnana.describe…), \
+codemode.search(words) finds them and codemode.describe(\"jnana.run\") gives their TypeScript types; a refusal throws JnanaError (code, message, hint). Return only what you need: the answer is what your function returns. \
+codemode answers completed, paused (a step waits for the user; the run goes on: wait { run } picks it up, stop { run } ends it), error or stopped, with its steps counted and what did not run. One code run per session at a time. \
+list_connections, describe, wait, stop and resume are also direct tools. \
+In code you work in terminal tabs the user can watch: list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement; codemode's reason carries every step). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
 With ask_writes, your reads run at once; each write you run is first dry-run (rolled back) and waits for the user's Run it or Don't run: run answers with status approved, declined or no_answer. \
@@ -131,12 +136,13 @@ pub fn handle(message: &Value, call: &mut dyn FnMut(&str, &Value) -> Result<Valu
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tool_list() }),
+        // Decision 8: codemode and a few direct tools; no way back.
+        "tools/list" => json!({ "tools": super::code::offered_tools() }),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(error_response(id, -32602, "tools/call needs a name"));
             };
-            if !is_tool(name) {
+            if !super::code::is_offered(name) {
                 return Some(error_response(id, -32602, &format!("unknown tool {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -321,7 +327,7 @@ mod tests {
         let mut calls = Vec::new();
         let mut call = |tool: &str, args: &Value| -> Result<Value, AgentError> {
             calls.push((tool.to_string(), args.clone()));
-            if tool == "run" { Err(super::super::errors::bad_args("reason", "\"reason\" is required")) } else { Ok(json!({ "connections": [] })) }
+            if tool == "codemode" { Err(super::super::errors::bad_args("reason", "\"reason\" is required")) } else { Ok(json!({ "connections": [] })) }
         };
         let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}), &mut call).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "jnana");
@@ -330,11 +336,20 @@ mod tests {
         assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut call).is_none());
         let list = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), &mut call).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert!(names.iter().all(|n| is_tool(n)) && names.contains(&"batch"), "{names:?}");
-        assert_eq!(&names[..super::super::tools::TOOLS.len()], super::super::tools::TOOLS);
+        // Decision 8: codemode first, then the few direct tools.
+        assert!(names.iter().all(|n| is_tool(n)) && !names.contains(&"batch"), "{names:?}");
+        assert_eq!(names[0], "codemode");
+        let mut offered = names.clone();
+        offered.sort();
+        let mut want = super::super::code::OFFERED.to_vec();
+        want.sort();
+        assert_eq!(offered, want);
         let ok = handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_connections"}}), &mut call).unwrap();
         assert_eq!(ok["result"]["isError"], false);
-        let err = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "run", "arguments": {"sql": "select 1"}}}), &mut call).unwrap();
+        let err = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "codemode", "arguments": {"code": "async () => 1"}}}), &mut call).unwrap();
+        // Decision 8: a tool that is only a jnana.* function is not offered.
+        let direct = handle(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "run"}}), &mut call).unwrap();
+        assert_eq!(direct["error"]["code"], -32602);
         assert_eq!(err["result"]["isError"], true);
         // Phase 14d: the refusal is the one shape, as the text content.
         assert_eq!(err["result"]["content"][0]["type"], "text");

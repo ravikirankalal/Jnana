@@ -23,6 +23,8 @@ pub(super) struct AgentView {
     pub status: Status,
     pub rail: [u8; RAIL_SLOTS],
     pub hold: Option<HoldView>,
+    /// 17c: the code run shown here, with its band on the rail.
+    pub run: Option<(crate::agent_status::RunFacts, jnana_ui::RunBand)>,
 }
 
 /// The hold line and its confirmation.
@@ -118,6 +120,12 @@ impl Workspace {
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
         let st = status(&facts, &facts_hold, &name, now);
+        // 17c: a code run on top (Running code, its waits, "You stopped …").
+        let run = crate::agents::code::run_on(connection, cx);
+        let st = match &run {
+            Some((r, _)) => crate::agent_status::with_code_run(st, r, &facts.agent, &name, now),
+            None => st,
+        };
         let hold_view = hold.map(|h| {
             // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
@@ -146,7 +154,7 @@ impl Workspace {
             confirm.push((format!("{} is told you released it; its next call has to ask for the connection again.", h.agent), false));
             HoldView { line: hold_line(&name, local(h.since), h.left.map(|(_, frees)| local(frees))), sub, confirm }
         });
-        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view }
+        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view, run }
     }
 
     /// Starts the 1 s status tick: the header, chips and pill follow the
@@ -328,7 +336,23 @@ impl Workspace {
         if ring {
             header = header.ring();
         }
-        if st.tone == Some(AgentTone::Working) {
+        // While it waits for you the header's line links to where (no action).
+        let live_run = view.run.as_ref().filter(|(r, _)| r.live && r.waiting.is_none()).is_some();
+        if let Some((r, band)) = &view.run {
+            header = header.run(r.live).rail_run(band.clone());
+        }
+        if live_run {
+            // 17c (decision 22): Stop code run is the header's action and
+            // the strip's, nowhere else. One click, no confirmation.
+            header = header.working().action(
+                "agent-stop-code-run",
+                "Stop code run",
+                cx.listener(move |_, _, _, cx| {
+                    crate::agents::code::stop_on_connection(connection, cx);
+                    cx.notify();
+                }),
+            );
+        } else if st.tone == Some(AgentTone::Working) {
             // Stop cancels the running statement in every terminal here
             // (the strip's Stop statement cancels one).
             header = header.working().action(

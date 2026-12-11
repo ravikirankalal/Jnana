@@ -104,6 +104,9 @@ pub struct View {
     pub pointer: Option<String>,
     /// The exact answer, one (key, value) per field.
     pub answer: Vec<(String, String)>,
+    /// 17k: the exact answer as it was sent, drawn as plain facts
+    /// (AnswerFacts); `None` while nothing opens.
+    pub told: Option<serde_json::Value>,
     pub compact: bool,
     pub kind: Kind,
 }
@@ -337,6 +340,11 @@ pub fn view(f: &Facts) -> View {
         // Nothing to open while it waits on the user (one prompt only; QA
         // D6b: on no waiting entry, selected or not).
         answer: if pointer.is_some() { Vec::new() } else { f.told.as_ref().map(|t| answer_lines(&t.1)).unwrap_or_default() },
+        told: if pointer.is_some() {
+            None
+        } else {
+            f.told.as_ref().filter(|t| !answer_lines(&t.1).is_empty()).map(|t| serde_json::from_str(&t.1).unwrap_or_else(|_| serde_json::Value::String(t.1.clone())))
+        },
         pointer,
         compact,
         kind,

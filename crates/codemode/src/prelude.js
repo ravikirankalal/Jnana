@@ -9,6 +9,10 @@
   const search = natives.search;
   const describe = natives.describe;
   const pending = new Map();
+  // The saved code `codemode.run` runs now, innermost last: its calls carry
+  // its name, so each step points at the code that made it.
+  const savedStack = [];
+  const indirectEval = globalThis.eval;
 
   class JnanaError extends Error {
     constructor(code, message, hint, data) {
@@ -28,7 +32,7 @@
       return Promise.reject(new JnanaError('bad_args', 'The arguments to jnana.' + tool + ' are not JSON: ' + e.message));
     }
     if (json === undefined) json = '{}';
-    const id = enqueue(tool, json);
+    const id = enqueue(tool, json, savedStack.length ? savedStack[savedStack.length - 1] : '');
     return new Promise(function (resolve, reject) {
       pending.set(id, { resolve: resolve, reject: reject });
     });
@@ -51,6 +55,31 @@
   const codemode = {
     search: async function (query) { return answer(search(String(query === undefined ? '' : query))); },
     describe: async function (path) { return answer(describe(String(path === undefined ? '' : path))); },
+    // Saved code (each is a step, like any jnana.* call).
+    save: function (name, a) {
+      return call('codemode.save', { name: String(name), description: a && a.description !== undefined ? String(a.description) : '' });
+    },
+    list: function () { return call('codemode.list', {}); },
+    get: function (name) { return call('codemode.get', { name: String(name) }); },
+    remove: function (name) { return call('codemode.remove', { name: String(name) }); },
+    run: async function (name, input) {
+      const got = await call('codemode.run', { name: String(name) });
+      let fn;
+      try {
+        fn = indirectEval('(' + got.code + ')');
+      } catch (e) {
+        throw new JnanaError('code_error', 'The saved code ' + JSON.stringify(String(name)) + ' does not compile: ' + e.message);
+      }
+      if (typeof fn !== 'function') {
+        throw new JnanaError('bad_code', 'The saved code ' + JSON.stringify(String(name)) + ' is not a function');
+      }
+      savedStack.push(String(name));
+      try {
+        return await fn(input);
+      } finally {
+        savedStack.pop();
+      }
+    },
   };
 
   function fmt(a) {

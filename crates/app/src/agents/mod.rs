@@ -19,6 +19,8 @@ mod attention;
 pub mod bridge;
 mod check_tools;
 mod catalog_tools;
+pub mod code;
+pub(crate) mod details;
 mod collab_tools;
 pub mod errors;
 mod file_tools;
@@ -234,6 +236,11 @@ impl Hub {
         self.live_of(id).map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
     }
 
+    /// Session `token`'s terminals still open (17i: its identity follows it).
+    pub(crate) fn session_terminals(&self, token: &str) -> Vec<Entity<TerminalTab>> {
+        self.live.get(token).map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
+    }
+
     /// The client's session's files still open, oldest first.
     pub fn files(&self, id: ClientId) -> Vec<Entity<jnana_query::QueryTab>> {
         self.live_of(id).map(|l| l.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
@@ -313,9 +320,11 @@ impl Hub {
         let holds = self.holds(&token, connection);
         tab.update(cx, |t, cx| {
             t.set_agent_connected(true, cx);
-            t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token) }), cx);
+            t.set_last_agent(Some(jnana_terminal::LastAgent { name, session: Some(token.clone()) }), cx);
             t.set_agent_holds(holds, cx);
         });
+        // 17i: the terminal draws the session's name (after this update).
+        cx.defer(move |cx| details::push_identity(&token, cx));
         allow::sync_tab(tab, cx);
         sessions::save(&self.sessions);
         cx.notify();
@@ -493,6 +502,8 @@ impl Hub {
     /// `connection` any more.
     pub(crate) fn release_connection(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
         let tokens = self.sessions.release(connection);
+        // 17b: a code run working there ends ("Ended: you released the connection").
+        cx.defer(move |cx| code::connection_released(connection, cx));
         for token in &tokens {
             self.set_holds(token, connection, false, cx);
             record::forget_session(token, cx);
@@ -663,6 +674,8 @@ impl Hub {
         self.sessions.detach(id, chrono::Utc::now());
         sessions::save(&self.sessions);
         self.recount();
+        // 17b (decision 11): its code run stops at once.
+        cx.defer(move |cx| code::client_left(id, cx));
         cx.notify();
     }
 
@@ -885,6 +898,10 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     // 14j: the sessions kept across a restart, waiting for their agents.
     let hub = cx.new(|_| Hub { sessions: sessions::load(), ..Hub::default() });
     cx.set_global(GlobalHub(hub.clone()));
+    // 17b: runs a quit left open end as stopped by Jnana; old records go.
+    code::start(cx);
+    // 17g: AgentDetails wherever an agent's name shows.
+    details::start(cx);
     // Phase 15c (decision 10): holds kept on a merged-away connection move to
     // the kept one, at launch and after each merge.
     // The merge planner asks who holds what (decision 2: two agents holding
@@ -1107,8 +1124,10 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
         .detach();
     }
 
-    cx.on_app_quit(|_| {
+    cx.on_app_quit(|cx| {
         unbind();
+        // 17b (decision 13): live code runs end stopped by Jnana.
+        code::quit(cx);
         async {}
     })
     .detach();
@@ -1256,20 +1275,25 @@ pub async fn reconnect_connection_for_test(agent: &str, connection: uuid::Uuid, 
 
 /// 17g: `register({name, purpose?})` for `client`'s session.
 pub(crate) fn register_call(client: ClientId, args: &Value, cx: &mut App) -> Result<Value, AgentError> {
-    Hub::global(cx).update(cx, |h, cx| {
+    let (out, token) = Hub::global(cx).update(cx, |h, cx| {
         let token = h.session_token(client).ok_or_else(errors::client_gone)?;
         let out = identity::register(&mut h.sessions, &token, args, chrono::Utc::now())?;
         sessions::save(&h.sessions);
         cx.notify();
-        Ok(out)
-    })
+        Ok::<_, AgentError>((out, token))
+    })?;
+    // 17i: its terminals show the name from now on.
+    details::push_identity(&token, cx);
+    Ok(out)
 }
 
 /// 17g: the user renames the agent session `token` (AgentDetails'
 /// Rename…). Why not, in the user's words.
 pub fn rename_agent(token: &str, name: &str, cx: &mut App) -> Result<(), String> {
     let Some(hub) = Hub::try_global(cx) else { return Err("Agents are off".into()) };
-    hub.update(cx, |h, cx| h.rename_session(token, name, cx))
+    hub.update(cx, |h, cx| h.rename_session(token, name, cx))?;
+    details::push_identity(token, cx);
+    Ok(())
 }
 
 /// Who holds `connection` now (the Agent page): the agent and since when.

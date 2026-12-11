@@ -283,6 +283,60 @@ pub fn write_verbs(writes: &[String]) -> Vec<String> {
     out
 }
 
+/// 17c: a code run on the connection, as the status reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFacts {
+    /// "c4".
+    pub id: String,
+    pub reason: String,
+    pub steps: usize,
+    /// What it waits for now ("approval", "ask_to_run", "commit").
+    pub waiting: Option<&'static str>,
+    pub live: bool,
+    /// When the user stopped it, for "You stopped code run c4" (60 s,
+    /// decision 18).
+    pub stopped_by_you: Option<DateTime<Local>>,
+}
+
+/// The agent's status with its code run on top (decision 6): Running code
+/// holds for the whole run, between steps too; Waiting for you takes
+/// priority while one of its cards or handed statements is open; after
+/// Stop the agent stays Active for 60 s with "You stopped code run c4".
+pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &str, now: DateTime<Local>) -> Status {
+    let steps = if run.steps == 1 { "1 step".to_string() } else { format!("{} steps", run.steps) };
+    let chip = |tone, text: String| Some(AgentChip { tone, text: text.into() });
+    if run.live {
+        match run.waiting {
+            Some(what) => {
+                let title = if what == "ask_to_run" { "Waiting for you · code run" } else if what == "commit" { "Waiting for your Commit" } else { "Waiting for your OK · code run" };
+                st.tone = Some(AgentTone::Waiting);
+                st.title = title.into();
+                st.detail = format!("Code run {}: {}", run.id, run.reason);
+                st.chip = chip(AgentTone::Waiting, title.into());
+                st.pill = format!("{agent} · waiting for you on {connection} · code run");
+                st.show_it = true;
+            }
+            None => {
+                st.tone = Some(AgentTone::Working);
+                st.title = "Running code".into();
+                st.detail = format!("Running code: {}", run.reason);
+                st.chip = chip(AgentTone::Working, format!("Running code · {steps}"));
+                st.pill = format!("{agent} · running code on {connection} · {steps}");
+                st.show_it = false;
+            }
+        }
+    } else if let Some(at) = run.stopped_by_you
+        && now.signed_duration_since(at).num_seconds() < 60
+        && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working))
+    {
+        st.tone = Some(AgentTone::Active);
+        st.title = "Active".into();
+        st.detail = format!("You stopped code run {}", run.id);
+        st.chip = chip(AgentTone::Active, format!("You stopped code run {}", run.id));
+    }
+    st
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

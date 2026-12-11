@@ -4,7 +4,7 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     switch::Switch,
@@ -13,8 +13,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{AgentAccess, AllowedClient};
-use jnana_ui::AppPrefs;
+use jnana_db::{AgentAccess, AllowedClient, CodeLimit, CodeRunLimits};
+use jnana_ui::{AppPrefs, NumberSetting};
 
 /// The command that adds Jnana to Claude Code: this program, `--mcp`.
 pub fn connect_command() -> String {
@@ -159,6 +159,9 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
         .rounded(theme.radius_lg)
         .child(terminals_row);
 
+    // 17c (decision 10): the four limits of a code run.
+    let code_runs = code_runs_section(&prefs.code_runs, cx);
+
     let can_do = v_flex()
         .gap_1p5()
         .child(section("What an agent can do", cx))
@@ -232,10 +235,90 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                         )
                         .child(front)
                         .child(one_per_connection)
+                        .child(code_runs)
                         .child(can_do),
                 )
                 .child(v_flex().flex_1().min_w_0().gap_5().child(connect).child(allowed)),
         )
+        .into_any_element()
+}
+
+/// A limit typed out of range: its message stays under the field until a
+/// value in range is typed (decision 27); nothing is saved meanwhile.
+#[derive(Default)]
+struct LimitErrors(std::collections::HashMap<CodeLimit, String>);
+impl gpui_kit::Global for LimitErrors {}
+
+/// Clear asks once (decision 5).
+#[derive(Default)]
+struct ClearAsked(bool);
+impl gpui_kit::Global for ClearAsked {}
+
+/// Code runs: the four limits, each a NumberSetting, and the quiet line
+/// about saved code (shown only when there is any).
+fn code_runs_section(limits: &CodeRunLimits, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let live = crate::agents::code::any_live(cx);
+    let errors = cx.try_global::<LimitErrors>().map(|e| e.0.clone()).unwrap_or_default();
+    let rows = CodeLimit::ALL.into_iter().map(|limit| {
+        let r = limit.range();
+        let mut setting = NumberSetting::new(SharedString::from(format!("agents-code-{}", limit.label().to_lowercase().replace(' ', "-"))), limit.label(), limits.get(limit) as i64, limit.unit())
+            .range(*r.start() as i64, *r.end() as i64)
+            .default_value(limit.default_value() as i64)
+            .on_change(move |v, _, cx| {
+                let checked = u32::try_from(v).map_err(|_| String::new()).and_then(|v| limit.check(v));
+                match checked {
+                    Ok(v) => {
+                        cx.default_global::<LimitErrors>().0.remove(&limit);
+                        AppPrefs::update(cx, move |p| {
+                            let _ = p.agents.code_runs.set(limit, v);
+                        });
+                    }
+                    Err(msg) => {
+                        let msg = if msg.is_empty() { limit.check(u32::MAX).err().unwrap_or_default() } else { msg };
+                        cx.default_global::<LimitErrors>().0.insert(limit, msg);
+                    }
+                }
+                cx.refresh_windows();
+            });
+        if live {
+            setting = setting.note("Applies to the next run.");
+        }
+        if let Some(e) = errors.get(&limit) {
+            setting = setting.error(e.clone());
+        }
+        setting.into_any_element()
+    });
+    let saved = crate::agents::code::saved_count(cx);
+    let asked = cx.try_global::<ClearAsked>().is_some_and(|a| a.0);
+    let saved_line = (saved > 0).then(|| {
+        let words = if saved == 1 { "Agents saved 1 piece of code for reuse".to_string() } else { format!("Agents saved {saved} pieces of code for reuse") };
+        let line = h_flex().gap_1().items_center().text_sm().text_color(muted).child(words).child("·");
+        if asked {
+            line.child(div().text_color(theme.foreground).child(if saved == 1 { "Remove it?".to_string() } else { format!("Remove all {saved}?") }))
+                .child(Button::new("agents-code-clear-yes").ghost().xsmall().label("Remove").on_click(|_, _, cx| {
+                    crate::agents::code::clear_saved_now(cx);
+                    cx.set_global(ClearAsked(false));
+                    cx.refresh_windows();
+                }))
+                .child(Button::new("agents-code-clear-no").ghost().xsmall().label("Cancel").on_click(|_, _, cx| {
+                    cx.set_global(ClearAsked(false));
+                    cx.refresh_windows();
+                }))
+        } else {
+            line.child(Button::new("agents-code-clear").ghost().xsmall().label("Clear").on_click(|_, _, cx| {
+                cx.set_global(ClearAsked(true));
+                cx.refresh_windows();
+            }))
+        }
+    });
+    v_flex()
+        .gap_2()
+        .child(section("Code runs", cx))
+        .child(div().text_sm().text_color(muted).child("An agent’s code run stops when it reaches one of these. Waiting for you doesn’t count."))
+        .child(v_flex().gap_3().children(rows))
+        .children(saved_line)
         .into_any_element()
 }
 

@@ -50,6 +50,14 @@ pub trait Host: Send {
     /// A `console.log` line, as the code writes it (also kept in the outcome's
     /// logs, up to 100 KB).
     fn log(&self, _line: &str) {}
+
+    /// [`Host::call`] for a call made inside saved code that
+    /// `codemode.run(name)` runs (`saved`: its name), so the embedder can
+    /// tag the step with the saved code's hash. By default the same call.
+    fn call_in(&self, step: u32, tool: &str, args: Value, saved: Option<&str>) -> LocalBoxFuture<'_, Result<Value, HostError>> {
+        let _ = saved;
+        self.call(step, tool, args)
+    }
 }
 
 /// Runs code against an [`Api`] within [`Limits`].
@@ -141,6 +149,16 @@ impl Engine {
             Err(e) => return internal_error(format!("Jnana could not start JavaScript: {e}")),
         };
         let end = context.with(|ctx| self.drive(ctx, code, host, ctl, state));
+        // QuickJS out of memory while already out of memory throws `null`
+        // (it can't allocate the error): read it as the memory limit when
+        // the heap is near it.
+        let end = match end {
+            End::Fail(e) if e.code == "code_error" && e.message == "Uncaught null" && near_limit(rt.memory_usage().malloc_size, limits.memory_bytes) => {
+                ctl.stop(StopBy::Limit(LimitKind::Memory));
+                End::Stop(StopBy::Limit(LimitKind::Memory), None)
+            }
+            other => other,
+        };
         let logs = state.borrow_mut().logs.finish(host);
         match end {
             End::Done(result, result_note) => RunOutcome::Completed {
@@ -257,7 +275,8 @@ impl Engine {
                 ));
             };
             let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-            let answer = match block_on(host.call(call.id, &call.tool, args), ctl, &limits) {
+            let saved = (!call.saved.is_empty()).then_some(call.saved.as_str());
+            let answer = match block_on(host.call_in(call.id, &call.tool, args, saved), ctl, &limits) {
                 Ok(answer) => answer,
                 Err(by) => {
                     return End::Stop(
@@ -291,7 +310,7 @@ impl Engine {
             let max_steps = self.limits.steps;
             natives.set(
                 "enqueue",
-                Function::new(ctx.clone(), move |tool: String, args: String| -> u32 {
+                Function::new(ctx.clone(), move |tool: String, args: String, saved: rquickjs::function::Opt<String>| -> u32 {
                     let mut s = state.borrow_mut();
                     if s.steps >= max_steps {
                         // Not run: the run ends at the next interrupt check.
@@ -300,7 +319,7 @@ impl Engine {
                     }
                     s.steps += 1;
                     let id = s.steps;
-                    s.queue.push_back(Call { id, tool, args });
+                    s.queue.push_back(Call { id, tool, args, saved: saved.0.unwrap_or_default() });
                     id
                 })?,
             )?;
@@ -431,6 +450,8 @@ struct Call {
     id: u32,
     tool: String,
     args: String,
+    /// The saved code (`codemode.run`) the call was made in; empty outside.
+    saved: String,
 }
 
 #[derive(Default)]
@@ -466,6 +487,12 @@ impl Logs {
         }
         lines
     }
+}
+
+/// Whether a heap of `used` bytes is near the `limit` (half or more: the
+/// garbage of the failed run is not collected yet, so this errs high).
+fn near_limit(used: i64, limit: usize) -> bool {
+    used >= 0 && (used as u128) * 2 >= limit as u128
 }
 
 enum End {

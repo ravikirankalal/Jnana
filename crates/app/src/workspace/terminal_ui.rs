@@ -362,6 +362,18 @@ impl Workspace {
             TerminalEvent::StopAgentReconnect => {
                 crate::agents::reconnect::stop_terminal(tab, cx);
             }
+            // 17g: Rename… in AgentDetails (decision 35). The agent is told
+            // in its next answer; every tab of the session shows the name.
+            TerminalEvent::RenameAgent { session, name } => {
+                let result = crate::agents::rename_agent(session, name, cx);
+                tab.update(cx, |t, cx| t.set_agent_rename_result(result, cx));
+            }
+            // 17c: the strip's Stop code run (one click, decision 22).
+            TerminalEvent::StopCodeRun { run } => {
+                if let Some(id) = jnana_db::CodeRunId::parse(run) {
+                    crate::agents::code::stop_run(id, jnana_db::agents::code_runs::StoppedBy::User, cx);
+                }
+            }
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

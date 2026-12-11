@@ -55,6 +55,31 @@ const CODEMODE_FNS: &[(&str, &str, &str)] = &[
         "describe(path: string): Promise<string>",
         "TypeScript declarations of a function (\"jnana.run\"), or of a whole namespace (\"jnana\", \"codemode\").",
     ),
+    (
+        "save",
+        "save(name: string, a: { description: string }): Promise<{ status: \"saved\" | \"replaced\"; name: string }>",
+        "Saves this run's code under a name, for any agent to run again with codemode.run. Saving under an existing name replaces it. At most 64 KB each and 200 pieces.",
+    ),
+    (
+        "run",
+        "run(name: string, input?: unknown): Promise<unknown>",
+        "Runs saved code inside this run: its function gets input, and its steps show like this run's own and pass the same approvals.",
+    ),
+    (
+        "list",
+        "list(): Promise<{ name: string; description: string; saved_by: string }[]>",
+        "The saved code agents can run.",
+    ),
+    (
+        "get",
+        "get(name: string): Promise<{ name: string; description: string; code: string; saved_by: string }>",
+        "One piece of saved code, with its text.",
+    ),
+    (
+        "remove",
+        "remove(name: string): Promise<{ removed: boolean }>",
+        "Removes saved code by name.",
+    ),
 ];
 
 const MAX_HITS: usize = 12;

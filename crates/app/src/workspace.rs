@@ -1134,6 +1134,19 @@ impl Workspace {
                     None => crate::agents::allow::set_yours(*connection, jnana_db::YourAllow::Commits, true, cx),
                 },
                 QueryTabEvent::OpenAllowances { .. } => crate::preferences::open_agent_preferences(window, cx),
+                // 17l: Stop code run on a file or table tab's strip.
+                QueryTabEvent::StopCodeRun { run } => {
+                    if let Some(id) = jnana_db::CodeRunId::parse(run) {
+                        crate::agents::code::stop_run(id, jnana_db::agents::code_runs::StoppedBy::User, cx);
+                    }
+                }
+                // 17l: delete_file's Delete moved the file to the Trash:
+                // as the Scripts sidebar's Move to Trash.
+                QueryTabEvent::FileTrashed(path) => {
+                    let tabs = this.all_query_tabs();
+                    scripts::detach_trashed(&tabs, path, cx);
+                    this.sync_scripts(cx);
+                }
                 _ => {}
             }
             // A run that finished out of sight marks its tab until it is seen.

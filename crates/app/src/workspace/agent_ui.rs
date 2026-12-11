@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use gpui_kit::AppContext as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -100,6 +101,43 @@ impl Workspace {
     pub(crate) fn open_agent_file(&mut self, connection: Uuid, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
         self.open_script(connection, path, window, cx);
         self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned())
+    }
+
+    /// 17l `open_file` with no path: a new untitled query tab on
+    /// `connection` (as ⌘T), held by `agent`, in front.
+    pub(crate) fn open_agent_untitled(&mut self, connection: Uuid, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        self.open_conn_tab(connection, window, cx);
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_untitled(connection, agent, window, cx));
+        self.add_tab(connection, tab.clone(), window, cx);
+        Some(tab)
+    }
+
+    /// 17l `open_table`: the table's tab on `connection` (one per table and
+    /// connection: an open one is brought forward and reused), held by
+    /// `agent`. Whether it was opened now.
+    pub(crate) fn open_agent_table(
+        &mut self,
+        connection: Uuid,
+        schema: &str,
+        name: &str,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<jnana_query::QueryTab>, bool)> {
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        let target = jnana_query::TableTarget::new(schema.to_string(), name.to_string());
+        let existing = self.conns.get(connection).and_then(|c| c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned());
+        if let Some(tab) = existing {
+            self.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);
+            return Some((tab, false));
+        }
+        self.open_conn_tab(connection, window, cx);
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_table(connection, target, agent, window, cx));
+        self.add_tab(connection, tab.clone(), window, cx);
+        Some((tab, true))
     }
 
     /// Query tabs the agent may read: those on connections in agent mode.
@@ -253,6 +291,7 @@ impl Workspace {
                 facts: Vec::new(),
                 pointer: Some(pointer),
                 answer: Vec::new(),
+                told: None,
                 compact: false,
                 kind: Kind::Waiting,
             };
@@ -324,22 +363,44 @@ impl Workspace {
         {
             scroll.scroll_to_item(row);
         }
-        let rows: Vec<AnyElement> = items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(at, item)| match item {
+        // 17c: a code run's steps are grouped under its head (its reason,
+        // state and what the agent was told); the head only selects.
+        let mut headed: std::collections::HashSet<jnana_db::CodeRunId> = std::collections::HashSet::new();
+        let mut run_heads: std::collections::HashMap<usize, AnyElement> = std::collections::HashMap::new();
+        for item in &items {
+            if let Item::Entry { ix, .. } = item
+                && let Some(step) = lines.iter().find(|l| l.ix == *ix).and_then(|l| l.step)
+                && let Some(head) = crate::agents::code::run_of_step(connection, step, cx)
+                && headed.insert(head.id)
+            {
+                let mut h = jnana_ui::RunHead::new(format!("agent-run-{}", head.id), head.reason.clone(), head.tone).ended(head.ended).meta(head.meta.clone());
+                if let Some(o) = &head.outcome {
+                    h = h.outcome(o.clone());
+                }
+                if let Some(told) = &head.told {
+                    h = h.told(&head.agent, told);
+                }
+                run_heads.insert(*ix, div().mt_1().child(h).into_any_element());
+            }
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (at, item) in items.into_iter().enumerate() {
+            match item {
                 // Its place in the log keeps it apart from the agent's other
                 // heads (QA: two heads of one agent shared an id).
-                Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
+                Item::Head { actor, meta, why } => rows.push(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
                 // Named for a screen reader ("12 min later"), as it reads.
-                Item::Break(text) => Some(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
+                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
                 Item::Entry { ix, rail, end, why } => {
-                    let line = lines.iter().find(|l| l.ix == ix)?;
+                    let Some(line) = lines.iter().find(|l| l.ix == ix) else { continue };
+                    if let Some(head) = run_heads.remove(&ix) {
+                        rows.push(head);
+                    }
                     let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();
-                    Some(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx))
+                    rows.push(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx));
                 }
-            })
-            .collect();
+            }
+        }
         // Only presence so far (mode on, it connected): those lines, then
         // what will show here.
         let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
@@ -469,7 +530,18 @@ impl Workspace {
         }
         if !v.answer.is_empty() {
             let open = self.agent_log.answers_open.contains(&(connection, ix));
-            row = row.answer(v.answer.clone()).answer_open(open).on_answer({
+            // 17k: what the agent was told, as plain facts (no JSON lines).
+            row = match &v.told {
+                Some(told) => {
+                    let agent = match &line.who {
+                        Who::Agent(name) => name.clone(),
+                        _ => "The agent".to_string(),
+                    };
+                    row.told(&agent, told)
+                }
+                None => row.answer(v.answer.clone()),
+            };
+            row = row.answer_open(open).on_answer({
                 let me = cx.entity().downgrade();
                 move |to, _, cx| {
                     _ = me.update(cx, |this, cx| {
