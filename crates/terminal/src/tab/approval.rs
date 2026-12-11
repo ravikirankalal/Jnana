@@ -117,6 +117,8 @@ pub(crate) struct Approval {
     pub question: Option<ApprovalQuestion>,
     /// The connection is Production (known when the card was asked).
     pub production: bool,
+    /// The code-run step that asked (17d): the run's end closes the card.
+    pub code_run: Option<crate::block::CodeRunStep>,
 }
 
 /// The card's title and run button: the gate's question and its OK label
@@ -144,7 +146,7 @@ fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, questi
 }
 
 /// "17:21", for answer lines.
-fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
@@ -290,7 +292,7 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
-        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx) });
+        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -396,7 +398,7 @@ impl TerminalTab {
         }
     }
 
-    fn add_answer(&mut self, line: AnswerLine) {
+    pub(super) fn add_answer(&mut self, line: AnswerLine) {
         let after = self.blocks.last().map(|b| b.id);
         self.collab.answers.push((after, line));
     }
@@ -728,6 +730,7 @@ mod tests {
             always_allowed: None,
             sent_by: None,
             confirmed: None,
+            code_run: None,
         });
         b
     }

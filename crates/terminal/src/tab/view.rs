@@ -19,7 +19,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::radio::Radio;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -995,7 +994,7 @@ impl TerminalTab {
         // While an agent's ask waits, the prompt it filled says so (yellow,
         // the waiting colour of the Agent page). While a statement runs, its
         // block shows the time and how to stop it.
-        let waiting = (self.ask().is_some() || self.pending_question().is_some()).then(|| {
+        let waiting = self.ask().is_some().then(|| {
             let dot = div().size(rems(0.4)).rounded_full().bg(theme.warning).into_any_element();
             right_item(Some(dot), "Waiting for you".into(), theme.warning)
         });
@@ -1285,6 +1284,12 @@ impl TerminalTab {
                     .into_any_element(),
             );
         }
+        // A step of a code run (17d): the line ends "· code run c4, step 6",
+        // muted like the rest of the agent line (the run's state shows on
+        // the strip and the Agent page; this only says which run it was).
+        if let Some(run) = agent.and_then(|a| a.code_run.as_ref()) {
+            parts.push(div().flex_none().text_color(theme.muted_foreground).child(format!("· {}", run.label())).into_any_element());
+        }
         let header = h_flex()
             .gap(rems(0.375))
             .items_center()
@@ -1504,92 +1509,6 @@ impl TerminalTab {
 }
 
 impl TerminalTab {
-    /// The agent's question (phase 9 decision 9, board "Agent asks you a
-    /// question"): a block in the terminal, with the agent's solid rail and
-    /// a hollow yellow ring while it waits; the options one per line, then
-    /// Something else, Skip and Answer.
-    fn render_question(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let q = self.pending_question()?;
-        let name = self.agent_name()?.to_string();
-        let theme = cx.theme();
-        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
-        let header = h_flex()
-            .gap(rems(0.375))
-            .items_center()
-            .text_size(theme.font_size * 0.9)
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-            .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-            .child(div().flex_none().child("asks you"))
-            .when_some(q.step, |d, step| {
-                d.child(
-                    Button::new("question-step")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Step {step}"))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
-                )
-            });
-        let options = q.options.iter().enumerate().map(|(i, o)| {
-            h_flex()
-                .id(("question-option", i))
-                .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.choose_option(i, window, cx)))
-                .child(Radio::new(("question-radio", i)).small().checked(q.chosen == i).accessibility_label(o.label.clone()).on_click(cx.listener(
-                    move |this, _: &bool, window, cx| this.choose_option(i, window, cx),
-                )))
-                .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(o.label.clone()))
-                .children(o.detail.clone().map(|d| div().min_w_0().truncate().text_color(theme.muted_foreground).child(d)))
-                .into_any_element()
-        });
-        let other_ix = q.options.len();
-        let other = q.other.as_ref().map(|input| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(Radio::new("question-radio-other").small().checked(q.other_chosen()).accessibility_label("Something else").on_click(cx.listener(
-                    move |this, _: &bool, window, cx| this.choose_option(other_ix, window, cx),
-                )))
-                .child(div().w(rems(22.)).child(Input::new(input).small()))
-                .into_any_element()
-        });
-        let footer = h_flex()
-            .gap_2()
-            .items_center()
-            .text_size(theme.font_size * 0.9)
-            .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(format!("Your answer goes back to {name}. Skip if you'd rather not say.")))
-            .child(Button::new("question-skip").ghost().xsmall().label("Skip").on_click(cx.listener(|this, _, window, cx| this.answer_question(true, window, cx))))
-            .child(Button::new("question-answer").primary().xsmall().label("Answer ↵").on_click(cx.listener(|this, _, window, cx| this.answer_question(false, window, cx))));
-        Some(
-            h_flex()
-                .items_start()
-                .gap_2()
-                .px_4()
-                .child(gutter_cell(line_h).child(ring))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1p5()
-                        .pl_2()
-                        .pb_1()
-                        .border_l_2()
-                        .border_color(theme.primary.opacity(0.45))
-                        .font_family(theme.font_family.clone())
-                        .text_size(theme.font_size)
-                        .whitespace_normal()
-                        .child(header)
-                        .child(div().max_w(rems(48.)).text_size(theme.font_size * 1.05).text_color(theme.foreground).child(q.text.clone()))
-                        .child(v_flex().gap_1().children(options).children(other))
-                        .child(footer),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// An agent's terminal: whose tab it is, Stop while it runs, and
     /// Release while the agent holds the connection (canvas AgentStrip).
     /// Connected: "{name} is working in this tab", tinted. Not connected
@@ -1751,7 +1670,6 @@ impl Render for TerminalTab {
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_approval(line_h, cx));
         transcript.extend(self.render_ask(line_h, cx));
-        transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
@@ -1859,12 +1777,14 @@ mod ui_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, WindowBounds, WindowOptions, px, size};
     use uuid::Uuid;
 
     use super::{TerminalEvent, TerminalTab};
-    use crate::block::{Block, BlockAgent, Mark, RunBy};
+    use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
+    use crate::tab::collab::Ask;
+    use crate::tab::{CODE_RUN_ENDED, CODE_RUN_STOPPED};
 
     fn agent_block(id: u64, step: Option<u32>) -> Block {
         let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());
@@ -1882,6 +1802,7 @@ mod ui_tests {
             always_allowed: None,
             sent_by: None,
             confirmed: None,
+            code_run: None,
         });
         b
     }
@@ -1948,6 +1869,60 @@ mod ui_tests {
         cx.update_window(window, |_, window, cx| window.click(link, cx)).expect("the test window is open");
         cx.run_until_parked();
         assert_eq!(*shown.borrow(), [6]);
+
+        // 17d: a code run's step says so at the end of its agent line.
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(3, Some(263));
+            b.agent.as_mut().unwrap().code_run = Some(CodeRunStep::new("c4", 6));
+            t.blocks.push(b);
+            t.next_block = 4;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let labels: Vec<String> = window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+            assert!(labels.iter().any(|l| l == "· code run c4, step 6"), "{labels:?}");
+            assert!(!labels.iter().any(|l| l.contains("code run c4, step 7")), "{labels:?}");
+        })
+        .expect("the test window is open");
+
+        // 17d: the run's stop cancels its statement with the run's line.
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(4, Some(264));
+            b.mark = Mark::Running;
+            b.agent.as_mut().unwrap().code_run = Some(CodeRunStep::new("c4", 7));
+            t.blocks.push(b);
+            t.next_block = 5;
+            t.collab.code_run_stopped = Some(4);
+            t.end_block(4, Mark::Cancelled, cx);
+            let b = t.blocks.iter().find(|b| b.id == 4).unwrap();
+            assert_eq!(b.lines.last().map(|l| l.text.as_str()), Some(CODE_RUN_STOPPED));
+            assert_eq!(t.collab.code_run_stopped, None);
+        });
+
+        // 17d: the run's end withdraws what it handed over, and only that.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_code_run_step(Some(CodeRunStep::new("c4", 8)));
+                assert_eq!(t.code_run_step(), Some(&CodeRunStep::new("c4", 8)));
+                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned() });
+                t.set_input("SELECT 2;", window, cx);
+                // Another run's end leaves it.
+                assert!(t.end_code_run("c5", window, cx).is_empty());
+                assert!(t.ask().is_some());
+                let ended = t.end_code_run("c4", window, cx);
+                assert_eq!(ended.ask.as_deref(), Some("SELECT 2;"));
+                assert_eq!((ended.cancelled, ended.card.as_ref(), ended.question.as_ref()), (None, None, None));
+                assert!(t.ask().is_none(), "withdrawn");
+                assert_eq!(t.ask_outcome(), None, "withdrawn, not declined: the user never answered it");
+                assert_eq!(t.input(cx), "", "the prompt held only what was handed over");
+                assert_eq!(t.code_run_step(), None, "the run's tag goes with it");
+                let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
+                assert!(line.starts_with(&format!("Not run. {CODE_RUN_ENDED} · ")), "{line}");
+            });
+        })
+        .expect("the test window is open");
     }
 }
 

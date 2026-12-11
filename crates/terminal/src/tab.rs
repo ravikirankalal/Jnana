@@ -14,6 +14,7 @@
 mod allow;
 mod approval;
 mod write_rows;
+mod code_run;
 mod collab;
 mod dry_undo;
 mod last_agent;
@@ -22,16 +23,15 @@ mod offline;
 pub use offline::{AgentReconnect, CancelOpen, Offline, StatusTone};
 mod suggest_ui;
 mod suggest_view;
-mod question;
 mod settings_ui;
 mod show_as;
 mod view;
 
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
+pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
 pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
-pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
 #[cfg(any(test, feature = "test-support"))]
@@ -1057,10 +1057,6 @@ impl TerminalTab {
         self.suggest_key(crate::suggest::Key::Enter, window, cx);
         self.clear_suggestions(cx);
         let text = self.input(cx);
-        if text.trim().is_empty() && self.pending_question().is_some() {
-            self.answer_question(false, window, cx);
-            return;
-        }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;
@@ -1183,8 +1179,8 @@ impl TerminalTab {
     }
 
     /// Release on the strip: forgets the agent. The strip goes,
-    /// [`Self::last_agent`] is `None`, the agent's pending line, ask,
-    /// question and approval go, and the terminal is the user's. Emits
+    /// [`Self::last_agent`] is `None`, the agent's pending line, ask and
+    /// approval go, and the terminal is the user's. Emits
     /// [`TerminalEvent::AgentReleased`] so the app drops the agent's hold.
     pub fn release_agent(&mut self, cx: &mut Context<Self>) {
         let had_agent = self.agent.take().is_some();
@@ -1195,7 +1191,6 @@ impl TerminalTab {
         self.agent_connected = false;
         self.collab.line = None;
         self.collab.ask = None;
-        self.collab.question = None;
         self.collab.approval = None;
         self.collab.next = None;
         self.collab.mark = RunMark::default();
@@ -1942,10 +1937,11 @@ impl TerminalTab {
     fn end_block(&mut self, id: u64, mark: Mark, cx: &mut Context<Self>) {
         let spool = self.spool.clone();
         let echoes = self.console.spool_echoes();
+        let by_code_run = self.collab.code_run_stopped.take_if(|b| *b == id).is_some();
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
         if mark == Mark::Cancelled {
-            b.lines.push(Line::muted("Cancelled."));
+            b.lines.push(Line::muted(if by_code_run { code_run::STOPPED_LINE } else { "Cancelled." }));
         }
         let now = chrono::Local::now();
         b.finished = Some(now);
@@ -3084,6 +3080,7 @@ mod tests {
                     always_allowed: None,
                     sent_by: None,
                     confirmed: None,
+                    code_run: None,
                 });
             }
             b

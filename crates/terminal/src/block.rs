@@ -584,6 +584,39 @@ pub struct BlockAgent {
     /// agent's card: the run goes past exactly that question. Not saved.
     #[serde(skip)]
     pub confirmed: Option<Vec<jnana_db::Reason>>,
+    /// The agent's code run this block is a step of (phase 17d): its agent
+    /// line ends "· code run c4, step 6". Kept with the block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_run: Option<CodeRunStep>,
+}
+
+/// A step of an agent's code run (phase 17d, decision 16): the run's id
+/// ("c4") and the step's number within it (1-based). The Agent page's own
+/// step number is [`BlockAgent::step`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRunStep {
+    pub run: String,
+    pub step: u32,
+}
+
+impl CodeRunStep {
+    pub fn new(run: impl Into<String>, step: u32) -> Self {
+        Self { run: run.into(), step }
+    }
+
+    /// "code run c4, step 6": the end of a step's agent line.
+    pub fn label(&self) -> String {
+        format!("code run {}, step {}", self.run, self.step)
+    }
+
+    /// "Step 263 · code run c4, step 6": a step with both numbers, as the
+    /// Agent page shows it (decision 16); the run's alone without one.
+    pub fn with_step(&self, step: Option<u32>) -> String {
+        match step {
+            Some(n) => format!("Step {n} · {}", self.label()),
+            None => self.label(),
+        }
+    }
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -1079,12 +1112,30 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);
         assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
         assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
+    }
+
+    #[test]
+    fn a_code_run_step_says_both_numbers_and_is_kept_with_its_block() {
+        let tag = super::CodeRunStep::new("c4", 6);
+        assert_eq!(tag.label(), "code run c4, step 6");
+        assert_eq!(tag.with_step(Some(263)), "Step 263 · code run c4, step 6");
+        assert_eq!(tag.with_step(None), "code run c4, step 6");
+        let mut b = Block::new(3, "p".into(), "select 1;".into());
+        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()) });
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(back.agent.and_then(|a| a.code_run), Some(tag));
+        // Blocks saved before 17d read with no run.
+        b.agent.as_mut().unwrap().code_run = None;
+        let json = serde_json::to_string(&b).unwrap();
+        assert!(!json.contains("code_run"), "{json}");
+        let old: Block = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.agent.and_then(|a| a.code_run), None);
     }
 
     #[test]
