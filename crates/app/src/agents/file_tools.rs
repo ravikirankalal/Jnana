@@ -673,6 +673,9 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         )));
     }
     let asked = text.clone();
+    // The lines the edit replaces, as they were (17l: Agent activity shows
+    // them struck through under the entry; the agent sees what it replaced).
+    let replaced: Vec<String> = if end >= start { before.lines().skip(start.saturating_sub(1)).take(end + 1 - start).map(str::to_string).collect() } else { Vec::new() };
     // Inserted after a last line that has no line break: it starts a line
     // of its own, never joined onto that line.
     let text = if end < start && !text.is_empty() && prefix >= before.len() && !before.is_empty() && !before.ends_with('\n') { format!("\n{text}") } else { text };
@@ -751,6 +754,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let end_at = now.len().saturating_sub(tail_len).max(prefix);
     let written = now.get(prefix..end_at).unwrap_or_default().to_string();
     out["written"] = json!(written);
+    out["start_line"] = json!(start);
+    out["replaced"] = json!(replaced.join("\n"));
     // Counted from what is there: the agent's lines, and Jnana's name lines
     // apart.
     fn jnana_lines(s: &str) -> usize {

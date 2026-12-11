@@ -4,6 +4,7 @@
 //! is `jnana-codemode`; its `jnana.*` calls go to the same dispatcher as
 //! MCP calls ([`host`]); a run's live state is [`run::CodeRuns`].
 
+pub mod export;
 mod host;
 pub mod run;
 

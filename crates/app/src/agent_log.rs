@@ -7,7 +7,27 @@
 //! the [`Item`]s with the design system's EventRow, RailHead and divider.
 
 use chrono::{DateTime, Local};
-use jnana_ui::{AppIcon, Tone};
+use jnana_ui::{AppIcon, DiffLine, Tone};
+
+/// An edit's lines shown under its entry before "N more lines".
+pub const DIFF_LINES: usize = 8;
+
+/// An edit_file answer's lines as a diff: what it replaced (removed, no
+/// number), then what the file has there now (added, numbered from
+/// `start_line`). `None` for any other answer.
+pub fn edit_diff(answer: &serde_json::Value) -> Option<(Vec<DiffLine>, usize)> {
+    let start = answer.get("start_line")?.as_u64()? as u32;
+    let written = answer.get("written")?.as_str()?;
+    let replaced = answer.get("replaced").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let mut lines: Vec<DiffLine> = replaced.lines().map(|l| DiffLine::removed(l.to_string())).collect();
+    lines.extend(written.lines().enumerate().map(|(i, l)| DiffLine::added(start + i as u32, l.to_string())));
+    if lines.is_empty() {
+        return None;
+    }
+    let more = lines.len().saturating_sub(DIFF_LINES);
+    lines.truncate(DIFF_LINES);
+    Some((lines, more))
+}
 
 /// Quiet this long between two entries: a "12 min later" break.
 pub const BREAK_SECS: i64 = 10 * 60;
@@ -107,6 +127,9 @@ pub struct View {
     /// 17k: the exact answer as it was sent, drawn as plain facts
     /// (AnswerFacts); `None` while nothing opens.
     pub told: Option<serde_json::Value>,
+    /// 17l: an edit_file entry's lines (LineDiff), folded to [`DIFF_LINES`],
+    /// with how many more there are.
+    pub diff: Option<(Vec<DiffLine>, usize)>,
     pub compact: bool,
     pub kind: Kind,
 }
@@ -345,6 +368,7 @@ pub fn view(f: &Facts) -> View {
         } else {
             f.told.as_ref().filter(|t| !answer_lines(&t.1).is_empty()).map(|t| serde_json::from_str(&t.1).unwrap_or_else(|_| serde_json::Value::String(t.1.clone())))
         },
+        diff: f.told.as_ref().filter(|t| !t.2).and_then(|t| serde_json::from_str(&t.1).ok()).and_then(|v| edit_diff(&v)),
         pointer,
         compact,
         kind,
@@ -827,5 +851,19 @@ mod tests {
         assert_eq!(later(12 * 60 + 30), "12 min later");
         assert_eq!(later(60 * 60), "1 h later");
         assert_eq!(later(125 * 60), "2 h 5 min later");
+    }
+
+    /// 17l: an edit's answer is drawn as its lines: replaced ones removed
+    /// (no number), written ones added from start_line, folded after 8.
+    #[test]
+    fn an_edit_shows_its_lines() {
+        let answer = serde_json::json!({ "start_line": 4, "replaced": "select 1;", "written": "select 2;\nselect 3;" });
+        let (lines, more) = edit_diff(&answer).expect("a diff");
+        assert_eq!(lines, vec![DiffLine::removed("select 1;"), DiffLine::added(4, "select 2;"), DiffLine::added(5, "select 3;")]);
+        assert_eq!(more, 0);
+        let long = serde_json::json!({ "start_line": 1, "written": (1..=12).map(|n| format!("l{n}")).collect::<Vec<_>>().join("\n") });
+        let (lines, more) = edit_diff(&long).expect("a diff");
+        assert_eq!((lines.len(), more), (DIFF_LINES, 4));
+        assert!(edit_diff(&serde_json::json!({ "step": 3 })).is_none(), "not an edit");
     }
 }

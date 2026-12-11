@@ -15,7 +15,7 @@ use gpui_kit::{
     Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{AppIcon, EmptyState, EventRow, FactList, Legend, LinkButton, PointerRow, RailHead, SectionHeader, Stamp, Tone, divider};
+use jnana_ui::{AppIcon, EmptyState, EventRow, FactList, Legend, LineDiff, LinkButton, PointerRow, RailHead, SectionHeader, Stamp, Tone, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -292,6 +292,7 @@ impl Workspace {
                 pointer: Some(pointer),
                 answer: Vec::new(),
                 told: None,
+                diff: None,
                 compact: false,
                 kind: Kind::Waiting,
             };
@@ -367,12 +368,17 @@ impl Workspace {
         // state and what the agent was told); the head only selects.
         let mut headed: std::collections::HashSet<jnana_db::CodeRunId> = std::collections::HashSet::new();
         let mut run_heads: std::collections::HashMap<usize, AnyElement> = std::collections::HashMap::new();
+        // Each step's run (and whether it lives), and each run's last step
+        // shown: its line ends there once the run ended.
+        let mut run_of: std::collections::HashMap<usize, (jnana_db::CodeRunId, bool)> = std::collections::HashMap::new();
+        let mut last_of: std::collections::HashMap<jnana_db::CodeRunId, usize> = std::collections::HashMap::new();
         for item in &items {
-            if let Item::Entry { ix, .. } = item
-                && let Some(step) = lines.iter().find(|l| l.ix == *ix).and_then(|l| l.step)
-                && let Some(head) = crate::agents::code::run_of_step(connection, step, cx)
-                && headed.insert(head.id)
-            {
+            let Item::Entry { ix, .. } = item else { continue };
+            let Some(step) = lines.iter().find(|l| l.ix == *ix).and_then(|l| l.step) else { continue };
+            let Some(head) = crate::agents::code::run_of_step(connection, step, cx) else { continue };
+            run_of.insert(*ix, (head.id, !head.ended));
+            last_of.insert(head.id, *ix);
+            if headed.insert(head.id) {
                 let mut h = jnana_ui::RunHead::new(format!("agent-run-{}", head.id), head.reason.clone(), head.tone).ended(head.ended).meta(head.meta.clone());
                 if let Some(o) = &head.outcome {
                     h = h.outcome(o.clone());
@@ -397,7 +403,11 @@ impl Workspace {
                         rows.push(head);
                     }
                     let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();
-                    rows.push(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx));
+                    let run = run_of.get(&ix).map(|(id, live)| {
+                        let part = if !live && last_of.get(id) == Some(&ix) { jnana_ui::RunPart::Last } else { jnana_ui::RunPart::Step };
+                        (part, *live)
+                    });
+                    rows.push(self.render_line(connection, line, (rail, end, why), run, selected == Some(ix) || picked.contains(&ix), on_pointer, cx));
                 }
             }
         }
@@ -473,6 +483,7 @@ impl Workspace {
         connection: Uuid,
         line: &Line,
         (rail, end, why): (bool, bool, Option<String>),
+        run: Option<(jnana_ui::RunPart, bool)>,
         selected: bool,
         waiting_tab: Option<Entity<TerminalTab>>,
         cx: &mut Context<Self>,
@@ -521,6 +532,14 @@ impl Workspace {
             };
         }
         row = row.facts(facts);
+        // 17l: an edit's lines; a click goes to the file, where ⌘Z undoes it.
+        if let Some((lines, more)) = &v.diff {
+            row = row.diff(
+                LineDiff::new(format!("{id}-diff"), lines.clone())
+                    .more(Some(*more))
+                    .on_open(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx))),
+            );
+        }
         if let Some(p) = &v.pointer {
             let pointer = PointerRow::new(format!("{id}-wait"), p.clone());
             row = row.pointer(match waiting_tab {
@@ -558,7 +577,10 @@ impl Workspace {
         if v.compact {
             row = row.compact().quiet();
         }
-        if end {
+        // 17c: a code run's step sits on the run's own line.
+        if let Some((part, live)) = run {
+            row = row.in_run(part, live);
+        } else if end {
             row = row.rail_end();
         } else if rail {
             row = row.rail();

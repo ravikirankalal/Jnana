@@ -1473,10 +1473,8 @@ fn hello(name: String, path: String, session: Option<String>, peer: HelloPeer, s
 fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &mut App) -> AgentError {
     let key = format!("client:{name}\n{path}");
     // 17g (decision 38): the dialog names the agent when its first call
-    // was register. Drawn with batch B's AgentDetails; logged until then.
-    if let Some(agent) = &peer.agent {
-        log::info!("agents: {agent} ({name}) asks to connect from {}", peer.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_else(|| "a folder not known".into()));
-    }
+    // was register, with its program and folder.
+    let shown_as = ShownAs { agent: peer.agent.clone(), folder: peer.folder.as_ref().map(|f| f.display().to_string()) };
     let state = cx.default_global::<turn_on::Asks>().check(&key);
     let Ok(in_front) = t.window.update(cx, |_, window, cx| window.has_active_dialog(cx)) else {
         return err(Code::JnanaGone, "Jnana's window is closed");
@@ -1490,7 +1488,7 @@ fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &m
                 return turn_on::needs_error("dialog_open", format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to allow {name}."));
             }
             cx.default_global::<turn_on::Asks>().start(&key);
-            let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path, key.clone(), window, cx));
+            let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path, shown_as, key.clone(), window, cx));
             if shown.is_err() {
                 cx.default_global::<turn_on::Asks>().forget(&key);
                 return err(Code::JnanaGone, "Jnana's window is closed");
@@ -1541,14 +1539,26 @@ pub fn environment_label(env: Option<Environment>, label: &'static str, cx: &App
     }
 }
 
+/// 17g: how the dialog names the agent: its registered name, when its
+/// first call was register, and the folder it runs in.
+struct ShownAs {
+    agent: Option<String>,
+    folder: Option<String>,
+}
+
 /// The dialog only records the answer (14b): the client hears it at its
-/// next hello.
-fn approval_dialog(name: String, path: String, key: String, window: &mut Window, cx: &mut App) {
+/// next hello. The answer is kept for the program (`name`, `path`); the
+/// agent's name is only shown (decision 38).
+fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, window: &mut Window, cx: &mut App) {
     let width = rems(31.).to_pixels(window.rem_size());
     window.activate_window();
-    let title: SharedString = format!("Allow {name} to use Jnana?").into();
-    let allow_label: SharedString = format!("Allow {name}").into();
+    let called = shown_as.agent.clone().unwrap_or_else(|| name.clone());
+    let title: SharedString = format!("Allow {called} to use Jnana?").into();
+    let allow_label: SharedString = format!("Allow {called}").into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
+    // The program under the agent's name ("Claude Code"), when it has one.
+    let program_name: Option<SharedString> = shown_as.agent.as_ref().map(|_| name.clone().into());
+    let folder: Option<SharedString> = shown_as.folder.map(|f| format!("Working in {f}").into());
     window.open_dialog(cx, move |dialog, _, cx| {
         let answer = |allow: bool| {
             let (key, name, path) = (key.clone(), name.clone(), path.clone());
@@ -1609,8 +1619,10 @@ fn approval_dialog(name: String, path: String, key: String, window: &mut Window,
                             .py_2()
                             .rounded(theme.radius_lg)
                             .bg(theme.muted)
-                            .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(SharedString::from(name.clone())))
-                            .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(program.clone())),
+                            .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(SharedString::from(called.clone())))
+                            .when_some(program_name.clone(), |c, p| c.child(div().text_xs().text_color(theme.muted_foreground).child(p)))
+                            .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(program.clone()))
+                            .when_some(folder.clone(), |c, f| c.child(div().text_xs().text_color(theme.muted_foreground).child(f))),
                     )
                     .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child("If you allow it, it can run statements with this access:"))
                     .child(list)
