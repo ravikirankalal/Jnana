@@ -2973,11 +2973,18 @@ impl QueryTab {
         self.run_script(window, cx);
     }
 
-    fn on_cancel(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_cancel(&mut self, _: &CancelRun, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        // Esc on an agent's delete card is Don't delete.
+        // Esc on an agent's delete card is Don't delete, but only when the
+        // keyboard is on the card or in the tab's editor: an Esc that
+        // closes a popover or another overlay (AgentDetails) never answers
+        // the user's question for them.
         if self.delete_ask.is_some() {
-            self.answer_delete(false, cx);
+            if self.delete_esc_answers(window, cx) {
+                self.answer_delete(false, cx);
+            } else {
+                cx.propagate();
+            }
         } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {

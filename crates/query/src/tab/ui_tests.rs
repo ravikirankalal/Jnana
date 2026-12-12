@@ -505,6 +505,26 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("RaviBot".into()));
     assert_eq!(ask(&answers, &tab, cx), Err(crate::DeleteRefusal::AlreadyAsking));
+    // Esc while the keyboard is elsewhere (a popover such as AgentDetails,
+    // which Esc closes) answers nothing: the card still asks.
+    let elsewhere = cx.update(|window, cx| {
+        let h = cx.focus_handle();
+        h.focus(window, cx);
+        h
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(jnana_ui::actions::CancelRun);
+    cx.run_until_parked();
+    assert!(answers.borrow().is_empty(), "an Esc outside the card is not Don't delete: {:?}", answers.borrow());
+    assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("RaviBot".into()));
+    assert!(cx.update(|window, cx| !tab.read(cx).delete_esc_answers_for_test(window, cx)));
+    drop(elsewhere);
+    // A rename while the card asks: it asks in the new name.
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("OpsBot".into()));
+    // Back on the card (Don't delete has the keyboard).
+    cx.update(|window, cx| tab.update(cx, |t, cx| t.focus_delete_card_for_test(window, cx)));
+    cx.run_until_parked();
     // Esc: Don't delete. The file stays.
     cx.dispatch_action(jnana_ui::actions::CancelRun);
     cx.run_until_parked();

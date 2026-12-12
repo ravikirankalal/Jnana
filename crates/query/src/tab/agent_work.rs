@@ -397,6 +397,39 @@ impl QueryTab {
         )
     }
 
+    /// Whether Esc now answers the delete card (Don't delete): the card's
+    /// Don't delete or the tab's editor has the keyboard. Not from a popover
+    /// or any other overlay, which Esc closes instead.
+    pub(super) fn delete_esc_answers(&self, window: &Window, cx: &App) -> bool {
+        self.delete_ask.as_ref().is_some_and(|ask| ask.focus.is_focused(window) || self.editor.focus_handle(cx).is_focused(window))
+    }
+
+    /// The agent was renamed: an open delete card asks in its new name
+    /// ("OpsBot wants to delete …"). Whether a card took it. The tab's
+    /// cards are its own agent's, so the card follows that agent's rename.
+    pub(super) fn rename_delete_ask(&mut self, name: &str) -> bool {
+        match self.delete_ask.as_mut() {
+            Some(ask) if ask.agent != name => {
+                ask.agent = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn delete_esc_answers_for_test(&self, window: &Window, cx: &App) -> bool {
+        self.delete_esc_answers(window, cx)
+    }
+
+    /// Gives the open delete card's Don't delete the keyboard.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn focus_delete_card_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ask) = &self.delete_ask {
+            ask.focus.focus(window, cx);
+        }
+    }
+
     /// Whether the user is typing in the tab: the editor has the keyboard
     /// and the user changed the text in the last few seconds.
     pub fn user_typing(&self, window: &Window, cx: &App) -> bool {

@@ -78,9 +78,13 @@ impl QueryTab {
     }
 
     /// The agent was renamed: the strip shown now (and a table tab's note
-    /// under its grid) take its new name, keeping the step and text.
-    /// Nothing without a strip.
+    /// under its grid, and an open delete card) take its new name, keeping
+    /// the step and text. Nothing without a strip.
     pub fn rename_agent_strip(&mut self, name: &str, cx: &mut Context<Self>) {
+        // An open card asks in the agent's current name, strip or not.
+        if self.rename_delete_ask(name) {
+            cx.notify();
+        }
         let Some(strip) = self.agent_strip.as_mut() else { return };
         if strip.agent == name {
             return;
