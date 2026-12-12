@@ -34,9 +34,9 @@ list_connections, describe, wait, stop and resume are also direct tools. \
 In code you work in terminal tabs the user can watch: list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement; codemode's reason carries every step). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
-With ask_writes, your reads run at once; each write you run is first dry-run (rolled back) and waits for the user's Allow or Don't allow: run answers with status approved, declined or no_answer. \
+With ask_writes, your reads run at once; each write you run waits for the user's Allow or Deny (Jnana doesn't dry-run it for you; call dry_run yourself when the user should see what it would change first): run answers with status approved, declined or no_answer. \
 An allowed write runs in its own transaction and is committed: there is nothing for you to COMMIT. While the user has a transaction of their own open in that terminal, your write waits until they commit or roll back. \
-With read_write, writes run without asking once their dry run works, except PL/SQL blocks, DO blocks and procedure calls: they can't be dry-run, so they always ask the user (Allow or Don't allow), on every access level. \
+With read_write, writes run without asking, except PL/SQL blocks, DO blocks and procedure calls: they always ask the user (Allow or Deny), on every access level. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe (up to 20 objects at once), search_objects, search_columns and relations read the catalog, and check says what each statement would need (approval, a typed name, or ask_to_run) without running it; terminals and files have short handles (t1, f1) you can pass. explain shows a plan and dry_run what a write would change. \
@@ -320,7 +320,9 @@ mod tests {
 
     #[test]
     fn the_instructions_say_procedural_code_always_asks() {
-        assert!(INSTRUCTIONS.contains("except PL/SQL blocks, DO blocks and procedure calls: they can't be dry-run, so they always ask the user"));
+        assert!(INSTRUCTIONS.contains("except PL/SQL blocks, DO blocks and procedure calls: they always ask the user"));
+        // Live QA 13 Dec: no automatic dry run is promised.
+        assert!(!INSTRUCTIONS.contains("first dry-run"));
     }
 
     #[test]

@@ -88,7 +88,9 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
     for tab in &hold.terminals {
         let t = tab.read(cx);
         let title = t.title();
-        if t.awaits_approval() {
+        if t.holds_write() {
+            out.push(format!("its write waiting for your Commit or Roll back in {title}"));
+        } else if t.awaits_approval() {
             out.push(format!("its write waiting for your OK in {title}"));
         }
         if t.ask().is_some() {

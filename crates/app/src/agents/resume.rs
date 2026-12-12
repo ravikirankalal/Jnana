@@ -162,7 +162,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
             "blocks": t.blocks().len(),
             "last_block": last,
             "running": t.is_running(),
-            "transaction": super::tools::transaction_of(t.session_key(), connection, cx).unwrap_or_else(|| json!({ "open": false })),
+            "transaction": super::tools::transaction_in(t, cx).unwrap_or_else(|| json!({ "open": false })),
         });
         if let Some(lost) = lost {
             entry["transaction_lost"] = json!({ "writes": lost.writes });

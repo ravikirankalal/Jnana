@@ -180,8 +180,11 @@ impl Workspace {
             let mut now = profile.clone();
             // Keep results applies at once (the registry follows the saved
             // profile), so it never asks to reconnect.
+            // Confirm commits too (13 Dec: the prompt's Autocommit checkbox),
+            // from the next statement.
             if let Some(then) = self.applied.get(&id) {
                 now.keep_results = then.keep_results;
+                now.confirm_commits = then.confirm_commits;
             }
             let live = connections.connection(id).is_some();
             match self.applied.get(&id) {

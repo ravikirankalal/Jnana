@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -155,7 +156,13 @@ fn waiting_ring(theme: &Theme) -> gpui_kit::Div {
 /// The row the Commit bar sits under: the transaction's last block (the one
 /// that opened it, `from`, or any after it), else the last block.
 pub(crate) fn txn_last_block(from: Option<u64>, blocks: &[Block]) -> Option<u64> {
-    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b)).or(blocks.last()).map(|b| b.id)
+    // Live QA (13 Dec, option 3): an agent's dry run inside the user's
+    // transaction is rolled back to its savepoint, so it is no row of the
+    // transaction: the bar stays under the user's own last block.
+    let dry = |x: &Block| x.agent.as_ref().is_some_and(|a| a.dry_run);
+    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b && !dry(x)).or_else(|| blocks.iter().rev().find(|x| x.id >= b)))
+        .or(blocks.last())
+        .map(|b| b.id)
 }
 
 fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
@@ -317,7 +324,6 @@ impl TerminalTab {
         // QA pass 2 (narrow): the switch and the settings icon stay, their
         // words go (tooltips and accessibility labels keep them), and the
         // host and pid clip before the controls do.
-        let narrow = self.narrow();
         // Phase 18 (1): the same content, quieter: Inter 12 on the title
         // bar, 32 high.
         h_flex()
@@ -343,23 +349,7 @@ impl TerminalTab {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
             .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            .when_some(self.agent_mode(), |d, on| {
-                d.child(
-                    h_flex()
-                        .flex_none()
-                        .gap_1p5()
-                        .text_color(theme.foreground)
-                        .when(!narrow, |d| d.child(div().whitespace_nowrap().child("Agent mode")))
-                        .child(
-                            gpui_kit::component::switch::Switch::new("terminal-agent-mode")
-                                .checked(on)
-                                .small()
-                                .when(narrow, |s| s.tooltip("Agent mode"))
-                                .accessibility_label("Agent mode")
-                                .on_change(cx.listener(|_, value: &bool, _, cx| cx.emit(TerminalEvent::SetAgentMode(*value)))),
-                        ),
-                )
-            })
+            // 13 Dec (the user's call): the header's Agent mode switch is gone.
             .when(production, |d| d.child(tag("Production", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)))
             .child(self.render_settings_button(cx))
     }
@@ -542,9 +532,10 @@ impl TerminalTab {
             offset = range.end + 1;
             // A dry run's BEGIN, preview SELECT and ROLLBACK are Jnana's,
             // not the agent's; inside a transaction its SAVEPOINT jnana_dry,
-            // ROLLBACK TO SAVEPOINT and RELEASE SAVEPOINT too (14e).
+            // ROLLBACK TO SAVEPOINT and RELEASE SAVEPOINT too (14e). Phase 19:
+            // the COMMIT Jnana appends to an allowed write is Jnana's too.
             let added = block.agent.as_ref().is_some_and(|a| a.added.iter().any(|l| l.trim() == text.trim()));
-            if dry_run && (added || ((li == 0 || li == last_line) && is_dry_run_wrapper(text)) || super::dry_undo::is_savepoint_line(text)) {
+            if added || (dry_run && (((li == 0 || li == last_line) && is_dry_run_wrapper(text)) || super::dry_undo::is_savepoint_line(text))) {
                 return h_flex()
                     .h(query_h)
                     .whitespace_nowrap()
@@ -554,8 +545,18 @@ impl TerminalTab {
                     .child(meta_text(div().ml(rems(0.8)), theme).text_color(rule_color(theme)).child("added by Jnana"))
                     .into_any_element();
             }
-            let highlights = highlight::slice(&styles, range);
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+            // A denied statement (never sent): struck through, muted.
+            if block.denied {
+                return h_flex()
+                    .w_full()
+                    .items_start()
+                    .text_color(theme.muted_foreground)
+                    .child(lead(li))
+                    .child(div().flex_1().min_w_0().whitespace_normal().line_through().child(text))
+                    .into_any_element();
+            }
+            let highlights = highlight::slice(&styles, range);
             // Each line wraps at the body's edge, hanging under its own text
             // after its lead (QA pass 2 narrow; pass 4 N2 at every width).
             h_flex()
@@ -798,13 +799,13 @@ impl TerminalTab {
             let color = match b {
                 block::WriteBar::Wrote => theme.warning,
                 block::WriteBar::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
-                block::WriteBar::Failed => theme.danger,
+                block::WriteBar::Failed | block::WriteBar::Span(block::SpanTone::Failed) => theme.danger,
+                block::WriteBar::Span(block::SpanTone::Wrote) => theme.warning,
+                block::WriteBar::Span(block::SpanTone::RolledBack) => jnana_ui::Accent::RolledBack.color(cx),
             };
             div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(color)
         });
-        let body = v_flex()
-            .flex_1()
-            .min_w_0()
+        let shown = v_flex()
             // Rolled back: the statement and its result greyed.
             .when(rolled_back, |d| d.opacity(0.6))
             .children(folded.flatten())
@@ -812,9 +813,13 @@ impl TerminalTab {
             .child(input_rows)
             .children(running)
             .children(surface)
-            .children(note)
-            // The commit gate, under the block that opened the transaction
-            // (board 6.2).
+            .children(note);
+        let body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(shown)
+            // The commit gate, under the transaction's last block (board
+            // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
             .children(gate);
         h_flex()
             .id(("terminal-block", block_id as usize))
@@ -952,9 +957,18 @@ impl TerminalTab {
         // Roll back is rose (phase 19): an outline on the open bar, filled
         // on the failed one, where it is the only way on.
         let rose = jnana_ui::Accent::RolledBack.color(cx);
+        // 13 Dec (canvas fT): Roll back counts down to Jnana's automatic
+        // rollback; in its last minute it fills rose. The tab repaints every
+        // second while a transaction is open (`ensure_ticking`).
+        let left = self.session().and_then(|s| s.auto_rollback_in());
+        let (rb_label, last) = rollback_label(left);
         let roll_back = |filled: bool| {
-            let b = Button::new("terminal-rollback").label("Roll back").small();
-            let b = if filled {
+            let b = Button::new("terminal-rollback").label(rb_label.clone()).small();
+            let b = match left {
+                Some(_) => b.tooltip(rollback_tip(left)),
+                None => b,
+            };
+            let b = if filled || last {
                 let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
                 // Solid at rest (the custom variant rests at a 20 % tint).
                 b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8))).bg(rose)
@@ -1077,7 +1091,8 @@ impl TerminalTab {
         let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
         let title = format!("{}{where_}", prompt::open_txn_text(txn.writes, txn.uncounted, txn.rows));
         let note = if held.is_some() {
-            "Its write can run once this transaction ends.".to_string()
+            // 13 Dec (canvas f5): one prompt; its card comes after.
+            "Its write is asked once this transaction ends (or just runs, if you always allow it).".to_string()
         } else {
             "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string()
         };
@@ -1096,6 +1111,31 @@ impl TerminalTab {
             return vec![true; lines];
         }
         (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
+    }
+
+    /// The prompt's Autocommit checkbox: ticked when Confirm commits is off
+    /// on this connection. Ticking it turns Confirm commits off (saved, from
+    /// the next statement); a transaction already open still waits for
+    /// Commit or Roll back, and BEGIN still opens one that is yours to end.
+    /// None on Production and while there is no profile.
+    fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
+        if self.is_production(cx) || profile.read_only {
+            return None;
+        }
+        let id = profile.id;
+        let on = !profile.confirm_commits;
+        Some(
+            Checkbox::new("terminal-autocommit")
+                .label("Autocommit")
+                .checked(on)
+                .small()
+                .tooltip(autocommit_tip(on))
+                .on_change(move |v: &bool, _, cx| {
+                    jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(id, !*v, cx));
+                })
+                .into_any_element(),
+        )
     }
 
     /// The live prompt (variant D): the next line of the transcript after
@@ -1122,6 +1162,14 @@ impl TerminalTab {
             Some(margin_line(theme).child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you")).into_any_element())
         } else {
             self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| last_status(mark, prompt::duration(elapsed), theme))
+        };
+        // 13 Dec (canvas Permissions, proposal B, the user's pick): the
+        // Autocommit checkbox at the line's end, Confirm commits' opposite,
+        // from the next statement. Never on Production (it always confirms).
+        let autocommit = self.render_autocommit(cx);
+        let right: Option<AnyElement> = match (right, autocommit) {
+            (Some(r), Some(a)) => Some(h_flex().items_center().gap_4().child(r).child(a).into_any_element()),
+            (r, a) => r.or(a),
         };
         // Phase 18 (9): the engine and user@db as two muted margin lines,
         // the transaction and Production tags under them. Canvas "terminal
@@ -1238,6 +1286,36 @@ fn failed_txn_what(write: Option<(String, u64)>) -> String {
         Some((verb, rows)) => format!("its {verb} of {}", rows_word(rows)),
         None => "it".into(),
     }
+}
+
+/// The Autocommit checkbox's tooltip.
+fn autocommit_tip(on: bool) -> &'static str {
+    if on {
+        "Each write commits as it runs. Untick to keep writes open until you Commit (Confirm commits). BEGIN still opens a transaction you end."
+    } else {
+        "Writes wait for your Commit (Confirm commits). Tick to commit each write as it runs, from your next statement."
+    }
+}
+
+/// Roll back's label with the time left before Jnana rolls the transaction
+/// back by itself ("Roll back · 4:12"), and whether it is the last minute.
+/// No timer when Auto-rollback is off.
+fn rollback_label(left: Option<std::time::Duration>) -> (String, bool) {
+    match left {
+        None => ("Roll back".into(), false),
+        Some(d) => {
+            // Round up, so it reads 0:01 until the rollback, never 0:00.
+            let s = d.as_secs() + u64::from(d.subsec_nanos() > 0);
+            (format!("Roll back · {}:{:02}", s / 60, s % 60), s <= 60)
+        }
+    }
+}
+
+/// Roll back's tooltip while the countdown shows.
+fn rollback_tip(left: Option<std::time::Duration>) -> String {
+    let (label, _) = rollback_label(left);
+    let at = label.trim_start_matches("Roll back · ");
+    format!("Jnana rolls this transaction back in {at} if it stays open (Auto-rollback, in Edit connection). Any statement you run restarts it.")
 }
 
 /// What each engine calls a session's server id.
@@ -1548,7 +1626,7 @@ impl TerminalTab {
             }
             Mark::Refused => line.child(glyph("⊘", theme.warning)).child(words("Refused".into(), theme.warning)),
             Mark::Cancelled => {
-                let not_run = block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
+                let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
                 line.child(glyph("⊘", theme.muted_foreground)).child(words(if not_run { "Not run" } else { "Cancelled" }.into(), theme.muted_foreground))
             }
             Mark::Ok | Mark::Error => {
@@ -2169,6 +2247,17 @@ mod tests {
     use jnana_db::Engine;
 
     #[test]
+    fn roll_back_counts_down_to_the_auto_rollback() {
+        use std::time::Duration;
+        assert_eq!(super::rollback_label(None), ("Roll back".into(), false));
+        assert_eq!(super::rollback_label(Some(Duration::from_secs(252))), ("Roll back · 4:12".into(), false));
+        assert_eq!(super::rollback_label(Some(Duration::from_millis(60_500))), ("Roll back · 1:01".into(), false));
+        assert_eq!(super::rollback_label(Some(Duration::from_secs(60))), ("Roll back · 1:00".into(), true));
+        assert_eq!(super::rollback_label(Some(Duration::from_millis(200))), ("Roll back · 0:01".into(), true));
+        assert!(super::rollback_tip(Some(Duration::from_secs(42))).contains("back in 0:42 if"));
+    }
+
+    #[test]
     fn untyped_hex_bytes_read_as_binary() {
         use crate::block::SpanKind;
         assert_eq!(super::binary_by_look(SpanKind::Other, " \\xdeadbeef "), SpanKind::Binary);
@@ -2231,6 +2320,13 @@ mod ui_tests {
         assert_eq!(super::txn_last_block(Some(5), &blocks), Some(5));
         assert_eq!(super::txn_last_block(None, &blocks), Some(5), "no opening row known: the last");
         assert_eq!(super::txn_last_block(Some(4), &[]), None);
+        // Live QA (13 Dec): an agent's dry run in the user's transaction is
+        // no row of it; the bar stays under the user's UPDATE.
+        let mut with_dry = blocks.clone();
+        let mut dry = agent_block(6, Some(4));
+        dry.agent.as_mut().expect("agent").dry_run = true;
+        with_dry.push(dry);
+        assert_eq!(super::txn_last_block(Some(4), &with_dry), Some(5));
     }
 
     fn agent_block(id: u64, step: Option<u32>) -> Block {

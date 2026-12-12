@@ -232,7 +232,7 @@ pub(crate) fn thrown_for(end: StepEnd, tool: &str, v: &Value) -> Option<(&'stati
             Some(path) => format!("The user chose Don't delete; {path} was kept."),
             None => "The user chose Don't delete; the file was kept.".to_string(),
         },
-        _ => "The user chose Don't allow; nothing was written.".to_string(),
+        _ => "The user chose Deny; nothing was written.".to_string(),
     };
     match end {
         StepEnd::Declined => Some(("declined", message(&no))),

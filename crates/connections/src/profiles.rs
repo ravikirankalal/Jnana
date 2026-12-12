@@ -343,6 +343,21 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Turns Confirm commits on or off for connection `id` and saves (the
+    /// terminal prompt's Autocommit checkbox is its opposite, 13 Dec).
+    /// Production always confirms, whatever this says. Nothing when `id` is
+    /// unknown or already so.
+    pub fn set_confirm_commits(&mut self, id: Uuid, on: bool, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if profile.confirm_commits == on {
+            return;
+        }
+        profile.confirm_commits = on;
+        self.persist(cx);
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// Sets the schema connection `id` opens in (none or blank: the
     /// server's default) and saves; an open connection gets it on its next
     /// connect (open tabs keep theirs).

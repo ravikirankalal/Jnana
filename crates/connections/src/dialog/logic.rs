@@ -438,6 +438,8 @@ pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool
     let mut same = old.clone();
     same.max_sessions = new.max_sessions;
     same.keep_results = new.keep_results;
+    // Confirm commits applies from the next statement (13 Dec).
+    same.confirm_commits = new.confirm_commits;
     // A new name or tab colour shows at once: tabs read the saved profile (phase 11).
     same.name = new.name.clone();
     same.color = new.color;
@@ -1013,6 +1015,9 @@ mod tests {
         let mut q = p.clone();
         q.keep_results = false;
         assert!(!needs_reconnect(&p, &q), "Keep results applies without a reconnect");
+        let mut r = p.clone();
+        r.confirm_commits = !p.confirm_commits;
+        assert!(!needs_reconnect(&p, &r), "Confirm commits applies from the next statement (13 Dec)");
         let c = changes(&p, &q);
         assert!(c.iter().any(|c| c.label == "Keep results" && c.old == "On" && c.new == "Off"), "{c:?}");
         assert!(section_summary(SectionKey::Safety, &q, 0).contains("Results not kept"));

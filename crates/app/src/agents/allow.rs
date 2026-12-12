@@ -87,8 +87,8 @@ fn access_meaning(a: jnana_db::AgentAccess) -> &'static str {
     match a {
         jnana_db::AgentAccess::None => "the connection is no longer shown to you, and nothing runs there",
         jnana_db::AgentAccess::ReadOnly => "you may only read there; writes are refused",
-        jnana_db::AgentAccess::AskWrites => "each write there is dry-run first and waits for the user's OK",
-        jnana_db::AgentAccess::ReadWrite => "writes there run once their dry run works, without asking",
+        jnana_db::AgentAccess::AskWrites => "each write there waits for the user's Allow",
+        jnana_db::AgentAccess::ReadWrite => "writes there run without asking",
     }
 }
 
@@ -205,7 +205,7 @@ pub fn set_agent_kind(agent: &str, connection: Uuid, kind: AllowKind, on: bool, 
     activity(connection, line, cx);
     let allowed = allowed_now(agent, connection, cx);
     let message = if on {
-        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking{}. It covers only your own; the user can revoke it at any time.", kind.word(), if matches!(kind, AllowKind::Commits) { "" } else { ", after a dry run" })
+        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking. It covers only your own; the user can revoke it at any time.", kind.word())
     } else {
         format!("The user revoked Always allow {what} on {name}: your {} there ask again.", kind.word())
     };
@@ -283,7 +283,10 @@ pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &
         let covered: Vec<CoveredQuestion> = CoveredQuestion::ALL.into_iter().filter(|q| prefs.covers(&name, &profile, *q)).collect();
         (!kinds.is_empty()).then_some(jnana_terminal::AgentAllowance { name, kinds, covered })
     });
-    jnana_terminal::TabAllowances { agent, your_commits: prefs.you_allowed(&profile, YourAllow::Commits).is_some() }
+    // 13 Dec (the user's call): the terminal no longer has "Always allow my
+    // commits"; its prompt's Autocommit checkbox (Confirm commits off) is
+    // the one switch for your commits. The SQL editor still reads it.
+    jnana_terminal::TabAllowances { agent, your_commits: false }
 }
 
 /// Keeps `tab`'s allowances current (its chips, its automatic commits,

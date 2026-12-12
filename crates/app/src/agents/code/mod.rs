@@ -361,7 +361,7 @@ pub(crate) enum WaitPlace {
     File(String),
     /// Jnana's own question on the statement (no WHERE…) in a terminal or
     /// a file tab (`file`), with the buttons it shows ("Run anyway or
-    /// Cancel"): never the approval card's Allow or Don't run (QA pass 2, 66).
+    /// Cancel"): never the approval card's Allow or Deny (QA pass 2, 66).
     Question { place: String, file: bool, buttons: String },
 }
 
@@ -385,7 +385,9 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
         (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
-        _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Don't run, or its typed name); it has not run.")),
+        // Phase 19 option 3: Allow stays off while the user's own transaction
+        // is open in that terminal, so the agent is told it may wait for that.
+        _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Deny, or its typed name); it has not run. If the user has a transaction of their own open there, it waits for their Commit or Roll back first.")),
     };
     let mut out = json!({ "card": card, "message": message });
     match place {
@@ -451,7 +453,14 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             })
         });
     let asking = terminals.iter().find(|t| t.read(cx).ask().is_some()).map(|t| t.read(cx).title().to_string());
-    let carding = terminals.iter().find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming() || waiting.contains(&t.read(cx).connection())).map(|t| t.read(cx).title().to_string());
+    // The terminal showing the card first; only then any of the run's
+    // terminals on the waiting connection (live QA 13 Dec: the agent was
+    // told Terminal 3 while the card was in Terminal 4, same connection).
+    let carding = terminals
+        .iter()
+        .find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming())
+        .or_else(|| terminals.iter().find(|t| waiting.contains(&t.read(cx).connection())))
+        .map(|t| t.read(cx).title().to_string());
     let home = home.map(|t| t.read(cx).title().to_string());
     let changed = CodeRuns::global(cx).update(cx, |r, cx| {
         let Some(run) = r.get_mut(id) else { return None };
@@ -634,7 +643,7 @@ fn open_transactions(id: CodeRunId, cx: &App) -> Vec<Value> {
         .iter()
         .filter_map(|tab| {
             let t = tab.read(cx);
-            let mut txn = super::tools::transaction_of(t.session_key(), t.connection(), cx)?;
+            let mut txn = super::tools::transaction_in(t, cx)?;
             if txn.get("open").and_then(Value::as_bool) != Some(true) {
                 return None;
             }

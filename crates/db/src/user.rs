@@ -100,6 +100,9 @@ pub struct UserSession {
     /// set it up (off on a confirm-commits connection). Cleared when the
     /// session is replaced.
     autocommit_on: parking_lot::Mutex<Option<bool>>,
+    /// MySQL: autocommit is off on the session as Jnana set it up for
+    /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
+    confirm_applied: AtomicBool,
     /// Oracle: DBMS_OUTPUT is on (a query tab's session turns it on when it
     /// opens and after a reconnect; a user statement's
     /// `DBMS_OUTPUT.ENABLE` too) and no user statement turned it off since,
@@ -147,6 +150,10 @@ impl UserSession {
         agent: Option<crate::AgentSession>,
     ) -> Arc<Self> {
         let fanout = shared.clone();
+        // MySQL: what connecting set up (the profile's safety statements).
+        let shared_confirm_off = shared.profile.engine == Engine::MySql
+            && shared.profile.engine.capabilities().confirm_commits_turns_autocommit_off
+            && shared.profile.confirms_commits();
         // The pool settles the connection again when what pins it may have
         // changed (a transaction ended, the session was lost or replaced);
         // from a task, never under the session's lock.
@@ -210,6 +217,7 @@ impl UserSession {
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
+            confirm_applied: AtomicBool::new(shared_confirm_off),
             output_enabled: AtomicBool::new(false),
             output_off_by_user: AtomicBool::new(false),
             runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
@@ -539,8 +547,34 @@ impl UserSession {
         }
         match *self.autocommit_on.lock() {
             Some(on) => !on,
-            None => self.engine().capabilities().confirm_commits_turns_autocommit_off && self.profile().confirms_commits(),
+            None => self.confirm_applied.load(Ordering::Relaxed),
         }
+    }
+
+    /// MySQL: Confirm commits changed since this session set autocommit up
+    /// (the terminal's Autocommit checkbox): before the user's next
+    /// statement, outside a transaction, the session follows it. Not after
+    /// the user typed their own `SET autocommit` (theirs stands).
+    async fn follow_confirm_commits(&self) {
+        if self.engine() != Engine::MySql || !self.engine().capabilities().confirm_commits_turns_autocommit_off || self.autocommit_on.lock().is_some() {
+            return;
+        }
+        let want_off = self.shared.confirms_commits();
+        if self.confirm_applied.load(Ordering::Relaxed) == want_off || self.snapshot().txn.is_some() || !self.actor.usable() {
+            return;
+        }
+        let sql = if want_off { "SET SESSION autocommit = 0" } else { "SET SESSION autocommit = 1" };
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(1);
+        let status = match self.backend().execute(sql, &[], &mut sink, None).await {
+            Ok(Exec::Affected(_) | Exec::Rows) => {
+                self.confirm_applied.store(want_off, Ordering::Relaxed);
+                Ok("done".to_string())
+            }
+            Ok(Exec::Error(e)) => Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        self.tracer.record(Origin::Internal, sql, started, status);
     }
 
     /// MySQL: the warnings the last user statement on this session raised.
@@ -949,6 +983,9 @@ impl UserSession {
         // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
         *self.autocommit_on.lock() = None;
+        // Reconnecting ran the profile's safety statements again.
+        let p = &self.shared.profile;
+        self.confirm_applied.store(p.engine == Engine::MySql && p.engine.capabilities().confirm_commits_turns_autocommit_off && p.confirms_commits(), Ordering::Relaxed);
         self.output_enabled.store(output_on, Ordering::Relaxed);
         self.server_read_only.store(false, Ordering::Relaxed);
         let _ = self.refresh_current_schema().await;
@@ -972,6 +1009,8 @@ impl UserSession {
 
     fn mode(&self) -> gate::Mode {
         let mut mode = gate::Mode::of(self.profile());
+        // As set now (the terminal's Autocommit checkbox), not as connected.
+        mode.confirm_commits = self.shared.confirms_commits();
         mode.read_only |= self.agent_read_only();
         mode
     }
@@ -1174,6 +1213,9 @@ impl UserSession {
                 None => rw.note,
             });
             return r;
+        }
+        if origin == Origin::User && purpose == session::Purpose::Statement {
+            self.follow_confirm_commits().await;
         }
         let stmt = input.text;
         let started = Instant::now();

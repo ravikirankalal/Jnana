@@ -140,7 +140,7 @@ fn foot_line(kind: PromptKind, dry_ask: bool, held: bool, connection: &str) -> S
     match (held, dry_ask, kind) {
         (true, ..) => "Waits for your transaction: Commit or Roll back, then Allow.".into(),
         (false, true, _) => format!("Jnana runs it inside a transaction and rolls it back. Nothing changes in {connection}."),
-        (false, false, PromptKind::CodeBlock) => "Can\u{2019}t be tried first, so it asks every time. Allow runs it and commits.".into(),
+        (false, false, PromptKind::CodeBlock) => "Code blocks ask every time. Allow runs it and commits.".into(),
         (false, false, PromptKind::Production) => "Production asks every time. Allow runs it and commits.".into(),
         (false, false, _) => "Allow runs it and commits.".into(),
     }
@@ -232,11 +232,16 @@ fn title_and_button(kind: ApprovalKind, production: bool, question: Option<&Appr
     }
 }
 
-/// The answer line's first part for a run (`run`) or Don't allow.
+/// The card's no button (13 Dec, the user's call: Deny, Always allow, Allow).
+pub const DENY: &str = "Deny";
+/// What the answer line says after Deny (shown in red).
+const DENIED: &str = "you chose Deny";
+
+/// The answer line's first part for a run (`run`) or Deny.
 fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, question: Option<&ApprovalQuestion>) -> String {
     let (_, button) = title_and_button(kind, confirm_name.is_some(), question);
     match (run, kind, confirm_name) {
-        (false, _, _) => "Not run · you chose Don\u{2019}t allow".to_string(),
+        (false, _, _) => format!("Not run · {DENIED}"),
         (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
         (true, ApprovalKind::Real { .. }, Some(name)) => format!("{button} · you typed {name}"),
         (true, ApprovalKind::Real { .. }, None) => format!("You chose {button}"),
@@ -431,6 +436,26 @@ impl TerminalTab {
         self.collab.approval.as_ref().is_some_and(|a| matches!(a.kind, ApprovalKind::Real { .. })) && self.txn(cx).is_some()
     }
 
+    /// 13 Dec (one prompt): the agent's write `sql` waits for your open
+    /// transaction to end, with no card; the Commit bar says so.
+    pub fn hold_write(&mut self, sql: &str, cx: &mut Context<Self>) {
+        self.collab.held_write = Some(sql.to_string());
+        cx.notify();
+    }
+
+    /// The held write stops waiting (your transaction ended, or it was
+    /// cancelled or timed out).
+    pub fn release_held_write(&mut self, cx: &mut Context<Self>) {
+        if self.collab.held_write.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether an agent's write waits on your transaction (no card).
+    pub fn holds_write(&self) -> bool {
+        self.collab.held_write.is_some()
+    }
+
     /// Whether block `id` (a dry run) still runs: the agent's wait ended
     /// first, so the answer is `running` (with stop), not a failure.
     pub fn dry_run_running(&self, id: u64) -> bool {
@@ -471,7 +496,7 @@ impl TerminalTab {
                 None => "Dry run done. Waits for your OK.".to_string(),
             },
             (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
-            _ => "No dry run. Waits for your OK.".to_string(),
+            _ => "Waits for your Allow.".to_string(),
         };
         Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
             super::allow::AlwaysOffer::Offer(kind) => Some(kind),
@@ -481,7 +506,7 @@ impl TerminalTab {
 
     /// Whether an approval waits.
     pub fn awaits_approval(&self) -> bool {
-        self.collab.approval.is_some()
+        self.collab.approval.is_some() || self.collab.held_write.is_some()
     }
 
     /// The agent stopped waiting (no answer in time): the card goes, and
@@ -498,7 +523,8 @@ impl TerminalTab {
     }
 
     fn withdraw_with(&mut self, text: String, cx: &mut Context<Self>) {
-        if self.collab.approval.take().is_some() {
+        let held = self.collab.held_write.take().is_some();
+        if self.collab.approval.take().is_some() || held {
             self.collab.line = None;
             self.add_answer(AnswerLine { text, declined: true });
             cx.notify();
@@ -587,11 +613,49 @@ impl TerminalTab {
         if run {
             self.add_answer_for_run(AnswerLine { text, declined: false });
         } else {
+            // Live QA (13 Dec): the denied statement stays as the agent's
+            // own block, struck through, and the answer goes under it, not
+            // under whatever block came last (the user's COMMIT, once).
+            self.push_denied_block(&a, cx);
             self.add_answer(AnswerLine { text, declined: true });
         }
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
+    }
+
+    /// The agent's statement the user denied, as a block of its own: its
+    /// name, reason and step as its line showed them, never sent.
+    fn push_denied_block(&mut self, a: &Approval, cx: &mut Context<Self>) {
+        let Some(agent) = self.agent.as_ref().map(|g| g.name.to_string()) else { return };
+        let line = self.collab.line.as_ref();
+        let reason = line.and_then(|l| l.reason.clone()).unwrap_or_default();
+        let title = line.and_then(|l| l.title.clone()).or_else(|| self.approval_name(&a.sql));
+        let display = self.agent_display_name().filter(|d| *d != agent);
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut b = crate::Block::new(id, self.native_prompt(cx), a.sql.trim_end().to_string());
+        b.mark = crate::block::Mark::Cancelled;
+        b.denied = true;
+        b.run_by = crate::block::RunBy::Agent;
+        b.at = Some(self.block_at(cx));
+        b.name = title.filter(|t| !t.is_empty()).map(|text| crate::block::BlockName { text, by: crate::block::NameBy::Agent(agent.clone()), was: None });
+        b.agent = Some(crate::block::BlockAgent {
+            name: agent,
+            reason,
+            step: a.step,
+            from_history: false,
+            dry_run: false,
+            approved: None,
+            added: Vec::new(),
+            always_allowed: None,
+            sent_by: None,
+            confirmed: None,
+            code_run: a.code_run.clone(),
+            display,
+        });
+        self.blocks.push(b);
+        self.save(cx);
     }
 
     /// What the card offers as Always allow for approval `a`: the kind its
@@ -624,14 +688,14 @@ impl TerminalTab {
                             .font_family(theme.font_family.clone())
                             .text_size(rems(0.8))
                             .text_color(theme.muted_foreground)
-                            // Phase 19: "you chose Don't allow" in red; a
+                            // Phase 19: "you chose Deny" in red; a
                             // withdrawn card (no answer, cancelled) muted.
                             .child({
-                                let refused = l.declined && l.text.contains("Don\u{2019}t allow");
+                                let refused = l.declined && l.text.contains(DENIED);
                                 let c = if refused { theme.danger } else if l.declined { theme.muted_foreground } else { theme.success };
                                 div().text_color(c).child(if l.declined { "⊘" } else { "✓" })
                             })
-                            .child(div().text_color(if l.declined && l.text.contains("Don\u{2019}t allow") { theme.danger } else { theme.foreground }).child(l.text.clone())),
+                            .child(div().text_color(if l.declined && l.text.contains(DENIED) { theme.danger } else { theme.foreground }).child(l.text.clone())),
                     )
                     .into_any_element()
             })
@@ -649,11 +713,12 @@ impl TerminalTab {
     /// The write that waits on your open transaction: its name, else its
     /// first line (for the Commit bar's waiting line).
     pub(super) fn held_write_title(&self, cx: &App) -> Option<String> {
-        if !self.approval_held(cx) {
-            return None;
-        }
-        let a = self.collab.approval.as_ref()?;
-        Some(self.approval_name(&a.sql).unwrap_or_else(|| a.sql.lines().next().unwrap_or_default().to_string()))
+        let sql = match &self.collab.held_write {
+            Some(sql) if self.txn(cx).is_some() => sql,
+            _ if self.approval_held(cx) => &self.collab.approval.as_ref()?.sql,
+            _ => return None,
+        };
+        Some(self.approval_name(sql).unwrap_or_else(|| sql.lines().next().unwrap_or_default().to_string()))
     }
 
     /// The card under the agent's line.
@@ -735,7 +800,9 @@ impl TerminalTab {
             .text_size(rems(0.8))
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().child(foot_line(kind, dry_ask, held, &connection)))
-            .child(Button::new("approval-decline").outline().small().label("Don\u{2019}t allow").on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
+            // 13 Dec (the user's call): Deny · Always allow · Allow.
+            // Deny is a red outline (the user's comment, 13 Dec), as Roll back is rose.
+            .child(Button::new("approval-decline").outline().small().label(DENY).text_color(theme.danger).border_color(theme.danger.opacity(0.6)).on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
             .when_some(always_kind, |d, k| {
                 let (label, tip) = super::allow::always_copy(&name, k, &connection, false);
                 d.child(Button::new("approval-always").outline().small().label(label).tooltip(tip).on_click(cx.listener(|this, _, _, cx| this.answer_always(cx))))
@@ -766,8 +833,14 @@ impl TerminalTab {
                 .gap_3()
                 .px_4()
                 .pb_3()
-                // The margin: the agent, and that it waits on you.
-                .child(self.card_margin("terminal-card-agent", &name, true, cx))
+                // The margin: the agent, and that it waits on you, unless
+                // its line above already says so (canvas Permissions 2; live
+                // QA 13 Dec: "Waiting for you" twice).
+                .map(|d| match (self.agent_line().is_some(), self.narrow()) {
+                    (true, true) => d,
+                    (true, false) => d.child(super::view::margin_column(theme)),
+                    (false, _) => d.child(self.card_margin("terminal-card-agent", &name, true, cx)),
+                })
                 .child(
                     v_flex()
                         .mt(rems(0.5333))
@@ -885,7 +958,7 @@ mod tests {
         assert_eq!(title_and_button(real, false, Some(&q)), (q.title.clone(), "Run anyway".to_string()));
         assert_eq!(answer_text(true, real, None, Some(&q)), "You chose Run anyway");
         assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), Some(&q)), "Run anyway · you typed prod");
-        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run · you chose Don\u{2019}t allow");
+        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run · you chose Deny");
         // The dry-run question never takes it.
         assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
         // Without a question, the card's own words stay.

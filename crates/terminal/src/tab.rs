@@ -2054,17 +2054,8 @@ impl TerminalTab {
         if waited {
             self.auto_commit_after(id, mark == Mark::Ok, window, cx);
         }
-        // Always allow my commits: your own statements' transaction commits
-        // when your input ends, on a visible line. Not a transaction you
-        // began yourself (BEGIN, START TRANSACTION): that one is yours to end.
-        if !waited
-            && mark == Mark::Ok
-            && self.allowances.your_commits
-            && self.blocks.iter().find(|b| b.id == id).is_some_and(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted))
-            && !self.began_txn()
-        {
-            self.commit_automatically(None, window, cx);
-        }
+        // 13 Dec: "Always allow my commits" is gone from the terminal; the
+        // prompt's Autocommit checkbox (Confirm commits off) is the switch.
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
         }
@@ -2140,7 +2131,9 @@ impl TerminalTab {
                     return Attach::Ready(s);
                 }
                 last_agent::AgentAttach::Refuse => {
-                    let name = self.agent_name().unwrap_or("The agent").to_string();
+                    // Its registered name (Qa19Bot), not its client's
+                    // (live QA 13 Dec).
+                    let name = self.agent_display_name().unwrap_or_else(|| "The agent".to_string());
                     return Attach::Failed(last_agent::agent_refused_text(&name));
                 }
                 last_agent::AgentAttach::Reopen => {
@@ -2778,13 +2771,13 @@ fn begins_txn(stmt: &str) -> bool {
 }
 
 /// Which Always allow the Commit bar offers for a transaction written by
-/// `agent` and/or `you`: `Some(Some(name))` the agent's commits,
-/// `Some(None)` yours, `None` when both wrote (it always asks) or no one
-/// did.
+/// `agent` and/or `you`: `Some(Some(name))` the agent's commits; `None`
+/// when you wrote (13 Dec: "Always allow my commits" is gone; the
+/// prompt's Autocommit checkbox is the one switch for your commits), when
+/// both wrote (it always asks) or no one did.
 fn commit_always(agent: Option<String>, you: bool) -> Option<Option<String>> {
     match (agent, you) {
         (Some(name), false) => Some(Some(name)),
-        (None, true) => Some(None),
         _ => None,
     }
 }
@@ -2799,7 +2792,7 @@ fn commit_always_copy(agent: Option<&str>, connection: &str, production: bool) -
     let tip = match (production, agent) {
         (true, _) => "Production asks every time. Always allow never covers it, for writes or commits.".to_string(),
         (false, Some(a)) => format!(
-            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Always allow my commits). A transaction with your writes in it still waits for you."
+            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Autocommit, at the prompt). A transaction with your writes in it still waits for you."
         ),
         (false, None) => format!(
             "Commit this, and commit your own transactions on {connection} without asking. An agent's commits are separate. A transaction with an agent's writes in it still waits for you."
@@ -3222,11 +3215,10 @@ mod tests {
     #[test]
     fn the_commit_bar_offers_always_allow_to_the_only_writer() {
         assert_eq!(commit_always(Some("Claude Code".into()), false), Some(Some("Claude Code".into())));
-        assert_eq!(commit_always(None, true), Some(None));
+        assert_eq!(commit_always(None, true), None, "yours: the prompt's Autocommit checkbox, not the bar");
         assert_eq!(commit_always(Some("Claude Code".into()), true), None, "both wrote: it always asks");
         assert_eq!(commit_always(None, false), None);
         assert_eq!(commit_always_copy(Some("Claude Code"), "Staging", false).0, "Always allow Claude Code's commits");
-        assert_eq!(commit_always_copy(None, "Staging", false).0, "Always allow my commits");
         assert!(commit_always_copy(None, "Staging", true).1.starts_with("Production asks every time."));
     }
 

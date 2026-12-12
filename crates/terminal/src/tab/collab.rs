@@ -29,6 +29,11 @@ pub(crate) struct Collab {
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
     pub approval_answer: Option<super::approval::ApprovalAnswer>,
+    /// 13 Dec (the user's call, one prompt): the agent's write (its SQL)
+    /// held by your open transaction. No card meanwhile: only the Commit
+    /// bar says it waits; once the transaction ends it is asked (or runs,
+    /// when always allowed).
+    pub held_write: Option<String>,
     /// What the agent's next run is: a dry run, or approved.
     pub mark: RunMark,
     /// The user's answers, each drawn as one line after block `.0`

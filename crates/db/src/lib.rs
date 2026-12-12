@@ -1258,6 +1258,10 @@ pub(crate) struct Shared {
     /// History keeps read results ([`ConnectionProfile::keep_results`],
     /// changed with [`Connection::set_keep_results`]).
     keep_results: std::sync::atomic::AtomicBool,
+    /// Confirm commits as set now ([`ConnectionProfile::confirm_commits`],
+    /// changed with [`Connection::set_confirm_commits`], e.g. by the
+    /// terminal's Autocommit checkbox): applies from the next statement.
+    confirm_commits: std::sync::atomic::AtomicBool,
     /// Primary keys read for History's row keys, by (schema, table)
     /// (`None`: the table has none); emptied by a DDL statement.
     primary_keys: Mutex<std::collections::HashMap<(String, String), Option<Vec<String>>>>,
@@ -1283,6 +1287,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Whether commits wait for the user's Commit now: the live flag, or
+    /// Production (always).
+    pub(crate) fn confirms_commits(&self) -> bool {
+        self.confirm_commits.load(std::sync::atomic::Ordering::Relaxed) || self.profile.environment == Some(Environment::Production)
+    }
+
     pub(crate) fn transport_alive(&self) -> bool {
         self.transport.read().alive()
     }
@@ -1629,6 +1639,7 @@ impl Connection {
             info: info.clone(),
             history: Mutex::new(None),
             keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
+            confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
             primary_keys: Mutex::default(),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
@@ -1979,6 +1990,19 @@ impl Connection {
     /// See [`Connection::set_keep_results`].
     pub fn keeps_results(&self) -> bool {
         self.shared.keep_results.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Confirm commits on or off without reconnecting (the terminal's
+    /// Autocommit checkbox, 13 Dec): from each session's next statement.
+    /// A transaction already open stays open. Production confirms anyway.
+    pub fn set_confirm_commits(&self, on: bool) {
+        self.shared.confirm_commits.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The flag [`Connection::set_confirm_commits`] last set (not counting
+    /// Production).
+    pub fn confirm_commits_flag(&self) -> bool {
+        self.shared.confirm_commits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The server certificate seen while connecting, when TLS was used.

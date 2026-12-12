@@ -345,11 +345,13 @@ pub(super) fn dry_run_input(engine: Engine, sql: &str, in_transaction: bool) -> 
         };
         (begin, "ROLLBACK;".to_string(), None)
     };
-    let preview = jnana_db::preview::write_preview(sql, engine).map(|p| format!("{};", p.select));
-    let mut added: Vec<String> = open.iter().chain(preview.iter()).cloned().collect();
+    // Live QA (13 Dec, the user's call): no preview SELECT before the write;
+    // the dry run is the write itself, undone. Its count is what the card
+    // and the agent are told.
+    let mut added: Vec<String> = open.iter().cloned().collect();
     added.push(undo.clone());
     added.extend(release.iter().cloned());
-    let mut lines: Vec<String> = open.into_iter().chain(preview).collect();
+    let mut lines: Vec<String> = open.into_iter().collect();
     lines.push(terminated(sql));
     lines.push(undo);
     lines.extend(release);
@@ -467,6 +469,11 @@ mod tests {
         assert_eq!(terminated("BEGIN NULL; END;\n  /  "), "BEGIN NULL; END;\n  /");
         let (pg, _) = dry_run_input(Engine::Postgres, "UPDATE t SET a = 1 WHERE id = 2", false);
         assert!(pg.starts_with("BEGIN;") && pg.ends_with("UPDATE t SET a = 1 WHERE id = 2;\nROLLBACK;"), "{pg}");
+        // Live QA (13 Dec): no preview SELECT is added before the write.
+        assert_eq!(pg, "BEGIN;\nUPDATE t SET a = 1 WHERE id = 2;\nROLLBACK;");
+        let (in_txn, added) = dry_run_input(Engine::Postgres, "DELETE FROM t WHERE id = 2", true);
+        assert!(!in_txn.contains("SELECT"), "{in_txn}");
+        assert!(added.iter().all(|l| !l.starts_with("SELECT")), "{added:?}");
     }
 
     /// 14e: inside an open transaction, a dry run refuses what a savepoint

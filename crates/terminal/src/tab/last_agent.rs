@@ -150,7 +150,7 @@ pub(crate) fn agent_attach(session_agent: Option<&jnana_db::AgentSession>, agent
 /// The refusal when an agent can't run in the user's open transaction.
 pub(crate) fn agent_refused_text(name: &str) -> String {
     format!(
-        "{name} can't run here yet: this terminal's connection was opened before {name} took it back, and a transaction is open on it. Commit or roll back, then {name} runs with its own access."
+        "{name} can't run here yet: this terminal's connection doesn't carry {name}'s access, and a transaction is open on it. Commit or roll back, then {name} runs with its own access."
     )
 }
 

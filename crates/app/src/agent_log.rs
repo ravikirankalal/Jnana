@@ -310,7 +310,7 @@ pub fn view(f: &Facts) -> View {
             _ => format!("You allowed it{at}."),
         }),
         ("Always allowed by you", _) => Some("Ran at once, because you always allow it here.".to_string()),
-        (_, "declined") => Some(format!("You chose Don’t allow{at}.")),
+        (_, "declined") => Some(format!("You chose Deny{at}.")),
         (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
         (_, "not now") => Some("You chose Not now.".to_string()),
         (_, "turned on") => Some("You turned agent mode on.".to_string()),
@@ -757,7 +757,7 @@ mod tests {
         f.told = Some((String::new(), r#"{"status":"declined"}"#.into(), false));
         let v = view(&f);
         assert_eq!((v.icon, v.tone, v.text.as_str()), (AppIcon::Refused, Tone::Muted, "asked you to run “Drop the archive”"));
-        assert_eq!(v.stamp.as_deref(), Some("You chose Don’t allow at 17:07:10."));
+        assert_eq!(v.stamp.as_deref(), Some("You chose Deny at 17:07:10."));
         assert_eq!(v.facts, [Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false }]);
         assert_eq!(v.answer, [("\"status\":".to_string(), "\"declined\"".to_string())]);
         f.outcome = "not run: no answer".into();

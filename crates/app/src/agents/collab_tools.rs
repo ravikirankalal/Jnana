@@ -311,9 +311,13 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // Who opened it, truthfully, whoever holds it now (live
                 // retest 5: Release made the agent's own terminal read "the
                 // user").
-                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()) {
-                    Some(a) if Some(a) == me.as_deref() => "you".into(),
-                    Some(a) => a.to_string(),
+                // After a restart Jnana no longer knows who opened it, but
+                // the terminal remembers its agent (live QA 13 Dec: an
+                // agent's old terminals read "the user").
+                let remembered = t.last_agent().map(|l| l.name);
+                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()).map(str::to_string).or(remembered) {
+                    Some(a) if Some(a.as_str()) == me.as_deref() => "you".into(),
+                    Some(a) => a,
                     None if yours => "you".into(),
                     None => "the user".into(),
                 };

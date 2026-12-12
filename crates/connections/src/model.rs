@@ -340,6 +340,10 @@ impl ConnectionRegistry {
                 if conn.keeps_results() != p.keep_results {
                     conn.set_keep_results(p.keep_results);
                 }
+                // Confirm commits too (the terminal's Autocommit checkbox).
+                if conn.confirm_commits_flag() != p.confirm_commits {
+                    conn.set_confirm_commits(p.confirm_commits);
+                }
             }
         }
         if let Some(active) = self.active

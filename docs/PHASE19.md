@@ -64,7 +64,7 @@ No syntax colour may repeat a state or kind colour: Rolled back rose, Schema vio
 | Cancelled | ⊘ Cancelled |
 | Refused | ⊘ Refused (ochre) |
 
-"You chose Don't allow" is shown in red. Statements after it say why they didn't run.
+"You chose Deny" is shown in red. Statements after it say why they didn't run.
 
 ### D. Agent prompts: one per kind
 - The kinds are Edit (ochre), Delete (red), Schema change (violet `#BFA5F2` / `#6A44B5`), Code block (cyan `#67C6CF` / `#0F7680`) and Production (red, with the connection's name typed). Each shows its word, never colour alone.
@@ -108,7 +108,25 @@ No syntax colour may repeat a state or kind colour: Rolled back rose, Schema vio
 - **Jnana's COMMIT is Jnana's.** The COMMIT appended on Allow stays in the write's block, marked "added by Jnana", instead of becoming a block of the agent's. The transaction's end credits "Jnana, on your Allow for {agent}".
 - **The agent's shown name.** "By" lines use the agent's registered name (Qa19Bot), not its client (Claude Code).
 - **Committed, not Autocommitted, when your Commit saved it.** An agent write in your transaction (before option 3) said Autocommitted. Now Autocommitted means only a write committed on Allow.
-- **Not checked live:** the hover reveal and the ▾ format menu (background control sends no hover and can't open kit popups), and option 3.
+- **Option 3, checked live.** The agent's write waited with Allow off. After the user's Commit, Allow ran it and it autocommitted. Fixes from that run:
+  - The COMMIT Jnana adds now reads "added by Jnana" outside dry runs too.
+  - The Commit bar sits under the user's last write, not under the agent's rolled-back dry run, and is never faded with it.
+  - "Waiting for you" shows once: on the agent's line, with the card's margin empty, as on the canvas.
+  - The agent hears a transaction the user opened and wrote in as the user's (`opened_by: "user"`): it must not COMMIT or ROLLBACK it, and its write waits.
+  - The card's message says "Don't allow" and that a write may wait for the user's transaction.
+  - `list_tabs` names the agent that opened a terminal after a restart.
+- **No preview SELECT in a dry run** (the user). The dry run is the write itself, undone (BEGIN … ROLLBACK, or a savepoint inside a transaction). Its row count is what the card and the agent are told.
+- **No automatic dry run** (the user). The live run showed the dry run failing on a fresh agent terminal while the user's transaction was open, and the card held anyway. Now Jnana never dry-runs an agent's write on its own: not on Ask before writes, not under Always allow, not on Read and write, and Production's "Try it first?" step is gone. Nothing of the agent's runs before the user's answer. The agent's own `dry_run` tool stays, drawn as before; a `BEGIN … ROLLBACK` the user types keeps the Rolled back bar. Agent instructions, tool descriptions, `check`, the access-level texts and Always allow's tooltip no longer promise a dry run.
+  Checked live on the release build: a write on Ask before writes showed its card with nothing run, and Allow ran `UPDATE…; COMMIT;` as one block. With the user's transaction open, the agent's write waited on a held card with nothing run; after Commit, Allow ran it on the same connection, with no refusal.
+- **The agent's tab title** read "Claude Code · Terminal 5" (the client's name) while the Agent page said "Qa19Bot · Terminal 5". Fixed: the tab uses the registered name.
+- **One prompt for a held write** (the user). While your transaction is open the agent's write shows no card: only the Commit bar says "{agent} is waiting for your Commit or Roll back". Once it ends, the write is evaluated again: it runs when always allowed (or on Read and write), else its card comes. Stop, closing the tab and 10 minutes cancel it.
+- **Deny · Always allow · Allow** (the user). The card's buttons; Always allow no longer names the kind (the card's title and colour do).
+- **Autocommit at the prompt** (the user, canvas proposal B). The prompt line ends with an Autocommit checkbox (off Production and read-only), Confirm commits' opposite, applied from the next statement without a reconnect (Edit connection's Confirm commits too). It replaces the terminal's "Always allow my commits" (bar button, strip chip, auto-commit line); the SQL editor keeps that one for now.
+- **No Agent mode switch in the terminal header** (the user). Agent mode still turns on through its dialog; to stop an agent there are Release, Stop, Disconnect and Preferences › Agents › Let agents connect.
+- **Roll back counts down** (the user, canvas). The Commit bar's Roll back reads "Roll back · 4:12": the time left before Jnana's automatic rollback (the connection's Auto-rollback, from `UserSession::auto_rollback_in`), repainted every second by the tab's transaction tick. In the last minute it fills rose. No timer with Auto-rollback off. Its tooltip says any statement restarts it.
+- **The side line spans the transaction** (the user). From BEGIN to the COMMIT or ROLLBACK that ends it, reads included, in the transaction's tone; reads and BEGIN are never greyed.
+- **The agent was told the wrong terminal.** The pending message named another terminal on the same connection; it now names the one showing the card.
+- **Not checked live:** the hover reveal and the ▾ format menu (background control sends no hover and can't open kit popups).
 
 ## Supersedes
 - `PHASE18.md` item 15 (palette) is replaced by A.

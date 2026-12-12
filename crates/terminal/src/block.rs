@@ -427,6 +427,11 @@ pub struct Block {
     /// text is the agent's reason; drawn as the agent line alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_note: bool,
+    /// An agent's statement the user denied on its card (live QA, 13 Dec):
+    /// never sent, drawn struck through with "Not run" in the margin, the
+    /// "you chose Deny" line under it. No side bar, no transaction state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub denied: bool,
 }
 
 /// A block's query name and who gave it.
@@ -872,6 +877,22 @@ pub enum WriteBar {
     RolledBack,
     /// Red: it failed and changed nothing, or can't be committed.
     Failed,
+    /// Live QA (13 Dec, the user's call): not a write, but inside a
+    /// transaction (its BEGIN, a read in it, the COMMIT or ROLLBACK that
+    /// ended it): the bar runs on through it in the transaction's tone, so
+    /// the transaction reads as one bracket. Never greyed.
+    Span(SpanTone),
+}
+
+/// The tone of a [`WriteBar::Span`]: the transaction's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanTone {
+    /// Open, or committed: ochre, as its writes.
+    Wrote,
+    /// Rolled back: rose.
+    RolledBack,
+    /// Aborted by an error: red.
+    Failed,
 }
 
 /// What a finished block's margin says, and its side bar: `writes`, whether
@@ -912,7 +933,17 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
         },
         Mark::Running | Mark::Refused | Mark::Cancelled => None,
     };
-    (state, state.and_then(bar))
+    let span = if writes || b.agent.as_ref().is_some_and(|a| a.dry_run) || !matches!(b.mark, Mark::Ok | Mark::Error) || b.statements.is_empty() {
+        None
+    } else {
+        match (&b.txn_end, after) {
+            (Some(end), _) => Some(WriteBar::Span(if end.committed { SpanTone::Wrote } else { SpanTone::RolledBack })),
+            (None, TxnShown::Open { .. }) => Some(WriteBar::Span(SpanTone::Wrote)),
+            (None, TxnShown::Failed) => Some(WriteBar::Span(SpanTone::Failed)),
+            (None, TxnShown::Idle) => None,
+        }
+    };
+    (state, state.and_then(bar).or(span))
 }
 
 /// COMMIT, ROLLBACK, END or ABORT (not ROLLBACK TO a savepoint).
@@ -1002,6 +1033,7 @@ impl Block {
             allowed_past: None,
             txn_end: None,
             agent_note: false,
+            denied: false,
         }
     }
 
@@ -1057,6 +1089,7 @@ impl Block {
             Mark::Running => "running".into(),
             Mark::Error => "error".into(),
             Mark::Refused => "not sent".into(),
+            Mark::Cancelled if self.denied => "not run · you chose Deny".into(),
             Mark::Cancelled => "stopped".into(),
             Mark::Ok => self
                 .lines
@@ -1494,7 +1527,10 @@ mod tests {
         assert_eq!(txn_state(&select, false, TxnShown::Idle), (Some(Autocommitted), None));
         // Inside your open transaction.
         assert_eq!(txn_state(&update, true, open), (Some(Uncommitted), Some(WriteBar::Wrote)));
-        assert_eq!(txn_state(&select, false, open), (Some(InTransaction), None));
+        // 13 Dec: a read inside it carries the transaction's bar (no state word change).
+        assert_eq!(txn_state(&select, false, open), (Some(InTransaction), Some(WriteBar::Span(SpanTone::Wrote))));
+        assert_eq!(txn_state(&mk("begin", Mark::Ok), false, open).1, Some(WriteBar::Span(SpanTone::Wrote)), "BEGIN opens the bracket");
+        assert_eq!(txn_state(&mk("select x", Mark::Error), false, TxnShown::Failed).1, Some(WriteBar::Span(SpanTone::Failed)));
         // PostgreSQL aborted it: earlier writes can't commit.
         assert_eq!(txn_state(&update, true, TxnShown::Failed), (Some(CantCommit), Some(WriteBar::Failed)));
         // Failed: a write keeps its bar, red.
@@ -1515,9 +1551,12 @@ mod tests {
         agent.txn_end.as_mut().unwrap().by = Some("Jnana".into());
         assert_eq!(txn_state(&agent, true, TxnShown::Idle).0, Some(Autocommitted), "committed on Allow");
         // A read's In transaction line goes; COMMIT and ROLLBACK say how it ended.
-        assert_eq!(txn_state(&ended(&select, true), false, TxnShown::Idle), (None, None));
-        assert_eq!(txn_state(&ended(&mk("commit", Mark::Ok), true), false, TxnShown::Idle).0, Some(Committed));
-        assert_eq!(txn_state(&ended(&mk("rollback;", Mark::Ok), false), false, TxnShown::Idle).0, Some(RolledBack));
+        // 13 Dec: the bar stays on it, in the outcome's tone, through COMMIT or ROLLBACK.
+        assert_eq!(txn_state(&ended(&select, true), false, TxnShown::Idle), (None, Some(WriteBar::Span(SpanTone::Wrote))));
+        assert_eq!(txn_state(&ended(&mk("commit", Mark::Ok), true), false, TxnShown::Idle), (Some(Committed), Some(WriteBar::Span(SpanTone::Wrote))));
+        assert_eq!(txn_state(&ended(&mk("rollback;", Mark::Ok), false), false, TxnShown::Idle), (Some(RolledBack), Some(WriteBar::Span(SpanTone::RolledBack))));
+        // Outside a transaction a read has none.
+        assert_eq!(txn_state(&select, false, TxnShown::Idle).1, None);
         // States the mark tells, and a client command that sent nothing.
         assert_eq!(txn_state(&mk("select 1", Mark::Running), false, open), (None, None));
         assert_eq!(txn_state(&Block::new(2, String::new(), "\\dt".into()), false, TxnShown::Idle), (None, None));
