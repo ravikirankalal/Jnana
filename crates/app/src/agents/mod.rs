@@ -1546,19 +1546,43 @@ struct ShownAs {
     folder: Option<String>,
 }
 
+/// The dialog's words: what it calls the agent (its registered name, else
+/// the program's), the title, the Allow button, the program's name under
+/// a registered name, and the folder line.
+#[derive(Debug, PartialEq, Eq)]
+struct DialogWords {
+    called: String,
+    title: String,
+    allow: String,
+    program_name: Option<String>,
+    folder: Option<String>,
+}
+
+fn dialog_words(program: &str, shown_as: &ShownAs) -> DialogWords {
+    let called = shown_as.agent.clone().unwrap_or_else(|| program.to_string());
+    DialogWords {
+        title: format!("Allow {called} to use Jnana?"),
+        allow: format!("Allow {called}"),
+        program_name: shown_as.agent.as_ref().map(|_| program.to_string()),
+        folder: shown_as.folder.as_ref().map(|f| format!("Working in {f}")),
+        called,
+    }
+}
+
 /// The dialog only records the answer (14b): the client hears it at its
 /// next hello. The answer is kept for the program (`name`, `path`); the
 /// agent's name is only shown (decision 38).
 fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, window: &mut Window, cx: &mut App) {
     let width = rems(31.).to_pixels(window.rem_size());
     window.activate_window();
-    let called = shown_as.agent.clone().unwrap_or_else(|| name.clone());
-    let title: SharedString = format!("Allow {called} to use Jnana?").into();
-    let allow_label: SharedString = format!("Allow {called}").into();
+    let words = dialog_words(&name, &shown_as);
+    let called = words.called;
+    let title: SharedString = words.title.into();
+    let allow_label: SharedString = words.allow.into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
     // The program under the agent's name ("Claude Code"), when it has one.
-    let program_name: Option<SharedString> = shown_as.agent.as_ref().map(|_| name.clone().into());
-    let folder: Option<SharedString> = shown_as.folder.map(|f| format!("Working in {f}").into());
+    let program_name: Option<SharedString> = words.program_name.map(SharedString::from);
+    let folder: Option<SharedString> = words.folder.map(SharedString::from);
     window.open_dialog(cx, move |dialog, _, cx| {
         let answer = |allow: bool| {
             let (key, name, path) = (key.clone(), name.clone(), path.clone());
@@ -1751,5 +1775,24 @@ mod tests {
             super::busy_line("Claude Code", "Claude Code", "Local Oracle", since, left),
             "A Claude Code session that left at 16:53 IST still holds Local Oracle (it frees at 17:08 IST), so nothing Claude Code asked ran here."
         );
+    }
+
+    /// 17g (decision 38): the first-connection dialog names an agent that
+    /// registered first, with its program and folder; else the program.
+    #[test]
+    fn the_first_connection_dialog_names_a_registered_agent() {
+        let named = super::dialog_words("Claude Code", &super::ShownAs { agent: Some("RaviBot".into()), folder: Some("/home/ravi/shop".into()) });
+        assert_eq!(
+            named,
+            super::DialogWords {
+                called: "RaviBot".into(),
+                title: "Allow RaviBot to use Jnana?".into(),
+                allow: "Allow RaviBot".into(),
+                program_name: Some("Claude Code".into()),
+                folder: Some("Working in /home/ravi/shop".into()),
+            }
+        );
+        let plain = super::dialog_words("Claude Code", &super::ShownAs { agent: None, folder: None });
+        assert_eq!((plain.title.as_str(), plain.allow.as_str(), plain.program_name, plain.folder), ("Allow Claude Code to use Jnana?", "Allow Claude Code", None, None));
     }
 }

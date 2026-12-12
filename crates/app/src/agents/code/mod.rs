@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::errors::{AgentError, Code, bad_args, client_gone, err};
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
-use run::{CodeRuns, Ended, Run, RunsEvent};
+use run::{CodeRuns, Ended, Run, RunsEvent, Step};
 
 /// The tool this module adds.
 pub const TOOLS: [&str; 1] = ["codemode"];
@@ -228,15 +228,7 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     if let Some(live) = cx.update(|cx| CodeRuns::global(cx).read(cx).live_of_session(&token).map(|r| r.id)) {
         return Err(super::errors::busy(format!("Code run {live} is still running")).hint(format!("wait for run {live}, or stop it")).with(json!({ "run": live.to_string() })));
     }
-    let limits = cx.update(|cx| {
-        let l = AppPrefs::global(cx).prefs().agents.code_runs;
-        Limits {
-            code_time: Duration::from_secs(l.effective(CodeLimit::CodeTime) as u64),
-            whole_run: Duration::from_secs(l.effective(CodeLimit::WholeRun) as u64 * 60),
-            memory_bytes: l.effective(CodeLimit::Memory) as usize * 1024 * 1024,
-            steps: l.effective(CodeLimit::Steps),
-        }
-    });
+    let limits = cx.update(|cx| limits_of(&AppPrefs::global(cx).prefs().agents.code_runs));
     let store = cx.update(store).ok_or_else(|| err(Code::Internal, "Jnana could not open its store of agents' code"))?;
     let entry = store
         .begin_run(NewRun { session: &token, client: &client_name, agent_name: Some(agent.as_str()), reason: &reason, code: &code, start: Utc::now() })
@@ -277,6 +269,7 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             limits_whole_run: limits.whole_run,
             handle: Some(handle),
             saved: Vec::new(),
+            told: false,
         };
         CodeRuns::global(cx).update(cx, |r, cx| r.add(run, cx));
         push_summary(id, cx);
@@ -288,16 +281,31 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     Ok(wait_answer(id, wait, cx).await)
 }
 
+/// The sandbox's limits from Preferences › Agents › Code runs, the values
+/// in force (kept in range) when the run starts.
+pub(crate) fn limits_of(l: &jnana_db::CodeRunLimits) -> Limits {
+    Limits {
+        code_time: Duration::from_secs(l.effective(CodeLimit::CodeTime) as u64),
+        whole_run: Duration::from_secs(l.effective(CodeLimit::WholeRun) as u64 * 60),
+        memory_bytes: l.effective(CodeLimit::Memory) as usize * 1024 * 1024,
+        steps: l.effective(CodeLimit::Steps),
+    }
+}
+
 /// Waits up to `wait` for run `id` to end: its answer, else `paused`.
 async fn wait_answer(id: CodeRunId, wait: Duration, cx: &mut AsyncApp) -> Value {
     let begun = Instant::now();
     loop {
         let now = cx.update(|cx| {
-            let runs = CodeRuns::global(cx);
-            let r = runs.read(cx);
-            r.get(id).map(|run| match &run.ended {
-                Some(e) => (true, e.answer.clone()),
-                None => (false, paused(run)),
+            CodeRuns::global(cx).update(cx, |r, _| {
+                r.get_mut(id).map(|run| match &run.ended {
+                    // The agent has its end now: resume won't tell it again.
+                    Some(e) => {
+                        run.told = true;
+                        (true, e.answer.clone())
+                    }
+                    None => (false, paused(run)),
+                })
             })
         });
         match now {
@@ -310,11 +318,11 @@ async fn wait_answer(id: CodeRunId, wait: Duration, cx: &mut AsyncApp) -> Value 
 }
 
 /// `paused`: the run goes on; what it waits for.
-fn paused(run: &Run) -> Value {
+pub(crate) fn paused(run: &Run) -> Value {
     let pending: Vec<Value> = run
         .current()
         .filter(|s| s.waits_for.is_some())
-        .map(|s| json!({ "step": s.n, "tool": s.tool, "waits_for": s.waits_for, "request": Value::Null }))
+        .map(|s| json!({ "step": s.n, "tool": s.tool, "waits_for": s.waits_for, "request": s.request.clone().unwrap_or_else(|| request_json(s, None)) }))
         .into_iter()
         .collect();
     let message = match run.current() {
@@ -330,6 +338,42 @@ fn paused(run: &Run) -> Value {
         "message": message,
         "next": format!("wait {{ run: \"{}\" }} picks it up; stop {{ run: \"{}\" }} ends it", run.id, run.id),
     })
+}
+
+/// Where a step waits: a terminal's or a file's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WaitPlace {
+    Terminal(String),
+    File(String),
+}
+
+/// A paused answer's `request` for step `s` that waits for the user: what
+/// it waits for (the card, or the statement handed over), where, and the
+/// statement or file, in the agent's own words where it gave them.
+pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
+    let at = match place {
+        Some(WaitPlace::Terminal(t)) | Some(WaitPlace::File(t)) => format!(" in {t}"),
+        None => " in Jnana".to_string(),
+    };
+    let (card, message) = match (s.waits_for, s.tool.as_str()) {
+        (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
+        (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
+        (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
+        _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Don't run, or its typed name); it has not run.")),
+    };
+    let mut out = json!({ "card": card, "message": message });
+    match place {
+        Some(WaitPlace::Terminal(t)) => out["terminal"] = json!(t),
+        Some(WaitPlace::File(f)) => out["file"] = json!(f),
+        None => {}
+    }
+    if let Some(sql) = &s.sql {
+        out["sql"] = json!(sql);
+    }
+    if let Some(name) = &s.name {
+        out[if s.tool == "delete_file" { "path" } else { "name" }] = json!(name);
+    }
+    out
 }
 
 /// Follows run `id` until it ends: what it waits for (paused code time,
@@ -351,18 +395,41 @@ async fn watch(id: CodeRunId, t: Target, cx: &mut AsyncApp) {
 /// What the step running now waits for, if it waits for the user.
 fn tick_waits(id: CodeRunId, cx: &mut App) {
     let waiting = super::prompts::waiting_connections(cx);
+    // Where it waits: its file with a delete card, else its terminal with
+    // the card or the handed-over statement, else its home terminal.
+    let (terminals, files, home) = CodeRuns::global(cx)
+        .read(cx)
+        .get(id)
+        .map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.home.as_ref().and_then(|h| h.upgrade())))
+        .unwrap_or_default();
+    let deleting = files.iter().find(|f| f.read(cx).delete_asking().is_some()).map(|f| {
+        let f = f.read(cx);
+        f.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.title().to_string())
+    });
+    let asking = terminals.iter().find(|t| t.read(cx).ask().is_some()).map(|t| t.read(cx).title().to_string());
+    let carding = terminals.iter().find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming() || waiting.contains(&t.read(cx).connection())).map(|t| t.read(cx).title().to_string());
+    let home = home.map(|t| t.read(cx).title().to_string());
     CodeRuns::global(cx).update(cx, |r, cx| {
         let Some(run) = r.get_mut(id) else { return };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
         let waits_for = run.steps.last().filter(|s| s.ended.is_none()).and_then(|s| match s.tool.as_str() {
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
+            "delete_file" if deleting.is_some() => Some("approval"),
             _ if on_card => Some("approval"),
             _ => None,
         });
         let was = run.waiting();
         if let Some(s) = run.steps.last_mut().filter(|s| s.ended.is_none()) {
             s.waits_for = waits_for;
+            let place = match (waits_for, s.tool.as_str()) {
+                (None, _) => None,
+                (_, "delete_file") => deleting.clone().map(WaitPlace::File),
+                (Some("ask_to_run"), _) => asking.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),
+                (Some("commit"), _) => home.clone().map(WaitPlace::Terminal),
+                _ => carding.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),
+            };
+            s.request = waits_for.map(|_| request_json(s, place.as_ref()));
         }
         let now = waits_for.is_some();
         if now != was {
@@ -445,7 +512,10 @@ impl gpui_kit::Global for CodeTarget {}
 /// The sandbox ended run `id`: its answer, its record, its tabs.
 fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     let connected = |client: ClientId, cx: &App| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some());
-    let Some((answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
+    let Some((mut answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
+    // A transaction the run left open is said, as on `run` (ending the run
+    // never commits or rolls back by itself).
+    with_transactions(&mut answer, open_transactions(id, cx));
     let at = Local::now();
     CodeRuns::global(cx).update(cx, |r, cx| {
         if let Some(run) = r.get_mut(id) {
@@ -470,6 +540,45 @@ fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     }
     push_summary(id, cx);
     cx.refresh_windows();
+}
+
+/// The transactions open in run `id`'s terminals now, each with its
+/// terminal's name (`transaction_of`'s words: writes, rows, who commits,
+/// `next`).
+fn open_transactions(id: CodeRunId, cx: &App) -> Vec<Value> {
+    let Some(runs) = CodeRuns::try_global(cx) else { return Vec::new() };
+    let terminals: Vec<_> = runs.read(cx).get(id).map(|r| r.terminals.iter().filter_map(|w| w.upgrade()).collect()).unwrap_or_default();
+    terminals
+        .iter()
+        .filter_map(|tab| {
+            let t = tab.read(cx);
+            let mut txn = super::tools::transaction_of(t.session_key(), t.connection(), cx)?;
+            if txn.get("open").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
+            txn["terminal"] = json!(t.title().to_string());
+            if txn.get("next").is_none() {
+                txn["next"] = json!("wait_transaction");
+            }
+            Some(txn)
+        })
+        .collect()
+}
+
+/// An answer with the transactions the run left open: one in
+/// `transaction`, more in `transactions` too; nothing when none is open.
+pub(crate) fn with_transactions(answer: &mut Value, open: Vec<Value>) {
+    let Some(o) = answer.as_object_mut() else { return };
+    match open.len() {
+        0 => {}
+        1 => {
+            o.insert("transaction".into(), open.into_iter().next().unwrap_or(Value::Null));
+        }
+        _ => {
+            o.insert("transaction".into(), open[0].clone());
+            o.insert("transactions".into(), Value::Array(open));
+        }
+    }
 }
 
 /// The answer for a run the sandbox ended, who stopped it, its outcome in
@@ -566,11 +675,91 @@ pub fn quit(cx: &mut App) {
     let ids: Vec<CodeRunId> = CodeRuns::try_global(cx).map(|r| r.read(cx).live().map(|r| r.id).collect()).unwrap_or_default();
     let store = store(cx);
     for id in ids {
+        // What ran when Jnana quit, kept with the record so `resume` after
+        // the restart can say it ("step 4 (run) was running; 3 steps done").
+        let detail = CodeRuns::try_global(cx).and_then(|r| r.read(cx).get(id).map(quit_detail));
         stop_run(id, StoppedBy::Jnana, cx);
         if let Some(store) = &store {
-            let _ = store.end_run(id, RunOutcome::Stopped { by: StoppedBy::Jnana, detail: None }, Utc::now());
+            let _ = store.end_run(id, RunOutcome::Stopped { by: StoppedBy::Jnana, detail }, Utc::now());
         }
     }
+}
+
+/// The record's detail for a run Jnana quit during: the step running then
+/// and how many had ended.
+pub(crate) fn quit_detail(run: &Run) -> String {
+    let ended = run.steps.iter().filter(|s| s.ended.is_some()).count();
+    let ended = if ended == 1 { "1 step had ended".to_string() } else { format!("{ended} steps had ended") };
+    match run.current() {
+        Some(s) => format!("step {} ({}) was running; {ended}", s.n, s.tool),
+        None => format!("no step was running; {ended}"),
+    }
+}
+
+/// `resume`'s `code_runs` (decision 13): the session's runs that ended
+/// while the agent was away and whose end it never got, oldest first. A
+/// run of this Jnana gives its answer as it was made (`stopped` with `by`,
+/// `not_run`, `steps`); one Jnana's quit ended before this start gives what
+/// the record keeps: who, when, the step running then, and what did not
+/// run. Each is told once.
+pub(crate) fn told_on_resume(token: &str, cx: &mut App) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut known = std::collections::HashSet::new();
+    if let Some(runs) = CodeRuns::try_global(cx) {
+        runs.update(cx, |r, _| {
+            for run in r.runs.iter_mut().filter(|r| r.session == token) {
+                known.insert(run.id);
+                if let Some(e) = run.ended.as_ref().filter(|_| !run.told) {
+                    let mut v = e.answer.clone();
+                    v["ended_at"] = json!(e.at.to_rfc3339());
+                    out.push(v);
+                    run.told = true;
+                }
+            }
+        });
+    }
+    let already: Vec<CodeRunId> = cx.default_global::<ToldOnResume>().0.iter().copied().collect();
+    let Some(store) = store(cx) else { return out };
+    // Of an earlier start, only the session's last run (one at a time per
+    // session, decision 30): older ones it heard of then.
+    let last = store.runs().into_iter().rev().find(|e| e.session == token && !known.contains(&e.run));
+    if let Some(entry) = last.filter(|e| !already.contains(&e.run))
+        && let Some(v) = record_answer(&entry)
+    {
+        cx.default_global::<ToldOnResume>().0.insert(entry.run);
+        out.push(v);
+    }
+    out
+}
+
+/// Runs of an earlier start `resume` told about in this one.
+#[derive(Default)]
+struct ToldOnResume(std::collections::HashSet<CodeRunId>);
+impl gpui_kit::Global for ToldOnResume {}
+
+/// What a run's record says of a run Jnana stopped (its quit, or a start
+/// after it closed without quitting): `None` for any other end.
+pub(crate) fn record_answer(entry: &jnana_db::agents::code_runs::RunEntry) -> Option<Value> {
+    let Some(RunOutcome::Stopped { by: StoppedBy::Jnana, detail }) = &entry.outcome else { return None };
+    let when = entry.end.map(|e| e.with_timezone(&Local).to_rfc3339());
+    let (during, not_run) = match detail {
+        Some(d) => (json!(d), vec![
+            json!(format!("Jnana quit while the code ran: {d}. The step running then was cancelled; nothing of it ran unless its block says so.")),
+            json!("The code after it did not run."),
+        ]),
+        None => (Value::Null, vec![json!("Jnana closed while the code ran; which step was running is not known. The code after it did not run.")]),
+    };
+    Some(json!({
+        "run": entry.run.to_string(),
+        "status": "stopped",
+        "by": "jnana",
+        "reason": entry.reason,
+        "ended_at": when,
+        "during": during,
+        "message": "Jnana quit while the code ran",
+        "not_run": not_run,
+        "hint": "Check what its steps did (read_terminal) before running it again: a transaction it left open was not committed (its connection closed with Jnana).",
+    }))
 }
 
 /// The code run the status shows on `connection` (live, else the last one
@@ -678,4 +867,203 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
         }
     };
     ActivityRuns::set(cx, id, summary);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run::{StepEnd, test_run, test_step};
+    use super::*;
+    use jnana_codemode::{RunError, StepRef};
+
+    fn finished(outcome: Outcome) -> Finished {
+        Finished { outcome, steps: 0, code_time: Duration::ZERO, elapsed: Duration::ZERO }
+    }
+
+    fn stopped(by: StopBy, during: Option<(u32, &str)>) -> Finished {
+        finished(Outcome::Stopped {
+            by,
+            message: matches!(by, StopBy::Limit(_)).then(|| "Steps: 200".to_string()),
+            hint: None,
+            during: during.map(|(step, tool)| StepRef { step, tool: tool.into() }),
+            logs: Vec::new(),
+        })
+    }
+
+    fn two_steps() -> Run {
+        let mut run = test_run(4);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Done)), test_step(2, "run", None)];
+        run
+    }
+
+    #[test]
+    fn a_completed_run_answers_its_result_and_steps() {
+        let run = two_steps();
+        let (a, by, words, record, cancel) = ended(&run, &finished(Outcome::Completed { result: json!(42), result_note: None, logs: vec!["hi".into()] }), true);
+        assert_eq!((a["status"].as_str(), a["run"].as_str(), &a["result"]), (Some("completed"), Some("c4"), &json!(42)));
+        assert_eq!(a["logs"], json!(["hi"]));
+        assert_eq!(a["steps"]["done"], json!(1));
+        assert!(a.get("not_run").is_none(), "nothing is said not run when all ran");
+        assert_eq!((by, words.as_str(), record, cancel), (None, "Completed", RunOutcome::Completed, false));
+    }
+
+    #[test]
+    fn an_error_says_what_did_not_run() {
+        let run = two_steps();
+        let error = RunError { code: "code_error".into(), message: "boom".into(), hint: None, data: Value::Null, stack: None };
+        let (a, by, words, record, cancel) = ended(&run, &finished(Outcome::Error { error, logs: Vec::new() }), true);
+        assert_eq!(a["status"], json!("error"));
+        assert_eq!(a["error"]["message"], json!("boom"));
+        assert_eq!(a["not_run"], json!(["The code after step 2 did not run."]));
+        assert_eq!((by, words.as_str(), cancel), (None, "Error", true));
+        assert_eq!(record, RunOutcome::Error { message: Some("boom".into()) });
+    }
+
+    /// Every stop path says who, in words the agent and the user read, and
+    /// what did not run (the cancelled step, then the code after it).
+    #[test]
+    fn each_stop_says_who_and_what_did_not_run() {
+        let cases: [(Option<StoppedBy>, StopBy, bool, &str, &str); 6] = [
+            (Some(StoppedBy::User), StopBy::User, true, "user", "Stopped by you"),
+            (Some(StoppedBy::Released), StopBy::User, true, "user", "Ended: you released the connection"),
+            (None, StopBy::Agent, true, "agent", "Stopped by RaviBot"),
+            (None, StopBy::Agent, false, "agent", "Stopped: RaviBot left"),
+            (None, StopBy::Limit(LimitKind::Steps), true, "limit", "Stopped at a limit"),
+            (None, StopBy::Jnana, true, "jnana", "Stopped: Jnana quit"),
+        ];
+        for (stopping, by, connected, word, words) in cases {
+            let mut run = two_steps();
+            run.stopping = stopping;
+            let (a, app_by, w, record, cancel) = ended(&run, &stopped(by, Some((2, "run"))), connected);
+            assert_eq!(a["status"], json!("stopped"), "{words}");
+            assert_eq!(a["by"], json!(word), "{words}");
+            assert_eq!(w, words);
+            assert!(cancel, "{words}: what is left of it ends");
+            assert!(app_by.is_some());
+            let not_run: Vec<&str> = a["not_run"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            assert_eq!(not_run.len(), 2, "{words}: {not_run:?}");
+            assert!(not_run[0].starts_with("Step 2 (run) was cancelled"), "{not_run:?}");
+            assert_eq!(not_run[1], "The code after step 2 did not run.");
+            assert!(matches!(record, RunOutcome::Stopped { .. }));
+        }
+        // A limit keeps its words in the record.
+        let (a, _, _, record, _) = ended(&two_steps(), &stopped(StopBy::Limit(LimitKind::Steps), None), true);
+        assert_eq!(a["message"], json!("Steps: 200"));
+        assert_eq!(record, RunOutcome::Stopped { by: StoppedBy::Limit, detail: Some("Steps: 200".into()) });
+    }
+
+    /// A paused answer names what its waiting step waits for, where, and
+    /// the statement (never a null `request`).
+    #[test]
+    fn a_paused_run_says_what_it_waits_for() {
+        let mut run = two_steps();
+        run.steps[1].waits_for = Some("approval");
+        run.steps[1].sql = Some("UPDATE orders SET paid = true".into());
+        run.steps[1].name = Some("Mark paid".into());
+        run.steps[1].request = Some(request_json(&run.steps[1], Some(&WaitPlace::Terminal("Terminal 2".into()))));
+        let p = paused(&run);
+        assert_eq!(p["status"], json!("paused"));
+        let r = &p["pending"][0]["request"];
+        assert_eq!(p["pending"][0]["waits_for"], json!("approval"));
+        assert_eq!((r["card"].as_str(), r["terminal"].as_str(), r["sql"].as_str(), r["name"].as_str()), (Some("approval_card"), Some("Terminal 2"), Some("UPDATE orders SET paid = true"), Some("Mark paid")));
+        assert!(r["message"].as_str().unwrap().contains("has not run"));
+        // Before the tick placed it, it still says what it waits for.
+        run.steps[1].request = None;
+        assert_eq!(paused(&run)["pending"][0]["request"]["card"], json!("approval_card"));
+    }
+
+    #[test]
+    fn each_wait_has_its_card() {
+        let mut s = test_step(3, "ask_to_run", None);
+        s.waits_for = Some("ask_to_run");
+        assert_eq!(request_json(&s, None)["card"], json!("handed_over"));
+        s.waits_for = Some("commit");
+        assert_eq!(request_json(&s, Some(&WaitPlace::Terminal("Terminal 1".into())))["card"], json!("commit"));
+        let mut d = test_step(4, "delete_file", None);
+        d.waits_for = Some("approval");
+        d.name = Some("old.sql".into());
+        let r = request_json(&d, Some(&WaitPlace::File("old.sql".into())));
+        assert_eq!((r["card"].as_str(), r["file"].as_str(), r["path"].as_str()), (Some("delete_card"), Some("old.sql"), Some("old.sql")));
+    }
+
+    #[test]
+    fn an_open_transaction_is_in_the_answer() {
+        let mut a = json!({ "status": "completed" });
+        with_transactions(&mut a, Vec::new());
+        assert!(a.get("transaction").is_none(), "none open: nothing said");
+        let t1 = json!({ "open": true, "writes": 1, "terminal": "Terminal 2", "next": "wait_transaction" });
+        with_transactions(&mut a, vec![t1.clone()]);
+        assert_eq!(a["transaction"], t1);
+        assert!(a.get("transactions").is_none());
+        let t2 = json!({ "open": true, "writes": 0, "terminal": "Terminal 3", "next": "ROLLBACK" });
+        let mut b = json!({ "status": "stopped" });
+        with_transactions(&mut b, vec![t1.clone(), t2.clone()]);
+        assert_eq!((b["transaction"].clone(), b["transactions"].clone()), (t1.clone(), json!([t1, t2])));
+    }
+
+    /// Jnana's quit keeps the step running then; resume says it after the
+    /// restart (decision 13).
+    #[test]
+    fn a_run_jnana_quit_during_is_told_on_resume() {
+        let run = two_steps();
+        let detail = quit_detail(&run);
+        assert_eq!(detail, "step 2 (run) was running; 1 step had ended");
+        let entry = jnana_db::agents::code_runs::RunEntry {
+            run: CodeRunId(4),
+            session: "as_test".into(),
+            client: "Claude Code".into(),
+            agent_name: Some("RaviBot".into()),
+            reason: "count".into(),
+            start: Utc::now(),
+            end: Some(Utc::now()),
+            outcome: Some(RunOutcome::Stopped { by: StoppedBy::Jnana, detail: Some(detail.clone()) }),
+            sha: jnana_db::CodeSha::of("async () => 1"),
+        };
+        let a = record_answer(&entry).expect("told");
+        assert_eq!((a["status"].as_str(), a["by"].as_str(), a["run"].as_str(), a["during"].as_str()), (Some("stopped"), Some("jnana"), Some("c4"), Some(detail.as_str())));
+        assert_eq!(a["not_run"].as_array().map(Vec::len), Some(2));
+        assert!(a["ended_at"].is_string());
+        // Closed without quitting: which step is not known, and it says so.
+        let crashed = jnana_db::agents::code_runs::RunEntry { outcome: Some(RunOutcome::Stopped { by: StoppedBy::Jnana, detail: None }), ..entry.clone() };
+        let c = record_answer(&crashed).unwrap();
+        assert!(c["not_run"][0].as_str().unwrap().contains("not known"));
+        // Any other end is not Jnana's to tell.
+        let done = jnana_db::agents::code_runs::RunEntry { outcome: Some(RunOutcome::Completed), ..entry };
+        assert!(record_answer(&done).is_none());
+    }
+
+    #[test]
+    fn limits_follow_preferences_in_range() {
+        let mut l = jnana_db::CodeRunLimits::default();
+        let d = limits_of(&l);
+        assert_eq!((d.code_time, d.whole_run, d.memory_bytes, d.steps), (Duration::from_secs(30), Duration::from_secs(30 * 60), 64 * 1024 * 1024, 200));
+        l.memory_mb = 4096; // hand-edited past the range: kept to 256 MB
+        l.steps = 0;
+        let k = limits_of(&l);
+        assert_eq!((k.memory_bytes, k.steps), (256 * 1024 * 1024, 1));
+    }
+
+    #[test]
+    fn saved_code_steps_have_their_line() {
+        assert_eq!(host::saved_step_title("codemode.save", "Table sizes"), "Saved code 'Table sizes' for reuse");
+        assert_eq!(host::saved_step_title("codemode.run", "Table sizes"), "Ran saved code 'Table sizes'");
+        assert_eq!(host::saved_step_title("codemode.list", ""), "Listed the saved code");
+    }
+
+    /// Decision 8: only codemode and a few direct tools are offered; code
+    /// reaches every other tool, never codemode, wait or resume.
+    #[test]
+    fn the_offered_tools_and_the_api() {
+        assert!(is_offered("codemode") && is_offered("register") && is_offered("wait"));
+        assert!(!is_offered("run") && !is_offered("open_terminal"));
+        let offered = offered_tools();
+        let names: Vec<&str> = offered.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names.first(), Some(&"codemode"));
+        for t in NOT_IN_CODE {
+            assert!(api().describe(&format!("jnana.{t}")).is_none(), "{t} is not in code");
+        }
+        assert!(api().describe("jnana.run").is_some(), "run is in code");
+        for f in ["search", "describe", "save", "run", "list", "get", "remove"] {
+            assert!(api().describe(&format!("codemode.{f}")).is_some(), "codemode.{f} is described");
+        }
+    }
 }

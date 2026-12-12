@@ -108,6 +108,9 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             block: None,
             page_step: None,
             waits_for: None,
+            sql: args.get("sql").and_then(Value::as_str).map(str::to_string),
+            name: ["name", "path", "file"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).map(str::to_string),
+            request: None,
         };
         let runs = CodeRuns::global(cx);
         runs.update(cx, |r, cx| {
@@ -120,7 +123,18 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         tag_tabs(client, id, n, tool, sha.clone(), saved.clone(), cx);
     });
     let result = match tool {
-        "codemode.save" | "codemode.list" | "codemode.get" | "codemode.remove" | "codemode.run" => cx.update(|cx| saved_code(client, id, tool, &args, cx)),
+        "codemode.save" | "codemode.list" | "codemode.get" | "codemode.remove" | "codemode.run" => cx.update(|cx| {
+            let result = saved_code(client, id, tool, &args, cx);
+            // A step like any other (decision 4): its line in the agent's
+            // terminal place on the Agent page, with what it was told.
+            let step = record_saved_step(client, tool, &args, &result, cx);
+            result.map(|mut v| {
+                if let (Some(step), Some(o)) = (step, v.as_object_mut()) {
+                    o.insert("step".into(), json!(step));
+                }
+                v
+            })
+        }),
         _ => super::super::tools::run(client, tool, &args, t, cx).await,
     };
     // The step ends.
@@ -342,6 +356,56 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
     }
+}
+
+/// What a saved-code step says on its line: "Saved code 'Table sizes' for
+/// reuse" (PHASE17, saved code).
+pub(crate) fn saved_step_title(tool: &str, name: &str) -> String {
+    match tool {
+        "codemode.save" => format!("Saved code '{name}' for reuse"),
+        "codemode.run" => format!("Ran saved code '{name}'"),
+        "codemode.get" => format!("Read saved code '{name}'"),
+        "codemode.remove" => format!("Removed saved code '{name}'"),
+        _ => "Listed the saved code".to_string(),
+    }
+}
+
+/// Records a saved-code step on the agent's terminal's connection (its
+/// latest terminal), with what the agent was told; its step number there.
+fn record_saved_step(client: ClientId, tool: &str, args: &Value, result: &Result<Value, AgentError>, cx: &mut gpui_kit::App) -> Option<u32> {
+    use crate::agent_steps::{AgentSteps, Entry, Told};
+    let hub = Hub::try_global(cx)?;
+    let (agent, tab) = {
+        let h = hub.read(cx);
+        (h.client_name(client)?, h.terminals(client).last().cloned()?)
+    };
+    let connection = tab.read(cx).connection();
+    let name = super::super::tools::str_arg(args, "name").unwrap_or("").trim().to_string();
+    let reason = super::super::tools::str_arg(args, "reason").unwrap_or("").to_string();
+    let (answer, outcome, failed) = match result {
+        Ok(v) => (v.clone(), None, false),
+        Err(e) => (e.to_json(), Some(super::super::record::outcome_of(e.code)), true),
+    };
+    let steps = AgentSteps::global(cx);
+    Some(steps.update(cx, |s, cx| {
+        let step = s.next_step(connection);
+        let entry = Entry {
+            step: Some(step),
+            by: jnana_terminal::RunBy::Agent,
+            actor: Some(agent),
+            title: saved_step_title(tool, &name),
+            reason,
+            tab: Some(tab.downgrade()),
+            outcome,
+            ..Entry::default()
+        };
+        let mut told_answer = answer;
+        if let Some(o) = told_answer.as_object_mut() {
+            o.insert("step".into(), json!(step));
+        }
+        s.push_told(connection, entry, Told { sub: String::new(), answer: told_answer.to_string(), at: Local::now(), failed }, cx);
+        step
+    }))
 }
 
 /// How long the waits tick looks again.

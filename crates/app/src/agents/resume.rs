@@ -183,7 +183,21 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
     let requests = hub.read(cx).requests.of_session(token);
     // 17g: resume keeps the session's name (the user's rename included).
     let agent_name = hub.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone());
-    json!({ "session": token, "name": agent_name, "terminals": terminals, "files": files, "requests": requests, "notes": notes })
+    // 17b (decision 13): code runs that ended while it was away (stopped
+    // because it left, or by Jnana's quit), each told once.
+    let code_runs = super::code::told_on_resume(token, cx);
+    for run in &code_runs {
+        notes.push(format!(
+            "Code run {} ended while you were away: {}.",
+            run["run"].as_str().unwrap_or("?"),
+            run["message"].as_str().unwrap_or("it stopped")
+        ));
+    }
+    let mut out = json!({ "session": token, "name": agent_name, "terminals": terminals, "files": files, "requests": requests, "notes": notes });
+    if !code_runs.is_empty() {
+        out["code_runs"] = Value::Array(code_runs);
+    }
+    out
 }
 
 /// `list_tabs { resumable: true }`: the sessions of the same client name

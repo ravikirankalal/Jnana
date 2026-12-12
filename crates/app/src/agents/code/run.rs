@@ -59,6 +59,14 @@ pub struct Step {
     /// What it waits for while it waits for the user ("approval",
     /// "ask_to_run", "commit").
     pub waits_for: Option<&'static str>,
+    /// The statement it sends or hands over (`sql`), and its name, as the
+    /// call gave them: a paused answer's `request` says them.
+    pub sql: Option<String>,
+    pub name: Option<String>,
+    /// While it waits for the user: what for and where (the card or the
+    /// handed-over statement, its terminal or file, the statement), as a
+    /// paused answer's `pending[].request`.
+    pub request: Option<Value>,
 }
 
 /// How a run ended, in the app's words (the store's [`StoppedBy`] adds
@@ -109,6 +117,9 @@ pub struct Run {
     pub(super) handle: Option<RunHandle>,
     /// The saved code a `codemode.run` runs now (its name and hash).
     pub(super) saved: Vec<(String, String)>,
+    /// The agent got the run's end (a `codemode`, `wait` or `stop` answer);
+    /// until then `resume` tells it how the run ended.
+    pub told: bool,
 }
 
 impl Run {
@@ -185,6 +196,90 @@ impl Run {
     /// The band on the step rail: start, end, the spans it waited.
     pub fn band(&self) -> jnana_ui::RunBand {
         jnana_ui::RunBand { start: self.started, end: self.ended.as_ref().map(|e| e.at), waits: self.waits.clone() }
+    }
+}
+
+/// A run and steps for tests: no sandbox, no tabs.
+#[cfg(test)]
+pub(crate) fn test_run(id: u64) -> Run {
+    Run {
+        id: CodeRunId(id),
+        client: 1,
+        session: "as_test".into(),
+        client_name: "Claude Code".into(),
+        agent: "RaviBot".into(),
+        reason: "count today's orders".into(),
+        sha: "0".repeat(64),
+        started: Local::now(),
+        started_at: Instant::now(),
+        steps: Vec::new(),
+        waits: Vec::new(),
+        ended: None,
+        stopping: None,
+        connections: Vec::new(),
+        home: None,
+        terminals: Vec::new(),
+        files: Vec::new(),
+        limits_whole_run: Duration::from_secs(1800),
+        handle: None,
+        saved: Vec::new(),
+        told: false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
+    Step {
+        n,
+        tool: tool.into(),
+        reason: None,
+        started: Local::now(),
+        ended: end.map(|_| Local::now()),
+        end,
+        error: None,
+        block: None,
+        page_step: None,
+        waits_for: None,
+        sql: None,
+        name: None,
+        request: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `steps` counts every end and lists each step that did not end done
+    /// (never silent about a step, decision 21).
+    #[test]
+    fn steps_count_and_list_what_did_not_end_done() {
+        let mut run = test_run(3);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Done)), test_step(2, "run", Some(StepEnd::Refused)), test_step(3, "ask_to_run", Some(StepEnd::Declined)), test_step(4, "run", None)];
+        assert_eq!(run.counts(), (1, 1, 1, 0));
+        let s = run.steps_json();
+        assert_eq!((s["done"].as_u64(), s["refused"].as_u64(), s["declined"].as_u64(), s["failed"].as_u64()), (Some(1), Some(1), Some(1), Some(0)));
+        let not_done: Vec<u64> = s["not_done"].as_array().unwrap().iter().map(|v| v["step"].as_u64().unwrap()).collect();
+        assert_eq!(not_done, vec![2, 3]);
+        assert_eq!(run.current().map(|s| s.n), Some(4), "the step still running");
+        assert!(run.is_live());
+    }
+
+    #[test]
+    fn a_run_waits_while_its_last_wait_is_open() {
+        let mut run = test_run(4);
+        assert!(!run.waiting());
+        run.waits.push((Local::now(), None));
+        assert!(run.waiting());
+        run.waits[0].1 = Some(Local::now());
+        assert!(!run.waiting());
+    }
+
+    #[test]
+    fn durations_read_short() {
+        assert_eq!(short_duration(Duration::from_secs(6)), "6 s");
+        assert_eq!(short_duration(Duration::from_secs(150)), "2 min");
+        assert_eq!(short_duration(Duration::from_secs(3900)), "1 h 5 min");
     }
 }
 

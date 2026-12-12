@@ -412,8 +412,24 @@ mod tests {
         assert_eq!(hits[0].path, "jnana.run");
         assert!(api().search("zebra").is_empty());
         let all = api().search("");
-        assert_eq!(all.len(), 5, "three tools and two codemode functions");
+        assert_eq!(all.len(), 3 + CODEMODE_FNS.len(), "three tools and the codemode functions");
         assert_eq!(api().search("describe")[0].path, "codemode.describe");
+    }
+
+    /// Saved code (decision 4): codemode.save, run, list, get and remove
+    /// are described and found like the rest.
+    #[test]
+    fn saved_code_functions_are_described() {
+        let names: Vec<&str> = CODEMODE_FNS.iter().map(|(n, _, _)| *n).collect();
+        assert_eq!(names, ["search", "describe", "save", "run", "list", "get", "remove"]);
+        for name in &names {
+            let d = api().describe(&format!("codemode.{name}")).unwrap_or_else(|| panic!("codemode.{name}"));
+            assert!(d.starts_with("declare const codemode: {"), "{d}");
+            assert!(d.contains(&format!("{name}(")), "{d}");
+        }
+        assert!(api().describe("codemode.nope").is_none());
+        assert!(api().describe("codemode").unwrap().contains("save(name: string"));
+        assert!(api().search("saved").iter().any(|h| h.path.starts_with("codemode.")));
     }
 
     #[test]
