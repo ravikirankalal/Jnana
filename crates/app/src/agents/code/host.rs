@@ -125,9 +125,10 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     let result = match tool {
         "codemode.save" | "codemode.list" | "codemode.get" | "codemode.remove" | "codemode.run" => cx.update(|cx| {
             let result = saved_code(client, id, tool, &args, cx);
-            // A step like any other (decision 4): its line in the agent's
-            // terminal place on the Agent page, with what it was told.
-            let step = record_saved_step(client, tool, &args, &result, cx);
+            // A step like any other (decision 4): its note line in the
+            // agent's terminal, and its entry on the Agent page with what
+            // it was told.
+            let step = record_saved_step(client, jnana_terminal::CodeRunStep::new(id.to_string(), n), tool, &args, &result, cx);
             result.map(|mut v| {
                 if let (Some(step), Some(o)) = (step, v.as_object_mut()) {
                     o.insert("step".into(), json!(step));
@@ -371,8 +372,9 @@ pub(crate) fn saved_step_title(tool: &str, name: &str) -> String {
 }
 
 /// Records a saved-code step on the agent's terminal's connection (its
-/// latest terminal), with what the agent was told; its step number there.
-fn record_saved_step(client: ClientId, tool: &str, args: &Value, result: &Result<Value, AgentError>, cx: &mut gpui_kit::App) -> Option<u32> {
+/// latest terminal), with what the agent was told, and prints its note
+/// line in that terminal; its step number there.
+fn record_saved_step(client: ClientId, code_run: jnana_terminal::CodeRunStep, tool: &str, args: &Value, result: &Result<Value, AgentError>, cx: &mut gpui_kit::App) -> Option<u32> {
     use crate::agent_steps::{AgentSteps, Entry, Told};
     let hub = Hub::try_global(cx)?;
     let (agent, tab) = {
@@ -386,16 +388,21 @@ fn record_saved_step(client: ClientId, tool: &str, args: &Value, result: &Result
         Ok(v) => (v.clone(), None, false),
         Err(e) => (e.to_json(), Some(super::super::record::outcome_of(e.code)), true),
     };
+    let title = saved_step_title(tool, &name);
     let steps = AgentSteps::global(cx);
+    let step = steps.update(cx, |s, _| s.next_step(connection));
+    // Its line in the terminal, like any step's head (a failed one says so).
+    let text = if failed { format!("{title}: failed") } else { title.clone() };
+    let block = tab.update(cx, |t, cx| t.push_agent_note(&text, Some(step), Some(code_run), cx));
     Some(steps.update(cx, |s, cx| {
-        let step = s.next_step(connection);
         let entry = Entry {
             step: Some(step),
             by: jnana_terminal::RunBy::Agent,
             actor: Some(agent),
-            title: saved_step_title(tool, &name),
+            title,
             reason,
             tab: Some(tab.downgrade()),
+            block,
             outcome,
             ..Entry::default()
         };
