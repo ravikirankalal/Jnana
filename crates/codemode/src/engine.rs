@@ -16,12 +16,14 @@ use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
+use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::context::EvalOptions;
 use rquickjs::promise::PromiseState;
 use rquickjs::{Context, Ctx, Function, Object, Promise, Runtime, Value as JsValue};
@@ -134,11 +136,13 @@ impl Engine {
 
     fn run_inner(&self, code: &str, host: &dyn Host, ctl: &Arc<Control>, state: &Rc<RefCell<State>>) -> RunOutcome {
         let limits = self.limits;
-        let rt = match Runtime::new() {
+        // The heap is capped by Jnana's allocator (not QuickJS's own limit),
+        // which says when it refused: the memory stop is then certain.
+        let refused = Arc::new(AtomicBool::new(false));
+        let rt = match Runtime::new_with_alloc(Capped { limit: limits.memory_bytes, used: 0, refused: refused.clone() }) {
             Ok(rt) => rt,
             Err(e) => return internal_error(format!("Jnana could not start JavaScript: {e}")),
         };
-        rt.set_memory_limit(limits.memory_bytes);
         let handler_ctl = ctl.clone();
         rt.set_interrupt_handler(Some(Box::new(move || handler_ctl.check(&limits).is_some())));
         let context = match Context::full(&rt) {
@@ -149,11 +153,10 @@ impl Engine {
             Err(e) => return internal_error(format!("Jnana could not start JavaScript: {e}")),
         };
         let end = context.with(|ctx| self.drive(ctx, code, host, ctl, state));
-        // QuickJS out of memory while already out of memory throws `null`
-        // (it can't allocate the error): read it as the memory limit when
-        // the heap is near it.
+        // A run that failed after the allocator refused memory ran out of
+        // it (QuickJS then often throws `null`: it can't allocate the error).
         let end = match end {
-            End::Fail(e) if e.code == "code_error" && e.message == "Uncaught null" && near_limit(rt.memory_usage().malloc_size, limits.memory_bytes) => {
+            End::Fail(_) if refused.load(Ordering::Relaxed) => {
                 ctl.stop(StopBy::Limit(LimitKind::Memory));
                 End::Stop(StopBy::Limit(LimitKind::Memory), None)
             }
@@ -489,10 +492,80 @@ impl Logs {
     }
 }
 
-/// Whether a heap of `used` bytes is near the `limit` (half or more: the
-/// garbage of the failed run is not collected yet, so this errs high).
-fn near_limit(used: i64, limit: usize) -> bool {
-    used >= 0 && (used as u128) * 2 >= limit as u128
+/// The run's allocator: Rust's, capped at the Memory limit. It counts what
+/// it hands out and marks `refused` when an allocation would pass the cap.
+struct Capped {
+    limit: usize,
+    used: usize,
+    refused: Arc<AtomicBool>,
+}
+
+impl Capped {
+    fn fits(&mut self, more: usize) -> bool {
+        let fits = self.used.checked_add(more).is_some_and(|n| n <= self.limit);
+        if !fits {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        fits
+    }
+}
+
+// SAFETY: every call goes to RustAllocator, which keeps the trait's
+// contract; this only counts sizes and may return null (allowed).
+unsafe impl Allocator for Capped {
+    fn alloc(&mut self, size: usize) -> *mut u8 {
+        if size == 0 || !self.fits(size) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.alloc(size);
+        if !p.is_null() {
+            self.used += unsafe { RustAllocator::usable_size(p) };
+        }
+        p
+    }
+
+    fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
+        let Some(total) = count.checked_mul(size) else { return std::ptr::null_mut() };
+        if total == 0 || !self.fits(total) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.calloc(count, size);
+        if !p.is_null() {
+            self.used += unsafe { RustAllocator::usable_size(p) };
+        }
+        p
+    }
+
+    unsafe fn dealloc(&mut self, ptr: *mut u8) {
+        if ptr.is_null() {
+            return;
+        }
+        self.used = self.used.saturating_sub(unsafe { RustAllocator::usable_size(ptr) });
+        unsafe { RustAllocator.dealloc(ptr) }
+    }
+
+    unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
+        if ptr.is_null() {
+            return self.alloc(new_size);
+        }
+        if new_size == 0 {
+            unsafe { self.dealloc(ptr) };
+            return std::ptr::null_mut();
+        }
+        let old = unsafe { RustAllocator::usable_size(ptr) };
+        if new_size > old && !self.fits(new_size - old) {
+            return std::ptr::null_mut();
+        }
+        let p = unsafe { RustAllocator.realloc(ptr, new_size) };
+        if !p.is_null() {
+            self.used = self.used.saturating_sub(old) + unsafe { RustAllocator::usable_size(p) };
+        }
+        p
+    }
+
+    unsafe fn usable_size(ptr: *mut u8) -> usize {
+        unsafe { RustAllocator::usable_size(ptr) }
+    }
 }
 
 enum End {

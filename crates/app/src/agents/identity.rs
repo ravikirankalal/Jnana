@@ -267,9 +267,12 @@ mod tests {
         let a = s.issue("Claude Code", "/bin/claude", 1, at(0));
         let b = s.issue("Claude Code", "/bin/claude", 2, at(0));
         register(&mut s, &a, &json!({ "name": "OrdersBot" }), at(1)).unwrap();
-        let e = register(&mut s, &b, &json!({ "name": "ordersbot" }), at(1)).unwrap_err();
+        // Names compare without case ("ORDERSBot" is OrdersBot); an
+        // all-lower "ordersbot" would break the rule first (bad_args).
+        let e = register(&mut s, &b, &json!({ "name": "ORDERSBot" }), at(1)).unwrap_err();
         assert_eq!(e.code, Code::NameTaken);
-        assert_eq!(e.hint.as_deref(), Some("use another name, e.g. Orders2Bot"));
+        assert_eq!(e.hint.as_deref(), Some("use another name, e.g. ORDERS2Bot"), "built from the name asked for");
+        assert_eq!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(1)).unwrap_err().hint.as_deref(), Some("use another name, e.g. Orders2Bot"));
         // It left: still taken within its 15-minute grace.
         s.detach(1, at(2));
         assert_eq!(register(&mut s, &b, &json!({ "name": "OrdersBot" }), at(10)).unwrap_err().code, Code::NameTaken);
