@@ -177,7 +177,9 @@ fn matches(e: &ActivityEntry, words: &[String]) -> bool {
     let sql = e.sql.to_lowercase();
     let name = e.name.as_deref().unwrap_or_default().to_lowercase();
     let tables = tables_label(&e.sql).unwrap_or_default().to_lowercase();
-    words.iter().all(|w| sql.contains(w) || name.contains(w) || tables.contains(w))
+    // The agent as shown: its registered name, else the program's.
+    let agent = e.agent.as_ref().map(|a| a.agent_name.as_deref().unwrap_or(&a.name).to_lowercase()).unwrap_or_default();
+    words.iter().all(|w| sql.contains(w) || name.contains(w) || tables.contains(w) || agent.contains(w))
 }
 
 impl QueryGroup {
@@ -475,5 +477,15 @@ mod tests {
         assert_eq!(g.name(), Some("Refunds in the last 7 days"));
         assert_eq!(g.agent().as_deref(), Some("Claude Code"));
         assert_eq!(g.runs_label(), None, "one run: no count");
+    }
+
+    #[test]
+    fn the_filter_and_the_row_use_the_agents_registered_name() {
+        let mut e = entry(1, Origin::User, "select 1", 5, true);
+        e.agent = Some(AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() });
+        let entries = vec![e];
+        assert_eq!(build(&entries, false, "ravibot").len(), 1);
+        let Row::Query(g) = &build(&entries, false, "")[0] else { panic!() };
+        assert_eq!(g.agent().as_deref(), Some("RaviBot"));
     }
 }
