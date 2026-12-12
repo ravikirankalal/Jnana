@@ -1464,8 +1464,10 @@ impl TerminalTab {
         let line = self.agent_line()?;
         let name = self.agent_display_name()?;
         let theme = cx.theme();
+        // Phase 18 (14): while it types, the part typed so far, coloured as
+        // the whole (final) statement colours it.
         let styles = self.sql_styles(&line.text, theme);
-        let text = line.text.clone();
+        let text = line.shown_text().to_string();
         let len = text.len();
         let (query_size, query_h) = query_type(theme);
         // Phase 18 (10): the agent's line has the blue ❯ and, recalled from
