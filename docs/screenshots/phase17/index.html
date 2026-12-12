@@ -1,0 +1,171 @@
+<title>Phase 17 QA screenshots</title>
+<meta name="claude:search" content="A contact sheet of the screenshots taken while testing Jnana's Phase 17 code mode, grouped by QA pass. Each shot has a caption saying what it shows, and shots that caught a bug since fixed are marked. Click a shot to see it full size. Like a photo contact sheet or a QA review board.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a review board for one person checking QA evidence
+   IDEA a photographer's contact sheet: frames in rows, each with its number and a grease-pencil mark on the bad ones
+   PICTURE the screenshots themselves, large, in a dense grid
+   COLOUR ice ground, ink text, one hot pink for "caught a bug"
+   TYPE Space Grotesk 500 for titles + Inter
+   LAYOUT title and pass filter across the top; then one band per pass with its summary and a 3-column grid (2 at 720px, 1 on phones) */
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--ink:light-dark(#06222e,#e6f4f8);--muted:light-dark(#3d5b67,#9cbcc7);--card:light-dark(#ffffff,#0c2f3d);--edge:light-dark(#b9d9e3,#1d4a5b);--pink:#ff2e7e;--ok:light-dark(#0a7a5a,#4fd1a5)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(20px,3vw,40px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:500 clamp(32px,4.4vw,48px)/1.05 "Space Grotesk",system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 10px}
+h2{font:500 26px/1.15 "Space Grotesk",system-ui,sans-serif;letter-spacing:-.01em;margin:0 0 6px}
+.lede{max-width:68ch;margin:0;color:var(--muted)}
+.head{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:end;justify-content:space-between}
+.tally{display:flex;gap:24px;flex-wrap:wrap}
+.tally b{display:block;font:600 34px/1 "Space Grotesk",system-ui,sans-serif}
+.tally span{font-size:13px;color:var(--muted)}
+.tally .bug b{color:var(--pink)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.filters button{font:500 14px Inter,system-ui,sans-serif;min-height:40px;padding:0 16px;border-radius:20px;border:1px solid var(--edge);background:var(--card);color:var(--ink);cursor:pointer}
+.filters button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.filters button:focus-visible,.shot button:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.pass{border-top:1px solid var(--edge)}
+.pass p{margin:0 0 18px;max-width:72ch;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.grid{grid-template-columns:minmax(0,1fr)}}
+.shot{margin:0;background:var(--card);border:1px solid var(--edge);border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.shot button{all:unset;cursor:zoom-in;display:block;aspect-ratio:16/10;background:var(--edge)}
+.shot img{width:100%;height:100%;object-fit:cover;object-position:top left;display:block}
+.shot figcaption{padding:10px 12px 12px;font-size:14px;line-height:1.45}
+.shot .n{font:600 13px Inter,system-ui,sans-serif;color:var(--muted);overflow-wrap:anywhere}
+.shot.bug{border-color:var(--pink);box-shadow:inset 0 0 0 1px var(--pink)}
+.mark{display:inline-block;margin-top:6px;font-size:13px;font-weight:600;color:var(--pink)}
+.fixed{color:var(--muted);font-size:13px;display:block}
+dialog{border:0;padding:0;max-width:min(96vw,1800px);max-height:94vh;background:var(--card);color:var(--ink);border-radius:8px}
+dialog::backdrop{background:rgba(6,34,46,.8)}
+dialog img{display:block;max-width:100%;max-height:calc(94vh - 56px);margin:0 auto}
+.bar{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:8px 12px;font-size:14px}
+.bar button{font:500 14px Inter,system-ui,sans-serif;min-height:40px;padding:0 14px;border-radius:6px;border:1px solid var(--edge);background:var(--bg);color:var(--ink);cursor:pointer}
+.empty{color:var(--muted)}
+</style>
+
+<section class="band"><div class="wrap">
+  <div class="head">
+    <div>
+      <h1>Phase 17 QA screenshots</h1>
+      <p class="lede">Every shot taken while testing code mode on branch phase17/codemode, at 2x, in four passes. Shots ringed in pink caught a bug; the note under each says what it was and the commit that fixed it. Click any shot to see it full size.</p>
+    </div>
+    <div class="tally" id="tally"></div>
+  </div>
+  <div class="filters" role="group" aria-label="Show">
+    <button id="f-all" aria-pressed="true" data-f="all">All shots</button>
+    <button id="f-bug" aria-pressed="false" data-f="bug">Only shots that caught a bug</button>
+    <button id="f-last" aria-pressed="false" data-f="last">Final pass only</button>
+  </div>
+</div></section>
+
+<main id="passes"></main>
+
+<dialog id="zoom"><div class="bar"><span id="zcap"></span><button id="zclose" type="button">Close</button></div><img id="zimg" alt=""></dialog>
+
+<script>
+{
+const P=[
+ {id:"p1",t:"Pass 1 · dark theme",d:"First build with batch B. Checked every board on the canvas against the app.",s:[
+  ["17-01-first-connection-dark","First-connection dialog: the agent registers a name ending in Bot."],
+  ["17-02-agent-mode-dialog-dark","Agent mode dialog for a terminal."],
+  ["17-03-running-dark","Running code: header, strip with RunMark, step rail."],
+  ["17-04-completed-dark","Completed run header."],
+  ["17-05-tabs-dark","File and table tabs held by the agent, two-row strips."],
+  ["17-06-delete-card-dark","delete_file card: Don't delete (focused) and Delete."],
+  ["17-07-stopped-by-user-dark","Run stopped by the user."],
+  ["17-08-limit-dark","Run stopped at a limit."],
+  ["17-09-activity-dark","Results' Activity grouped by code run."],
+  ["17-10-activity-run-open-dark","A run opened in Activity: AnswerFacts instead of JSON."],
+  ["17-11-table-tab-dark","Table tab opened by open_table."],
+  ["17-11-tabs-edit-dark","Pending cell edit with the Agent tint."],
+  ["17-12-prefs-dark","Preferences › Agents."],
+  ["17-12-prefs-agents-dark","Agents page: access rows.","Was: Read only note pushed its button out of the row.","Fixed in 3a59deb"],
+  ["17-12-prefs-agents-limits-dark","Code run limits: time, whole run, memory, steps."],
+  ["17-13-memory-error-dark","Memory field with an out-of-range value.","Showed 50 instead of what was typed.","Fixed in 3a59deb"],
+  ["17-14-agentdetails-dark","AgentDetails popover."],
+  ["17-20-after-dialog-dark","Round-1 recheck: after the agent mode dialog."],
+  ["17-21-agent-mode-dialog-after-dark","Round-1 recheck: agent mode dialog (now the light theme)."],
+  ["17-22-delete-card-after-dark","Round-1 recheck: delete card."],
+  ["17-23-after-stop-dark","Round-1 recheck: after Stop."]]},
+ {id:"p2",t:"Pass 2 · light theme",d:"After the round-2 fixes. First look at the light theme, LineDiff, folded runs, rename and Needs you.",s:[
+  ["17-30-waiting-needsyou-light","Run waiting on a delete card: header, strip, Needs you."],
+  ["17-31-needsyou-light","Needs you list: RaviBot asks to delete old.sql."],
+  ["17-32-run-link-light","Code run link in the Agent header.","The link did nothing when clicked.","Fixed in 993967b"],
+  ["17-33-terminal-light","Terminal note line: saved code for reuse."],
+  ["17-34-pill-click-light","AgentDetails opened from the status pill."],
+  ["17-35-rename-light","Rename… in AgentDetails."],
+  ["17-36-renamed-light","After renaming to OpsBot.","Needs you, terminal blocks and the legend still said RaviBot.","Fixed in 8d26451, ed1bcac, 993967b"],
+  ["17-37-rename-invalid-light","A name that isn't one word ending in Bot is refused."],
+  ["17-38-renamed-back-light","Renamed back to RaviBot."],
+  ["17-39-activity-all-light","Agent activity, all runs."],
+  ["17-40-folded-run-open-light","A 16-step run folded: Steps 1 to 8 · Show 8 more."],
+  ["17-41-activity-scrolled-light","Agent activity scrolled."],
+  ["17-42-linediff-light","LineDiff for an edit_file step.","Long lines cut off with …; removed line had no number.","Fixed in 9bc04ee, 993967b"],
+  ["17-43-file-tint-light","Changed lines in a file tab with the 2 px Agent bar.","Tint covered only the text width.","Fixed in ed1bcac"],
+  ["17-44-stopped-light","Run stopped by the user.","Table loaded from an empty schema; header said 16 steps, 14 ran.","Fixed in 993967b"],
+  ["17-45-activity-stopped-light","Activity after the stop.","SELECT * FROM \"\".orders failed; delete counted as declined.","Fixed in 993967b"],
+  ["17-46-prefs-agents-light","Preferences › Agents: row no longer overflows."],
+  ["17-47-prefs-coderuns-light","Agents saved 2 pieces of code for reuse · Clear."],
+  ["17-48-memory-error-light","Memory 500 kept with its error: Between 16 and 256 MB."]]},
+ {id:"p3",t:"Pass 3 · light theme",d:"After the pass-2 fixes. Found the Esc safety bug.",s:[
+  ["17-50-start-light","Start view."],
+  ["17-51-agent-mode-light","Agent mode dialog: open_terminal now counts as waiting."],
+  ["17-52-paused-delete-light","Paused on a delete card: every strip says Waiting for your OK."],
+  ["17-53-table-strip-light","open_table(\"orders\") loads public.orders; pending cell tint and bar."],
+  ["17-54-file-strip-light","File strip while the run waits.","Step chip showed a different number on each tab.","Fixed in d1206bc"],
+  ["17-55-activity-diff-light","LineDiff wraps; removed line shows its old number."],
+  ["17-56-run-link-light","Run link now jumps to the waiting step."],
+  ["17-57-agent-details-light","AgentDetails from the pill.","Long SQL fact squeezed into a narrow column.","Fixed in c3f1d3d"],
+  ["17-58-renamed-light","After rename to OpsBot.","The open delete card still said RaviBot.","Fixed in c74dad3"],
+  ["17-59-needs-you-renamed-light","Needs you after rename.","Esc to close AgentDetails answered the delete card as Don't delete.","Fixed in c74dad3, c3f1d3d"],
+  ["17-60-terminal-renamed-light","Terminal after rename.","Restored terminal titled Claude Code · Terminal.","Fixed in c3f1d3d"],
+  ["17-61-second-run-waiting-light","Second run waiting."],
+  ["17-62-stopped-light","Stopped header: 2 steps ran."],
+  ["17-63-activity-stopped-light","Agent activity after the stop.","Cut-off delete read No answer; head said 3 steps.","Fixed in c3f1d3d, d1206bc"]]},
+ {id:"p4",t:"Pass 4 · light theme · final",d:"Final check on the 06:52 build. All pass-3 items confirmed fixed; two low items found and fixed after.",s:[
+  ["17-70-start-light","Start view."],
+  ["17-71-paused-light","Run paused on a delete card."],
+  ["17-72-renamed-popover-light","Rename in AgentDetails while the card waits."],
+  ["17-73-after-esc-1-light","After Esc in the popover: the card still asks."],
+  ["17-74-popover-open-light","AgentDetails open again, no rename."],
+  ["17-75-after-esc-2-light","After Esc: the card still asks."],
+  ["17-76-tab-light","File tab: Step 6 chip matches the text."],
+  ["17-77-tab-light","Table tab: Step 6 chip matches the text."],
+  ["17-78-card-focus-light","Focus on the card's Don't delete."],
+  ["17-78-tab-light","Tab view with the card focused."],
+  ["17-79-esc-card-light","Esc on the card: Not deleted, you chose Don't delete.","After the run ended the chip read Step 7.","Fixed in ae4d895"],
+  ["17-80-run22-pending-light","Run c22 waiting on a delete."],
+  ["17-81-stopped-light","Stopped: 1 step ran · 1 done, the rest not run; delete shows Not run.","Chip read Step 9 after the run.","Fixed in ae4d895"],
+  ["17-82-terminal-run-light","open_terminal reuses Terminal 1 and counts as done."],
+  ["17-83-activity-long-light","Agent activity with a long query."]]}
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const all=P.flatMap(p=>p.s), bugs=all.filter(s=>s[2]);
+document.getElementById('tally').innerHTML=`<div><b>${all.length}</b><span>shots</span></div><div><b>${P.length}</b><span>passes</span></div><div class="bug"><b>${bugs.length}</b><span>caught a bug, all fixed</span></div>`;
+const main=document.getElementById('passes');
+function render(f){
+  const ps=f==='last'?P.slice(-1):P;
+  main.innerHTML=ps.map(p=>{
+    const s=f==='bug'?p.s.filter(x=>x[2]):p.s;
+    if(!s.length)return '';
+    return `<section class="band pass"><div class="wrap"><h2>${esc(p.t)}</h2><p>${esc(p.d)}</p><div class="grid">${s.map(x=>`<figure class="shot${x[2]?' bug':''}"><button type="button" data-src="shots/${esc(x[0])}.png" data-cap="${esc(x[0])}: ${esc(x[1])}" aria-label="Open ${esc(x[0])} full size"><img loading="lazy" src="shots/${esc(x[0])}.png" alt="${esc(x[1])}"></button><figcaption><span class="n">${esc(x[0])}</span><br>${esc(x[1])}${x[2]?`<br><span class="mark">Caught: ${esc(x[2])}</span><span class="fixed">${esc(x[3])}</span>`:''}</figcaption></figure>`).join('')}</div></div></section>`;
+  }).join('')||'<section class="band"><div class="wrap empty">No shots match.</div></section>';
+}
+render('all');
+document.querySelectorAll('.filters button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.filters button').forEach(o=>o.setAttribute('aria-pressed',o===b?'true':'false'));
+  render(b.dataset.f);
+}));
+const dlg=document.getElementById('zoom'),zi=document.getElementById('zimg'),zc=document.getElementById('zcap');
+main.addEventListener('click',e=>{const b=e.target.closest('.shot button');if(!b)return;zi.src=b.dataset.src;zi.alt=b.dataset.cap;zc.textContent=b.dataset.cap;try{dlg.showModal()}catch(_){}});
+document.getElementById('zclose').addEventListener('click',()=>dlg.close());
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
+}
+</script>
