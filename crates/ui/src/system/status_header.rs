@@ -48,6 +48,9 @@ const MARK_W: f32 = 0.8;
 const MARK_H: f32 = 1.3333;
 /// The rail sits under the title, past the status mark (20 px).
 const UNDER_TITLE: f32 = 1.3333;
+/// The finished terminals' words keep this much room beside their button;
+/// with less, the button wraps under them.
+const FINISHED_MIN_W: f32 = 10.0;
 
 impl StatusHeader {
     /// "Agent", "Shop". `id` is unique per header; its words derive theirs
@@ -221,15 +224,26 @@ impl RenderOnce for StatusHeader {
             .children(self.hold)
             .children(self.allow.map(|allow| h_flex().child(allow)))
             .children(self.finished.map(|(text, action)| {
+                // One line that truncates; in a narrow panel the button
+                // wraps under it (QA, phase 18: the words had no width left
+                // beside the button and ran down the panel a letter a line).
                 h_flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .pt_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(Icon::new(AppIcon::Terminal).small().text_color(theme.muted_foreground))
-                    .child(words(text).id(id("finished")).flex_1().min_w_0().text_xs().text_color(theme.muted_foreground))
-                    .child(action_button(action))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(rems(FINISHED_MIN_W))
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(AppIcon::Terminal).small().flex_none().text_color(theme.muted_foreground))
+                            .child(words(text).id(id("finished")).flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground)),
+                    )
+                    .child(action_button(action).flex_none())
             }))
     }
 }
