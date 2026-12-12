@@ -92,3 +92,16 @@ Re-run on the 15:17 binary (typing takes 2 s, painted every frame):
 | N6 bytea muted | N6N7-pg-light-v4 | FAIL: `\xdeadbeef` in ink, not muted |
 | N7 0-row header rule | N6N7-pg-light-v4 | PASS |
 | Strip chip on MariaDB and Oracle | none | not re-checked (the agent daemon was connected to the Postgres app only) |
+
+## Pass 5 (build 16:44, head b1b0cb6, Postgres shop-dev, 2x)
+
+| Case | Shot | Verdict |
+|---|---|---|
+| I08 at 550 px, dark | I08-pg-dark-v5 | PASS: front tab in view with its name; strip keeps name, state and menu while the sentence is dropped. Minor: status bar left reads "PostgreS" (version text cut) at that width |
+| T10 `"id"` in ink, dark | T10-pg-dark-v5 | PASS |
+| T10 `"id"` in ink, light | T10-pg-light-v5 | PASS |
+| T04 / N2 wrap with hanging indent, no clipping, dark | T04-pg-dark-v5, N2-pg-dark-v5 | PASS |
+| N5 failed-transaction bar, light | N5-pg-light-v5 | PASS: "its UPDATE of 2 rows can't be committed", bar full width |
+| N6 bytea muted, light | N6-pg-light-v5 | PASS: `\xdeadbeef` is the muted grey, same as "(1 row)" |
+| A09 late Allow, dark | A09-pg-dark-v5 | PASS: "c53 · step 1", "Ran after your OK", card "Code run c53 completed at 17:11 · 1 step (1 done)" (minor: 17:11 vs the block's 17:12, since the run ended while waiting) |
+| Strip chip on MariaDB and Oracle | none | not re-checked (agent bridge not brought up on those connections) |
