@@ -11,7 +11,7 @@ pub mod run;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::{App, AppContext as _, AsyncApp};
 use jnana_codemode::{Api, Engine, Finished, LimitKind, Limits, RunOutcome as Outcome, StopBy, ToolSpec};
 use jnana_db::agents::code_runs::{CodeStore, NewRun, RunOutcome, StoppedBy};
@@ -977,9 +977,15 @@ fn run_tally_words(run: &Run) -> Option<String> {
 /// time it ran, so the run's (true) end time doesn't read as wrong next to
 /// a later step (QA pass 5, A09). `None` in every other case.
 pub(crate) fn last_ran_words(run: &Run) -> Option<String> {
+    last_ran(run).map(|last| format!(", last ran {}", crate::agent_status::clock(last)))
+}
+
+/// When the run's last step ran, if a step was answered after the run
+/// ended and so ran later than its end; `None` otherwise.
+fn last_ran(run: &Run) -> Option<DateTime<Local>> {
     let ended = run.ended.as_ref()?.at;
     let last = run.steps.iter().filter_map(|s| s.ended).max()?;
-    (run.answered_late && last > ended).then(|| format!(", last ran {}", crate::agent_status::clock(last)))
+    (run.answered_late && last > ended).then_some(last)
 }
 
 /// "1 done, 2 failed": the counts that aren't zero, when some step did not
@@ -1089,8 +1095,9 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
             }),
             not_run,
             told: run.ended.as_ref().map(|e| e.answer.clone()),
-            // Fields added later (query-owner's last_ran, QA pass 5) are
-            // filled in when they land.
+            // QA pass 5 (A09): after a late answer, when its step ran.
+            last_ran: last_ran(run),
+            // A field added later starts empty rather than breaking this.
             ..Default::default()
         }
     };
@@ -1376,6 +1383,7 @@ mod tests {
         runs.runs[0].steps[0].ended = Some(ran);
         let last = format!(", last ran {}", crate::agent_status::clock(ran));
         assert_eq!(last_ran_words(&runs.runs[0]).as_deref(), Some(last.as_str()));
+        assert_eq!(last_ran(&runs.runs[0]), Some(ran), "Activity's summary gets it too");
         assert_eq!(run_head_words(&runs.runs[0]).1, Some(format!("Completed · 1 done{last}")));
         // A run whose steps all ended done in time keeps its plain outcome.
         let mut plain = test_run(50);
