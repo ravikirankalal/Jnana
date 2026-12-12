@@ -659,10 +659,20 @@ pub struct AgentSession {
     pub environment: String,
 }
 
+/// [`AgentSession::environment`] when the connection's own Read-only switch
+/// (not the environment's access) made the session read-only.
+pub const READ_ONLY_CONNECTION: &str = "a read-only connection";
+
 impl AgentSession {
     /// The refusal of a write on a read-only agent session (mockup "A write
     /// outside its access is refused").
     pub fn read_only_message(&self) -> String {
+        if self.environment == READ_ONLY_CONNECTION {
+            return format!(
+                "This connection is read-only, so agents may only read here. {} was told the same. To let agents write here, turn off Read-only in the connection’s Safety settings.",
+                self.name
+            );
+        }
         format!(
             "Agents have read-only access on {}. {} was told the same. To let agents write here, change {} in Preferences › Agents.",
             self.environment, self.name, self.environment

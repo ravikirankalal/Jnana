@@ -560,10 +560,17 @@ impl AgentPrefs {
             .clamp(*Self::TERMINALS_PER_CONNECTION.start(), *Self::TERMINALS_PER_CONNECTION.end())
     }
 
-    /// The access agents have on `profile`.
+    /// The access agents have on `profile`. A read-only connection (its
+    /// Safety switch) caps it at read-only: no agent may write where the
+    /// user can't, and the agent is told so up front, never offered a card
+    /// for a write that would then be refused (Phase 18 QA, bugs 2 and 3).
     pub fn access_to(&self, profile: &ConnectionProfile) -> AgentAccess {
         let own = self.per_connection.get(&profile.id).copied().filter(|_| profile.environment != Some(Environment::Production));
-        own.unwrap_or_else(|| self.access.get(profile.environment))
+        let access = own.unwrap_or_else(|| self.access.get(profile.environment));
+        match access {
+            AgentAccess::AskWrites | AgentAccess::ReadWrite if profile.read_only => AgentAccess::ReadOnly,
+            other => other,
+        }
     }
 
     /// The allowed client with this name and path.
@@ -586,7 +593,8 @@ impl AgentPrefs {
             AgentAccess::ReadOnly => true,
             AgentAccess::AskWrites | AgentAccess::ReadWrite => false,
         };
-        let environment = profile.environment.map_or("connections with no environment set", |e| e.label()).to_string();
+        let capped = read_only && profile.read_only;
+        let environment = if capped { crate::READ_ONLY_CONNECTION } else { profile.environment.map_or("connections with no environment set", |e| e.label()) }.to_string();
         let ask_writes = self.access_to(profile) == AgentAccess::AskWrites;
         Some(AgentSession { name: name.into(), read_only, ask_writes, environment })
     }
@@ -810,6 +818,27 @@ mod tests {
         assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
         p.environment = None;
         assert_eq!(AgentPrefs::default().access_to(&p), AgentAccess::AskWrites);
+    }
+
+    #[test]
+    fn a_read_only_connection_caps_agents_at_read_only() {
+        let mut prefs = AgentPrefs::default();
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.environment = Some(Environment::Local);
+        prefs.access.set(Some(Environment::Local), AgentAccess::ReadWrite);
+        p.read_only = true;
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadOnly);
+        let s = prefs.session_for("Claude Code", &p).unwrap();
+        assert!(s.read_only && !s.ask_writes);
+        assert!(s.read_only_message().starts_with("This connection is read-only, so agents may only read here."), "{}", s.read_only_message());
+        prefs.access.set(Some(Environment::Local), AgentAccess::AskWrites);
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadOnly);
+        prefs.access.set(Some(Environment::Local), AgentAccess::None);
+        assert_eq!(prefs.access_to(&p), AgentAccess::None, "never raised");
+        p.read_only = false;
+        prefs.access.set(Some(Environment::Local), AgentAccess::ReadWrite);
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadWrite);
+        assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
     }
 
     #[test]

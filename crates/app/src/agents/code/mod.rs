@@ -909,6 +909,7 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             line.push_str(&last_ran_words(run).unwrap_or_default());
             (e.at, line)
         }),
+        ended_warns: run.ended.as_ref().is_some_and(|e| e.stopped_by.is_none()) && run_had_trouble(run),
     };
     Some((facts, run.band()))
 }
@@ -1006,10 +1007,12 @@ fn count_words(c: &run::Tally) -> String {
     parts.join(", ")
 }
 
-/// A finished run whose steps failed or were refused is never Success.
+/// A finished run with a step that didn't end done (failed, refused,
+/// declined, stopped or still waiting) is never Success: "Completed · 0
+/// done, 1 not run" is no success (Phase 18 QA, bug 5).
 fn run_had_trouble(run: &Run) -> bool {
     let c = run.counts();
-    c.failed + c.refused > 0
+    c.failed + c.refused + c.declined + c.waiting + c.not_run > 0
 }
 
 /// The run that made the Agent page's step `page_step` on `connection`,
@@ -1307,6 +1310,11 @@ mod tests {
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 3 steps · "), "{meta}");
         assert_eq!(outcome.as_deref(), Some("Completed · 2 done, 1 declined"));
+        assert!(run_had_trouble(&run), "a declined step is no success");
+        run.steps[2].end = Some(StepEnd::Cancelled);
+        assert!(run_had_trouble(&run), "0 done, 1 not run is no success");
+        run.steps[2].end = Some(StepEnd::Done);
+        assert!(!run_had_trouble(&run));
         // N9: failed steps are said, never a plain Completed.
         run.steps[1].end = Some(StepEnd::Failed);
         run.steps[2].end = Some(StepEnd::Failed);

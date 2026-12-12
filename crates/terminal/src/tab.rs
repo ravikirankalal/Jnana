@@ -264,8 +264,8 @@ impl ConfirmBy {
             (ConfirmAnswer::RunAnyway, ConfirmBy::Key) => "Run anyway · you, Enter on the focused Run anyway button",
             (ConfirmAnswer::RunAnyway, _) => "Run anyway · you, button",
             (ConfirmAnswer::Esc, ConfirmBy::Esc) => "Not run · Esc",
-            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · Cancel button",
-            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · Enter on the focused Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · you chose Cancel",
+            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · you chose Cancel (Enter on it)",
             (ConfirmAnswer::Esc, ConfirmBy::OtherRun) => "Not run · you ran something else while Jnana asked",
             (ConfirmAnswer::Esc, ConfirmBy::Agent) => "Not run · the agent's stop left it",
         }
@@ -3247,7 +3247,8 @@ mod tests {
         assert_eq!(ConfirmBy::Click.line(RunAnyway), "Run anyway · you, button");
         assert_eq!(ConfirmBy::Key.line(RunAnyway), "Run anyway · you, Enter on the focused Run anyway button");
         assert_eq!(ConfirmBy::Esc.line(Esc), "Not run · Esc");
-        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · Cancel button");
+        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · you chose Cancel");
+        assert_eq!(ConfirmBy::Key.line(Esc), "Not run · you chose Cancel (Enter on it)");
         assert_eq!(ConfirmBy::OtherRun.line(Esc), "Not run · you ran something else while Jnana asked");
         assert_eq!(ConfirmBy::Agent.line(Esc), "Not run · the agent's stop left it");
         // Every way of leaving it says Not run; only the button says Run anyway.

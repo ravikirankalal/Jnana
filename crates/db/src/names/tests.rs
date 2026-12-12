@@ -71,6 +71,9 @@ fn other_statements() {
     assert_eq!(g("alter table orders add column note text").as_deref(), Some("Add note to orders"));
     assert_eq!(g("truncate table logs").as_deref(), Some("Empty logs"));
     assert_eq!(g("explain select * from orders").as_deref(), Some("Plan for orders"));
+    // Phase 18 QA, bug 6: a DO block is named by its first statement.
+    assert_eq!(g("DO $$ BEGIN UPDATE products SET price = upper(label); END $$;").as_deref(), Some("Update price on products (DO block)"));
+    assert_eq!(g("do $$ begin perform 1; end $$").as_deref(), Some("DO block"));
 }
 
 #[test]

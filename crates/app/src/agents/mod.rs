@@ -576,6 +576,11 @@ impl Hub {
         self.live.iter().find(|(_, l)| l.files.iter().any(|w| w.entity_id() == id)).map(|(token, _)| token.clone())
     }
 
+    /// Every live session's terminals open on `connection`.
+    pub(crate) fn all_terminals_on(&self, connection: uuid::Uuid, cx: &App) -> Vec<Entity<TerminalTab>> {
+        self.live.values().flat_map(|l| l.terminals.iter().filter_map(WeakEntity::upgrade)).filter(|t| t.read(cx).connection() == connection).collect()
+    }
+
     /// Session `token`'s terminals open on `connection`.
     pub(crate) fn session_terminals_on(&self, id: ClientId, connection: uuid::Uuid, cx: &App) -> Vec<Entity<TerminalTab>> {
         self.terminals(id).into_iter().filter(|t| t.read(cx).connection() == connection).collect()

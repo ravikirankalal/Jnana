@@ -117,6 +117,16 @@ fn access_maybe_changed(cx: &mut App) {
         now.iter().filter_map(|(id, a)| before.get(id).filter(|b| *b != a).map(|b| (*id, *b, *a))).collect();
     cx.default_global::<AccessSeen>().0 = now;
     for (connection, was, is) in changed {
+        // The agents' open terminals there take the new access: their
+        // session reopens for it on the next run (`opened_for`), so a write
+        // never runs with the access it had before (Phase 18 QA, bug 2).
+        let terminals = super::Hub::try_global(cx).map(|h| h.read(cx).all_terminals_on(connection, cx)).unwrap_or_default();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
+        for tab in terminals {
+            let Some(agent) = tab.read(cx).agent_name().map(str::to_string) else { continue };
+            let Some(session) = profile.as_ref().and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(&agent, p)) else { continue };
+            tab.update(cx, |t, cx| t.set_agent(session, cx));
+        }
         let name = connection_name(connection, cx);
         let agents = super::Hub::try_global(cx).map(|h| h.read(cx).agents_on(connection, cx)).unwrap_or_default();
         // An Activity line where agents work (an environment's change in

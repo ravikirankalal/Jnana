@@ -406,6 +406,9 @@ impl Workspace {
                 this.agent_log.filter = crate::agent_log::Filter::All;
                 this.show_agent_step(connection, step, window, cx);
             }))),
+            // A completed run's line with steps that didn't end done reads
+            // in the warning tone, as Activity does (Phase 18 QA, bug 5).
+            None if view.run.as_ref().is_some_and(|(r, _)| r.ended_warns && r.ended.as_ref().is_some_and(|(_, line)| *line == st.detail)) => header.sub_toned(st.detail.clone(), Tone::Warning),
             None => header.sub(st.detail.clone()),
         };
         // The picked slot, where its newest step is now (the rail moves).
