@@ -1570,6 +1570,12 @@ impl TerminalTab {
             if let Some(b) = self.block_mut(c.block) {
                 b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
                 b.lines.push(Line::muted(by.line(ConfirmAnswer::Esc)));
+                // QA pass 2: the question was answered by cancelling it, so
+                // the block says Cancelled, not Refused (Jnana refused
+                // nothing; it asked).
+                if b.mark == Mark::Refused {
+                    b.mark = Mark::Cancelled;
+                }
                 self.save(cx);
             }
         }
@@ -1586,6 +1592,12 @@ impl TerminalTab {
             _ => String::new(),
         };
         Some((c.block, statement, c.not_run.clone()))
+    }
+
+    /// The open question's buttons in the screen's words ("Run anyway or
+    /// Cancel"), for an agent told what waits; `None` when none is open.
+    pub fn confirm_buttons(&self) -> Option<String> {
+        self.confirm.as_ref().map(|_| format!("{CONFIRM_RUN} or {CONFIRM_CANCEL}"))
     }
 
     /// How the question on block `block` was answered, once it was.
@@ -2688,6 +2700,9 @@ async fn run_sql(
 
 /// The gate question's last line while it waits; it goes once answered.
 const RUN_ANYWAY_HINT: &str = "Run anyway, or Esc to leave it.";
+/// The question's buttons, as drawn (view.rs) and named to agents.
+pub(crate) const CONFIRM_RUN: &str = "Run anyway";
+pub(crate) const CONFIRM_CANCEL: &str = "Cancel";
 
 /// The muted line of a run that went past Jnana's question because the
 /// user answered it on the agent's card.

@@ -303,6 +303,10 @@ impl TerminalTab {
             TxnShown::Failed => Some(("Transaction aborted".to_string(), theme.danger)),
         };
         let production = self.is_production(cx);
+        // QA pass 2 (narrow): the switch and the settings icon stay, their
+        // words go (tooltips and accessibility labels keep them), and the
+        // host and pid clip before the controls do.
+        let narrow = self.narrow();
         // Phase 18 (1): the same content, quieter: Inter 12 on the title
         // bar, 32 high.
         h_flex()
@@ -318,12 +322,12 @@ impl TerminalTab {
             .text_color(theme.muted_foreground)
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_1p5()
                     .child(div().size_1p5().rounded_full().map(|d| if ring { d.border_1().border_color(dot) } else { d.bg(dot) }))
-                    .child(div().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
+                    .child(div().whitespace_nowrap().text_color(word).font_weight(FontWeight::MEDIUM).child(status)),
             )
-            .children(items.into_iter().map(|i| div().whitespace_nowrap().child(i)))
-            .child(div().flex_1())
+            .child(h_flex().flex_1().min_w_0().overflow_hidden().gap_3().children(items.into_iter().map(|i| div().flex_none().whitespace_nowrap().child(i))))
             .when(self.held, |d| {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
@@ -331,13 +335,15 @@ impl TerminalTab {
             .when_some(self.agent_mode(), |d, on| {
                 d.child(
                     h_flex()
+                        .flex_none()
                         .gap_1p5()
                         .text_color(theme.foreground)
-                        .child("Agent mode")
+                        .when(!narrow, |d| d.child(div().whitespace_nowrap().child("Agent mode")))
                         .child(
                             gpui_kit::component::switch::Switch::new("terminal-agent-mode")
                                 .checked(on)
                                 .small()
+                                .when(narrow, |s| s.tooltip("Agent mode"))
                                 .accessibility_label("Agent mode")
                                 .on_change(cx.listener(|_, value: &bool, _, cx| cx.emit(TerminalEvent::SetAgentMode(*value)))),
                         ),
@@ -428,6 +434,9 @@ impl TerminalTab {
         let color = match l.kind {
             LineKind::Out | LineKind::Statement => theme.foreground,
             LineKind::Muted => theme.muted_foreground,
+            // QA pass 2 (board Errors): a cancelled block is neutral, never
+            // an error.
+            LineKind::Error | LineKind::Refused if block.mark == Mark::Cancelled => theme.muted_foreground,
             LineKind::Error => theme.danger,
             LineKind::Refused => theme.warning,
             // A labelled note: the label has the tone, the text reads plain.
@@ -531,6 +540,16 @@ impl TerminalTab {
             }
             let highlights = highlight::slice(&styles, range);
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+            // Narrow (QA pass 2): each line wraps under itself, after its lead.
+            if narrow {
+                return h_flex()
+                    .w_full()
+                    .items_start()
+                    .text_color(theme.foreground)
+                    .child(lead(li))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
+                    .into_any_element();
+            }
             h_flex()
                 .h(query_h)
                 .whitespace_nowrap()
@@ -539,7 +558,8 @@ impl TerminalTab {
                 .child(StyledText::new(text).with_highlights(highlights))
                 .into_any_element()
         }));
-        let input_rows = div().flex_none().font_family(theme.mono_font_family.clone()).child(statement);
+        let statement = statement.when(narrow, |s| s.w_full());
+        let input_rows = div().when(!narrow, |d| d.flex_none()).when(narrow, |d| d.w_full()).font_family(theme.mono_font_family.clone()).child(statement);
         // While it runs: how to stop it, under the query (the spinner and
         // the time are in the margin).
         let running = (block.mark == Mark::Running).then(|| {
@@ -953,8 +973,8 @@ impl TerminalTab {
             return Some((
                 Some(c.block),
                 bar(false, "Jnana asks before running this.".into(), "Run anyway sends it as typed; Esc leaves it.".into())
-                    .child(Button::new("terminal-confirm-cancel").label("Cancel").small().outline().on_click(cx.listener(|this, e, _, cx| this.dismiss_confirm_by(super::ConfirmBy::of_click(e), cx))))
-                    .child(Button::new("terminal-confirm-run").label("Run anyway").small().warning().on_click(cx.listener(|this, e, window, cx| this.confirm_run_by(super::ConfirmBy::of_click(e), window, cx))))
+                    .child(Button::new("terminal-confirm-cancel").label(super::CONFIRM_CANCEL).small().outline().on_click(cx.listener(|this, e, _, cx| this.dismiss_confirm_by(super::ConfirmBy::of_click(e), cx))))
+                    .child(Button::new("terminal-confirm-run").label(super::CONFIRM_RUN).small().warning().on_click(cx.listener(|this, e, window, cx| this.confirm_run_by(super::ConfirmBy::of_click(e), window, cx))))
                     .into_any_element(),
             ));
         }
@@ -1078,7 +1098,15 @@ impl TerminalTab {
         }
         let caret = if self.render_offline_lead(cx).is_some() { rule_color(theme) } else { cursor };
         let first = h_flex().child(cursor_mark(caret, true));
-        let (margin, folded) = if self.narrow() { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
+        // Narrow (QA pass 2): the last status goes to the folded meta line's
+        // right, so the ❯ row keeps its width for the prompt.
+        let narrow = self.narrow();
+        let (margin, folded, right) = if narrow {
+            let meta = h_flex().w_full().items_center().justify_between().gap_3().children(fold_margin(margin, theme)).children(right).into_any_element();
+            (None, Some(meta), None)
+        } else {
+            (Some(margin), None, right)
+        };
         h_flex()
             .id("terminal-prompt-line")
             .relative()
@@ -1090,7 +1118,7 @@ impl TerminalTab {
             .border_t_1()
             .border_color(theme.border)
             .children(margin.map(|m| margin_column(theme).pt(rems(0.1333)).children(m)))
-            .child(v_flex().flex_1().min_w_0().children(folded.flatten()).child(
+            .child(v_flex().flex_1().min_w_0().children(folded).child(
                 h_flex()
                     .w_full()
                     .items_start()

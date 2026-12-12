@@ -34,6 +34,13 @@ pub(crate) struct Collab {
     /// The user's answers, each drawn as one line after block `.0`
     /// (`None`: before the first block).
     pub answers: Vec<(Option<u64>, super::approval::AnswerLine)>,
+    /// An answer that lets the agent's next statement run, until its block
+    /// starts and it goes under that block.
+    pub pending_answer: Option<super::approval::AnswerLine>,
+    /// The code-run step an approved statement was asked in, with its step
+    /// number: its run keeps the "cN · step M" tag even when the code run
+    /// ended while the card waited (QA pass 2).
+    pub approved_code_run: Option<(Option<u32>, CodeRunStep)>,
     /// The last dry run's outcome, for the real run's card.
     pub last_dry: Option<super::approval::DryRun>,
     /// The real run's card shows the rows its dry run read.
@@ -322,7 +329,9 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run: self.collab.code_run.clone() });
+        let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);
+        let code_run = self.collab.code_run.clone().or(approved_run);
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -425,6 +434,12 @@ impl TerminalTab {
             let text = self.input(cx);
             self.submit(&text, window, cx);
         } else {
+            // QA pass 2: the decline leaves a trace in the transcript, what
+            // was not run and that the user chose so.
+            if let Some(ask) = self.collab.ask.as_ref() {
+                let text = declined_ask_line(&ask.name, &ask.asked, &super::approval::now());
+                self.add_answer(super::approval::AnswerLine { text, declined: true });
+            }
             self.end_ask(AskOutcome::Declined);
             self.set_input("", window, cx);
             cx.notify();
@@ -461,6 +476,9 @@ impl TerminalTab {
             None => RunBy::You,
         };
         block.run_by = by;
+        if by == RunBy::Agent {
+            self.place_pending_answer(block.id);
+        }
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
         // the app gave for it.
@@ -608,9 +626,30 @@ pub(crate) fn sql_key(sql: &str) -> String {
     one_line(sql).trim_end_matches(|c: char| c == ';' || c.is_whitespace()).to_string()
 }
 
+/// The transcript's line for an ask the user declined: what was not run
+/// (its name, else its statement on one line, shortened) and when.
+fn declined_ask_line(name: &str, asked: &str, time: &str) -> String {
+    const MAX: usize = 60;
+    let what = if name.is_empty() {
+        let sql = sql_key(asked);
+        if sql.chars().count() > MAX { format!("{}…", sql.chars().take(MAX).collect::<String>()) } else { sql }
+    } else {
+        format!("\u{201c}{name}\u{201d}")
+    };
+    format!("Not run. You chose Don't run · {what} · {time}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Ask, AskOutcome, Collab, one_line};
+
+    #[test]
+    fn a_declined_ask_says_what_was_not_run() {
+        assert_eq!(super::declined_ask_line("Count", "SELECT 1;", "15:00"), "Not run. You chose Don't run · \u{201c}Count\u{201d} · 15:00");
+        assert_eq!(super::declined_ask_line("", "SELECT 1\n  FROM t;", "15:00"), "Not run. You chose Don't run · SELECT 1 FROM t · 15:00");
+        let long = format!("SELECT {}", "x".repeat(100));
+        assert!(super::declined_ask_line("", &long, "15:00").contains("…"));
+    }
 
     #[test]
     fn inputs_match_whatever_their_spacing() {

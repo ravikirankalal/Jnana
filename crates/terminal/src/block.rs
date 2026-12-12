@@ -439,12 +439,41 @@ pub struct Affected {
 /// reported, or the rows it returned (a write with RETURNING); `None` for
 /// a read or a failure.
 pub fn rows_changed_by(outcome: &jnana_db::Outcome, sql: &str, engine: jnana_db::Engine) -> Option<u64> {
+    // QA pass 2: a procedural block (DO, CALL, an anonymous PL/SQL block)
+    // reports no row count (its tag is "DO", "CALL"; the driver says 0),
+    // so it never says "Changed 0 rows" for what it changed.
+    if runs_code(sql) {
+        return None;
+    }
     let n = match outcome {
         jnana_db::Outcome::Affected(n) => *n,
         jnana_db::Outcome::Rows(rows) => rows.row_count() as u64,
         _ => return None,
     };
     matches!(jnana_db::safety::classify(sql, engine), jnana_db::StatementClass::Write).then_some(n)
+}
+
+/// A statement that runs server-side code, whose own tag carries no row
+/// count: `DO`, `CALL`, `EXEC`/`EXECUTE`, or an anonymous `BEGIN … END` /
+/// `DECLARE …` block (not a transaction's bare `BEGIN;`).
+fn runs_code(sql: &str) -> bool {
+    let words: Vec<String> = sql
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("--"))
+        .flat_map(|l| l.split_whitespace())
+        .take(2)
+        .map(|w| w.trim_end_matches(';').to_ascii_uppercase())
+        .collect();
+    match words.first().map(String::as_str) {
+        Some("DO" | "CALL" | "EXEC" | "EXECUTE" | "DECLARE") => true,
+        // BEGIN alone (BEGIN;, BEGIN TRANSACTION / WORK) starts a transaction.
+        Some("BEGIN") => {
+            let alone = sql.split_whitespace().next().is_some_and(|w| w.ends_with(';'));
+            !alone && words.len() > 1 && !matches!(words[1].as_str(), "" | "TRANSACTION" | "WORK" | "ISOLATION" | "READ")
+        }
+        _ => false,
+    }
 }
 
 impl Block {
@@ -1086,6 +1115,13 @@ mod tests {
         assert_eq!(rows_changed_by(&returned(), update, pg), Some(2));
         assert_eq!(rows_changed_by(&jnana_db::Outcome::Affected(3), "DELETE FROM t", pg), Some(3));
         assert_eq!(rows_changed_by(&returned(), "SELECT id FROM t", pg), None, "a read changes nothing");
+        // QA pass 2: code blocks report no count; never "Changed 0 rows".
+        let zero = jnana_db::Outcome::Affected(0);
+        assert_eq!(rows_changed_by(&zero, "DO $$ BEGIN UPDATE t SET x = 1; END $$;", pg), None);
+        assert_eq!(rows_changed_by(&zero, "call refresh_totals();", pg), None);
+        assert_eq!(rows_changed_by(&zero, "BEGIN\n  UPDATE t SET x = 1;\nEND;", jnana_db::Engine::Oracle), None);
+        assert!(!super::runs_code("BEGIN;"), "a transaction's BEGIN is not code");
+        assert!(!super::runs_code("begin transaction;"));
     }
 
     #[test]

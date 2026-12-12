@@ -400,8 +400,31 @@ impl TerminalTab {
     }
 
     pub(super) fn add_answer(&mut self, line: AnswerLine) {
+        // An earlier answer whose run never came stays where it was given.
         let after = self.blocks.last().map(|b| b.id);
+        if let Some(waiting) = self.collab.pending_answer.take() {
+            self.collab.answers.push((after, waiting));
+        }
         self.collab.answers.push((after, line));
+    }
+
+    /// An answer that lets the agent's statement run (QA pass 2): drawn
+    /// under the block it answers, once that block exists
+    /// ([`Self::place_pending_answer`]).
+    fn add_answer_for_run(&mut self, line: AnswerLine) {
+        if let Some(waiting) = self.collab.pending_answer.take() {
+            let after = self.blocks.last().map(|b| b.id);
+            self.collab.answers.push((after, waiting));
+        }
+        self.collab.pending_answer = Some(line);
+    }
+
+    /// The agent's block `id` starts: the answer that let it run goes
+    /// under it.
+    pub(super) fn place_pending_answer(&mut self, id: u64) {
+        if let Some(line) = self.collab.pending_answer.take() {
+            self.collab.answers.push((Some(id), line));
+        }
     }
 
     /// Dry run / Run it / Run and commit, or Don't run (Esc). The real run
@@ -425,6 +448,7 @@ impl TerminalTab {
             _ => None,
         };
         let Some(a) = self.collab.approval.take() else { return };
+        self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,
             (true, Some(kind)) => ApprovalAnswer::RunAlways(kind),
@@ -433,7 +457,7 @@ impl TerminalTab {
         if let Some(kind) = always {
             let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
+            self.add_answer_for_run(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
@@ -441,7 +465,11 @@ impl TerminalTab {
         let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
         let text = answer_text(run, a.kind, a.confirm_name.as_deref(), a.question.as_ref());
         let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        self.add_answer(AnswerLine { text, declined: !run });
+        if run {
+            self.add_answer_for_run(AnswerLine { text, declined: false });
+        } else {
+            self.add_answer(AnswerLine { text, declined: true });
+        }
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
@@ -696,7 +724,7 @@ impl TerminalTab {
                     .into_any_element()
             }
             DryRun::Failed(m) => div().text_color(theme.danger).child(format!("It failed: {m}. Running it would likely fail too.")).into_any_element(),
-            DryRun::NotPossible(why) => div().child(format!("None: {why}. Read it before you run it.")).into_any_element(),
+            DryRun::NotPossible(why) => div().child(format!("Not possible: {why}. Read it before you run it.")).into_any_element(),
         }
     }
 
