@@ -228,6 +228,10 @@ pub struct Workspace {
     /// Scrolls the query-tab strip so the tab in front is never hidden
     /// under the toolbar when tabs overflow.
     query_tabs_scroll: gpui_kit::ScrollHandle,
+    /// The strip's tab in front when it last scrolled to it (connection,
+    /// index, strip width): a tab brought to front, or a narrowed window,
+    /// scrolls it into view once; the user's own scrolling is left alone.
+    query_tabs_shown: std::cell::Cell<Option<(Uuid, usize, Pixels)>>,
     /// The Agent page's Activity list, and what it last showed (its
     /// connection and row count): new rows scroll into view while the
     /// user is at the bottom; scrolled up, their place is kept.
@@ -572,6 +576,7 @@ impl Workspace {
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
+            query_tabs_shown: std::cell::Cell::new(None),
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
@@ -2382,6 +2387,16 @@ impl Workspace {
         // overflow (a narrow window, QA pass 2, 42) they scrolled out of
         // view, so they stay in sight before the commands instead.
         let overflows = self.query_tabs_scroll.max_offset().x > px(0.);
+        // The tab in front is in view (QA pass 4, I08: at 550 px the agent's
+        // terminal in front was scrolled out, the strip showing a lone "T").
+        // Again when the strip's width changes (the window narrowed).
+        let strip_width = self.query_tabs_scroll.bounds().size.width;
+        if let Some(ix) = selected
+            && self.query_tabs_shown.get() != Some((conn_id, ix, strip_width))
+        {
+            self.query_tabs_shown.set(Some((conn_id, ix, strip_width)));
+            self.query_tabs_scroll.scroll_to_item(ix);
+        }
         let new_buttons = h_flex()
             .px_1()
             .child(

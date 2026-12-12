@@ -131,6 +131,10 @@ pub struct Run {
     /// slots; the last is open while it waits.
     pub waits: Vec<(DateTime<Local>, Option<DateTime<Local>>)>,
     pub ended: Option<Ended>,
+    /// A step the run left waiting was answered after it ended (a late
+    /// Allow): its counts then show even when every step ended done, so the
+    /// earlier "1 waiting" visibly becomes "1 done" (QA pass 4, A09).
+    pub answered_late: bool,
     /// Why it is being stopped, set before the sandbox hears it, so the
     /// end reads right (the sandbox knows no Released).
     pub stopping: Option<StoppedBy>,
@@ -260,6 +264,7 @@ pub(crate) fn test_run(id: u64) -> Run {
         steps: Vec::new(),
         waits: Vec::new(),
         ended: None,
+        answered_late: false,
         stopping: None,
         connections: Vec::new(),
         home: None,

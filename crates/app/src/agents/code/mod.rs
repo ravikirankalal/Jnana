@@ -274,6 +274,7 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             steps: Vec::new(),
             waits: Vec::new(),
             ended: None,
+            answered_late: false,
             stopping: None,
             connections,
             home: home.as_ref().map(|h| h.downgrade()),
@@ -900,7 +901,7 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             let mut line = crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps);
             // N9: a completed run says what didn't end done.
             if matches!(by, RunEndBy::Completed)
-                && let Some(words) = tally_words(&run.counts())
+                && let Some(words) = run_tally_words(run)
             {
                 line.push_str(&format!(" ({words})"));
             }
@@ -951,7 +952,7 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
         true => format!("{} · {} done, the rest not run", e.outcome, c.done),
         // N9 (Phase 18 QA): never a plain "Completed · 1 done" when steps
         // failed: every count that isn't zero, as the agent was told.
-        false => match tally_words(&c) {
+        false => match run_tally_words(run) {
             Some(words) => format!("{} · {words}", e.outcome),
             None => e.outcome.clone(),
         },
@@ -960,17 +961,32 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
 }
 
 /// "1 done, 2 failed": the run's counts that aren't zero, when some step
-/// did not end done; `None` when every step did.
+/// did not end done or one was answered after the run ended (a late
+/// Allow: "1 waiting" becomes "1 done", QA pass 4, A09); `None` otherwise.
+fn run_tally_words(run: &Run) -> Option<String> {
+    let c = run.counts();
+    match run.answered_late && c.done > 0 {
+        true => Some(count_words(&c)),
+        false => tally_words(&c),
+    }
+}
+
+/// "1 done, 2 failed": the counts that aren't zero, when some step did not
+/// end done; `None` when every step did.
 fn tally_words(c: &run::Tally) -> Option<String> {
     if c.refused + c.declined + c.failed + c.waiting + c.not_run == 0 {
         return None;
     }
+    Some(count_words(c))
+}
+
+fn count_words(c: &run::Tally) -> String {
     let parts: Vec<String> = [(c.done, "done"), (c.failed, "failed"), (c.refused, "refused"), (c.declined, "declined"), (c.waiting, "waiting"), (c.not_run, "not run")]
         .into_iter()
         .filter(|(n, word)| *n > 0 || *word == "done")
         .map(|(n, word)| format!("{n} {word}"))
         .collect();
-    Some(parts.join(", "))
+    parts.join(", ")
 }
 
 /// A finished run whose steps failed or were refused is never Success.
@@ -1143,6 +1159,7 @@ fn mark_agent_mode_answered(r: &mut CodeRuns, name: &str, program: &str, end: St
             hit = true;
         }
         if hit {
+            run.answered_late |= run.ended.is_some();
             ids.push(run.id);
         }
     }
@@ -1162,6 +1179,7 @@ fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: O
             if s.page_step.is_none() {
                 s.page_step = page;
             }
+            run.answered_late |= run.ended.is_some();
             ids.push(run.id);
         }
     }
@@ -1173,6 +1191,7 @@ fn mark_answered(r: &mut CodeRuns, connection: Uuid, page: u32, end: StepEnd) ->
     for run in r.runs.iter_mut().filter(|run| run.connections.contains(&connection)) {
         if let Some(s) = run.steps.iter_mut().find(|s| s.page_step == Some(page) && s.end == Some(StepEnd::Waiting)) {
             s.end = Some(end);
+            run.answered_late |= run.ended.is_some();
             ids.push(run.id);
         }
     }
@@ -1308,6 +1327,27 @@ mod tests {
         assert_eq!(mark_agent_mode_answered(&mut runs, "RaviBot", "Claude Code", StepEnd::Done), vec![CodeRunId(32)]);
         let c = runs.runs[0].counts();
         assert_eq!((c.done, c.waiting), (2, 0));
+    }
+
+    /// QA pass 4 (A09, c49): a late Allow after the run ended recounts,
+    /// and the count shows ("1 done"), not a bare "1 step".
+    #[test]
+    fn a_late_allow_shows_its_count() {
+        let mut run = test_run(49);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting))];
+        run.steps[0].error = Some(json!({ "request": "r9", "status": "needs_user" }));
+        run.ended = Some(Ended { at: Local::now(), answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() });
+        assert_eq!(run_tally_words(&run).as_deref(), Some("0 done, 1 waiting"));
+        let mut runs = CodeRuns { runs: vec![run] };
+        let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 5 })));
+        assert_eq!(mark_request_answered(&mut runs, "r9", end, error, page), vec![CodeRunId(49)]);
+        assert_eq!(run_tally_words(&runs.runs[0]).as_deref(), Some("1 done"));
+        assert_eq!(run_head_words(&runs.runs[0]).1.as_deref(), Some("Completed · 1 done"));
+        // A run whose steps all ended done in time keeps its plain outcome.
+        let mut plain = test_run(50);
+        plain.steps = vec![test_step(1, "run", Some(StepEnd::Done))];
+        plain.ended = runs.runs[0].ended.clone();
+        assert_eq!(run_tally_words(&plain), None);
     }
 
     /// QA pass 2 (c14, c15): the user's Cancel or Esc is theirs, never an
