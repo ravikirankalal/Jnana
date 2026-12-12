@@ -3051,6 +3051,10 @@ impl Workspace {
         let gap = rems(0.5).to_pixels(rem);
         let handle = self.status_left.clone();
         let room = move || {
+            // Not laid out yet (the first frame): room for all of it.
+            if handle.bounds().size.width <= px(0.) {
+                return Pixels::MAX;
+            }
             let before: Pixels = (0..ix).filter_map(|i| handle.bounds_for_item(i)).map(|b| b.size.width + gap).fold(px(0.), |a, b| a + b);
             handle.bounds().size.width - before
         };
@@ -3078,15 +3082,27 @@ impl Workspace {
         };
         let foreground = cx.theme().foreground;
         // Canvas terminal-offline (f1): an agent reconnecting leads the bar.
+        // An agent's state never leaves the bar (transparent agency): short
+        // of room it ends in "…", the whole line in its tooltip.
         let reconnecting = crate::agents::reconnect::status_line(cx).map(|line| {
-            div().id("status-agent-reconnect").test_support().aria_label(SharedString::from(line.clone())).px_2().text_xs().text_color(cx.theme().warning).truncate().child(line)
+            let tip = SharedString::from(line.clone());
+            div()
+                .id("status-agent-reconnect")
+                .test_support()
+                .aria_label(tip.clone())
+                .px_2()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .truncate()
+                .child(line)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         });
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let dark = cx.theme().is_dark();
         let mut bar = FitBar { track: Some(self.status_left.clone()), ..FitBar::default() };
         if let Some(segment) = reconnecting {
-            bar = bar.left(segment);
+            bar = bar.lead(segment);
         }
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
@@ -3342,9 +3358,14 @@ impl Workspace {
 /// segments wrap, and the wrapped row is out of sight, so a segment that
 /// doesn't fit goes whole (with the ones after it). Its width and each
 /// segment's are tracked (`track`) so the engine segment can shorten first.
+///
+/// An agent's state is the exception (`lead`): it comes first, stays, and
+/// ends in "…" when short of room; the plain segments after it give way.
 #[derive(Default)]
 struct FitBar {
-    left: Vec<AnyElement>,
+    /// Each left segment, and whether it shrinks (an agent's state) rather
+    /// than going whole.
+    left: Vec<(AnyElement, bool)>,
     right: Vec<AnyElement>,
     border: Option<gpui_kit::Hsla>,
     track: Option<gpui_kit::ScrollHandle>,
@@ -3363,7 +3384,7 @@ impl EngineFit {
     /// The longest form that fits `room`, given the widths of the full and
     /// short words and of the mark with its padding (`chrome`).
     fn choose(room: Pixels, chrome: Pixels, full: Pixels, name: Pixels) -> Self {
-        if room <= px(0.) || chrome + full <= room {
+        if chrome + full <= room {
             EngineFit::Full
         } else if chrome + name <= room {
             EngineFit::Name
@@ -3385,7 +3406,13 @@ impl gpui_kit::prelude::FluentBuilder for FitBar {}
 
 impl FitBar {
     fn left(mut self, item: impl IntoElement) -> Self {
-        self.left.push(item.into_any_element());
+        self.left.push((item.into_any_element(), false));
+        self
+    }
+
+    /// An agent's state: never hidden, truncated with "…" instead.
+    fn lead(mut self, item: impl IntoElement) -> Self {
+        self.left.push((item.into_any_element(), true));
         self
     }
 
@@ -3414,7 +3441,12 @@ impl FitBar {
             .gap_x_2()
             .gap_y_2()
             .when_some(self.track, |left, handle| left.track_scroll(&handle))
-            .children(self.left.into_iter().map(|l| div().flex_none().child(l)));
+            .children(self.left.into_iter().map(|(l, shrinks)| match shrinks {
+                // First on the row, it shrinks to the row's width and keeps
+                // its line; the others wrap out of sight.
+                true => div().flex_shrink(1.).min_w_0().overflow_hidden().child(l),
+                false => div().flex_none().child(l),
+            }));
         StatusBar::new()
             .when_some(self.border, |bar, color| bar.border_color(color))
             .child(left)
@@ -3858,7 +3890,7 @@ mod tests {
         assert_eq!(product_name("MariaDB 11.4.2", jnana_db::Engine::MySql), "MariaDB");
         assert_eq!(product_name("16.15", jnana_db::Engine::Postgres), "PostgreSQL");
         let (chrome, full, name) = (px(40.), px(110.), px(70.));
-        assert_eq!(EngineFit::choose(px(0.), chrome, full, name), EngineFit::Full, "not laid out yet");
+        assert_eq!(EngineFit::choose(px(-30.), chrome, full, name), EngineFit::Mark, "an agent's line took the row");
         assert_eq!(EngineFit::choose(px(200.), chrome, full, name), EngineFit::Full);
         assert_eq!(EngineFit::choose(px(120.), chrome, full, name), EngineFit::Name, "the version goes first");
         assert_eq!(EngineFit::choose(px(60.), chrome, full, name), EngineFit::Mark, "then the name");
