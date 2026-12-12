@@ -1204,20 +1204,32 @@ mod pending_edits {
         let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
         let id = profile.id;
         cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        // Every run (the tab's own first run, deferred from `new_table`; ⌘0;
+        // a filter after Discard) is answered here, never by a real connect:
+        // with a profile in the store, the first run would otherwise connect,
+        // and that connect's end wakes the test from the jnana-db thread
+        // (the scheduler's "not deterministic" panic, timing-dependent). So
+        // the answers are in place before the window's first update ends.
         let (handle, tab) = cx
-            .update(|cx| gpui_kit::open_window(Default::default(), cx, move |window, cx| cx.new(|cx| QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx))))
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    cx.new(|cx| {
+                        let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                        tab.simulate(std::rc::Rc::new(|script: &str, _, _| {
+                            Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
+                        }));
+                        tab
+                    })
+                })
+            })
             .expect("open the test window");
         let mut vcx = VisualTestContext::from_window(handle, cx);
         vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), 1, "the tab's first run");
+        let status = vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).status(id));
+        assert_eq!(status, jnana_connections::ConnStatus::Idle, "no real connect was started");
         let events = rows(0, SQL, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
-        // A re-run (⌘0, a filter after Discard) is answered here, never by a
-        // real connect: that would wake the test from the jnana-db thread.
-        tab.update(&mut vcx, |t, _| {
-            t.simulate(std::rc::Rc::new(|script: &str, _, _| {
-                Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
-            }))
-        });
         let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
         controls.update_in(&mut vcx, |c, window, cx| {
             c.edit_for_test(vec!["id".into()], window, cx);
