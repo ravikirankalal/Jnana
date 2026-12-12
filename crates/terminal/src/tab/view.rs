@@ -141,6 +141,12 @@ fn step_link(block: &Block, name: &str, cx: &Context<TerminalTab>) -> Option<Any
     )
 }
 
+/// The row the Commit bar sits under: the transaction's last block (the one
+/// that opened it, `from`, or any after it), else the last block.
+pub(crate) fn txn_last_block(from: Option<u64>, blocks: &[Block]) -> Option<u64> {
+    from.and_then(|b| blocks.iter().rev().find(|x| x.id >= b)).or(blocks.last()).map(|b| b.id)
+}
+
 fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
     div().flex_none().whitespace_nowrap().text_color(color).when(strong, |d| d.font_weight(FontWeight::SEMIBOLD)).child(format!("{} ", prompt::CURSOR))
 }
@@ -919,7 +925,10 @@ impl TerminalTab {
                     .into_any_element(),
             ));
         }
-        let under = self.txn_block.or_else(|| self.blocks.last().map(|b| b.id));
+        // Live QA (12 Dec, the user's call): under the transaction's last
+        // row, not the BEGIN that opened it, so none of it sits below the bar
+        // (as the auto rollback's line already does).
+        let under = txn_last_block(self.txn_block, &self.blocks);
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
@@ -933,7 +942,11 @@ impl TerminalTab {
         }
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
         // Writes the parser couldn't count wait for Commit too (phase 14n).
-        let txn = self.txn(cx).filter(|t| confirms && (t.writes > 0 || t.uncounted))?;
+        // Live QA (12 Dec): with Confirm commits off, an agent's
+        // wait_transaction told it the user was asked, but no bar showed and
+        // the user had no Commit or Roll back. An agent waiting always gets
+        // the bar (AGENTS.md: it shows whether Confirm commits is on or off).
+        let txn = self.txn(cx).filter(|t| (confirms && (t.writes > 0 || t.uncounted)) || self.commit_waiter.is_some())?;
         let production = self.is_production(cx);
         let marked = if production { format!("{name} (Production)") } else { name.clone() };
         // Always allow, named by whose writes the transaction holds (the
@@ -1829,6 +1842,17 @@ mod ui_tests {
     use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
     use crate::tab::collab::Ask;
     use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+
+    /// Live QA (12 Dec): "begin;" and its UPDATE are two rows; the Commit
+    /// bar sits under the UPDATE (the transaction's last row), not BEGIN.
+    #[test]
+    fn the_commit_bar_sits_under_the_transactions_last_row() {
+        let blocks: Vec<Block> = [3, 4, 5].into_iter().map(|id| Block::new(id, "shop=#".into(), "SELECT 1;".into())).collect();
+        assert_eq!(super::txn_last_block(Some(4), &blocks), Some(5), "BEGIN at 4, UPDATE at 5");
+        assert_eq!(super::txn_last_block(Some(5), &blocks), Some(5));
+        assert_eq!(super::txn_last_block(None, &blocks), Some(5), "no opening row known: the last");
+        assert_eq!(super::txn_last_block(Some(4), &[]), None);
+    }
 
     fn agent_block(id: u64, step: Option<u32>) -> Block {
         let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());

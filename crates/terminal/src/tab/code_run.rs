@@ -80,7 +80,12 @@ impl TerminalTab {
     /// Activity and history rows of the agent's runs here (17f). Set it
     /// with [`Self::set_code_run_step`]; clearing the step clears it too.
     pub fn set_code_step_ref(&mut self, step: Option<jnana_db::CodeStepRef>) {
+        // A statement still running keeps its step on the session: its
+        // history row is written when it ends, and a run's Stop clears the
+        // tag first (live QA, Phase 17: the cancelled statement's row had
+        // no code_run). The next statement sets the session's step anew.
         if step.is_none()
+            && self.running.is_none()
             && let Some(session) = self.session()
         {
             session.set_code_step(None);
