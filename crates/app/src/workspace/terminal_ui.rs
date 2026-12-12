@@ -324,11 +324,6 @@ impl Workspace {
                 let connection = tab.read(cx).connection();
                 self.show_agent_step(connection, *step, window, cx);
             }
-            // A block's agent label: the step selected, its exact answer open.
-            TerminalEvent::ShowStepAnswer(step) => {
-                let connection = tab.read(cx).connection();
-                self.show_agent_step_answer(connection, *step, window, cx);
-            }
             TerminalEvent::SetAgentMode(on) => {
                 let connection = tab.read(cx).connection();
                 self.set_agent_mode(connection, *on, cx);
