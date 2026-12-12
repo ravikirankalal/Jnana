@@ -111,6 +111,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             sql: args.get("sql").and_then(Value::as_str).map(str::to_string),
             name: ["name", "path", "file"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).map(str::to_string),
             request: None,
+            asks_user: None,
         };
         let runs = CodeRuns::global(cx);
         runs.update(cx, |r, cx| {
@@ -136,7 +137,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
                 v
             })
         }),
-        _ => super::super::tools::run(client, tool, &args, t, cx).await,
+        _ => run_until_answered(client, id, n, tool, &args, t, cx).await,
     };
     // The step ends.
     // A step of which nothing happened never counts as done (QA: a
@@ -150,7 +151,9 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             let error = match end {
                 StepEnd::Done => None,
                 StepEnd::Cancelled if stopping => Some(json!({ "status": "cancelled", "message": "The code run was stopped before this step finished; nothing of it happened unless its block says so." })),
-                StepEnd::Failed => Some(failure_of(&own_blocks(tool, v))),
+                // Live retest: a refused statement's step carried the whole
+                // answer as its error; it says the refusal, as a failure does.
+                StepEnd::Failed | StepEnd::Refused => Some(failure_of(&own_blocks(tool, v))),
                 _ => Some(v.clone()),
             };
             (end, error, v.get("block").and_then(Value::as_u64))
@@ -200,7 +203,78 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         tag_tabs_quietly(client, id, cx);
         super::push_summary(id, cx);
     });
+    // Live QA (12 Dec): a Don't run came back to the code as a plain value
+    // with no blocks (the code then failed on it); a refused or declined
+    // step throws, as PHASE17 says, with the whole answer as its data.
+    if let Ok(v) = &result
+        && let Some((code, message)) = thrown_for(end, tool, &own_blocks(tool, v))
+    {
+        return Err(HostError::new(code, message).data(v.clone()));
+    }
     result.map_err(host_error)
+}
+
+/// The JnanaError a step that answered (rather than erred) throws: `declined`
+/// for the user's no, `refused` for a statement Jnana would not send; None
+/// for any other end.
+pub(crate) fn thrown_for(end: StepEnd, tool: &str, v: &Value) -> Option<(&'static str, String)> {
+    let message = |fallback: &str| {
+        let e = failure_of(v);
+        e.get("message").and_then(Value::as_str).or_else(|| v.get("message").and_then(Value::as_str)).unwrap_or(fallback).to_string()
+    };
+    // Live QA (12 Dec): a Don't delete was told "Don't run; nothing was
+    // written". The no is said as the card asked it.
+    let no = match tool {
+        "delete_file" => match v.get("path").and_then(Value::as_str) {
+            Some(path) => format!("The user chose Don't delete; {path} was kept."),
+            None => "The user chose Don't delete; the file was kept.".to_string(),
+        },
+        _ => "The user chose Don't run; nothing was written.".to_string(),
+    };
+    match end {
+        StepEnd::Declined => Some(("declined", message(&no))),
+        StepEnd::Refused => Some(("refused", message("Jnana refused this step; nothing of it ran."))),
+        _ => None,
+    }
+}
+
+/// Calls `tool` for step `n`; while its answer says a dialog waits for the
+/// user (agent mode, allowing the client), the step waits there inside the
+/// run, as at a Run it card (PHASE17, paused runs), and asks again until the
+/// user answers, the run is stopped or the agent leaves. Live QA, Phase 17:
+/// open_terminal's agent-mode dialog came back to the code as a plain
+/// value, the code went on without a terminal and the run ended in error.
+async fn run_until_answered(client: ClientId, id: CodeRunId, n: u32, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Value, AgentError> {
+    loop {
+        let result = super::super::tools::run(client, tool, args, t, cx).await;
+        let Ok(v) = &result else { return result };
+        if !needs_dialog(v) {
+            set_asks_user(id, n, None, cx);
+            return result;
+        }
+        let ending = cx.update(|cx| CodeRuns::try_global(cx).is_none_or(|r| r.read(cx).get(id).is_none_or(|r| !r.is_live() || r.stopping.is_some())));
+        if ending {
+            set_asks_user(id, n, None, cx);
+            return result;
+        }
+        set_asks_user(id, n, v.get("message").and_then(Value::as_str).map(str::to_string), cx);
+        let retry = v.get("retry_after_ms").and_then(Value::as_u64).unwrap_or(1000).clamp(250, 3000);
+        super::super::tools::sleep(cx, Duration::from_millis(retry)).await;
+    }
+}
+
+/// Step `n` of run `id` waits for a dialog in front of the user (`Some`,
+/// what it asks), or no longer does.
+fn set_asks_user(id: CodeRunId, n: u32, asks: Option<String>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        if let Some(runs) = CodeRuns::try_global(cx) {
+            runs.update(cx, |r, _| {
+                if let Some(s) = r.get_mut(id).and_then(|run| run.steps.iter_mut().find(|s| s.n == n)) {
+                    s.asks_user = asks;
+                }
+            });
+        }
+    });
 }
 
 /// The hash a step points at: the saved code it was made in, else the run's.
@@ -361,6 +435,12 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
                 let runs = CodeRuns::global(cx);
                 let r = runs.read(cx);
                 let run = r.get(id).ok_or_else(|| super::super::errors::err(Code::Internal, "The run is gone"))?;
+                // Live QA (12 Dec): saved code that saves itself, run through
+                // codemode.run, replaced itself with the calling run's code.
+                // A name this run has run is never overwritten by it.
+                if let Some(refused) = save_over_running(&name, &run.saved) {
+                    return Err(refused);
+                }
                 let code = CodeSha::parse(&run.sha).and_then(|sha| store.code(&sha)).unwrap_or_default();
                 (code, run.client_name.clone())
             };
@@ -392,6 +472,15 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
     }
+}
+
+/// `codemode.save(name)` in a run that ran saved code `name`: refused, since
+/// the run's own code (not `name`'s) is what would be saved.
+pub(crate) fn save_over_running(name: &str, ran: &[(String, String)]) -> Option<AgentError> {
+    ran.iter().any(|(n, _)| n == name).then(|| {
+        super::super::errors::err(Code::BadArgs, format!("Saved code {name:?} ran in this run: saving under its name would replace it with this run's code"))
+            .hint("save under another name, or codemode.remove it first")
+    })
 }
 
 /// The Agent page's step `page` of run `id` says it did not run.
@@ -445,19 +534,53 @@ pub(crate) fn failure_of(v: &Value) -> Value {
 /// terminator", an `error` in the answer or one of its blocks); else done.
 pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
     let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
-    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
-    let block_failed = v.get("blocks").and_then(Value::as_array).is_some_and(|bs| bs.iter().any(has_error));
+    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete" | "refused" | "cancelled"));
+    let blocks: &[Value] = v.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let failed: Vec<&Value> = std::iter::once(v).chain(blocks.iter()).filter(|x| has_error(x)).collect();
     if waits_for_user(v) && !stopping {
         StepEnd::Waiting
     } else if matches!(status, "declined" | "not now") && !stopping {
         StepEnd::Declined
     } else if not_done_status(status) || (stopping && waits_for_user(v)) {
         StepEnd::Cancelled
-    } else if has_error(v) || block_failed {
-        StepEnd::Failed
-    } else {
+    } else if failed.is_empty() {
         StepEnd::Done
+    } else if stopping && failed.iter().all(|x| was_cancelled(x)) {
+        // Live QA, Phase 17: the statement a Stop cancelled counted
+        // `failed`, while the answer listed it as not run.
+        StepEnd::Cancelled
+    } else if failed.iter().all(|x| was_refused(x)) {
+        // Live QA, Phase 17: a statement Jnana refused (`\c` in an agent's
+        // terminal) counted `failed`, not `refused`.
+        StepEnd::Refused
+    } else {
+        StepEnd::Failed
     }
+}
+
+/// The error code of an answer or block, when it has one.
+fn error_code(x: &Value) -> Option<&str> {
+    x.get("error").and_then(|e| e.get("code")).and_then(Value::as_str)
+}
+
+/// An answer or block that Jnana refused to run (nothing reached the server).
+fn was_refused(x: &Value) -> bool {
+    x.get("status").and_then(Value::as_str) == Some("refused") || error_code(x).is_some_and(|c| c == "refused" || REFUSED.iter().any(|r| r.word() == c))
+}
+
+/// An answer or block whose statement was cancelled.
+fn was_cancelled(x: &Value) -> bool {
+    x.get("status").and_then(Value::as_str) == Some("cancelled") || error_code(x) == Some("cancelled") || x.get("error").and_then(|e| e.get("cancelled_by")).is_some()
+}
+
+/// A `needs_user` answer for a dialog in front of the user (agent mode,
+/// allowing the client, another dialog first): asking again picks up their
+/// answer. Not one that carries a `request` (a confirmation: `wait` collects
+/// it; asking again would send the statement again).
+pub(crate) fn needs_dialog(v: &Value) -> bool {
+    v.get("status").and_then(Value::as_str) == Some("needs_user")
+        && v.get("request").is_none()
+        && matches!(v.get("needs").and_then(Value::as_str), Some("agent_mode" | "allow_client" | "dialog_open"))
 }
 
 /// An answer saying the step still waits for the user (open_terminal

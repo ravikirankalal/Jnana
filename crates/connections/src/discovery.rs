@@ -715,15 +715,25 @@ impl Discovery {
         while !self.hold && self.trying.len() < SIGN_IN_AT_ONCE {
             let Some(id) = self.queue.pop_front() else { return };
             let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
+            // Tried with no password at all, on a connection that asks each
+            // time (found with none, QA #3).
+            let tried_without = profile.password.is_empty() && profile.password_source == jnana_db::PasswordSource::AskEachTime;
             let task = cx.spawn(async move |this, cx| {
                 let result = jnana_ui::on_tokio(&(), async move { found::try_sign_in(&profile).await }).await;
-                let _ = this.update(cx, |this, cx| this.signed_in(id, result, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if tried_without && matches!(result, SignIn::Ok { .. }) {
+                        no_password_needed(id, cx);
+                    }
+                    this.signed_in(id, result, cx)
+                });
             });
             self.trying.insert(id, task);
         }
     }
 
     /// A sign-in try ended: keep it, store it on the profile, settle `id`.
+    /// (A try that signed in with no password first stops the prompt:
+    /// see [`no_password_needed`].)
     pub fn signed_in(&mut self, id: Uuid, result: SignIn, cx: &mut Context<Self>) {
         self.trying.remove(&id);
         self.fresh.remove(&id);
@@ -760,6 +770,19 @@ impl Discovery {
             if !p.password.is_empty() && matches!(self.sign_ins.get(&p.id), Some(SignIn::NoPassword)) {
                 self.sign_ins.insert(p.id, SignIn::Untried);
             }
+        }
+        // Live QA (12 Dec): a found connection on this computer that still
+        // asks each time, with no password: one try without one per run,
+        // so a server that needs none (local trust) stops the prompt. Never
+        // a remote one: no sign-in attempts at a server the user didn't open.
+        let retry: Vec<Uuid> = profiles
+            .iter()
+            .filter(|p| p.origin.is_some() && p.password.is_empty() && p.password_source == jnana_db::PasswordSource::AskEachTime && is_local(&p.host))
+            .filter(|p| !self.this_run.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
+        for id in retry {
+            self.try_sign_in(id, cx);
         }
     }
 
@@ -953,6 +976,21 @@ fn add_also_in(p: &mut ConnectionProfile, candidate: &Candidate) -> bool {
     also.scripts = also.scripts.max(candidate.scripts);
     also.history = also.history.max(candidate.history);
     before != (also.sources.len(), also.scripts, also.history)
+}
+
+/// Live QA (12 Dec): a found connection with no password was saved as Ask
+/// each time, and Jnana asked for a password on every open although the
+/// server (local trust) needs none. Once a sign-in try with no password has
+/// worked, it keeps "no password" as its saved one and stops asking; Edit
+/// changes it back. Only a connection still asking each time, with none.
+fn no_password_needed(id: Uuid, cx: &mut App) {
+    let store = ProfileStore::global(cx);
+    let Some(mut p) = store.read(cx).profile(id).cloned() else { return };
+    if !p.password.is_empty() || p.password_source != jnana_db::PasswordSource::AskEachTime {
+        return;
+    }
+    p.password_source = jnana_db::PasswordSource::Keychain;
+    store.update(cx, |s, cx| s.save(p, cx));
 }
 
 /// The profiles found on this computer (with an origin), in store order.

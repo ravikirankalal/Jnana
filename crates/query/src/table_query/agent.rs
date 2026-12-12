@@ -199,7 +199,11 @@ impl ResultsControls {
             .map(|r| g.data_row(r).zip(g.edit_session()).is_some_and(|(d, s)| s.row_changed(d)))
             .collect();
         let empty = (shown == 0).then(|| g.empty_text().title);
-        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated: g.truncated(), empty })
+        // Live QA (12 Dec): a table tab showing 100 of 250 rows said
+        // truncated: false. The grid's flag is only the row cap; the limit
+        // leaving more to page through is the paging line's.
+        let truncated = g.truncated() || self.shows_paging();
+        Some(TableRows { columns, types, keys, not_null, rows, pending, shown, truncated, empty })
     }
 
     /// Every unsaved change in the grid: edited cells (old and new value),

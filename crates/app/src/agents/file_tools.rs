@@ -65,6 +65,11 @@ fn tab_connection(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<(
 /// connection (as ⌘T does), held by the agent. No gate: nothing is read or
 /// written. `save_file` later needs a path.
 fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // Live QA (12 Dec): text and name given without a path were dropped and
+    // the tab opened empty. Refused before anything opens, never ignored.
+    if let Some(arg) = ["text", "name"].into_iter().find(|k| args.get(*k).is_some_and(|v| !v.is_null() && v.as_str() != Some(""))) {
+        return Err(bad_args(arg, format!("an untitled tab opens empty: {arg} needs a path")).hint("give path to create a .sql file with this text, or open_file with no text, then edit_file it"));
+    }
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (connection, _) = tab_connection(client, args, cx)?;
     cx.update(|cx| super::check_hold(client, connection, cx))?;

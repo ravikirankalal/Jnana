@@ -94,6 +94,9 @@ pub struct Step {
     /// handed-over statement, its terminal or file, the statement), as a
     /// paused answer's `pending[].request`.
     pub request: Option<Value>,
+    /// While a dialog in front of the user holds it (turn on agent mode,
+    /// allow the client): what Jnana asks them. The run waits for it.
+    pub asks_user: Option<String>,
 }
 
 /// How a run ended, in the app's words (the store's [`StoppedBy`] adds
@@ -206,6 +209,12 @@ impl Run {
             .filter(|s| s.end.is_some_and(|e| e != StepEnd::Done))
             .map(|s| {
                 let mut v = json!({ "step": s.n, "tool": s.tool, "ended": s.end.map(StepEnd::word) });
+                // Live QA, Phase 17: a block's `step` (the Agent page's)
+                // and this one (the run's) differed with nothing tying them;
+                // the page's number is said under its own key.
+                if let Some(p) = s.page_step {
+                    v["page_step"] = json!(p);
+                }
                 if let Some(b) = s.block {
                     v["block"] = json!(b);
                 }
@@ -279,6 +288,7 @@ pub(crate) fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
         sql: None,
         name: None,
         request: None,
+        asks_user: None,
     }
 }
 

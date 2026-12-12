@@ -56,6 +56,17 @@ sqlx-mysql = { path = "crates/db/vendor/sqlx-mysql" }
 # does (project owner, 5 Dec 2026). See crates/db/vendor/sqlx-postgres/VENDORED.md.
 sqlx-postgres = { path = "crates/db/vendor/sqlx-postgres" }
 
+# Debug builds keep line numbers (backtraces, panics, profilers) but not full
+# debug info: it made target/ ~19 GB and the binary 256 MB, and slowed every
+# compile and link (project owner, 12 Dec 2026). Dependencies carry none.
+# For a debugger session with variables, build with
+# CARGO_PROFILE_DEV_DEBUG=full (that one build recompiles everything).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # Framework crates optimised even in debug builds, per GPUI Kit's installation
 # guide; our own code stays debuggable.
 [profile.dev.package]

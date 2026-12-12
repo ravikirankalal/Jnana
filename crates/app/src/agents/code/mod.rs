@@ -78,6 +78,19 @@ pub fn offered_tools() -> Vec<Value> {
         {
             let what = if name == "wait" { "A code run (c3) to wait for again: answers like codemode." } else { "A code run (c3) to stop: its running statement is cancelled and the rest does not run." };
             props.insert("run".into(), json!({ "type": "string", "description": what }));
+            if name == "wait" {
+                props.insert("wait_s".into(), json!({ "type": "integer", "description": "With run: how long to wait before answering paused again (default 120)." }));
+            }
+        }
+        // Live QA, Phase 17: wait required `request`, so a client that
+        // checks schemas refused wait { run }. One of the two is needed.
+        if name == "wait" {
+            if let Some(schema) = t.pointer_mut("/inputSchema").and_then(Value::as_object_mut) {
+                schema.remove("required");
+            }
+            if let Some(d) = t.get("description").and_then(Value::as_str).map(str::to_string) {
+                t["description"] = json!(format!("{d} Give request, or run to pick up a paused code run (c3)."));
+            }
         }
         out.push(t);
     }
@@ -356,6 +369,9 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         None => " in Jnana".to_string(),
     };
     let (card, message) = match (s.waits_for, s.tool.as_str()) {
+        // A dialog in front of the user (agent mode, allowing the client),
+        // in Jnana's own words for it.
+        _ if s.asks_user.is_some() => ("dialog", s.asks_user.clone().unwrap_or_default()),
         (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
         (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
@@ -413,6 +429,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         let Some(run) = r.get_mut(id) else { return None };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
         let waits_for = run.steps.last().filter(|s| s.ended.is_none()).and_then(|s| match s.tool.as_str() {
+            _ if s.asks_user.is_some() => Some("approval"),
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
             "delete_file" if deleting.is_some() => Some("approval"),
@@ -478,13 +495,25 @@ pub fn stop_run(id: CodeRunId, by: StoppedBy, cx: &mut App) {
         Some(())
     });
     if stop.is_some() {
-        end_in_tabs(id, true, cx);
+        end_in_tabs(id, true, Some(by), cx);
+    }
+}
+
+/// Who cancelled a statement the run's end cut off, in the run's own `by`
+/// words; an error in the agent's code (`None`) is the agent's.
+pub(crate) fn cancelled_by_word(by: Option<StoppedBy>) -> &'static str {
+    match by {
+        Some(StoppedBy::User | StoppedBy::Released) => "user",
+        Some(StoppedBy::Agent) | None => "agent",
+        Some(StoppedBy::Limit) => "limit",
+        Some(StoppedBy::Jnana) => "jnana",
     }
 }
 
 /// The run's tags come off its terminals and tabs; `cancel`: what of it
-/// runs or waits there ends too (Stop, a leave, a limit, a release).
-fn end_in_tabs(id: CodeRunId, cancel: bool, cx: &mut App) {
+/// runs or waits there ends too (Stop, a leave, a limit, a release), and a
+/// statement it cancels says who did (`by`).
+fn end_in_tabs(id: CodeRunId, cancel: bool, by: Option<StoppedBy>, cx: &mut App) {
     let (terminals, files) = CodeRuns::global(cx).read(cx).get(id).map(|r| (r.terminals.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>(), r.files.iter().filter_map(|w| w.upgrade()).collect::<Vec<_>>())).unwrap_or_default();
     let run = id.to_string();
     let window = cx.try_global::<CodeTarget>().map(|t| t.0);
@@ -493,9 +522,10 @@ fn end_in_tabs(id: CodeRunId, cancel: bool, cx: &mut App) {
             let tab2 = tab.clone();
             let run = run.clone();
             let _ = cx.update_window(window, move |_, window, cx| {
-                tab2.update(cx, |t, cx| {
-                    t.end_code_run(&run, window, cx);
-                });
+                let ended = tab2.update(cx, |t, cx| t.end_code_run(&run, window, cx));
+                if let Some(block) = ended.cancelled {
+                    super::tools::remember_stop_by(tab2.entity_id(), block, cancelled_by_word(by), cx);
+                }
             });
         }
         tab.update(cx, |t, _| {
@@ -556,7 +586,7 @@ fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
         cx.emit(RunsEvent::Ended(id));
         cx.notify();
     });
-    end_in_tabs(id, cancel, cx);
+    end_in_tabs(id, cancel, by, cx);
     if let Some(store) = store(cx)
         && let Err(e) = store.end_run(id, record, Utc::now())
     {
@@ -1192,6 +1222,40 @@ mod tests {
         assert_eq!(StepEnd::Waiting.word(), "waiting_for_user");
     }
 
+    /// Live QA (12 Dec): a Don't run and a refused statement came back to
+    /// the code as plain values; they throw declined / refused.
+    #[test]
+    fn declined_and_refused_steps_throw() {
+        use serde_json::json;
+        let no = json!({ "status": "declined", "message": "the user chose Don't run at the real run. Nothing was written." });
+        let (code, message) = host::thrown_for(StepEnd::Declined, "run", &no).expect("throws");
+        assert_eq!(code, "declined");
+        assert!(message.contains("Don't run"), "{message}");
+        // A delete card's no says Don't delete and the file kept.
+        let kept = json!({ "path": "qa/scratch.sql", "status": "declined" });
+        let (code, message) = host::thrown_for(StepEnd::Declined, "delete_file", &kept).expect("throws");
+        assert_eq!(code, "declined");
+        assert_eq!(message, "The user chose Don't delete; qa/scratch.sql was kept.");
+        let refused = json!({ "blocks": [{ "block": 2, "status": "refused", "error": { "code": "refused", "message": "Not run: this terminal's connection is fixed." } }] });
+        let (code, message) = host::thrown_for(StepEnd::Refused, "run", &refused).expect("throws");
+        assert_eq!(code, "refused");
+        assert!(message.contains("connection is fixed"), "{message}");
+        assert!(host::thrown_for(StepEnd::Done, "run", &json!({ "blocks": [] })).is_none());
+        assert!(host::thrown_for(StepEnd::Failed, "run", &refused).is_none());
+    }
+
+    /// Live QA (12 Dec): saved code saving itself while run through
+    /// codemode.run replaced itself with the caller's code.
+    #[test]
+    fn a_run_never_saves_over_saved_code_it_ran() {
+        let ran = vec![("Table count".to_string(), "abc".to_string())];
+        let e = host::save_over_running("Table count", &ran).expect("refused");
+        assert_eq!(e.code, super::super::errors::Code::BadArgs);
+        assert!(e.message.contains("would replace it"), "{}", e.message);
+        assert!(host::save_over_running("Other name", &ran).is_none());
+        assert!(host::save_over_running("Table count", &[]).is_none());
+    }
+
     /// QA pass 2: codemode.save({..}) saved "[object Object]".
     #[test]
     fn a_saved_code_name_must_be_a_string() {
@@ -1259,5 +1323,75 @@ mod tests {
         for f in ["search", "describe", "save", "run", "list", "get", "remove"] {
             assert!(api().describe(&format!("codemode.{f}")).is_some(), "codemode.{f} is described");
         }
+    }
+
+    /// Live QA, Phase 17 (c4): `\c shop` refused in an agent's terminal
+    /// counted `failed`; (c6) the statement a Stop cancelled counted
+    /// `failed` while the answer listed it as not run.
+    #[test]
+    fn refusals_and_stopped_statements_count_as_what_they_were() {
+        use serde_json::json;
+        let end = host::step_end_of;
+        let refused = json!({ "blocks": [{ "block": 6, "status": "refused", "error": { "code": "refused", "message": "Not run: this terminal's connection is fixed." } }] });
+        assert_eq!(end(&refused, false), StepEnd::Refused);
+        assert_eq!(end(&json!({ "error": { "code": "read_only", "message": "read only" } }), false), StepEnd::Refused);
+        let mixed = json!({ "blocks": [{ "status": "refused", "error": { "code": "refused" } }, { "status": "error", "error": { "code": "db_error" } }] });
+        assert_eq!(end(&mixed, false), StepEnd::Failed, "a database error among them is a failure");
+        let cancelled = json!({ "blocks": [{ "block": 13, "status": "cancelled", "error": { "code": "cancelled", "message": "ERROR:  canceling statement due to user request", "cancelled_by": "agent" } }] });
+        assert_eq!(end(&cancelled, true), StepEnd::Cancelled, "cut off by the stop: not run");
+        assert_eq!(end(&cancelled, false), StepEnd::Failed, "cancelled outside a stop is still not done");
+        let db = json!({ "blocks": [{ "status": "error", "error": { "code": "db_error", "sqlstate": "42P01" } }] });
+        assert_eq!(end(&db, true), StepEnd::Failed, "a real error during a stop stays failed");
+        let mut run = test_run(6);
+        let mut s = test_step(1, "run", Some(end(&cancelled, true)));
+        s.page_step = Some(13);
+        run.steps = vec![s];
+        let steps = run.steps_json();
+        assert_eq!((steps["failed"].as_u64(), steps["not_run"].as_u64()), (Some(0), Some(1)));
+        assert_eq!((steps["not_done"][0]["step"].as_u64(), steps["not_done"][0]["page_step"].as_u64()), (Some(1), Some(13)), "both numbers, each under its own key");
+    }
+
+    /// Live QA, Phase 17 (c1): open_terminal's agent-mode dialog came back
+    /// to the code as a value. Such answers make the step wait (and ask
+    /// again); a confirmation with a request never does: asking again would
+    /// send the statement again.
+    #[test]
+    fn a_dialog_holds_the_step_and_a_confirmation_does_not() {
+        use serde_json::json;
+        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "agent_mode", "retry_after_ms": 3000 })));
+        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "allow_client" })));
+        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "dialog_open" })));
+        assert!(!host::needs_dialog(&json!({ "status": "needs_user", "needs": "agent_mode", "request": "r4" })));
+        assert!(!host::needs_dialog(&json!({ "status": "needs_user", "request": "r4" })));
+        assert!(!host::needs_dialog(&json!({ "status": "ok", "terminal": "t1" })));
+        let mut s = test_step(2, "open_terminal", None);
+        s.asks_user = Some("Jnana asks the user to turn on agent mode for shop.".into());
+        s.waits_for = Some("approval");
+        let r = request_json(&s, None);
+        assert_eq!((r["card"].as_str(), r["message"].as_str()), (Some("dialog"), Some("Jnana asks the user to turn on agent mode for shop.")));
+    }
+
+    /// Live QA, Phase 17 (c6): the agent stopped its run and the statement
+    /// said `cancelled_by: "user"`.
+    #[test]
+    fn a_cancelled_statement_says_who_ended_the_run() {
+        assert_eq!(cancelled_by_word(Some(StoppedBy::Agent)), "agent");
+        assert_eq!(cancelled_by_word(None), "agent", "the agent's code threw");
+        assert_eq!(cancelled_by_word(Some(StoppedBy::User)), "user");
+        assert_eq!(cancelled_by_word(Some(StoppedBy::Released)), "user");
+        assert_eq!(cancelled_by_word(Some(StoppedBy::Limit)), "limit");
+        assert_eq!(cancelled_by_word(Some(StoppedBy::Jnana)), "jnana");
+    }
+
+    /// Live QA, Phase 17: wait required `request`, so a strict client
+    /// refused wait { run: "c5" }.
+    #[test]
+    fn wait_takes_a_run_without_a_request() {
+        let offered = offered_tools();
+        let wait = offered.iter().find(|t| t["name"] == "wait").expect("wait is offered");
+        assert!(wait.pointer("/inputSchema/required").is_none(), "neither argument is required alone");
+        assert!(wait.pointer("/inputSchema/properties/run").is_some());
+        assert!(wait.pointer("/inputSchema/properties/request").is_some());
+        assert!(wait.pointer("/inputSchema/properties/wait_s").is_some());
     }
 }

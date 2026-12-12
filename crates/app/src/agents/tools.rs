@@ -2072,7 +2072,7 @@ pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Va
             out["next"] = json!(STILL_RUNNING_NEXT);
         }
         jnana_terminal::Mark::Cancelled => {
-            let by = if runs.is_some_and(|r| r.stopped.contains(&key)) { "agent" } else { "user" };
+            let by = runs.and_then(|r| r.stopped.get(&key).copied()).unwrap_or("user");
             out["error"]["cancelled_by"] = json!(by);
         }
         _ => {}
@@ -2276,7 +2276,9 @@ const STILL_RUNNING_NEXT: &str = "read_terminal (or wait) to see it finish, or s
 #[derive(Default)]
 struct AgentRuns {
     started: std::collections::HashMap<(gpui_kit::EntityId, u64), Instant>,
-    stopped: std::collections::HashSet<(gpui_kit::EntityId, u64)>,
+    /// Who cancelled a block: "agent" (its stop), or a code run's end in
+    /// the run's own words (user, agent, limit, jnana). Not here: the user.
+    stopped: std::collections::HashMap<(gpui_kit::EntityId, u64), &'static str>,
 }
 impl gpui_kit::Global for AgentRuns {}
 
@@ -2291,7 +2293,13 @@ fn remember_run_start(tab: gpui_kit::EntityId, block: u64, cx: &mut App) {
 }
 
 fn remember_agent_stop(tab: gpui_kit::EntityId, block: u64, cx: &mut App) {
-    cx.default_global::<AgentRuns>().stopped.insert((tab, block));
+    remember_stop_by(tab, block, "agent", cx);
+}
+
+/// Block `block` of `tab` was cancelled by `by` (live QA, Phase 17: a code
+/// run the agent stopped said `cancelled_by: "user"` on its statement).
+pub(crate) fn remember_stop_by(tab: gpui_kit::EntityId, block: u64, by: &'static str, cx: &mut App) {
+    cx.default_global::<AgentRuns>().stopped.insert((tab, block), by);
 }
 
 /// A step's header from its queries' names: the name, or the first and
