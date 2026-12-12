@@ -595,7 +595,8 @@ pub struct BlockAgent {
     pub code_run: Option<CodeRunStep>,
     /// The agent's registered name when the block was made ("RaviBot",
     /// 17i), shown in place of `name` (the program's, which stays the key).
-    /// Kept with the block, so a later rename leaves it as it was.
+    /// Kept with the block; a rename of the same session relabels it (one
+    /// session, one name: `TerminalTab::set_agent_identity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
 }

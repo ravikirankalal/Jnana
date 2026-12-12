@@ -1984,6 +1984,13 @@ mod ui_tests {
             assert_eq!(t.agent_rename_state(), (true, Some("ShopBot is another agent session's name")));
             t.set_agent_rename_result(Ok(()), cx);
             assert_eq!(t.agent_rename_state(), (false, None));
+            // One session, one name: a rename relabels its earlier blocks.
+            let renamed = t.agent_identity().cloned().map(|i| AgentIdentity { name: "OpsBot".into(), ..i });
+            t.set_agent_identity(renamed, cx);
+            let b = t.blocks.iter().find(|b| b.id == 5).unwrap();
+            assert_eq!(b.agent.as_ref().map(|a| (a.name.as_str(), a.shown_name())), Some(("Claude Code", "OpsBot")));
+            let back = t.agent_identity().cloned().map(|i| AgentIdentity { name: "RaviBot".into(), ..i });
+            t.set_agent_identity(back, cx);
             cx.notify();
         });
         cx.run_until_parked();

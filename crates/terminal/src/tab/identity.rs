@@ -37,6 +37,25 @@ pub(crate) struct Identity {
     pub rename_error: Option<String>,
 }
 
+/// Relabels the blocks (and notes) shown under `old` to `new`; whether any
+/// changed.
+pub(crate) fn relabel(blocks: &mut [crate::Block], old: &str, new: &str) -> bool {
+    let mut changed = false;
+    for b in blocks.iter_mut() {
+        if let Some(a) = b.agent.as_mut()
+            && a.display.as_deref() == Some(old)
+        {
+            a.display = Some(new.to_string());
+            changed = true;
+        }
+        if b.note_by.as_deref() == Some(old) {
+            b.note_by = Some(new.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl TerminalTab {
     /// The agent's registered name and details (17i), pushed by the app
     /// after `set_agent` and again on register, rename and hold changes.
@@ -47,6 +66,14 @@ impl TerminalTab {
             if self.identity.agent.as_ref().map(|i| &i.name) != identity.as_ref().map(|i| &i.name) {
                 self.identity.renaming = false;
                 self.identity.rename_error = None;
+                // One session, one name everywhere: a rename relabels this
+                // session's blocks (names are unique among live sessions,
+                // so the old name here is this session's).
+                if let (Some(old), Some(new)) = (self.identity.agent.as_ref().map(|i| i.name.to_string()), identity.as_ref().map(|i| i.name.to_string()))
+                    && relabel(&mut self.blocks, &old, &new)
+                {
+                    self.save(cx);
+                }
             }
             // 17h: the agent's rows from now on carry its name.
             if let Some(session) = self.session() {
