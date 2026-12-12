@@ -58,12 +58,21 @@ pub struct StepCounts {
     pub declined: u32,
     pub failed: u32,
     pub not_run: u32,
+    /// Every step the run started (each jnana.* call, saved-code calls
+    /// included): the run's "N steps". 0 when the app didn't count it
+    /// (older rows): the rows' count shows instead.
+    pub started: u32,
+    /// Steps waiting for the user now.
+    pub waiting: u32,
 }
 
 impl StepCounts {
     /// "7 done, 0 refused, 0 declined, 0 failed, 1 not run".
     pub fn words(&self) -> String {
         let mut s = format!("{} done, {} refused, {} declined, {} failed", self.done, self.refused, self.declined, self.failed);
+        if self.waiting > 0 {
+            s.push_str(&format!(", {} waiting", self.waiting));
+        }
         if self.not_run > 0 {
             s.push_str(&format!(", {} not run", self.not_run));
         }
@@ -155,6 +164,16 @@ impl RunGroup {
         self.steps().iter().map(|s| s.step).max().unwrap_or(0)
     }
 
+    /// The run's "N steps": every step it started, as the app counts them
+    /// (one count on every surface); else, without the app's count, the
+    /// highest step its rows name.
+    pub fn steps_started(&self, summary: Option<&RunSummary>) -> u32 {
+        match summary.and_then(|s| s.counts).map(|c| c.started) {
+            Some(n) if n > 0 => n,
+            _ => self.step_count(),
+        }
+    }
+
     /// Who ran it: the summary's agent, else the rows' registered name,
     /// else their client's.
     pub fn agent(&self, summary: Option<&RunSummary>) -> String {
@@ -172,7 +191,7 @@ impl RunGroup {
 
     /// "code run c4 · 8 steps", with its length once known.
     pub fn meta(&self, summary: Option<&RunSummary>) -> String {
-        let n = self.step_count();
+        let n = self.steps_started(summary);
         let mut meta = format!("code run {} · {n} {}", self.run, if n == 1 { "step" } else { "steps" });
         if let Some(d) = self.duration(summary) {
             meta.push_str(&format!(" · {}", jnana_db::fmt::duration(d)));
@@ -382,6 +401,17 @@ mod tests {
         assert_eq!(shown.steps.iter().map(|s| s.step).collect::<Vec<_>>(), [8, 9, 10, 11, 12]);
         assert_eq!(g.shown_steps(true).steps.len(), 12);
         assert_eq!(group(10).shown_steps(false).hidden, 0, "ten steps all show");
+    }
+
+    #[test]
+    fn n_steps_is_every_step_started_else_the_rows() {
+        let g = group(3);
+        assert_eq!(g.meta(None), "code run c4 · 3 steps", "no count from the app: the rows'");
+        let older = RunSummary { counts: Some(StepCounts { done: 2, ..Default::default() }), ..Default::default() };
+        assert_eq!(g.steps_started(Some(&older)), 3, "started 0 (older rows): the rows'");
+        let counted = RunSummary { counts: Some(StepCounts { done: 4, waiting: 1, not_run: 2, started: 7, ..Default::default() }), ..Default::default() };
+        assert_eq!(g.meta(Some(&counted)), "code run c4 · 7 steps");
+        assert_eq!(counted.counts.unwrap().words(), "4 done, 0 refused, 0 declined, 0 failed, 1 waiting, 2 not run");
     }
 
     #[test]

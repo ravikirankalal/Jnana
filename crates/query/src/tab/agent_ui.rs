@@ -379,10 +379,14 @@ impl QueryTab {
                 .children(your_chip)
                 .children(agent_chip)
                 .children(step.map(|s| {
+                    // During a code run the chip names the run's step, as the
+                    // strip's text does ("Code run c17, step 7"); it still
+                    // opens the session's step on the Agent page.
+                    let shown = self.code_run.as_ref().map_or(s, |r| r.step);
                     Button::new("query-agent-step")
                         .outline()
                         .xsmall()
-                        .label(format!("Step {s}"))
+                        .label(format!("Step {shown}"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
                         .into_any_element()
                 }))
