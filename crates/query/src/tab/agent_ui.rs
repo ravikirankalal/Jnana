@@ -71,6 +71,11 @@ impl QueryTab {
         if self.delete_ended.as_ref().is_some_and(|(asked, _)| strip.as_ref().is_none_or(|s| &s.text != asked)) {
             self.delete_ended = None;
         }
+        // The agent's next step (a new step number): an ended run's step
+        // gives way to it.
+        if self.last_run_step.is_some() && strip.as_ref().map(|s| s.step) != self.agent_strip.as_ref().map(|s| s.step) {
+            self.last_run_step = None;
+        }
         if self.agent_strip != strip {
             self.agent_strip = strip;
             cx.notify();
@@ -382,7 +387,7 @@ impl QueryTab {
                     // During a code run the chip names the run's step, as the
                     // strip's text does ("Code run c17, step 7"); it still
                     // opens the session's step on the Agent page.
-                    let shown = self.code_run.as_ref().map_or(s, |r| r.step);
+                    let shown = self.strip_step_label().unwrap_or(s);
                     Button::new("query-agent-step")
                         .outline()
                         .xsmall()

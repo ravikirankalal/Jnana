@@ -477,8 +477,14 @@ fn the_strip_names_a_code_runs_step(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Waiting for your OK"));
     tab.update(cx, |t, cx| t.set_code_run_waiting(false, cx));
     assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Running code"));
+    // The Step chip: the run's step, not the session's counter.
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(12), "is working in this file with you.")), cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(3));
     tab.update(cx, |t, cx| t.set_code_run_step(None, cx));
     assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), None);
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(3), "the ended run's last step stays");
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(13), "is working in this file with you.")), cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(13), "the agent's next step");
     assert!(tab.read_with(cx, |t, _| t.code_run_step().is_none()));
 }
 

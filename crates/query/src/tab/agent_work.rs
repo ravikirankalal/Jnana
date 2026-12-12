@@ -269,10 +269,25 @@ impl QueryTab {
             self.code_run_tick = None;
             self.code_run_waiting = false;
         }
+        // The run ended: the Step chip keeps its last step (not the
+        // session's counter) until the agent's next step in this tab.
+        match (&self.code_run, &step) {
+            (Some(old), None) => self.last_run_step = Some(old.step),
+            (_, Some(_)) => self.last_run_step = None,
+            _ => {}
+        }
         if self.code_run != step {
             self.code_run = step;
             cx.notify();
         }
+    }
+
+    /// The step the strip's Step chip names: the code run's while one acts
+    /// here, else the last run's until the agent's next step, else the
+    /// session's step.
+    pub fn strip_step_label(&self) -> Option<u32> {
+        let session = self.agent_strip.as_ref()?.step?;
+        Some(self.code_run.as_ref().map(|r| r.step).or(self.last_run_step).unwrap_or(session))
     }
 
     /// Whether the code run on the strip waits for the user now, wherever

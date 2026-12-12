@@ -691,6 +691,9 @@ pub struct QueryTab {
     /// The run waits for the user somewhere (a card in another tab,
     /// Review): the strip says "Waiting for your OK", not "Running code".
     code_run_waiting: bool,
+    /// The step an ended code run was on: the strip's Step chip keeps it
+    /// until the agent's next step here.
+    last_run_step: Option<u32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -888,6 +891,7 @@ impl QueryTab {
             code_run_started: None,
             code_run_tick: None,
             code_run_waiting: false,
+            last_run_step: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
