@@ -37,7 +37,7 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("RailHead::new", &["meta", "why"]),
-    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished", "run", "rail_run"]),
+    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished", "run", "rail_run", "agent"]),
     // Phase 17.
     ("RunMark::new", &["ended"]),
     ("RunHead::new", &["ended", "meta", "outcome", "pointer", "time", "told", "answer_open", "on_answer", "selected", "on_click"]),

@@ -12,7 +12,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
-use super::{AllowChip, HoldLine, LinkButton, OnClick, RunBand, RunMark, StatusDot, StepRail, Tone, words};
+use super::{AgentDetails, AllowChip, HoldLine, LinkButton, OnClick, RunBand, RunMark, StatusDot, StepRail, Tone, words};
 use crate::AppIcon;
 
 enum Sub {
@@ -39,6 +39,7 @@ pub struct StatusHeader {
     finished: Option<(SharedString, Action)>,
     run: bool,
     rail_run: Option<RunBand>,
+    agent: Option<AgentDetails>,
 }
 
 /// The status mark's box (12 × 20 px), so the title lines up with or
@@ -68,7 +69,15 @@ impl StatusHeader {
             finished: None,
             run: false,
             rail_run: None,
+            agent: None,
         }
+    }
+
+    /// Whose status it is: the agent's mark and name, before the title,
+    /// opening its details.
+    pub fn agent(mut self, agent: AgentDetails) -> Self {
+        self.agent = Some(agent);
+        self
     }
 
     /// The status is a code run: its RunMark, in the status's tone, in
@@ -191,7 +200,18 @@ impl RenderOnce for StatusHeader {
                     .items_start()
                     .gap_2()
                     .child(mark)
-                    .child(v_flex().flex_1().min_w_0().items_start().child(words(self.title).id(id("title")).font_weight(FontWeight::MEDIUM)).children(sub))
+                    .child(
+                        v_flex().flex_1().min_w_0().items_start().child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .children(self.agent.map(|agent| div().flex_none().child(agent)))
+                                .child(words(self.title).id(id("title")).min_w_0().font_weight(FontWeight::MEDIUM)),
+                        )
+                        .children(sub),
+                    )
                     .children(self.action.map(action_button)),
             )
             .children(self.rail.map(|rail| div().pl(rems(UNDER_TITLE)).child(match self.rail_run {
@@ -270,6 +290,25 @@ mod tests {
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("status-run-mark").label(), Some("Code run, live"));
             assert_eq!(window.find("agent-rail").label(), Some("2 steps in the last 10 minutes, newest on the right; a code run is live"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_agent_leads_the_title_and_opens_its_details(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            StatusHeader::new("status", "Agent", "Shop")
+                .status(Tone::Agent, "Running code · 7 steps")
+                .agent(AgentDetails::new("head-agent", "RaviBot").program("Claude Code", "/usr/local/bin/claude").session("as_7f3a91c2"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("head-agent-trigger").label(), Some("About RaviBot"));
+            assert!(harness::left_of(window, "head-agent-trigger", "Running code · 7 steps"), "before the title");
+        });
+        harness::act(cx, window, |window, cx| window.click("head-agent-trigger", cx));
+        harness::look(cx, window, |window, _| {
+            let labels = harness::labels(window);
+            assert!(labels.iter().any(|l| l == "as_7f3a91c2"), "its details open: {labels:?}");
         });
     }
 
