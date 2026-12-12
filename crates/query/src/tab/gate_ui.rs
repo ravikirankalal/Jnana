@@ -58,6 +58,17 @@ pub fn confirmation_question(reasons: &[Reason]) -> Option<(String, String, &'st
     Some((title, description(reasons), ok))
 }
 
+/// The no button of the tab's confirmation.
+pub const CONFIRM_CANCEL: &str = "Cancel";
+
+/// The buttons the tab's confirmation for `reasons` shows, in the words on
+/// screen, for telling an agent what the user is asked: "Run anyway or
+/// Cancel". `None` without a reason.
+pub fn confirmation_buttons(reasons: &[Reason]) -> Option<String> {
+    let (_, _, ok) = reason_text(reasons.first()?);
+    Some(format!("{ok} or {CONFIRM_CANCEL}"))
+}
+
 /// The description of a question with more than one reason: the first
 /// reason's, then each other reason as a sentence.
 pub(crate) fn description(reasons: &[Reason]) -> String {
@@ -163,7 +174,7 @@ impl QueryTab {
                         .description(desc.clone())
                         .ok_text(ok)
                         .ok_variant(ButtonVariant::Danger)
-                        .cancel_text("Cancel")
+                        .cancel_text(CONFIRM_CANCEL)
                         .on_ok(move |_, window, cx| {
                             fire(window, cx);
                             true
@@ -283,6 +294,13 @@ impl QueryTab {
 mod tests {
     use super::*;
     use jnana_db::Engine;
+
+    #[test]
+    fn the_agent_is_told_the_buttons_on_screen() {
+        let unbounded = Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("orders".into()) };
+        assert_eq!(confirmation_buttons(&[unbounded]).as_deref(), Some("Run anyway or Cancel"));
+        assert_eq!(confirmation_buttons(&[]), None);
+    }
 
     #[test]
     fn questions_per_reason() {

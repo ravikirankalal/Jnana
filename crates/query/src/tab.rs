@@ -62,7 +62,7 @@ mod agent_work;
 pub use agent_work::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal};
 mod file_tab;
 mod gate_ui;
-pub use gate_ui::confirmation_question;
+pub use gate_ui::{confirmation_buttons, confirmation_question, CONFIRM_CANCEL};
 mod gutter;
 mod history_ui;
 use history_ui::editor_context_menu;
