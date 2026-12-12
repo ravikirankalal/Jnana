@@ -68,7 +68,7 @@ fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let (connection, _) = tab_connection(client, args, cx)?;
     cx.update(|cx| super::check_hold(client, connection, cx))?;
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     let file = cx
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_untitled(connection, &agent, window, cx)))
@@ -97,11 +97,11 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         return Err(err(Code::NoAccess, "You have no access to this connection").hint("the user gives agents access in the connection's dialog or Preferences › Agents"));
     }
     cx.update(|cx| super::check_hold(client, connection, cx))?;
-    let (schema, name) = match table.split_once('.') {
-        Some((s, n)) => (s.trim().to_string(), n.trim().to_string()),
-        None => (String::new(), table.clone()),
-    };
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // `name` alone is the table in the session's current schema (QA:
+    // `"".orders` opened a broken tab); never a guess between schemas.
+    let (schema, name) = resolve_table(client, connection, &table, cx).await?;
+    let table = format!("{schema}.{name}");
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     let (file, _opened) = cx
         .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_table(connection, &schema, &name, &agent, window, cx)))
@@ -137,6 +137,71 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         }
     }
     Ok(out)
+}
+
+/// `open_table`'s `table` (`schema.name` or `name`) as the catalog has it.
+/// A name alone is looked up in the current schema (the agent's terminal's
+/// session on that connection; else the engine's default: `public`, the
+/// database, the user), then anywhere if only one schema has it. Missing
+/// or ambiguous: `bad_args` naming the schemas tried or found, and no tab
+/// opens.
+async fn resolve_table(client: ClientId, connection: Uuid, table: &str, cx: &mut AsyncApp) -> Result<(String, String), AgentError> {
+    let source = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(super::object_tools::not_connected)?;
+    let all = source.list_objects(jnana_db::MetaRequest::now(None)).await.map_err(super::object_tools::catalog_error)?;
+    let current = cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let from_session = Hub::try_global(cx)
+            .map(|h| h.read(cx).terminals(client))
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t.read(cx).connection() == connection)
+            .find_map(|t| t.read(cx).session_key().and_then(|k| registry.current_schema(k)).map(|s| s.to_string()));
+        from_session.or_else(|| registry.profile(connection).map(default_schema))
+    });
+    let objects: Vec<(String, String)> = all.iter().map(|o| (o.schema.clone(), o.name.clone())).collect();
+    pick_table(&objects, table, current.as_deref())
+}
+
+/// The schema a name alone means when no session says (Postgres `public`,
+/// MariaDB the profile's database, Oracle the user).
+fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
+    match p.engine {
+        jnana_db::Engine::Postgres => "public".to_string(),
+        jnana_db::Engine::Oracle => p.user.to_uppercase(),
+        _ => p.database.clone(),
+    }
+}
+
+/// [`resolve_table`]'s choice among `objects` (schema, name).
+fn pick_table(objects: &[(String, String)], table: &str, current: Option<&str>) -> Result<(String, String), AgentError> {
+    let unquote = |s: &str| s.trim().trim_matches('"').to_string();
+    let (schema, name) = match table.rsplit_once('.') {
+        Some((s, n)) => (Some(unquote(s)), unquote(n)),
+        None => (None, unquote(table)),
+    };
+    let named: Vec<&(String, String)> = objects.iter().filter(|(_, n)| n.eq_ignore_ascii_case(&name)).collect();
+    if let Some(schema) = schema {
+        return named
+            .iter()
+            .find(|(s, _)| s.eq_ignore_ascii_case(&schema))
+            .map(|(s, n)| (s.clone(), n.clone()))
+            .ok_or_else(|| bad_args("table", format!("No table or view {schema}.{name}")).hint("search_objects finds names; give schema.name"));
+    }
+    if let Some(cur) = current
+        && let Some((s, n)) = named.iter().find(|(s, _)| s.eq_ignore_ascii_case(cur))
+    {
+        return Ok((s.clone(), n.clone()));
+    }
+    let schemas: Vec<&str> = named.iter().map(|(s, _)| s.as_str()).collect();
+    match named.as_slice() {
+        [(s, n)] => Ok((s.clone(), n.clone())),
+        [] => Err(bad_args("table", format!("No table or view {name} in {}", current.map_or_else(|| "any schema".to_string(), |c| format!("{c} (the current schema) or any other schema"))))
+            .hint("search_objects finds names; give schema.name")
+            .with(json!({ "schemas_tried": current.map_or_else(|| json!("all"), |c| json!([c, "all"])) }))),
+        _ => Err(bad_args("table", format!("{name} is in several schemas ({}), none of them the current one", schemas.join(", ")))
+            .hint(format!("give schema.name, e.g. {}.{name}", schemas[0]))
+            .with(json!({ "schemas": schemas }))),
+    }
 }
 
 /// 17l `delete_file`: asks the user, like a write, in the file's tab (opened
@@ -322,7 +387,9 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
             s.set_state(connection, state, cx);
             (step, ix)
         });
-        file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), strip)), cx));
+        // The strip says the registered name; the record keeps the program.
+        let shown = Hub::global(cx).read(cx).agent_label(client).unwrap_or_else(|| agent.clone());
+        file.update(cx, |f, cx| f.set_agent_strip(Some((&shown, Some(step), strip)), cx));
         Ok((step, ix))
     })
 }
@@ -394,7 +461,7 @@ fn names_json(answers: &[(String, &'static str)], jnana: &[String]) -> Value {
 /// Back to the resting strip once the step is done.
 pub(super) fn calm_strip(client: ClientId, file: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
     cx.update(|cx| {
-        let Some(agent) = Hub::global(cx).read(cx).client_name(client) else { return };
+        let Some(agent) = Hub::global(cx).read(cx).agent_label(client) else { return };
         file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
     });
 }
@@ -655,7 +722,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     };
     let jnana_named = jnana_names(&filled);
     let names = super::names::only_names(&filled);
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // Shown as "by X" / "Named by X": the registered name (QA).
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     // The `-- jnana:` lines go into the edit itself (one ⌘Z undoes both)
     // where nothing sits above a statement; the tab then records them.
     let before = cx.update(|cx| file.read(cx).sql(cx));
@@ -1228,7 +1296,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // Shown as "by X" / "Named by X": the registered name (QA).
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
     let all = jnana_db::sql::split_with_ranges(&text_now, engine);
     let chosen: Vec<usize> = match statement {
@@ -2133,9 +2202,29 @@ pub fn tool_list() -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, edit_args, file_in};
+    use super::{Code, edit_args, file_in, pick_table};
     use serde_json::json;
     use std::path::Path;
+
+    /// QA blocker: `open_table("orders")` opened `"".orders`. A name alone
+    /// is the current schema's, else the only schema's; missing or
+    /// ambiguous is refused and no tab opens.
+    #[test]
+    fn a_table_name_alone_resolves_to_one_schema() {
+        let objects: Vec<(String, String)> = [("public", "orders"), ("audit", "orders"), ("audit", "log")].iter().map(|(s, n)| (s.to_string(), n.to_string())).collect();
+        assert_eq!(pick_table(&objects, "orders", Some("public")).unwrap(), ("public".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "ORDERS", Some("audit")).unwrap(), ("audit".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "log", Some("public")).unwrap(), ("audit".into(), "log".into()), "only one schema has it");
+        assert_eq!(pick_table(&objects, "audit.orders", Some("public")).unwrap(), ("audit".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "\"public\".\"orders\"", None).unwrap(), ("public".into(), "orders".into()));
+        let two = pick_table(&objects, "orders", Some("shop")).unwrap_err();
+        assert_eq!(two.code, Code::BadArgs);
+        assert!(two.message.contains("several schemas (public, audit)"), "{}", two.message);
+        let none = pick_table(&objects, "refunds", Some("public")).unwrap_err();
+        assert_eq!(none.code, Code::BadArgs);
+        assert!(none.message.contains("No table or view refunds in public"), "{}", none.message);
+        assert!(pick_table(&objects, "sales.orders", None).is_err());
+    }
 
     #[test]
     fn mysql_near_text_gives_the_position() {

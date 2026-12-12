@@ -1191,6 +1191,26 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     });
 }
 
+/// 17g (QA): how the user knows the agent whose program is `program` (the
+/// key rows and logs keep) on `connection`: the registered name of the
+/// session that holds it (attached first), else of the only attached
+/// session of that program; else the program's name.
+pub fn shown_name(connection: Option<uuid::Uuid>, program: &str, cx: &App) -> String {
+    let Some(hub) = Hub::try_global(cx) else { return program.to_string() };
+    let h = hub.read(cx);
+    let named: Vec<&sessions::SessionRec> = h.sessions.all().iter().filter(|s| s.name == program && s.identity.name.is_some()).collect();
+    let holds = |s: &&sessions::SessionRec| connection.is_some_and(|c| s.holds.iter().any(|(h, _)| *h == c));
+    let pick = named
+        .iter()
+        .find(|s| holds(s) && s.held_by.is_some())
+        .or_else(|| named.iter().find(|s| holds(s)))
+        .or_else(|| {
+            let attached: Vec<_> = named.iter().filter(|s| s.held_by.is_some()).collect();
+            (attached.len() == 1).then(|| attached[0])
+        });
+    pick.map(|s| s.label().to_string()).unwrap_or_else(|| program.to_string())
+}
+
 /// The client id [`hold_for_test`]'s session is held by.
 const TEST_CLIENT: ClientId = 9_000;
 

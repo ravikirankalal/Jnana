@@ -115,6 +115,10 @@ impl Workspace {
         let hold = crate::agents::hold_of(connection, cx);
         if facts.agent.is_empty() {
             facts.agent = connected_agent(connection, cx).unwrap_or_default();
+        } else {
+            // The record keeps the program (the key); the header and the
+            // pill say the registered name (QA).
+            facts.agent = crate::agents::shown_name(Some(connection), &facts.agent, cx);
         }
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
@@ -508,12 +512,12 @@ impl Workspace {
 /// Jnana (it connected and hasn't called here yet). `None`: no agent yet.
 pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
     if let Some(name) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).agent(connection).map(str::to_string)) {
-        return Some(name);
+        return Some(crate::agents::shown_name(Some(connection), &name, cx));
     }
     if let Some(h) = crate::agents::hold_of(connection, cx) {
-        return Some(h.agent);
+        return Some(crate::agents::shown_name(Some(connection), &h.agent, cx));
     }
-    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected()).unwrap_or_default();
+    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected_labels()).unwrap_or_default();
     match names.as_slice() {
         [one] => Some(one.clone()),
         _ => None,

@@ -599,7 +599,8 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
     // Phase 14: Always allow is per client: its name and program.
     let program = cx.update(|cx| Hub::global(cx).read(cx).client_of(client)).map(|(_, path)| path).unwrap_or_default();
-    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &program, &reason, &profile, access, wait_ms, t, cx).await? {
+    let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| name.clone());
+    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &shown, &program, &reason, &profile, access, wait_ms, t, cx).await? {
         return Ok(answer);
     }
     // The access as it is now, after the turn-on dialog: the terminal's
@@ -1180,7 +1181,8 @@ pub(super) async fn gate(client: ClientId, connection: Uuid, args: &Value, t: &T
     let access = cx.update(|cx| AppPrefs::global(cx).prefs().agents.access_to(&profile));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // Never waits on the dialog: the agent calls again (14b).
-    match super::turn_on::ensure(&name, &program, &reason, &profile, access, None, t, cx).await? {
+    let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| name.clone());
+    match super::turn_on::ensure(&name, &shown, &program, &reason, &profile, access, None, t, cx).await? {
         super::turn_on::Turned::On => Ok(None),
         super::turn_on::Turned::NeedsUser(answer) => Ok(Some(answer)),
     }

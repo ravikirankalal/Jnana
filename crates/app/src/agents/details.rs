@@ -113,6 +113,14 @@ pub(crate) fn push_identity(token: &str, cx: &mut App) {
     let terminals = hub.read(cx).session_terminals(token);
     for tab in terminals {
         let identity = identity.clone();
-        tab.update(cx, |t, cx| t.set_agent_identity(identity, cx));
+        tab.update(cx, |t, cx| {
+            // QA: the strip's title names the agent as the user knows it
+            // ("RaviBot · Terminal 2"), not its program.
+            if let Some(name) = identity.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()) {
+                let title = super::resume::agent_title(&name, &t.title());
+                t.set_title(title.into(), cx);
+            }
+            t.set_agent_identity(identity, cx)
+        });
     }
 }

@@ -121,6 +121,7 @@ fn declined(conn: &str) -> AgentError {
 
 pub(crate) async fn ensure(
     agent: &str,
+    shown: &str,
     program: &str,
     reason: &str,
     profile: &ConnectionProfile,
@@ -156,7 +157,7 @@ pub(crate) async fn ensure(
                     format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to turn on agent mode for {conn}."),
                 )));
             }
-            show(agent, program, reason, profile, access, Allow { production, always }, &key, t, cx)?;
+            show(agent, shown, program, reason, profile, access, Allow { production, always }, &key, t, cx)?;
         }
     }
     let wait = Duration::from_millis(wait_ms.unwrap_or(0));
@@ -419,6 +420,7 @@ fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &
 #[allow(clippy::too_many_arguments)]
 fn show(
     agent: &str,
+    shown: &str,
     program: &str,
     reason: &str,
     profile: &ConnectionProfile,
@@ -430,7 +432,9 @@ fn show(
 ) -> Result<(), AgentError> {
     let (name, conn, reason, id) = (agent.to_string(), profile.display_name(), reason.trim().to_string(), profile.id);
     let program = program.to_string();
-    let copy = Rc::new(dialog_copy(&name, &program, &reason, &conn, profile.environment, access, allow));
+    // The dialog says the registered name ("RaviBot wants to work on …",
+    // QA); the program's name stays the key the answer is kept under.
+    let copy = Rc::new(dialog_copy(shown, &program, &reason, &conn, profile.environment, access, allow));
     // The box, ticked or not ("Not now" ignores it; Production has none).
     let ticked = Rc::new(Cell::new(false));
     cx.update(|cx| cx.default_global::<Asks>().start(key));

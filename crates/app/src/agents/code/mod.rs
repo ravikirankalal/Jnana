@@ -1042,6 +1042,17 @@ mod tests {
         assert_eq!((k.memory_bytes, k.steps), (256 * 1024 * 1024, 1));
     }
 
+    /// QA: a delete card the stop took back (`no_answer`) counted as done.
+    #[test]
+    fn what_did_not_happen_is_never_done() {
+        for s in ["no_answer", "declined", "cancelled", "not_run", "not run: no answer", "stopped", "timeout"] {
+            assert!(host::not_done_status(s), "{s}");
+        }
+        for s in ["deleted", "ok", "done", "confirmed", "approved", "committed", ""] {
+            assert!(!host::not_done_status(s), "{s}");
+        }
+    }
+
     #[test]
     fn saved_code_steps_have_their_line() {
         assert_eq!(host::saved_step_title("codemode.save", "Table sizes"), "Saved code 'Table sizes' for reuse");

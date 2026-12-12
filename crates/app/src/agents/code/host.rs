@@ -139,10 +139,13 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
         _ => super::super::tools::run(client, tool, &args, t, cx).await,
     };
     // The step ends.
+    // A step of which nothing happened never counts as done (QA: a
+    // delete_file whose card the stop took back, `no_answer`, was "done").
     let (end, error, block) = match &result {
         Ok(v) => {
-            let failed = v.get("status").and_then(Value::as_str).is_some_and(|s| matches!(s, "cancelled" | "failed" | "error"));
-            let declined = v.get("status").and_then(Value::as_str) == Some("declined");
+            let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
+            let failed = matches!(status, "failed" | "error" | "dry_run_failed");
+            let declined = not_done_status(status);
             let end = if declined {
                 StepEnd::Declined
             } else if failed {
@@ -357,6 +360,13 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
     }
+}
+
+/// An answer's `status` saying nothing of the step happened: the user said
+/// no or didn't answer, it was cancelled (a Stop, a release), or not run.
+/// Counted with `declined`, never `done`.
+pub(crate) fn not_done_status(status: &str) -> bool {
+    matches!(status, "declined" | "no_answer" | "cancelled" | "not_run" | "not now" | "stopped" | "timeout" | "not_possible") || status.starts_with("not run")
 }
 
 /// What a saved-code step says on its line: "Saved code 'Table sizes' for

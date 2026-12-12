@@ -80,13 +80,16 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         .cloned()
         .and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(name, &p));
     let (who, session) = (name.to_string(), token.to_string());
+    // Shown under its registered name when it has one (QA); `who` stays
+    // the program's, the key the terminal remembers.
+    let shown = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone())).unwrap_or_else(|| who.clone());
     tab.update(cx, |t, cx| {
         if let Some(agent) = agent {
             t.set_agent(agent, cx);
         }
         // An agent's terminal carries its name in the strip and in every
-        // answer ("Claude Code · Terminal"), from the moment it is taken.
-        let title = agent_title(&who, &t.title());
+        // answer ("RaviBot · Terminal"), from the moment it is taken.
+        let title = agent_title(&shown, &t.title());
         t.set_title(title.into(), cx);
         t.set_agent_connected(true, cx);
         t.set_last_agent(Some(LastAgent { name: who, session: Some(session) }), cx);

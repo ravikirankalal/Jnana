@@ -138,8 +138,9 @@ impl Workspace {
         for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
             tab.update(cx, |t, cx| {
                 // An agent's terminal carries the agent's name ("Claude Code · Terminal 2").
+                // Its registered name once it has one (QA: not the program's).
                 let title = match t.agent() {
-                    Some(a) => SharedString::from(format!("{} · {}", a.name, terminal_title(n))),
+                    Some(a) => SharedString::from(format!("{} · {}", t.agent_identity().map(|i| i.name.to_string()).unwrap_or_else(|| a.name.to_string()), terminal_title(n))),
                     None => terminal_title(n),
                 };
                 t.set_title(title, cx)

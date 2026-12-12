@@ -244,7 +244,13 @@ impl Workspace {
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
                 // "Terminal 2", not "Claude Code · Terminal 2": the agent
                 // leads the line already.
-                let actor = e.actor.as_deref().unwrap_or(agent);
+                // The record keeps the program (the key); the page says the
+                // registered name (QA).
+                let actor = match e.actor.as_deref() {
+                    Some(program) => crate::agents::shown_name(Some(connection), program, cx),
+                    None => agent.to_string(),
+                };
+                let actor = actor.as_str();
                 let tab_title = tab.as_ref().map(|t| agent_log::tab_label(t.read(cx).title().as_ref(), actor));
                 let place = match (&file, &tab_title) {
                     (Some(file), _) => Some(Place { icon: AppIcon::Query, label: file_label(file, cx), detail: None }),
@@ -252,7 +258,7 @@ impl Workspace {
                     _ => None,
                 };
                 let who = match e.by {
-                    RunBy::Agent | RunBy::Assisted => Who::Agent(e.actor.clone().unwrap_or_else(|| agent.to_string())),
+                    RunBy::Agent | RunBy::Assisted => Who::Agent(actor.to_string()),
                     RunBy::You => Who::You,
                     RunBy::Jnana => Who::Jnana,
                 };
