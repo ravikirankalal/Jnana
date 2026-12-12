@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
@@ -1523,15 +1523,56 @@ impl TerminalTab {
                 .child(format!("from history · {}", by.label(&name)))
         });
         let waits = self.collab.approval.is_some();
-        let what = if waits { None } else { Some("next input") };
-        let margin = (!self.narrow()).then(|| {
+        // Board "the agent types": "typing" while it types in.
+        let what = if waits {
+            None
+        } else if line.typing_since.is_some() {
+            Some("typing")
+        } else {
+            Some("next input")
+        };
+        let narrow = self.narrow();
+        let margin = (!narrow).then(|| {
             margin_column(theme)
                 .pt(rems(0.1333))
                 .child(margin_line(theme).child(self.agent_details("terminal-line-agent", &name, AgentTrigger::MarkAndName, cx)))
                 .children(what.map(|w| margin_line(theme).child(w)))
                 .when(waits, |d| d.child(margin_line(theme).child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you"))))
         });
+        // Narrow: who and what on one meta line above the statement, from
+        // the first frame.
+        let folded = narrow.then(|| {
+            meta_text(h_flex(), theme)
+                .gap(rems(0.4))
+                .items_center()
+                .text_color(theme.muted_foreground)
+                .child(self.agent_details("terminal-line-agent", &name, AgentTrigger::MarkAndName, cx))
+                .children(what.map(|w| div().child(format!("· {w}"))))
+                .when(waits, |d| d.child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you")))
+        });
         let _ = line_h;
+        // Its title · reason, whole from the first frame (as the block's
+        // title line will show them).
+        let described = (line.title.is_some() || line.reason.is_some()).then(|| {
+            prose_text(h_flex(), theme)
+                .w_full()
+                .min_w_0()
+                .gap(rems(0.8))
+                .items_center()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .children(line.title.clone().map(|t| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(t.clone()).test_text(t)))
+                .children(line.reason.clone().map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r.clone()).test_text(r)))
+        });
+        let statement = div()
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .text_color(theme.foreground)
+            .child(StyledText::new(text.clone()).with_highlights(highlight::slice(&styles, 0..len)))
+            // Headless tests read what this frame painted.
+            .test_text(text)
+            .id("terminal-agent-statement");
         Some(
             h_flex()
                 .id("terminal-agent-line")
@@ -1544,23 +1585,18 @@ impl TerminalTab {
                 .border_color(theme.border)
                 .children(margin)
                 .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_start()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(query_size)
-                        .line_height(query_h)
-                        .child(h_flex().flex_none().h(query_h).items_center().child(cursor_mark(theme.primary, true)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .text_color(theme.foreground)
-                                .child(StyledText::new(text).with_highlights(highlight::slice(&styles, 0..len))),
-                        )
-                        .children(recalled),
+                    v_flex().flex_1().min_w_0().children(folded).children(described).child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(query_size)
+                            .line_height(query_h)
+                            .child(h_flex().flex_none().h(query_h).items_center().child(cursor_mark(theme.primary, true)))
+                            .child(statement)
+                            .children(recalled),
+                    ),
                 )
                 .into_any_element(),
         )
@@ -1798,6 +1834,11 @@ impl Render for TerminalTab {
         // in characters (the tab is at most the window's width; the gutter
         // and padding aside).
         let rem = window.rem_size();
+        // Phase 18 (14), QA: the agent's line shows what the clock says is
+        // typed, and asks for the next frame until all of it shows.
+        if self.type_agent_line(cx) {
+            window.request_animation_frame();
+        }
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
@@ -1958,7 +1999,7 @@ mod ui_tests {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
     use uuid::Uuid;
 
     use super::{TerminalEvent, TerminalTab};
@@ -2168,6 +2209,49 @@ mod ui_tests {
             assert_eq!(window.find(jnana_ui::AgentDetails::part(&format!("terminal-agent-{note}"), "trigger")).label(), Some("About RaviBot"));
         })
         .expect("the test window is open");
+
+        // Phase 18 (14), QA: the agent's line types in frame by frame, from
+        // the clock; the painted text is the typed prefix of the final text.
+        let sql = "select count(*) from orders where status = 'paid' and total > 100;";
+        let painted = |window: &Window| {
+            let statement = ElementId::from("terminal-agent-statement");
+            gpui_kit::base::test_support::texts(window).into_iter().find(|t| t.path().contains(&statement)).map(|t| t.text().to_string())
+        };
+        cx.update(|cx| cx.set_reduce_motion(false));
+        tab.update(cx, |t, cx| {
+            t.show_agent_line(sql, None, cx);
+            t.describe_agent_line(Some("Paid orders over 100"), Some("You asked how many"), cx);
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(matches!(painted(window).as_deref(), None | Some("")), "0 ms: the line opens, caret only");
+            // The title and reason show at once.
+            let texts: Vec<String> = gpui_kit::base::test_support::texts(window).into_iter().map(|t| t.text().to_string()).collect();
+            assert!(texts.iter().any(|t| t == "Paid orders over 100") && texts.iter().any(|t| t == "You asked how many"), "title · reason at once: {texts:?}");
+        })
+        .expect("the test window is open");
+        let left = tab.read_with(cx, |t, _| t.agent_line_typing_left());
+        assert!(left >= std::time::Duration::from_secs(2) && left <= std::time::Duration::from_millis(2_100), "the run waits for its 2 s of typing: {left:?}");
+        cx.executor().advance_clock(std::time::Duration::from_millis(1_000));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let part = painted(window).expect("the agent's statement is painted");
+            assert!(!part.is_empty() && part.len() < sql.len() && sql.starts_with(&part), "1 s: part of it, unchanged: {part:?}");
+            assert_eq!(part.len(), sql.len() / 2, "1 s: half of it");
+        })
+        .expect("the test window is open");
+        cx.executor().advance_clock(std::time::Duration::from_millis(1_100));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(painted(window).as_deref(), Some(sql), "past 2 s: all of it");
+        })
+        .expect("the test window is open");
+        assert_eq!(tab.read_with(cx, |t, _| t.agent_line_typing_left()), std::time::Duration::ZERO);
+        tab.update(cx, |t, cx| {
+            t.collab.line = None;
+            cx.notify();
+        });
+        cx.update(|cx| cx.set_reduce_motion(true));
 
         // 17c: while a run lives here, the strip's Stop stops the run.
         tab.update(cx, |t, cx| {

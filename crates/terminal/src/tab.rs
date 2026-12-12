@@ -320,6 +320,9 @@ pub struct TerminalTab {
     scroll: ScrollHandle,
     /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
     scroll_aimed: bool,
+    /// The app's clock (the executor's: tests drive it), for the agent's
+    /// typing.
+    clock: gpui_kit::BackgroundExecutor,
     /// Each result surface's sideways scroll, by block id.
     result_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     link: Link,
@@ -482,6 +485,7 @@ impl TerminalTab {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             scroll_aimed: false,
+            clock: cx.background_executor().clone(),
             result_scrolls: RefCell::default(),
             link: Link::Closed,
             connect_since: None,

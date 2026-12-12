@@ -292,7 +292,6 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         // Shown whole: the card asks about it now.
-        self.collab.typing = None;
         self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
         self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;

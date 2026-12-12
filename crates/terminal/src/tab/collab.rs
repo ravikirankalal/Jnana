@@ -4,9 +4,9 @@
 //! agents' tools call these methods.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Context, Task, Window};
+use gpui_kit::{App, Context, Window};
 use jnana_db::{HistoryEntry, Runner};
 
 use super::TerminalTab;
@@ -17,8 +17,6 @@ use crate::block::{BlockAgent, BlockName, CodeRunStep, RunBy};
 pub(crate) struct Collab {
     /// The agent's next input, on its own line above the user's prompt.
     pub line: Option<AgentLine>,
-    /// The frames typing `line` in (phase 18, 14); dropped, it stops.
-    pub typing: Option<Task<()>>,
     /// A statement the agent put in the user's prompt to run.
     pub ask: Option<Ask>,
     /// The outcome of the last ask, for the agent to read.
@@ -65,33 +63,34 @@ pub struct AgentLine {
     /// How much of `text` shows (bytes, on a char boundary): all of it once
     /// typed (phase 18, 14).
     pub shown: usize,
+    /// When it began typing in, while it still types.
+    pub typing_since: Option<Instant>,
+    /// Its title and reason, shown whole from the first frame.
+    pub title: Option<String>,
+    pub reason: Option<String>,
 }
 
-/// One frame of the agent's typing (phase 18, 14).
+/// One frame (phase 18, 14).
 pub(crate) const TYPING_FRAME: Duration = Duration::from_millis(16);
 
-/// Characters typed per frame for a statement of `chars` characters: about
-/// 3 ms a character (5 a frame), and never more than 17 frames (~280 ms).
-pub(crate) fn typing_step(chars: usize) -> usize {
-    chars.div_ceil(17).max(5)
-}
-
-/// How long typing `chars` characters takes.
-#[cfg(test)]
-pub(crate) fn typing_time(chars: usize) -> Duration {
-    TYPING_FRAME * chars.div_ceil(typing_step(chars)) as u32
-}
+/// How long every agent statement takes to type in, whatever its length
+/// (the user's decision: "two seconds for every query"), its characters
+/// spread evenly over it.
+pub(crate) const TYPING_TIME: Duration = Duration::from_secs(2);
 
 impl AgentLine {
     /// A line shown whole at once.
     pub fn new(text: String, from_history: Option<RunBy>) -> Self {
         let shown = text.len();
-        Self { text, from_history, shown }
+        Self { text, from_history, shown, typing_since: None, title: None, reason: None }
     }
 
-    /// A line that types in from nothing.
-    pub(crate) fn typing(text: String, from_history: Option<RunBy>) -> Self {
-        Self { text, from_history, shown: 0 }
+    /// A line that types in from nothing, from `now`.
+    pub(crate) fn typing(text: String, from_history: Option<RunBy>, now: Instant) -> Self {
+        if text.is_empty() {
+            return Self::new(text, from_history);
+        }
+        Self { shown: 0, typing_since: Some(now), ..Self::new(text, from_history) }
     }
 
     /// Whether all of it shows.
@@ -104,19 +103,31 @@ impl AgentLine {
         &self.text[..self.shown.min(self.text.len())]
     }
 
-    /// Types one frame's characters; false once all of it shows.
-    pub(crate) fn type_frame(&mut self) -> bool {
-        let step = typing_step(self.text.chars().count());
-        let rest = &self.text[self.shown.min(self.text.len())..];
-        self.shown = rest.char_indices().nth(step).map_or(self.text.len(), |(i, _)| self.shown + i);
+    /// Shows what the clock says is typed by `now` (QA: by the time since
+    /// it began, not by ticks, so a slow frame never holds the text back
+    /// from the run that follows on the same clock). True while it still
+    /// types.
+    pub(crate) fn catch_up(&mut self, now: Instant) -> bool {
+        let Some(since) = self.typing_since else {
+            return false;
+        };
+        let chars = self.text.chars().count() as u128;
+        let elapsed = now.saturating_duration_since(since).as_millis();
+        let typed = (chars * elapsed / TYPING_TIME.as_millis()) as usize;
+        self.shown = self.text.char_indices().nth(typed).map_or(self.text.len(), |(i, _)| i);
+        if self.is_typed() {
+            self.typing_since = None;
+        }
         !self.is_typed()
     }
 
-    /// The typing time left.
-    pub fn typing_left(&self) -> Duration {
-        let chars = self.text.chars().count();
-        let left = self.text[self.shown.min(self.text.len())..].chars().count();
-        TYPING_FRAME * left.div_ceil(typing_step(chars)) as u32
+    /// The typing time left at `now`.
+    pub fn typing_left(&self, now: Instant) -> Duration {
+        match self.typing_since {
+            // One frame more, so the whole statement paints before it runs.
+            Some(since) if !self.is_typed() => (TYPING_TIME + TYPING_FRAME).saturating_sub(now.saturating_duration_since(since)),
+            _ => Duration::ZERO,
+        }
     }
 }
 
@@ -240,55 +251,49 @@ impl TerminalTab {
     }
 
     /// Shows the agent's next input on its own line (the user's prompt is
-    /// left alone). It types in (phase 18, 14): about 3 ms a character, at
-    /// most ~280 ms, the text final from the start; at once under reduced
-    /// motion, or when it comes while the last line still types (the next
-    /// statement is already queued). [`Self::agent_line_typing_left`] says
-    /// how long to wait before running it.
+    /// left alone). It types in (phase 18, 14, the user's decision): every
+    /// statement over 2 s, its characters spread evenly, the text final
+    /// from the start; at once only under reduced motion.
+    /// [`Self::agent_line_typing_left`] says how long to wait before
+    /// running it; [`Self::describe_agent_line`] adds its title and reason.
     pub fn show_agent_line(&mut self, text: &str, from_history: Option<RunBy>, cx: &mut Context<Self>) {
         if self.agent.is_none() {
             return;
         }
-        let queued = self.collab.line.as_ref().is_some_and(|l| !l.is_typed());
-        if cx.reduce_motion() || queued || text.is_empty() {
-            self.collab.typing = None;
-            self.collab.line = Some(AgentLine::new(text.to_string(), from_history));
+        let now = cx.background_executor().now();
+        self.collab.line = Some(if cx.reduce_motion() {
+            AgentLine::new(text.to_string(), from_history)
         } else {
-            self.collab.line = Some(AgentLine::typing(text.to_string(), from_history));
-            self.collab.typing = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(TYPING_FRAME).await;
-                    let more = this.update(cx, |t, cx| t.type_agent_line(cx)).unwrap_or(false);
-                    if !more {
-                        break;
-                    }
-                }
-            }));
-        }
+            // Drawn frame by frame from the clock ([`Self::type_agent_line`]).
+            AgentLine::typing(text.to_string(), from_history, now)
+        });
         self.follow(cx);
         cx.notify();
     }
 
-    /// One frame of the agent's typing; false once it is done (or the line
-    /// went).
-    fn type_agent_line(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(line) = self.collab.line.as_mut() else {
-            self.collab.typing = None;
-            return false;
-        };
-        let more = line.type_frame();
-        if !more {
-            self.collab.typing = None;
+    /// The agent line's title and reason, shown whole at once above the
+    /// statement as it types (the step's name and the agent's reason).
+    pub fn describe_agent_line(&mut self, title: Option<&str>, reason: Option<&str>, cx: &mut Context<Self>) {
+        let clean = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(line) = self.collab.line.as_mut() {
+            line.title = clean(title);
+            line.reason = clean(reason);
+            cx.notify();
         }
-        self.follow(cx);
-        cx.notify();
-        more
+    }
+
+    /// Before each frame: the agent's line shows what is typed by now; true
+    /// while it still types (the view asks for the next frame).
+    pub(super) fn type_agent_line(&mut self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.collab.line.as_mut().is_some_and(|l| l.catch_up(now))
     }
 
     /// How long the agent's line still types (zero when it shows whole):
     /// the agent's run waits for it, so a statement runs only once typed.
     pub fn agent_line_typing_left(&self) -> Duration {
-        self.collab.line.as_ref().map_or(Duration::ZERO, AgentLine::typing_left)
+        let now = self.clock.now();
+        self.collab.line.as_ref().map_or(Duration::ZERO, |l| l.typing_left(now))
     }
 
     /// Marks the agent's next run: a dry run, or a write the user approved.
@@ -636,38 +641,57 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_types_about_3_ms_a_character_and_never_past_280_ms() {
-        use super::{TYPING_FRAME, typing_step, typing_time};
-        assert_eq!(typing_step(10), 5, "5 a frame: ~3 ms a character");
-        assert_eq!(typing_time(10), TYPING_FRAME * 2);
-        assert_eq!(typing_step(170), 10, "len / 17 once that is more than 5");
-        for chars in [1, 5, 84, 85, 86, 400, 10_000] {
-            assert!(typing_time(chars) <= std::time::Duration::from_millis(280), "{chars} characters");
+    fn every_statement_types_in_over_two_seconds_whatever_its_length() {
+        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
+        use std::time::Duration;
+        let start = std::time::Instant::now();
+        for len in [1usize, 26, 400, 5_000] {
+            let text = "x".repeat(len);
+            let mut line = AgentLine::typing(text.clone(), None, start);
+            assert_eq!(line.typing_left(start), TYPING_TIME + TYPING_FRAME, "{len}: 2 s, and one frame to paint all of it");
+            line.catch_up(start + Duration::from_secs(1));
+            assert_eq!(line.shown, len / 2, "{len}: half of it at 1 s, spread evenly");
+            assert!(line.catch_up(start + TYPING_TIME - Duration::from_millis(1)), "{len}: still typing just before 2 s");
+            assert!(!line.catch_up(start + TYPING_TIME), "{len}: all of it at 2 s");
+            assert_eq!(line.shown_text(), text);
         }
-        assert_eq!(typing_time(0), std::time::Duration::ZERO);
     }
 
     #[test]
     fn typing_reveals_the_final_text_on_char_boundaries() {
-        use super::AgentLine;
+        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
         let text = "SELECT 'café' FROM ünïcode_tab WHERE x = 1;".to_string();
-        let mut line = AgentLine::typing(text.clone(), None);
-        assert_eq!(line.shown_text(), "");
-        assert!(!line.is_typed());
+        let start = std::time::Instant::now();
+        let mut line = AgentLine::typing(text.clone(), None, start);
+        assert!(line.catch_up(start), "still typing at 0 ms");
+        assert_eq!(line.shown_text(), "", "0 ms: the line opens, caret only");
         let mut frames = 0;
         let mut last = 0;
-        while line.type_frame() {
+        let mut at = start;
+        loop {
+            at += TYPING_FRAME;
+            let more = line.catch_up(at);
             frames += 1;
-            assert!(line.shown > last, "every frame types more");
+            assert!(line.shown >= last, "it never goes back");
             assert!(text.starts_with(line.shown_text()), "the text is never altered");
             last = line.shown;
+            if !more {
+                break;
+            }
         }
         assert_eq!(line.shown_text(), text);
         assert!(line.is_typed());
-        assert_eq!(line.typing_left(), std::time::Duration::ZERO);
-        assert!(frames < 17, "at most 17 frames");
+        assert_eq!(line.typing_left(at), std::time::Duration::ZERO);
+        assert_eq!(frames, TYPING_TIME.as_millis().div_ceil(TYPING_FRAME.as_millis()) as usize, "over 2 s of frames");
+        // A slow frame (a debug build, a busy machine) jumps to what the
+        // clock says, never behind the run.
+        let mut slow = AgentLine::typing(text.clone(), None, start);
+        slow.catch_up(start + std::time::Duration::from_millis(1_000));
+        assert!(slow.shown_text().chars().count() >= 20, "1 s: about half");
+        assert!(!slow.catch_up(start + std::time::Duration::from_millis(2_500)), "past its time: all of it");
+        assert_eq!(slow.shown_text(), text);
         let whole = AgentLine::new(text.clone(), None);
-        assert!(whole.is_typed(), "shown whole at once (reduced motion, queued, a card)");
+        assert!(whole.is_typed(), "shown whole at once (reduced motion, a card)");
     }
 
     #[test]
