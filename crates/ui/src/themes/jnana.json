@@ -137,47 +137,50 @@
         "success": "#2E8070",
         "syntax": {
           "keyword": {
-            "color": "#2D56C8",
+            "color": "#6A44B5",
             "font_weight": 500
           },
           "string": {
-            "color": "#2E7A6B"
+            "color": "#5E7A12"
           },
           "string.escape": {
-            "color": "#2E7A6B"
+            "color": "#5E7A12"
           },
           "string.special": {
-            "color": "#2E7A6B"
+            "color": "#5E7A12"
           },
           "number": {
-            "color": "#8F5A0D"
+            "color": "#0F7680"
           },
           "boolean": {
-            "color": "#8F5A0D"
+            "color": "#6A44B5",
+            "font_weight": 500
           },
           "constant": {
-            "color": "#8F5A0D"
+            "color": "#0F7680"
           },
           "comment": {
-            "color": "#80858E",
+            "color": "#7C818A",
             "font_style": "italic"
           },
           "comment.doc": {
-            "color": "#80858E",
+            "color": "#7C818A",
             "font_style": "italic"
           },
           "function": {
-            "color": "#1E222B",
-            "font_weight": 600
+            "color": "#A1366A"
+          },
+          "variable.special": {
+            "color": "#A1366A"
           },
           "type": {
-            "color": "#814893"
+            "color": "#1E222B"
           },
           "variant": {
-            "color": "#2D56C8"
+            "color": "#6A44B5"
           },
           "attribute": {
-            "color": "#8F5A0D"
+            "color": "#0F7680"
           },
           "operator": {
             "color": "#5B616C"
@@ -348,47 +351,50 @@
         "success": "#6CC3A9",
         "syntax": {
           "keyword": {
-            "color": "#8EA8F5",
+            "color": "#BFA5F2",
             "font_weight": 500
           },
           "string": {
-            "color": "#6CC3A9"
+            "color": "#B5C97A"
           },
           "string.escape": {
-            "color": "#6CC3A9"
+            "color": "#B5C97A"
           },
           "string.special": {
-            "color": "#6CC3A9"
+            "color": "#B5C97A"
           },
           "number": {
-            "color": "#E0AE5C"
+            "color": "#67C6CF"
           },
           "boolean": {
-            "color": "#E0AE5C"
+            "color": "#BFA5F2",
+            "font_weight": 500
           },
           "constant": {
-            "color": "#E0AE5C"
+            "color": "#67C6CF"
           },
           "comment": {
-            "color": "#6B7280",
+            "color": "#7A808C",
             "font_style": "italic"
           },
           "comment.doc": {
-            "color": "#6B7280",
+            "color": "#7A808C",
             "font_style": "italic"
           },
           "function": {
-            "color": "#E4E2DC",
-            "font_weight": 600
+            "color": "#E79BB8"
+          },
+          "variable.special": {
+            "color": "#E79BB8"
           },
           "type": {
-            "color": "#D29EE2"
+            "color": "#E4E2DC"
           },
           "variant": {
-            "color": "#8EA8F5"
+            "color": "#BFA5F2"
           },
           "attribute": {
-            "color": "#E0AE5C"
+            "color": "#67C6CF"
           },
           "operator": {
             "color": "#9AA0AB"

@@ -1454,8 +1454,12 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // And the last one that ended, to tell one the run both began and
     // ended (INSERT …; COMMIT;) from an older one.
     let ended_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| super::wait_tools::last_ended_of(k, cx)).map(|(id, _)| id));
-    if !preview.is_zero() {
-        sleep(cx, preview).await;
+    // Phase 18 item 14: it runs only once its line is typed in (none under
+    // reduced motion, or behind a queued statement).
+    let typing = cx.update(|cx| tab.read(cx).agent_line_typing_left());
+    let shown_for = preview.max(typing);
+    if !shown_for.is_zero() {
+        sleep(cx, shown_for).await;
     }
     let started = cx
         .update_window(t.window, |_, window, cx| {

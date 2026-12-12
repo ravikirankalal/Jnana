@@ -131,15 +131,17 @@ mod tests {
     }
 
     #[test]
-    fn table_names_are_plum_and_data_types_keyword_blue() {
-        // Canvas 7.12: `type` (table names) Plum; data types in the keyword
-        // colour at normal weight; keywords keep 500.
+    fn table_names_are_ink_and_data_types_in_the_keyword_colour() {
+        // Phase 18 item 15: the palette names no table colour, so table
+        // names (`type`) stay in ink with the other identifiers; data types
+        // (the type after `::`) in the keyword colour at normal weight;
+        // keywords keep 500.
         let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
-        for (name, plum, keyword) in [("Jnana Light", "#814893", "#2D56C8"), ("Jnana Dark", "#D29EE2", "#8EA8F5")] {
+        for (name, ink, keyword) in [("Jnana Light", "#1E222B", "#6A44B5"), ("Jnana Dark", "#E4E2DC", "#BFA5F2")] {
             let theme = set.themes.iter().find(|t| t.name == name).expect(name);
             let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
             let table = syntax.style("type").expect("type");
-            assert_eq!(table.color, Some(hex(plum)), "{name}: table names");
+            assert_eq!(table.color, Some(hex(ink)), "{name}: table names");
             let data_type = syntax.style(SQL_TYPE_CAPTURE).expect("data types");
             assert_eq!(data_type.color, Some(hex(keyword)), "{name}: data types");
             assert_eq!(data_type.font_weight, None, "{name}: data types at normal weight");
@@ -205,15 +207,37 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).and_then(|(_, s)| s.color)
         };
-        let (keyword, number, plum) = (hex("#2D56C8"), hex("#8F5A0D"), hex("#814893"));
+        // Phase 18 item 15's palette (light).
+        let (keyword, number, function, ink) = (hex("#6A44B5"), hex("#0F7680"), hex("#A1366A"), hex("#1E222B"));
         assert_eq!(color_of("select"), Some(keyword));
         assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
-        assert_eq!(color_of("100"), Some(number), "integers are ochre, not string green");
+        assert_eq!(color_of("100"), Some(number), "integers are numbers, not strings");
         assert_eq!(color_of("250.00"), Some(number), "decimals too");
-        assert_eq!(color_of("orders"), Some(plum), "table names stay Plum");
-        assert_ne!(color_of("count"), Some(plum), "a function isn't a table");
-        assert_ne!(color_of("o.id"), Some(plum), "an alias qualifier isn't a table");
-        assert_ne!(color_of("public"), Some(plum), "nor is the schema");
+        assert_eq!(color_of("count"), Some(function), "a function");
+        assert_eq!(color_of("orders"), Some(ink), "table names stay in ink");
+        assert_ne!(color_of("o.id"), Some(function), "an alias qualifier isn't a function");
+    }
+
+    #[test]
+    fn a_cast_type_comments_and_strings_take_the_palette() {
+        register_sql_highlights();
+        let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let dark = set.themes.iter().find(|t| t.name == "Jnana Dark").expect("dark");
+        let syntax = Syntax(dark.highlight.clone().expect("syntax").syntax);
+        let sql = "select '2026-12-12'::date -- when\nfrom orders";
+        let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new("sql");
+        let rope = gpui_kit::component::Rope::from(sql);
+        highlighter.update(None, &rope, None);
+        let styles = highlighter.styles(&(0..sql.len()), &syntax);
+        let style_of = |word: &str| {
+            let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
+            styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s)
+        };
+        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#BFA5F2")), "the type after :: in the keyword colour");
+        assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#B5C97A")), "strings");
+        let comment = style_of("-- when").expect("the comment is styled");
+        assert_eq!(comment.color, Some(hex("#7A808C")));
+        assert_eq!(comment.font_style, Some(gpui_kit::FontStyle::Italic), "comments are italic");
     }
 
     /// Two theme inits leave the same registered query (the first patterns

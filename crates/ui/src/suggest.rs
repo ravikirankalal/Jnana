@@ -445,7 +445,9 @@ pub(crate) fn suggestion_grid(
         .px(ROW_INSET)
         .py(rems(if query { 0.4 } else { 0.2667 }))
         .when(query, |d| d.items_start())
-        .when(selected, |d| d.bg(crate::tokens::primary_tint(cx)))
+        // Phase 18 item 12: the kit's list selection (as its ListItem draws
+        // it, no border); blue is the agent's in the transcript.
+        .when(selected, |d| d.bg(theme.list_active))
         .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
         .when_some(on_click, |d, f| d.on_click(f))
 }
