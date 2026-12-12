@@ -1,0 +1,58 @@
+{
+  "v": 3,
+  "createdOnFiles": { "v": 1, "at": "2026-12-12T12:00:00Z" },
+  "title": "Jnana phase 18: terminal form",
+  "launch": { "view": "canvas", "page": "redesign" },
+  "pages": [
+    { "id": "redesign", "name": "Redesign" },
+    { "id": "editing", "name": "Editing" },
+    { "id": "results", "name": "Results" },
+    { "id": "states", "name": "Every state" },
+    { "id": "source", "name": "Component file" }
+  ],
+  "boards": {
+    "Plan.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 1200, "page": "redesign", "title": "Design plan: task, colour, type, layout, principles, the one bold idea (dark · light)" },
+    "AgentHeavy.dc.html": { "x": 0, "y": 1400, "w": 3280, "h": 1680, "page": "redesign", "title": "Before / after, agent-heavy: RaviBot's code run c14 with a 35-line CTE, a 12-column result cut at 10 of 196 rows, checks, an error and two of your statements (dark · light)" },
+    "Solo.dc.html": { "x": 0, "y": 3280, "w": 3280, "h": 1680, "page": "redesign", "title": "Before / after, you alone: a plain SQL console first (dark · light)" },
+    "Mixed.dc.html": { "x": 0, "y": 5160, "w": 3280, "h": 1560, "page": "redesign", "title": "Before / after, you and RaviBot taking turns (dark · light)" },
+    "Anatomy.dc.html": { "x": 0, "y": 6920, "w": 3280, "h": 1720, "page": "redesign", "title": "Block anatomy: your statement next to an agent's, the parts and their tokens, narrow fold, selection (dark · light)" },
+    "Tokens.dc.html": { "x": 0, "y": 8840, "w": 3280, "h": 1260, "page": "redesign", "title": "Type scale, spacing and colour: neutral base, blue with one meaning, syntax palette, status (dark · light)" },
+    "Behaviour.dc.html": { "x": 0, "y": 10300, "w": 3280, "h": 1320, "page": "redesign", "title": "Terminal behaviour: starts at the top, the prompt follows the last block, follow only at the bottom (dark · light)" },
+    "Motion.dc.html": { "x": 0, "y": 11820, "w": 3280, "h": 2000, "page": "redesign", "title": "Agent typing: frames at 0, 120, 280 ms and the result; you typing meanwhile; reduced motion and bursts (dark · light)" },
+    "EntryPoints.dc.html": { "x": 0, "y": 14020, "w": 3280, "h": 1080, "page": "redesign", "title": "Entry points and the interactions that change; shortcut check; ideas (dark · light)" },
+    "Syntax.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 1540, "page": "editing", "title": "Syntax highlighting: Postgres, Oracle and MySQL, past blocks and the prompt (dark · light)" },
+    "Autocomplete.dc.html": { "x": 0, "y": 1740, "w": 3280, "h": 1400, "page": "editing", "title": "Autocomplete as phase 13 built it: words and history, selection, placement above and below (dark · light)" },
+    "Suggestions.dc.html": { "x": 0, "y": 3340, "w": 3280, "h": 1160, "page": "editing", "title": "Grey text, history continuations, ⌃R and the client's help (dark · light)" },
+    "ResultStyles.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 940, "page": "results", "title": "Three table styles on the same data; A recommended (dark · light)" },
+    "DataTypes.dc.html": { "x": 0, "y": 1140, "w": 3280, "h": 1640, "page": "results", "title": "Results by data type in Postgres, MySQL and Oracle (dark · light)" },
+    "Shapes.dc.html": { "x": 0, "y": 2980, "w": 3280, "h": 1600, "page": "results", "title": "Result shapes: one value to EXPLAIN, several result sets, notices, wide (dark · light)" },
+    "Commands.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 1660, "page": "states", "title": "Client commands: \\timing, \\pset, \\x, \\watch, files, refusals (dark · light)" },
+    "Blocks.dc.html": { "x": 0, "y": 1860, "w": 3280, "h": 1220, "page": "states", "title": "Blocks: select, copy, Show as, rename, clear, welcome (dark · light)" },
+    "Transactions.dc.html": { "x": 0, "y": 3280, "w": 3280, "h": 1300, "page": "states", "title": "Transactions: Commit bar, the agent's write on Production, aborted, Run anyway, committed automatically (dark · light)" },
+    "Errors.dc.html": { "x": 0, "y": 4780, "w": 3280, "h": 1200, "page": "states", "title": "Errors, not run, cancelled, running, not connected, reconnecting (dark · light)" },
+    "Agent.dc.html": { "x": 0, "y": 6180, "w": 3280, "h": 1100, "page": "states", "title": "The agent: strip states, agent mode, annotate, its next input, ask_to_run (dark · light)" },
+    "Writes.dc.html": { "x": 0, "y": 7480, "w": 3280, "h": 1640, "page": "states", "title": "Writes: the approval card, dry run, Production typed name, read-only refusal, Always allow (dark · light)" },
+    "CodeRuns.dc.html": { "x": 0, "y": 9320, "w": 3280, "h": 1340, "page": "states", "title": "Code runs: steps, saved code, waiting for your OK, stopped, the delete card (dark · light)" },
+    "Board.dc.html": { "x": 0, "y": 0, "w": 1600, "h": 1680, "page": "source", "title": "Board: the one template every artboard imports (props: board, theme)" }
+  },
+  "order": [
+    "Plan.dc.html", "AgentHeavy.dc.html", "Solo.dc.html", "Mixed.dc.html", "Anatomy.dc.html", "Tokens.dc.html", "Behaviour.dc.html", "Motion.dc.html", "EntryPoints.dc.html",
+    "Syntax.dc.html", "Autocomplete.dc.html", "Suggestions.dc.html",
+    "ResultStyles.dc.html", "DataTypes.dc.html", "Shapes.dc.html",
+    "Commands.dc.html", "Blocks.dc.html", "Transactions.dc.html", "Errors.dc.html", "Agent.dc.html", "Writes.dc.html", "CodeRuns.dc.html",
+    "Board.dc.html"
+  ],
+  "noteOrder": ["t1", "status", "decide", "t2", "editNote", "t3", "resNote", "t4", "statesNote", "sourceNote"],
+  "notes": {
+    "t1": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 3280, "page": "redesign", "text": "A clean console for querying, with an agent assisting" },
+    "status": { "x": 3360, "y": 0, "w": 560, "fill": "gray", "page": "redesign", "text": "Phase 18, terminal form (12 Dec 2026): for review. Form only: every block, card, strip and control of today stays and keeps working; no new tool, feature or data. Every board is drawn in dark and light side by side, at realistic density (30-line CTEs, wide and long results, many small queries, agent statements each with a reason), and every state board has your own version next to the agent's.\n\nThe one bold idea is the ledger margin: who, run · step, clock and status sit in a 132 px margin, so the body holds only the query and what came back. Blue now means the agent alone." },
+    "decide": { "x": 3360, "y": 1400, "w": 560, "fill": "green", "page": "redesign", "text": "Decisions for you\n\n1. ask_to_run (proposed rule): it no longer replaces text you are typing; it waits for an empty prompt, with \"Waiting for you\" in the margin. Today it replaces the prompt and ↑ brings your text back.\n2. The syntax palette (violet keywords, rose functions, olive strings, cyan numbers) lives in theme.highlight.syntax, so the SQL editor changes too.\n3. Results table style: A (psql rules on a surface) is recommended over B (quiet zebra) and C (header band); see Results.\n\nIdeas, not in this phase: a \"↓ New output\" pill when scrolled up; column type hints on hover; Copy as INSERT; \\ command rows in suggestions." },
+    "t2": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 3280, "page": "editing", "text": "Editing: highlighting, autocomplete, suggestions" },
+    "editNote": { "x": 3360, "y": 0, "w": 560, "fill": "gray", "page": "editing", "text": "Restyled only. The prompt and past blocks share one palette; autocomplete is phase 13's list (words, then history, one hairline between, kind words in Inter 12, the kit's list selection, the footer's keys), above the prompt when it fits, else below. Grey text, history continuations, ⌃R and the client's \\? and \\h keep their behaviour." },
+    "t3": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 3280, "page": "results", "text": "Results in the terminal" },
+    "resNote": { "x": 3360, "y": 0, "w": 560, "fill": "gray", "page": "results", "text": "Terminal only; the query and table grids are out of scope. Every result sits on its own surface (theme.title_bar, hairline, radius 6) with its row count inside. Values keep the console's SpanKind colours; Binary moves to muted and NULL to the line-number grey; highlighted rows get an ochre wash with ink text." },
+    "t4": { "kind": "title1", "x": 0, "y": -300, "w": 240, "maxW": 3280, "page": "states", "text": "Every state, yours and the agent's" },
+    "statesNote": { "x": 3360, "y": 0, "w": 560, "fill": "gray", "page": "states", "text": "One mock per feature, found by reading crates/terminal (view.rs, approval.rs, offline.rs, code_run.rs, allow.rs, lib.rs) and the console (crates/db/src/console). Copy is the product's own. Cards use one language: popover surface, a tone hairline (ochre waits on you, red is danger or Production, blue is the agent), a hairline above the buttons." },
+    "sourceNote": { "x": 1680, "y": 0, "w": 560, "fill": "blue", "page": "source", "text": "Every artboard is this template with a board name and a theme. The drawing kit is lib/term.js (rows of spans: the margin, the query, the result surface, cards, the strip, the prompt; B() draws today's terminal for the before views), the scenes are lib/scenes.js and the boards lib/boards.js. Colours come from lib/jn.js, Jnana's token values, plus the proposed syntax palette in TERM.th." }
+  }
+}

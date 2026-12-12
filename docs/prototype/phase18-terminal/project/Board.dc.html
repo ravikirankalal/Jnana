@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Board</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+<script src="./lib/term.js"></script>
+<script src="./lib/scenes.js"></script>
+<script src="./lib/boards.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.page}}">
+  <div style="{{s.head}}">
+    <div style="{{s.kicker}}">{{kicker}}</div>
+    <div style="{{s.title}}">{{title}}</div>
+    <div style="{{s.sub}}">{{sub}}</div>
+  </div>
+  <div style="{{s.grid}}">
+    <sc-for list="{{frames}}" as="f" hint-placeholder-count="2">
+      <div style="{{f.wrap}}">
+        <div style="{{f.capS}}">{{f.cap}}</div>
+        <div style="{{f.box}}">
+          <sc-for list="{{f.top}}" as="r" hint-placeholder-count="2">
+            <div style="{{r.s}}"><div style="{{r.ls}}"><sc-for list="{{r.l}}" as="x" hint-placeholder-count="3"><span style="{{x.s}}">{{x.t}}</span></sc-for></div><div style="{{r.rs}}"><sc-for list="{{r.r}}" as="x" hint-placeholder-count="2"><span style="{{x.s}}">{{x.t}}</span></sc-for></div></div>
+          </sc-for>
+          <div style="{{f.body}}"><div style="{{f.inner}}">
+            <sc-for list="{{f.items}}" as="it" hint-placeholder-count="4">
+              <div style="{{it.s}}">
+                <div style="{{it.ms}}"><sc-for list="{{it.m}}" as="ml" hint-placeholder-count="2"><div style="{{ml.s}}"><sc-for list="{{ml.x}}" as="x" hint-placeholder-count="2"><span style="{{x.s}}">{{x.t}}</span></sc-for></div></sc-for></div>
+                <div style="{{it.bs}}"><sc-for list="{{it.rows}}" as="r" hint-placeholder-count="3"><div style="{{r.s}}"><div style="{{r.ls}}"><sc-for list="{{r.l}}" as="x" hint-placeholder-count="3"><span style="{{x.s}}">{{x.t}}</span></sc-for></div><div style="{{r.rs}}"><sc-for list="{{r.r}}" as="x" hint-placeholder-count="2"><span style="{{x.s}}">{{x.t}}</span></sc-for></div></div></sc-for></div>
+              </div>
+            </sc-for>
+          </div></div>
+          <sc-for list="{{f.ov}}" as="o" hint-placeholder-count="1">
+            <div style="{{o.s}}"><sc-for list="{{o.rows}}" as="r" hint-placeholder-count="3"><div style="{{r.s}}"><div style="{{r.ls}}"><sc-for list="{{r.l}}" as="x" hint-placeholder-count="3"><span style="{{x.s}}">{{x.t}}</span></sc-for></div><div style="{{r.rs}}"><sc-for list="{{r.r}}" as="x" hint-placeholder-count="2"><span style="{{x.s}}">{{x.t}}</span></sc-for></div></div></sc-for></div>
+          </sc-for>
+        </div>
+        <div style="{{f.noteS}}">{{f.note}}</div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"board":{"editor":"text","default":"agentHeavy"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1600,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const name = this.props.board ?? 'agentHeavy';
+    const t = window.TERM.th(theme);
+    let b;
+    try { b = window.BOARDS.make(name, t); } catch (e) { b = { kicker: 'Error', title: String(e && e.stack || e), sub: '', frames: [] }; }
+    const canvasBg = t.dark ? '#111317' : '#E9E9E3';
+    return {
+      kicker: b.kicker || '', title: b.title || '', sub: b.sub || '', frames: b.frames || [],
+      s: {
+        page: 'width: ' + (b.w || 1600) + 'px; min-height: ' + (b.h || 1200) + 'px; box-sizing: border-box; padding: 40px 48px 48px; background: ' + canvasBg + '; display: flex; flex-direction: column; gap: 28px;',
+        head: 'display: flex; flex-direction: column; gap: 6px; max-width: 1180px;',
+        kicker: 'font: 600 11px/14px ' + t.sans + '; letter-spacing: 0.08em; text-transform: uppercase; color: ' + t.mutedFg + ';',
+        title: 'font: 600 24px/30px ' + t.sans + '; color: ' + t.fg + '; letter-spacing: -0.01em;',
+        sub: 'font: 400 14px/21px ' + t.sans + '; color: ' + t.mutedFg + '; white-space: pre-line;',
+        grid: 'display: flex; flex-wrap: wrap; gap: 32px 40px; align-items: flex-start;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>
