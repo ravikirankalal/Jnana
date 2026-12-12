@@ -3,10 +3,9 @@
 //! edits cells in edit mode. Its edits wait as unsaved changes, like the
 //! user's, and are written only when the user applies them in Review.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
 use jnana_db::sql::{Filter, FilterOp};
-use jnana_ui::AppIcon;
 
 use super::{EditAvailability, ResultsControls};
 
@@ -337,7 +336,8 @@ impl ResultsControls {
                         .items_center()
                         .text_color(theme.primary)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                        // The agent's mark opens its AgentDetails, as in Activity.
+                        .child(jnana_ui::agent_details("table-agent-note-details", by, cx).trigger(jnana_ui::AgentTrigger::Mark))
                         .child(by.clone()),
                 )
                 .child(div().min_w_0().child(note.clone()))

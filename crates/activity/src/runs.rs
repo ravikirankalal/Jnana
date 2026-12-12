@@ -199,7 +199,8 @@ impl RunGroup {
     }
 
     /// The outcome in a few words and its tone: "Completed", "Stopped by
-    /// you · 7 done", "Stopped at a limit · Steps: 200", "Running code ·
+    /// you · 7 done, the rest not run", "Stopped at a limit · Steps: 200 ·
+    /// 7 done, the rest not run", "Running code ·
     /// step 3", "Waiting for your OK · step 8".
     pub fn outcome(&self, summary: Option<&RunSummary>) -> (String, Tone) {
         let step = self.step_count();
@@ -215,9 +216,14 @@ impl RunGroup {
                 Some(m) => (format!("Error · {}", first_line(m)), Tone::Danger),
                 None => ("Error".into(), Tone::Danger),
             },
+            // "Stopped by you · 7 done, the rest not run" (canvas): a stop
+            // leaves the rest of the code unrun, unless the app's count
+            // says nothing was left.
             Some(RunOutcome::Stopped { by, detail }) => {
                 let (words, tone) = stopped_words(*by, detail.as_deref());
-                (format!("{words} · {done} done"), tone)
+                let none_left = summary.not_run.is_empty() && summary.counts.is_some_and(|c| c.not_run == 0);
+                let rest = if none_left { "" } else { ", the rest not run" };
+                (format!("{words} · {done} done{rest}"), tone)
             }
         }
     }
@@ -355,7 +361,9 @@ mod tests {
             counts: Some(StepCounts { done: 7, not_run: 1, ..Default::default() }),
             ..Default::default()
         };
-        assert_eq!(g.outcome(Some(&summary)), ("Stopped by you · 7 done".to_string(), Tone::Muted));
+        assert_eq!(g.outcome(Some(&summary)), ("Stopped by you · 7 done, the rest not run".to_string(), Tone::Muted));
+        let nothing_left = RunSummary { counts: Some(StepCounts { done: 7, ..Default::default() }), ..summary.clone() };
+        assert_eq!(g.outcome(Some(&nothing_left)).0, "Stopped by you · 7 done", "nothing was left unrun");
         assert_eq!(g.counts(Some(&summary)).words(), "7 done, 0 refused, 0 declined, 0 failed, 1 not run");
         let limit = RunSummary { outcome: Some(RunOutcome::Stopped { by: StoppedBy::Limit, detail: Some("Steps, 200".into()) }), ..summary.clone() };
         assert_eq!(g.outcome(Some(&limit)).1, Tone::Warning);

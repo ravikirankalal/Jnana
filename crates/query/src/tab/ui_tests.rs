@@ -506,8 +506,13 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
     assert!(path.exists());
     // Taken back by the app: no answer.
     assert_eq!(ask(&answers, &tab, cx), Ok(()));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(4), "wants to delete this file. Delete or Don't delete.")), cx));
     tab.update(cx, |t, cx| t.cancel_delete_ask(cx));
     assert_eq!(answers.borrow().last(), Some(&crate::DeleteAnswer::NoAnswer));
+    // The strip no longer asks: it says what happened.
+    let strip = tab.read_with(cx, |t, _| t.agent_strip_text()).unwrap_or_default();
+    assert!(strip.starts_with("Not deleted: ") && !strip.contains("Delete or"), "{strip}");
+    tab.update(cx, |t, cx| t.set_agent_strip(None, cx));
     // Unsaved changes: refused, nothing asked.
     focus_editor(&tab, cx);
     cx.simulate_input("x");

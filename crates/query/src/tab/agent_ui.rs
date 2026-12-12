@@ -66,10 +66,31 @@ impl QueryTab {
         } else if self.released.take().is_some() {
             cx.notify();
         }
+        // A closed delete card's words stay only while the app still shows
+        // the question it asked.
+        if self.delete_ended.as_ref().is_some_and(|(asked, _)| strip.as_ref().is_none_or(|s| &s.text != asked)) {
+            self.delete_ended = None;
+        }
         if self.agent_strip != strip {
             self.agent_strip = strip;
             cx.notify();
         }
+    }
+
+    /// The words the agent's strip shows after the agent's name, as shown:
+    /// during a code run's step "Code run c20, step 3: …"; a delete card
+    /// that closed while the strip still asks says what happened instead
+    /// ("Not deleted: …"). `None` without a strip.
+    pub fn agent_strip_text(&self) -> Option<String> {
+        let strip = self.agent_strip.as_ref()?;
+        let said = match &self.delete_ended {
+            Some((asked, ended)) if *asked == strip.text => ended,
+            _ => &strip.text,
+        };
+        Some(match &self.code_run {
+            Some(run) => super::agent_work::code_run_text(run, said),
+            None => said.clone(),
+        })
     }
 
     /// The agent's state on its strip, after the strip's text (canvas Agent
@@ -283,12 +304,17 @@ impl QueryTab {
         };
         // During a code run's step (17l): "Code run c20, step 3: …", the
         // run's chip and Stop code run.
-        let text = match &self.code_run {
-            Some(run) => super::agent_work::code_run_text(run, &strip.text),
-            None => strip.text.clone(),
+        let text = self.agent_strip_text().unwrap_or_default();
+        // The strip's second row (canvas F5, T2): the run's RunMark with
+        // "Running code: <reason>" (or "Waiting for your OK"), "4 steps ·
+        // 56 s", then Stop code run.
+        let reason = self.agent_note.as_ref().and_then(|n| n.reason.as_deref()).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
+        let state = if self.delete_ask.is_some() { "Waiting for your OK" } else { "Running code" };
+        let run_label = match reason {
+            Some(r) => format!("{state}: {r}"),
+            None => state.to_string(),
         };
-        // The strip's second row (canvas F5, T2): the run's chip with its
-        // RunMark, then Stop code run.
+        let chip_text = self.code_run.as_ref().and_then(|r| super::agent_work::run_chip_text(r.chip.as_deref(), self.code_run_started));
         let run_row = self.code_run.as_ref().map(|r| {
             let run = r.run.clone();
             let stop = Button::new("query-agent-stop-run")
@@ -301,8 +327,17 @@ impl QueryTab {
                 .pb_1()
                 .gap_2()
                 .items_center()
-                .children(r.chip.clone().map(|c| super::agent_work::run_chip(c, cx)))
+                .child(super::agent_work::run_chip(run_label, cx))
                 .child(div().flex_1())
+                .children(chip_text.map(|t| {
+                    div()
+                        .id("query-agent-run-time")
+                        .test_support()
+                        .flex_none()
+                        .text_size(rems(0.8))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(SharedString::from(t))
+                }))
                 .child(stop)
         });
         let agent = jnana_ui::Tone::Agent;
@@ -313,7 +348,8 @@ impl QueryTab {
                 .h(rems(2.2667))
                 .gap_2()
                 .items_center()
-                .child(Icon::new(AppIcon::Agent).xsmall().text_color(agent_fg))
+                // The agent's mark opens its AgentDetails, as in Activity.
+                .child(jnana_ui::agent_details("query-agent-details", &strip.agent, cx).trigger(jnana_ui::AgentTrigger::Mark))
                 .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
                 .child(div().id("query-agent-strip-text").test_support().min_w_0().truncate().child(SharedString::from(text)))
                 .child(div().flex_1())

@@ -681,6 +681,13 @@ pub struct QueryTab {
     /// The agent (its name, reason, code run and step) the tab's runs
     /// carry into Activity and History while an agent's step runs here.
     agent_note: Option<jnana_db::AgentNote>,
+    /// A delete card that closed while the strip still asked: the strip's
+    /// question then, and what happened, which the strip says instead.
+    delete_ended: Option<(String, String)>,
+    /// When the code run began, for the strip's live "N steps · 56 s",
+    /// and the once-a-second repaint while it shows.
+    code_run_started: Option<std::time::Instant>,
+    code_run_tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -874,6 +881,9 @@ impl QueryTab {
             delete_ask: None,
             last_user_edit: None,
             agent_note: None,
+            delete_ended: None,
+            code_run_started: None,
+            code_run_tick: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);

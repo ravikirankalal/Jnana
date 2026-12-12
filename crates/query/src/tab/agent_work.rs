@@ -66,14 +66,14 @@ pub(crate) fn run_chip(text: String, cx: &App) -> AnyElement {
     h_flex()
         .id("query-agent-run-chip")
         .test_support()
-        .flex_none()
+        .min_w_0()
         .gap(rems(0.4))
         .items_center()
         .text_size(rems(0.8))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted_foreground)
         .child(jnana_ui::RunMark::new("query-agent-run-mark", Tone::Agent))
-        .child(SharedString::from(text))
+        .child(div().min_w_0().truncate().child(SharedString::from(text)))
         .into_any_element()
 }
 
@@ -115,6 +115,52 @@ impl DeleteAnswer {
             DeleteAnswer::NoAnswer => "no_answer",
             DeleteAnswer::Failed(_) => "failed",
         }
+    }
+
+    /// The answer in words, wherever it is shown: "Deleted", "Declined",
+    /// "No answer", "Failed" (the status word is for the agent).
+    pub fn words(&self) -> &'static str {
+        match self {
+            DeleteAnswer::Deleted => "Deleted",
+            DeleteAnswer::Declined => "Declined",
+            DeleteAnswer::NoAnswer => "No answer",
+            DeleteAnswer::Failed(_) => "Failed",
+        }
+    }
+
+    /// What the strip says once the card closed (the question gone):
+    /// "Not deleted: the agent's step ended before you answered".
+    pub fn strip_text(&self) -> String {
+        match self {
+            DeleteAnswer::Deleted => "Deleted: the file is in the Trash; you can put it back from there.".into(),
+            DeleteAnswer::Declined => "Not deleted: you chose Don’t delete.".into(),
+            DeleteAnswer::NoAnswer => "Not deleted: the agent’s step ended before you answered.".into(),
+            DeleteAnswer::Failed(why) => format!("Not deleted: moving it to the Trash failed ({why})."),
+        }
+    }
+}
+
+/// A code run's time so far, in whole units: "56 s", "2 min 5 s", "1 h 3 min".
+pub(crate) fn elapsed_words(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 if s % 60 == 0 => format!("{} min", s / 60),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// The strip's second row text (canvas F5, T2): "4 steps · 56 s", the
+/// chip's step count with the run's live time when its start is known,
+/// else the chip as the app gave it.
+pub(crate) fn run_chip_text(chip: Option<&str>, started: Option<std::time::Instant>) -> Option<String> {
+    let steps = chip.map(|c| c.split(" · ").next().unwrap_or(c).to_string());
+    match (steps, started) {
+        (Some(steps), Some(at)) => Some(format!("{steps} · {}", elapsed_words(at.elapsed()))),
+        (None, Some(at)) => Some(elapsed_words(at.elapsed())),
+        (Some(_), None) => chip.map(str::to_string),
+        (None, None) => None,
     }
 }
 
@@ -217,10 +263,41 @@ impl QueryTab {
     /// run c20, step 3: …", its chip and Stop code run. The app sets it
     /// when a run's step acts in this tab and clears it after.
     pub fn set_code_run_step(&mut self, step: Option<CodeRunStep>, cx: &mut Context<Self>) {
+        // Another run (or none): the old run's start no longer applies.
+        if step.as_ref().map(|s| &s.run) != self.code_run.as_ref().map(|s| &s.run) {
+            self.code_run_started = None;
+            self.code_run_tick = None;
+        }
         if self.code_run != step {
             self.code_run = step;
             cx.notify();
         }
+    }
+
+    /// When the code run on the strip began, so its second row reads "4
+    /// steps · 56 s" and counts on each second while the run shows. The
+    /// app sets it with the step ([`Self::set_code_run_step`] first);
+    /// cleared with the run.
+    pub fn set_code_run_started(&mut self, started: Option<std::time::Instant>, cx: &mut Context<Self>) {
+        if self.code_run.is_none() || self.code_run_started == started {
+            return;
+        }
+        self.code_run_started = started;
+        self.code_run_tick = started.map(|_| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let live = this.update(cx, |t, cx| {
+                        cx.notify();
+                        t.code_run.is_some()
+                    });
+                    if !matches!(live, Ok(true)) {
+                        break;
+                    }
+                }
+            })
+        });
+        cx.notify();
     }
 
     /// Who the tab's next runs are for (17f, 17i): the agent's client and
@@ -393,6 +470,9 @@ impl QueryTab {
 
     fn finish_delete(&mut self, answer: DeleteAnswer, cx: &mut Context<Self>) {
         let Some(mut ask) = self.delete_ask.take() else { return };
+        // The strip still asks "Delete or Don't delete": until the app says
+        // something else there, it says what happened instead.
+        self.delete_ended = self.agent_strip.as_ref().map(|s| (s.text.clone(), answer.strip_text()));
         if let Some(on_answer) = ask.on_answer.take() {
             on_answer(answer.clone(), cx);
         }
@@ -490,5 +570,29 @@ mod tests {
         assert_eq!(DeleteRefusal::UnsavedChanges.code(), "unsaved_changes");
         assert_eq!(DeleteRefusal::UserTyping.code(), "unsaved_changes", "typing counts as unsaved changes");
         assert_eq!(DeleteRefusal::NoFile.code(), "no_file");
+    }
+
+    #[test]
+    fn delete_answers_read_as_words() {
+        assert_eq!(DeleteAnswer::Deleted.words(), "Deleted");
+        assert_eq!(DeleteAnswer::Declined.words(), "Declined");
+        assert_eq!(DeleteAnswer::NoAnswer.words(), "No answer");
+        assert_eq!(DeleteAnswer::Failed("x".into()).words(), "Failed");
+        assert!(DeleteAnswer::NoAnswer.strip_text().starts_with("Not deleted: "));
+        assert!(!DeleteAnswer::NoAnswer.strip_text().contains("Delete or"));
+    }
+
+    #[test]
+    fn the_runs_time_reads_in_whole_units() {
+        use super::{elapsed_words, run_chip_text};
+        use std::time::{Duration, Instant};
+        assert_eq!(elapsed_words(Duration::from_secs(56)), "56 s");
+        assert_eq!(elapsed_words(Duration::from_secs(120)), "2 min");
+        assert_eq!(elapsed_words(Duration::from_secs(125)), "2 min 5 s");
+        assert_eq!(elapsed_words(Duration::from_secs(3_780)), "1 h 3 min");
+        assert_eq!(run_chip_text(Some("4 steps · 1 s"), None).as_deref(), Some("4 steps · 1 s"), "the app's chip as given");
+        let started = Instant::now() - Duration::from_secs(56);
+        assert_eq!(run_chip_text(Some("4 steps · 1 s"), Some(started)).as_deref(), Some("4 steps · 56 s"), "the live time");
+        assert_eq!(run_chip_text(None, None), None);
     }
 }
