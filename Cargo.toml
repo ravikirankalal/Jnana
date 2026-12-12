@@ -86,3 +86,15 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 strip = true
+
+# A release app built on a developer's Mac (project owner, 12 Dec 2026):
+# release's optimisation without its slow last step (whole-program LTO in
+# one codegen unit), and incremental, so a rebuild after a change takes
+# minutes, not the full LTO pass. Shipped builds (Release (macOS)) keep
+# `release`. `cargo build --profile release-local -p jnana`, then
+# `PROFILE=release-local script/bundle-macos.sh <target> <version>`.
+[profile.release-local]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
