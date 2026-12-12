@@ -171,6 +171,9 @@ pub struct ResultsControls {
     meta_superseded: bool,
     /// An agent's note under the grid (phase 9c): its name and the note.
     agent_note: Option<(String, String)>,
+    /// The table query as an agent last set it (17l): while the bar still
+    /// shows it, its pills carry the agent's tint.
+    agent_set: Option<TableQuery>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -213,6 +216,7 @@ impl ResultsControls {
             review: None,
             meta_superseded: false,
             agent_note: None,
+            agent_set: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -1013,7 +1017,20 @@ impl ResultsControls {
         self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
-    fn load_more(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Fetch more (or all) for an agent's step: the runs log under `note`.
+    /// Not when a fetch is already under way or there is nothing more.
+    pub fn agent_fetch_more(&mut self, all: bool, note: jnana_db::AgentNote, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.paging.is_some() {
+            return Err("rows are being fetched already".into());
+        }
+        if !self.shows_paging() {
+            return Err("there are no more rows to fetch".into());
+        }
+        self.load_more(all, Some(note), window, cx);
+        Ok(())
+    }
+
+    fn load_more(&mut self, all: bool, agent: Option<jnana_db::AgentNote>, window: &mut Window, cx: &mut Context<Self>) {
         if self.paging.is_some() {
             return;
         }
@@ -1036,6 +1053,9 @@ impl ResultsControls {
         };
         let me = cx.entity().downgrade();
         let grid_weak = grid.downgrade();
+        // An agent's paging logs under its name, like its other runs; the
+        // user's own Fetch more stays the user's, even during its step.
+        let request = move || RunRequest { agent: agent.clone(), ..RunRequest::default() };
         let task = cx.spawn_in(window, async move |this, cx| {
             // A query connection of the tab's, kept until the page's run has
             // started (the run then counts its own use).
@@ -1049,7 +1069,7 @@ impl ResultsControls {
             let connection: std::sync::Arc<jnana_db::UserSession> = (*lease).clone();
             let total = if all {
                 // The handle lives as long as this task: dropping it cancels.
-                let (_handle, done) = connection.start_script_unrecorded(&count_sql, 1, RunRequest::default());
+                let (_handle, done) = connection.start_script_unrecorded(&count_sql, 1, request());
                 let r = done.await.unwrap_or(Gated::Ran(Vec::new()));
                 match r.ran().unwrap_or_default().into_iter().next().map(|r| r.outcome) {
                     Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
@@ -1062,6 +1082,7 @@ impl ResultsControls {
                 let me = me.clone();
                 let grid_weak = grid_weak.clone();
                 let connection = connection.clone();
+                let request = request.clone();
                 move |rows: usize, cx: &mut App| {
                     let _lease = &lease;
                     let (sql, offset, limit) = if from_table {
@@ -1069,7 +1090,7 @@ impl ResultsControls {
                     } else {
                         (page_sql(0, 0), 0, fetched + rows)
                     };
-                    let (handle, work) = connection.start_script_unrecorded(&sql, limit, RunRequest::default());
+                    let (handle, work) = connection.start_script_unrecorded(&sql, limit, request());
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
                     cx.spawn(async move |cx| {
@@ -1325,6 +1346,9 @@ impl ResultsControls {
         let theme = cx.theme().clone();
         let is_table = self.table.is_some();
         let refined = self.query.is_refined();
+        // Pills an agent set (17l) carry its tint while the bar still shows
+        // its query; the user's own change makes them plain again.
+        let pill_bg = if self.agent_pills() { jnana_ui::Tone::Agent.tint(cx) } else { theme.muted };
         let chip = |id: SharedString| {
             h_flex()
                 .id(id)
@@ -1333,7 +1357,7 @@ impl ResultsControls {
                 .items_center()
                 .h(rems(1.4667))
                 .rounded(theme.radius)
-                .bg(theme.muted)
+                .bg(pill_bg)
                 .text_xs()
         };
         let remove = |id: SharedString, label: SharedString| {
@@ -1674,7 +1698,7 @@ impl ResultsControls {
                                         .text_color(theme.primary)
                                         .xsmall()
                                         .label(format!("Load {PAGE_ROWS} more"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(false, window, cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(false, None, window, cx))),
                                 )
                                 .child("·")
                                 .child(
@@ -1685,7 +1709,7 @@ impl ResultsControls {
                                         .xsmall()
                                         .label("Load all")
                                         .tooltip("Asks first above 100,000 rows")
-                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(true, window, cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(true, None, window, cx))),
                                 )
                             }
                         }),

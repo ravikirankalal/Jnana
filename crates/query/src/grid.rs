@@ -37,8 +37,15 @@ use gpui_kit::{
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
-use jnana_ui::AppIcon;
 use jnana_ui::actions::TogglePinColumn;
+use jnana_ui::{AppIcon, Tone};
+
+/// The 2 px Agent bar down the left of what an agent changed or marked
+/// (phase 17 canvas, "Query, table and file tabs": a documented rule, not
+/// a spacing).
+pub(crate) fn agent_bar(cx: &App) -> gpui_kit::Div {
+    div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(Tone::Agent.fg(cx))
+}
 
 use crate::edit::EditSession;
 use crate::find::FindMatches;
@@ -156,8 +163,12 @@ pub struct ResultsGrid {
     find: Option<FindMatches>,
     edit: Option<EditSession>,
     editor: Option<CellEditor>,
-    /// Data rows an agent marked (phase 9c): tinted in the warning tone.
+    /// Data rows an agent marked (phase 9c): the agent's tint and bar (17l).
     marked: BTreeSet<usize>,
+    /// Cells (data row, data column) whose pending value an agent set
+    /// (17l): the agent's tint and bar until Review applies or discards
+    /// them, or the user types over them.
+    agent_cells: BTreeSet<(usize, usize)>,
     /// Why a table tab's result is empty (see [`EmptyNote`]).
     empty_note: Option<EmptyNote>,
     on_request: Option<RequestHandler>,
@@ -194,6 +205,7 @@ impl ResultsGrid {
             edit: None,
             editor: None,
             marked: BTreeSet::new(),
+            agent_cells: BTreeSet::new(),
             empty_note: None,
             on_request: None,
         }
@@ -689,6 +701,8 @@ impl ResultsGrid {
     pub fn set_edit_session(&mut self, session: Option<EditSession>) {
         self.edit = session;
         self.editor = None;
+        // Applied or discarded: no pending cell is the agent's any more.
+        self.agent_cells.clear();
     }
 
     /// The rows the table draws: the shown rows, then the new ones.
@@ -776,6 +790,10 @@ impl ResultsGrid {
             EditCell::New(..) => None,
         };
         let Some(session) = self.edit.as_mut() else { return };
+        // Whoever sets it now owns it (the agent's own set re-marks it).
+        if let EditCell::Fetched(r, c) = cell {
+            self.agent_cells.remove(&(r, c));
+        }
         match cell {
             EditCell::Fetched(r, c) => session.set_cell(r, c, value, original.as_deref()),
             EditCell::New(ix, c) => session.set_new_value(ix, c, value, false),
@@ -798,6 +816,29 @@ impl ResultsGrid {
         let Some(&r) = self.order.get(row) else { return false };
         self.set_edit_value(EditCell::Fetched(r, c), value);
         true
+    }
+
+    /// [`Self::set_cell_value`] by an agent (17l): the cell carries the
+    /// agent's tint until Review, or until the user sets it again.
+    pub fn set_agent_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
+        if !self.set_cell_value(row, c, value) {
+            return false;
+        }
+        if let Some(&r) = self.order.get(row) {
+            self.agent_cells.insert((r, c));
+        }
+        true
+    }
+
+    /// Whether the pending value of shown row `row`, data column `c`, is
+    /// the agent's (17l).
+    pub fn is_agent_cell(&self, row: usize, c: usize) -> bool {
+        self.order.get(row).is_some_and(|r| self.agent_cells.contains(&(*r, c)))
+    }
+
+    /// Whether shown row `row` is one an agent marked.
+    pub fn is_marked(&self, row: usize) -> bool {
+        self.order.get(row).is_some_and(|r| self.marked.contains(r))
     }
 
     /// Sets the cell at a table row and column to NULL (or a new row's
@@ -1401,13 +1442,18 @@ impl TableDelegate for ResultsGrid {
         let current = hit && data_row.is_some_and(|r| find.and_then(|f| f.current()) == Some((r, c)));
         // Edits and find matches tint the whole cell: the content then fills
         // the cell (over its padding) instead of sitting inside it.
+        // An agent's pending value (17l): the agent's tint and its 2 px bar.
+        let by_agent = edited && data_row.is_some_and(|r| self.agent_cells.contains(&(r, c)));
         let tint = if hit {
             Some(theme.warning.opacity(if current { 0.5 } else { 0.24 }))
+        } else if by_agent {
+            Some(Tone::Agent.tint(cx))
         } else if edited {
             Some(theme.warning.opacity(0.16))
         } else {
             None
         };
+        let agent_bar = by_agent.then(|| agent_bar(cx));
         let cell = h_flex()
             .min_w_0()
             .overflow_hidden()
@@ -1416,6 +1462,7 @@ impl TableDelegate for ResultsGrid {
                 Some(tint) => this.absolute().inset_0().pl(pad.left).pr(pad.right).bg(tint),
                 None => this.w_full().h_full(),
             })
+            .children(agent_bar)
             .when(kind.right_aligned(), |this| this.justify_end())
             .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
             .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
@@ -1453,17 +1500,22 @@ impl TableDelegate for ResultsGrid {
             (Some(r), Some(s)) if s.is_deleted(r) => Some(theme.danger.opacity(0.13)),
             (None, Some(_)) => Some(theme.success.opacity(0.13)),
             _ if picked => Some(theme.table_active),
-            (Some(r), _) if self.marked.contains(&r) => Some(theme.warning.opacity(0.14)),
+            (Some(r), _) if self.marked.contains(&r) => Some(Tone::Agent.tint(cx)),
             // The table's own stripes would also fill the space under the
             // last row; the grid stripes its rows here instead.
             _ if row_ix % 2 == 1 => Some(theme.table_even),
             _ => None,
         };
+        // A row the agent marked keeps its 2 px Agent bar (who marked it),
+        // also while picked.
+        let marked = data_row.is_some_and(|r| self.marked.contains(&r));
+        let bar = marked.then(|| agent_bar(cx));
         div()
             .id(("row", row_ix))
             // A layer under the cells, not the row's background: the table
             // paints its stripe over a row background after this returns.
             .when_some(tint, |this, tint| this.relative().child(div().absolute().inset_0().bg(tint)))
+            .when_some(bar, |this, bar| this.relative().child(bar))
             .capture_any_mouse_down(cx.listener(move |table, e: &MouseDownEvent, _, cx| {
                 if e.button != MouseButton::Left || row_ix >= table.delegate().row_count() {
                     return;

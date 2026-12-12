@@ -15,8 +15,10 @@
 //! Text is drawn with the kit's `Label`, so every word is in the
 //! accessibility tree (and in UI tests' queries).
 
+mod agent_details;
 mod agent_mark;
 mod allow_chip;
+mod answer_facts;
 mod confirm_popover;
 mod disclosure;
 mod divider;
@@ -26,9 +28,13 @@ mod fact_list;
 mod hold_line;
 mod icon_button;
 mod legend;
+mod line_diff;
 mod link_button;
+mod number_setting;
 mod pointer_row;
 mod rail_head;
+mod run_head;
+mod run_mark;
 mod section_header;
 mod stamp;
 mod status_dot;
@@ -40,16 +46,22 @@ use std::rc::Rc;
 
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
+pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
 pub use agent_mark::AgentMark;
 pub use allow_chip::AllowChip;
+pub use answer_facts::{AnswerFacts, AnswerText, Fact, FactLook};
 pub use confirm_popover::ConfirmPopover;
 pub use disclosure::Disclosure;
 pub use hold_line::HoldLine;
 pub use legend::Legend;
-pub use step_rail::{RAIL_SLOTS, SLOT_SECS, StepRail};
+pub use line_diff::{DiffLine, DiffSign, LineDiff};
+pub use number_setting::NumberSetting;
+pub use run_head::RunHead;
+pub use run_mark::RunMark;
+pub use step_rail::{RAIL_SLOTS, RunBand, SLOT_SECS, StepRail};
 pub use divider::divider;
 pub use empty_state::EmptyState;
-pub use event_row::EventRow;
+pub use event_row::{EventRow, RunPart};
 pub use fact_list::FactList;
 pub use icon_button::IconButton;
 pub use link_button::LinkButton;

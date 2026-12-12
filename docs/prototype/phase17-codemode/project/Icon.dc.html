@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Icon</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<span style="{{s.box}}"><svg width="{{size}}" height="{{size}}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{p.p0}}"></path><path d="{{p.p1}}"></path><path d="{{p.p2}}"></path><path d="{{p.p3}}"></path><path d="{{p.p4}}"></path><path d="{{p.p5}}"></path></svg></span>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"icon":{"editor":"text","default":"success"},"tone":{"editor":"text","default":"success"},"size":{"editor":"text","default":"small"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":24,"height":24}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const toneName = this.props.tone ?? 'normal';
+    const color = toneName === 'inherit' ? 'currentColor' : (t.tone[toneName] || t.tone.normal).fg;
+    // Kit sizes, as Icon::xsmall() / small() / medium() / large().
+    const size = ({ xsmall: 12, small: 14, medium: 16, large: 20 })[this.props.size ?? 'small'] ?? 14;
+    return {
+      size: String(size),
+      p: window.JN.icon(this.props.icon ?? 'success'),
+      s: { box: 'display: inline-flex; flex: none; width: ' + size + 'px; height: ' + size + 'px; color: ' + color + ';' }
+    };
+  }
+}
+</script>
+</body>
+</html>

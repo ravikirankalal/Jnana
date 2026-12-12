@@ -1,5 +1,5 @@
 //! Phase 14b: requests. With `async: true`, a tool that waits for the user
-//! (`ask_user`, `ask_to_run`, `run` waiting for an approval,
+//! (`ask_to_run`, `run` waiting for an approval,
 //! `wait_transaction`) answers at once with `{ request: "r7", status:
 //! "pending" }` and goes on waiting in Jnana; `wait { request }` collects its
 //! normal answer, and `requests {}` lists the open ones.
@@ -17,7 +17,7 @@ use super::errors::{AgentError, Code, bad_args, err};
 use super::sessions::ist;
 
 /// The tools that may run as a request.
-pub const ASYNC_TOOLS: [&str; 4] = ["ask_user", "ask_to_run", "run", "wait_transaction"];
+pub const ASYNC_TOOLS: [&str; 3] = ["ask_to_run", "run", "wait_transaction"];
 
 /// Whether `tool` with `args` runs as a request.
 pub fn wants_request(tool: &str, args: &Value) -> bool {
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn a_request_is_pending_then_collected_once() {
         let mut r = Requests::default();
-        let id = r.open("as_a", "ask_user", at(0));
+        let id = r.open("as_a", "ask_to_run", at(0));
         assert_eq!(id, "r1");
         assert_eq!(r.open("as_a", "run", at(0)), "r2");
         assert_eq!(r.take(&id, "as_a").unwrap(), Found::Pending);
@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn a_request_is_its_session_s() {
         let mut r = Requests::default();
-        let id = r.open("as_a", "ask_user", at(0));
+        let id = r.open("as_a", "ask_to_run", at(0));
         assert_eq!(r.take(&id, "as_b").unwrap_err().code, Code::NotYours);
         // resume moves it with the client.
         r.move_session("as_a", "as_b");
@@ -153,9 +153,10 @@ mod tests {
 
     #[test]
     fn only_the_waiting_tools_run_as_requests() {
-        assert!(wants_request("ask_user", &json!({ "async": true })));
+        assert!(wants_request("ask_to_run", &json!({ "async": true })));
         assert!(wants_request("wait_transaction", &json!({ "async": true })));
-        assert!(!wants_request("ask_user", &json!({})), "blocking by default (decision 3)");
+        assert!(!wants_request("ask_to_run", &json!({})), "blocking by default (decision 3)");
+        assert!(!wants_request("ask_user", &json!({ "async": true })), "ask_user is gone (17-0)");
         assert!(!wants_request("describe", &json!({ "async": true })));
         assert_eq!(pending("r3")["status"], "pending");
     }

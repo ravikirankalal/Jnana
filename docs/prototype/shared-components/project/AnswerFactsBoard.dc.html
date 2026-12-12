@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Answer facts</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.h1}}">AnswerFacts: what the agent was told, as plain facts</div>
+  <div style="{{s.muted}}">New for phase 17, waiting for review. Wherever an answer is shown (Agent activity’s entries and run heads, the results’ Activity detail pane) it reads as facts: one row per field, in the order the agent got them, nothing dropped or invented. No braces, quotes, commas or snake_case keys; SQL, SQLSTATEs, database messages and tool names stay mono. The verbatim JSON is never drawn: Copy exact answer copies it, and the Activity export keeps it, so you can still check exactly what the agent was told. Proposed API in docs/PHASE17.md.</div>
+  <div style="{{s.row}}">
+    <sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+      <div style="{{th.panel}}">
+        <div style="{{th.cap}}">{{th.label}}</div>
+        <div style="{{s.grid}}">
+          <div style="{{s.cell}}"><div style="{{th.sub}}">A run stopped by you, its transaction open</div>
+            <dc-import name="AnswerFacts" theme="{{th.theme}}" answer="{{a1}}" hint-size="320px,170px"></dc-import></div>
+          <div style="{{s.cell}}"><div style="{{th.sub}}">A step refused: another agent holds the connection</div>
+            <dc-import name="AnswerFacts" theme="{{th.theme}}" agent="OrdersBot" answer="{{a2}}" hint-size="320px,150px"></dc-import></div>
+          <div style="{{s.cell}}"><div style="{{th.sub}}">A database error: the message and SQLSTATE stay mono</div>
+            <dc-import name="AnswerFacts" theme="{{th.theme}}" answer="{{a3}}" hint-size="320px,130px"></dc-import></div>
+          <div style="{{s.cell}}"><div style="{{th.sub}}">Inside an entry: the answer button open</div>
+            <dc-import name="EventRow" theme="{{th.theme}}" rail="{{yes}}" rail-end="{{yes}}" selected="{{yes}}" answer-open="{{yes}}" actor="" icon="error" tone="danger" text="ran “Orders per region”" time="15:57:08" link="Terminal 1" link-detail="· block 27" sentence="The server refused it: relation “regions” does not exist. Nothing changed." facts="Result=Error 42P01=danger" answer="{{a4}}" hint-size="358px,230px"></dc-import></div>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const d = window.JN.theme('dark');
+    const A = (pairs) => pairs.map(([k, v], i) => '"' + k + '":|' + v + (i < pairs.length - 1 ? ',' : '')).join('; ');
+    const themes = ['dark', 'light'].map(name => {
+      const t = window.JN.theme(name);
+      return { theme: name, label: name === 'dark' ? 'Dark' : 'Light check',
+        panel: 'flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+        cap: 'font-size: 13px; font-weight: 600; color: ' + t.fg + ';',
+        sub: 'font-size: 12px; color: ' + t.mutedFg + ';' };
+    });
+    return {
+      themes, yes: true,
+      a1: A([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', '{"done":7, "refused":0, "declined":0, "failed":0}'], ['not_run', '["The code after step 7 did not run"]'], ['transaction', '{"open":true, "writes":1, "rows_changed":1284, "waits_for_user":true}']]),
+      a2: A([['step', '18'], ['status', '"error"'], ['code', '"connection_busy"'], ['message', '"RaviBot is working on shop-dev since 14:31 IST"'], ['frees_at', 'null'], ['hint', '"ask the user to release it, or wait"']]),
+      a3: A([['step', '330'], ['status', '"error"'], ['code', '"db_error"'], ['message', '"relation \\"regions\\" does not exist"'], ['sqlstate', '"42P01"']]),
+      a4: A([['step', '330'], ['status', '"error"'], ['code', '"db_error"'], ['sqlstate', '"42P01"']]),
+      s: {
+        root: 'width: 1440px; height: 640px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; background: ' + d.bg + '; color: ' + d.fg + '; font-family: ' + d.sans + ';',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'font-size: 13px; line-height: 19px; color: ' + d.mutedFg + '; max-width: 1200px;',
+        row: 'display: flex; gap: 24px; margin-top: 8px;',
+        grid: 'display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start;',
+        cell: 'display: flex; flex-direction: column; gap: 8px; min-width: 0;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

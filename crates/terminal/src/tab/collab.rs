@@ -9,7 +9,7 @@ use gpui_kit::{App, Context, Window};
 use jnana_db::{HistoryEntry, Runner};
 
 use super::TerminalTab;
-use crate::block::{BlockAgent, BlockName, RunBy};
+use crate::block::{BlockAgent, BlockName, CodeRunStep, RunBy};
 
 /// The agent's side of a terminal.
 #[derive(Default)]
@@ -22,12 +22,6 @@ pub(crate) struct Collab {
     pub last_ask: Option<AskOutcome>,
     /// Who runs the next launched input, and why.
     pub next: Option<NextRun>,
-    /// The agent's question, while it waits (`question.rs`).
-    pub question: Option<super::question::Pending>,
-    /// The answer to the last question, for the agent to read.
-    pub answered: Option<super::question::QuestionAnswer>,
-    /// The text and step of the question `answered` answers.
-    pub answered_for: Option<(String, Option<u32>)>,
     /// The SQL (as the agent sent it) and step of the ask `last_ask` ends.
     pub last_ask_for: Option<(String, Option<u32>)>,
     /// The agent's write, waiting for the user's OK (`approval.rs`).
@@ -47,6 +41,15 @@ pub(crate) struct Collab {
     /// the real run takes the same name (phase 12d). A rename on the dry
     /// run's block changes it here too, so the user's name wins.
     pub dry_named: HashMap<String, BlockName>,
+    /// The code-run step the agent's calls belong to now (17d,
+    /// `code_run.rs`): stamped on its blocks, asks and cards.
+    pub code_run: Option<CodeRunStep>,
+    /// The block a code run's stop cancelled (17d): its end reads
+    /// "Cancelled. · code run stopped".
+    pub code_run_stopped: Option<u64>,
+    /// The step's full reference for Activity and history rows (17f): the
+    /// session gets it with each of the agent's runs.
+    pub code_step_ref: Option<jnana_db::CodeStepRef>,
 }
 
 /// The agent's input line.
@@ -68,6 +71,8 @@ pub struct Ask {
     pub name: String,
     pub reason: String,
     pub step: Option<u32>,
+    /// The code-run step that handed it over (17d): the run's end cancels it.
+    pub code_run: Option<CodeRunStep>,
 }
 
 /// What the user did with an ask.
@@ -99,6 +104,8 @@ pub(crate) struct NextRun {
     pub always_allowed: Option<String>,
     pub sent_by: Option<String>,
     pub confirmed: Option<Vec<jnana_db::Reason>>,
+    /// The code-run step it is (17d).
+    pub code_run: Option<CodeRunStep>,
 }
 
 /// What the agent's next run is, beyond its reason (issue #85).
@@ -208,7 +215,7 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run: self.collab.code_run.clone() });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -242,7 +249,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -272,7 +279,7 @@ impl TerminalTab {
         self.collab.last_ask_for = None;
         let name = crate::names::clean(name);
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
-        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step });
+        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone() });
         self.set_input(&text, window, cx);
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -318,13 +325,9 @@ impl TerminalTab {
     }
 
     /// Agent mode went off: an open ask counts as declined and an open
-    /// question as skipped, so the agent's waiting call returns.
+    /// card as Don't run, so the agent's waiting call returns.
     pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
         self.end_ask(AskOutcome::Declined);
-        if let Some(q) = self.collab.question.take() {
-            self.collab.answered = Some(super::question::QuestionAnswer::Skipped);
-            self.collab.answered_for = Some((q.text, q.step));
-        }
         if self.collab.approval.take().is_some() {
             self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
             self.collab.line = None;
@@ -337,7 +340,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None, code_run: ask.code_run });
         }
     }
 
@@ -352,6 +355,9 @@ impl TerminalTab {
         };
         block.run_by = by;
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
+        // Its own agent's registered name (17i); a guest's name is the one
+        // the app gave for it.
+        let display = self.agent.is_some().then(|| self.agent_display_name()).flatten().filter(|d| Some(d) != name.as_ref());
         if let (Some(name), Some(n)) = (name, &next) {
             block.agent = Some(BlockAgent {
                 name,
@@ -364,12 +370,19 @@ impl TerminalTab {
                 always_allowed: n.always_allowed.clone(),
                 sent_by: n.sent_by.clone(),
                 confirmed: n.confirmed.clone(),
+                code_run: n.code_run.clone(),
+                display,
             });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };
             session.set_runner(runner);
             session.set_agent_reason(next.as_ref().filter(|_| by == RunBy::Agent).map(|n| n.reason.as_str()));
+            // 17f, 17h: the rows of the agent's run carry its registered
+            // name and its code step (nothing on the user's own runs).
+            let agents = by == RunBy::Agent && self.agent.is_some();
+            session.set_agent_name(self.identity.agent.as_ref().filter(|_| agents).map(|i| i.name.as_ref()));
+            session.set_code_step(self.collab.code_step_ref.clone().filter(|_| agents));
         }
     }
 
@@ -500,7 +513,7 @@ mod tests {
 
     fn asking(sql: &str, step: u32) -> Collab {
         let mut c = Collab::default();
-        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step) });
+        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step), code_run: None });
         c
     }
 

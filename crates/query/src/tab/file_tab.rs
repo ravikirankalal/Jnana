@@ -157,6 +157,8 @@ impl QueryTab {
             file.note_saved();
         }
         self.file_detached = false;
+        // Saved where asked: from now on a file like any other.
+        self.agent_untitled = false;
         // A script is named after its file, as the Scripts tree shows it; a
         // name given before the first save became the file's name.
         if self.table.is_none() {
@@ -258,6 +260,10 @@ impl QueryTab {
         if self.table.is_some() {
             return self.table_script(cx).map(|(path, header)| (path, Some(header), false));
         }
+        // An agent's untitled tab (17l) is saved only where save_file says.
+        if self.agent_untitled {
+            return None;
+        }
         let scripts = Scripts::try_global(cx)?;
         let scripts = scripts.read(cx);
         if scripts.save_new_mode() == SaveNewMode::Ask {
@@ -349,7 +355,7 @@ impl QueryTab {
     pub fn needs_location(&self, cx: &gpui_kit::App) -> bool {
         self.file.is_none()
             && self.table.is_none()
-            && Scripts::try_global(cx).is_some_and(|s| s.read(cx).save_new_mode() == SaveNewMode::Ask)
+            && (self.agent_untitled || Scripts::try_global(cx).is_some_and(|s| s.read(cx).save_new_mode() == SaveNewMode::Ask))
             && !self.sql(cx).trim().is_empty()
     }
 
@@ -368,9 +374,14 @@ impl QueryTab {
             let Some((path, header, auto_named)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
             self.attach_new_file(path, header, auto_named, cx);
         } else if !self.is_unsaved(cx) {
+            self.clear_agent_tint(cx);
             return SaveOutcome::NothingToSave;
         }
-        self.write_file_now(&body, cx)
+        let outcome = self.write_file_now(&body, cx);
+        if outcome == SaveOutcome::Saved {
+            self.clear_agent_tint(cx);
+        }
+        outcome
     }
 
     /// Saves the tab to `path` (⌘⇧S, or ⌘S once a location was chosen) and
@@ -385,6 +396,7 @@ impl QueryTab {
                 // did not exist until now.
                 jnana_scripts::note_written(&path, cx);
                 self.attach_file(path, header, cx);
+                self.clear_agent_tint(cx);
                 SaveOutcome::Saved
             }
             Err(e) => SaveOutcome::Failed(describe_io_error(&e)),

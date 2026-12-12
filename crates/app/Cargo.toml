@@ -40,6 +40,8 @@ jnana-scripts = { path = "../scripts" }
 jnana-activity = { path = "../activity" }
 jnana-terminal = { path = "../terminal" }
 jnana-history = { path = "../history" }
+# Code mode's sandbox (phase 17a).
+jnana-codemode.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true

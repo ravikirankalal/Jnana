@@ -14,11 +14,50 @@ use std::path::PathBuf;
 /// The program that connected `stream`: its absolute path, or empty when it
 /// could not be read.
 pub fn program(stream: &UnixStream) -> String {
-    let Some(peer) = peer_pid(stream) else { return String::new() };
+    let Some(pid) = agent_pid(stream) else { return String::new() };
+    exe_of(pid).map(|p| p.display().to_string()).unwrap_or_default()
+}
+
+/// 17g: the folder the agent's program runs in (its working directory), as
+/// the operating system reports it, for the bridge's parent as for
+/// [`program`]. `None` ("not known") when it can't be read. The agent never
+/// supplies it.
+pub fn folder(stream: &UnixStream) -> Option<PathBuf> {
+    cwd_of(agent_pid(stream)?)
+}
+
+/// The agent's process: the bridge's parent when the peer is this Jnana
+/// binary (`jnana --mcp`), else the peer itself.
+fn agent_pid(stream: &UnixStream) -> Option<i32> {
+    let peer = peer_pid(stream)?;
     let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
     let peer_exe = exe_of(peer).and_then(|p| p.canonicalize().ok());
-    let pid = if peer_exe.is_some() && peer_exe == me { parent_of(peer).unwrap_or(peer) } else { peer };
-    exe_of(pid).map(|p| p.display().to_string()).unwrap_or_default()
+    Some(if peer_exe.is_some() && peer_exe == me { parent_of(peer).unwrap_or(peer) } else { peer })
+}
+
+#[cfg(target_os = "linux")]
+fn cwd_of(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn cwd_of(pid: i32) -> Option<PathBuf> {
+    // SAFETY: proc_vnodepathinfo is plain data; proc_pidinfo fills at most its size.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) };
+    if n != size {
+        return None;
+    }
+    // vip_path is MAXPATHLEN bytes (as 32 × 32), NUL-terminated.
+    let bytes: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|c| *c as u8).take_while(|b| *b != 0).collect();
+    let path = String::from_utf8(bytes).ok().filter(|p| p.starts_with('/'))?;
+    Some(PathBuf::from(path))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cwd_of(_: i32) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -104,5 +143,16 @@ mod tests {
         assert_eq!(peer_pid(&a), Some(std::process::id() as i32));
         let path = program(&a);
         assert!(path.starts_with('/'), "{path}");
+    }
+
+    #[test]
+    fn the_folder_is_read_from_the_process() {
+        // This test binary is "this Jnana binary": its parent's folder (the
+        // test runner's) is read; it is absolute.
+        let (a, _b) = UnixStream::pair().unwrap();
+        let folder = folder(&a).expect("the folder of a live process can be read");
+        assert!(folder.is_absolute(), "{}", folder.display());
+        assert_eq!(cwd_of(std::process::id() as i32), std::env::current_dir().ok());
+        assert_eq!(cwd_of(i32::MAX), None, "no such process: not known");
     }
 }

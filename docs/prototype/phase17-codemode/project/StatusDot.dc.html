@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StatusDot</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<span style="{{s.dot}}" aria-hidden="true"></span>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tone":{"editor":"text","default":"success"},"ring":{"editor":"boolean","default":false},"theme":{"editor":"text","default":"dark"},"$preview":{"width":8,"height":8}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const c = (t.tone[this.props.tone ?? 'success'] || t.tone.muted).fg;
+    const ring = this.props.ring === true || this.props.ring === 'true';
+    return { s: { dot: 'display: inline-block; flex: none; width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; ' + (ring ? 'border: 1.5px solid ' + c + ';' : 'background: ' + c + ';') } };
+  }
+}
+</script>
+</body>
+</html>

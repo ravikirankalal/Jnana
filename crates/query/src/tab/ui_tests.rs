@@ -434,6 +434,152 @@ fn a_script_jnana_named_asks_for_its_name_and_renaming_moves_pending_text(cx: &m
 }
 
 #[gpui_kit::test]
+fn an_agents_untitled_tab_makes_no_file_until_saved_with_a_path(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
+    tab.read_with(cx, |t, cx| {
+        assert!(t.is_agent_untitled());
+        assert!(t.title().starts_with("Query "), "{}", t.title());
+        assert_eq!(t.line_count(cx), 0);
+        assert!(t.file_path().is_none());
+    });
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 1;");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(t.file_path().is_none(), "no Query N.sql behind the agent's back");
+        assert!(t.needs_location(cx) && t.is_unsaved(cx), "the dot shows; ⌘S asks where");
+        assert_eq!(t.line_count(cx), 1);
+    });
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::NeedsLocation);
+    let path = temp_dir("agent-untitled").join("revenue.sql");
+    assert_eq!(tab.update(cx, |t, cx| t.save_as(path.clone(), cx)), SaveOutcome::Saved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    tab.read_with(cx, |t, _| {
+        assert!(!t.is_agent_untitled());
+        assert_eq!(t.title().as_ref(), "revenue.sql");
+    });
+}
+
+#[gpui_kit::test]
+fn the_strip_names_a_code_runs_step(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
+    let step = crate::CodeRunStep { run: "c20".into(), step: 3, chip: Some("3 steps · 6 s".into()) };
+    tab.update(cx, |t, cx| t.set_code_run_step(Some(step.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_step().cloned()), Some(step));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Running code"));
+    // The run asks in another tab: this one says so too.
+    tab.update(cx, |t, cx| t.set_code_run_waiting(true, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Waiting for your OK"));
+    tab.update(cx, |t, cx| t.set_code_run_waiting(false, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Running code"));
+    // The Step chip: the run's step, not the session's counter.
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(12), "is working in this file with you.")), cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(3));
+    tab.update(cx, |t, cx| t.set_code_run_step(None, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), None);
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(3), "the ended run's last step stays");
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(13), "is working in this file with you.")), cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.strip_step_label()), Some(13), "the agent's next step");
+    assert!(tab.read_with(cx, |t, _| t.code_run_step().is_none()));
+}
+
+#[gpui_kit::test]
+fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let dir = temp_dir("delete");
+    let path = dir.join("old_totals.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let answers: Rc<RefCell<Vec<crate::DeleteAnswer>>> = Rc::default();
+    let ask = |answers: &Rc<RefCell<Vec<crate::DeleteAnswer>>>, tab: &Entity<QueryTab>, cx: &mut VisualTestContext| {
+        let answers = answers.clone();
+        cx.update(|window, cx| {
+            tab.update(cx, |t, cx| {
+                t.ask_delete("RaviBot", "reports/old_totals.sql", "replaced by monthly_revenue.sql", move |a, _| answers.borrow_mut().push(a), window, cx)
+            })
+        })
+    };
+    assert_eq!(ask(&answers, &tab, cx), Ok(()));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("RaviBot".into()));
+    assert_eq!(ask(&answers, &tab, cx), Err(crate::DeleteRefusal::AlreadyAsking));
+    // Esc while the keyboard is elsewhere (a popover such as AgentDetails,
+    // which Esc closes) answers nothing: the card still asks.
+    let elsewhere = cx.update(|window, cx| {
+        let h = cx.focus_handle();
+        h.focus(window, cx);
+        h
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(jnana_ui::actions::CancelRun);
+    cx.run_until_parked();
+    assert!(answers.borrow().is_empty(), "an Esc outside the card is not Don't delete: {:?}", answers.borrow());
+    assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("RaviBot".into()));
+    assert!(cx.update(|window, cx| !tab.read(cx).delete_esc_answers_for_test(window, cx)));
+    drop(elsewhere);
+    // A rename while the card asks: it asks in the new name.
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.delete_asking().map(str::to_string)), Some("OpsBot".into()));
+    // Back on the card (Don't delete has the keyboard).
+    cx.update(|window, cx| tab.update(cx, |t, cx| t.focus_delete_card_for_test(window, cx)));
+    cx.run_until_parked();
+    // Esc: Don't delete. The file stays.
+    cx.dispatch_action(jnana_ui::actions::CancelRun);
+    cx.run_until_parked();
+    assert_eq!(answers.borrow().as_slice(), [crate::DeleteAnswer::Declined]);
+    assert!(tab.read_with(cx, |t, _| t.delete_asking().is_none()));
+    assert!(path.exists());
+    // Taken back by the app: no answer.
+    assert_eq!(ask(&answers, &tab, cx), Ok(()));
+    tab.update(cx, |t, cx| t.set_agent_strip(Some(("RaviBot", Some(4), "wants to delete this file. Delete or Don't delete.")), cx));
+    tab.update(cx, |t, cx| t.cancel_delete_ask(cx));
+    assert_eq!(answers.borrow().last(), Some(&crate::DeleteAnswer::NoAnswer));
+    // The strip no longer asks: it says what happened.
+    let strip = tab.read_with(cx, |t, _| t.agent_strip_text()).unwrap_or_default();
+    assert!(strip.starts_with("Not deleted: ") && !strip.contains("Delete or"), "{strip}");
+    // A rename swaps the name only.
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.agent_strip_text()), Some(strip.clone()), "the text stays");
+    tab.update(cx, |t, cx| t.set_agent_strip(None, cx));
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.agent_strip_text()), None, "no strip, nothing shown");
+    // Unsaved changes: refused, nothing asked.
+    focus_editor(&tab, cx);
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert!(matches!(ask(&answers, &tab, cx), Err(crate::DeleteRefusal::UnsavedChanges | crate::DeleteRefusal::UserTyping)));
+    assert!(tab.read_with(cx, |t, _| t.delete_asking().is_none()));
+}
+
+#[gpui_kit::test]
+fn an_agents_step_marks_the_tabs_runs_with_its_note(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+    let note = jnana_db::AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+    tab.update(cx, |t, _| t.set_agent_note(Some(note.clone())));
+    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).agent), Some(note));
+    tab.update(cx, |t, _| t.set_agent_note(None));
+    assert!(tab.read_with(cx, |t, cx| t.run_request(cx).agent.is_none()));
+}
+
+#[gpui_kit::test]
+fn an_untitled_tab_has_no_file_to_delete(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_agent_untitled(conn, "RaviBot", window, cx));
+    let refused = cx.update(|window, cx| tab.update(cx, |t, cx| t.ask_delete("RaviBot", "Query 1", "", |_, _| {}, window, cx)));
+    assert_eq!(refused, Err(crate::DeleteRefusal::NoFile));
+}
+
+#[gpui_kit::test]
 fn a_name_given_before_the_first_edit_names_the_script(cx: &mut TestAppContext) {
     let conn = Uuid::new_v4();
     let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
@@ -1101,20 +1247,32 @@ mod pending_edits {
         let profile = jnana_db::ConnectionProfile::new(Engine::Postgres);
         let id = profile.id;
         cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.insert_for_test(profile, cx)));
+        // Every run (the tab's own first run, deferred from `new_table`; ⌘0;
+        // a filter after Discard) is answered here, never by a real connect:
+        // with a profile in the store, the first run would otherwise connect,
+        // and that connect's end wakes the test from the jnana-db thread
+        // (the scheduler's "not deterministic" panic, timing-dependent). So
+        // the answers are in place before the window's first update ends.
         let (handle, tab) = cx
-            .update(|cx| gpui_kit::open_window(Default::default(), cx, move |window, cx| cx.new(|cx| QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx))))
+            .update(|cx| {
+                gpui_kit::open_window(Default::default(), cx, move |window, cx| {
+                    cx.new(|cx| {
+                        let mut tab = QueryTab::new_table(id, TableTarget::new("public", "users"), window, cx);
+                        tab.simulate(std::rc::Rc::new(|script: &str, _, _| {
+                            Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
+                        }));
+                        tab
+                    })
+                })
+            })
             .expect("open the test window");
         let mut vcx = VisualTestContext::from_window(handle, cx);
         vcx.run_until_parked();
+        assert_eq!(tab.read_with(&vcx, |t, _| t.run_requests().len()), 1, "the tab's first run");
+        let status = vcx.update(|_, cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).status(id));
+        assert_eq!(status, jnana_connections::ConnStatus::Idle, "no real connect was started");
         let events = rows(0, SQL, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false);
         tab.update_in(&mut vcx, |t, window, cx| t.replay_table_run(Engine::Postgres, events, window, cx));
-        // A re-run (⌘0, a filter after Discard) is answered here, never by a
-        // real connect: that would wake the test from the jnana-db thread.
-        tab.update(&mut vcx, |t, _| {
-            t.simulate(std::rc::Rc::new(|script: &str, _, _| {
-                Some(jnana_db::Gated::Ran(rows(0, script, &[("id", "int4"), ("email", "text")], &[&[Some("1"), Some("a@x.org")], &[Some("2"), Some("b@x.org")]], false)))
-            }))
-        });
         let controls = tab.read_with(&vcx, |t, _| t.results_controls().clone());
         controls.update_in(&mut vcx, |c, window, cx| {
             c.edit_for_test(vec!["id".into()], window, cx);

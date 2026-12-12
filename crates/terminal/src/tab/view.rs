@@ -19,7 +19,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::radio::Radio;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -30,10 +30,10 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::Engine;
-use jnana_ui::AppIcon;
+use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
+use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
 use crate::highlight;
 use crate::prompt::{self, Pill, PillKind, Tone, TxnShown};
 
@@ -595,7 +595,7 @@ impl TerminalTab {
         let shaped = self.render_show_as(block, line_h, cx);
         let hidden = if shaped.is_some() { 0 } else { hidden };
         let note = block.note.as_ref().map(|n| {
-            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.name.clone())).or_else(|| self.agent_name().map(str::to_string));
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.shown_name().to_string())).or_else(|| self.agent_display_name());
             h_flex()
                 .items_start()
                 .gap(rems(0.375))
@@ -995,7 +995,7 @@ impl TerminalTab {
         // While an agent's ask waits, the prompt it filled says so (yellow,
         // the waiting colour of the Agent page). While a statement runs, its
         // block shows the time and how to stop it.
-        let waiting = (self.ask().is_some() || self.pending_question().is_some()).then(|| {
+        let waiting = self.ask().is_some().then(|| {
             let dot = div().size(rems(0.4)).rounded_full().bg(theme.warning).into_any_element();
             right_item(Some(dot), "Waiting for you".into(), theme.warning)
         });
@@ -1192,9 +1192,18 @@ impl TerminalTab {
     /// why, and the agent's Step chip (phase 9 decision 5).
     fn run_header(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let name = block.agent.as_ref().map(|a| a.name.clone()).or_else(|| self.agent_name().map(str::to_string)).unwrap_or_else(|| "Agent".into());
+        // 17i: the registered name the block was made under ("RaviBot").
+        let name = block.agent.as_ref().map(|a| a.shown_name().to_string()).or_else(|| self.agent_display_name()).unwrap_or_else(|| "Agent".into());
         let icon = |i: IconName, c: Hsla| Icon::new(i).xsmall().text_color(c).into_any_element();
-        let bot = || Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary).into_any_element();
+        // Its AgentMark opens AgentDetails; the name stays the step's link
+        // (phase 16). Without a step, the mark and the name both open it.
+        let details_id = format!("terminal-agent-{}", block.id);
+        let agent_label = |name: String| -> Vec<AnyElement> {
+            match step_link(block, &name, cx) {
+                Some(link) => vec![self.agent_details(details_id.clone(), &name, AgentTrigger::Mark, cx), link],
+                None => vec![self.agent_details(details_id.clone(), &name, AgentTrigger::MarkAndName, cx)],
+            }
+        };
         let strong = |t: String, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(t).into_any_element();
         let mut parts: Vec<AnyElement> = Vec::new();
         // Dry run, or Ran after the user's OK (issue #85).
@@ -1217,16 +1226,12 @@ impl TerminalTab {
             // Canvas agent activity (EntryPoints, New): the agent's label on a
             // block of a step is a link to that step on the Agent page, its
             // exact answer open. The Step chip keeps selecting the step only.
-            RunBy::Agent => {
-                parts.push(bot());
-                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
-            }
+            RunBy::Agent => parts.extend(agent_label(name)),
             RunBy::Assisted => {
                 parts.push(icon(IconName::User, theme.muted_foreground));
-                parts.push(bot());
                 parts.push(strong("You".into(), theme.foreground));
                 parts.push(div().flex_none().child("assisted by").into_any_element());
-                parts.push(step_link(block, &name, cx).unwrap_or_else(|| strong(name, theme.primary)));
+                parts.extend(agent_label(name));
             }
             RunBy::Jnana => {
                 parts.push(Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element());
@@ -1275,15 +1280,25 @@ impl TerminalTab {
                 parts.push(div().flex_none().text_color(theme.muted_foreground).child(format!("· {rest}")).into_any_element());
             }
         }
+        // A step of a code run (17d) says only its run's numbers: the Step
+        // chip reads "code run c4, step 6" (one number pair, not two) and
+        // still selects the step on the Agent page.
         if let Some(step) = agent.and_then(|a| a.step) {
+            let label = CodeRunStep::step_label(agent.and_then(|a| a.code_run.as_ref()), Some(step)).unwrap_or_default();
             parts.push(
                 Button::new(("terminal-step", block.id as usize))
                     .outline()
                     .xsmall()
-                    .label(format!("Step {step}"))
+                    .label(label.clone())
+                    .accessibility_label(label)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step))))
                     .into_any_element(),
             );
+        }
+        // Without a page step, the run's tag alone ends the line, muted
+        // like the rest of the agent line.
+        if let Some(run) = agent.filter(|a| a.step.is_none()).and_then(|a| a.code_run.as_ref()) {
+            parts.push(div().flex_none().child(Label::new(format!("· {}", run.label())).text_color(theme.muted_foreground)).into_any_element());
         }
         let header = h_flex()
             .gap(rems(0.375))
@@ -1373,7 +1388,7 @@ impl TerminalTab {
     /// came from when recalled from history.
     fn render_agent_line(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let line = self.agent_line()?;
-        let name = self.agent_name()?.to_string();
+        let name = self.agent_display_name()?;
         let theme = cx.theme();
         let styles = self.sql_styles(&line.text, theme);
         let text = line.text.clone();
@@ -1436,7 +1451,7 @@ impl TerminalTab {
     /// decision 7): its reason, Don't run, and Run.
     fn render_ask(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let ask = self.ask()?;
-        let name = self.agent_name()?.to_string();
+        let name = self.agent_display_name()?;
         let theme = cx.theme();
         // Drawn as the block it will become (You + the agent, dashed rail),
         // not as an alert: asking is a normal part of working together. The
@@ -1448,7 +1463,8 @@ impl TerminalTab {
             .text_size(theme.font_size * 0.9)
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
-            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            // 17i: the agent's mark opens AgentDetails.
+            .child(self.agent_details("terminal-ask-agent", &name, AgentTrigger::Mark, cx))
             .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
             // Board TerminalAsk: the agent, the query's name, then its
             // reason in italics below (unless it says the same).
@@ -1504,100 +1520,24 @@ impl TerminalTab {
 }
 
 impl TerminalTab {
-    /// The agent's question (phase 9 decision 9, board "Agent asks you a
-    /// question"): a block in the terminal, with the agent's solid rail and
-    /// a hollow yellow ring while it waits; the options one per line, then
-    /// Something else, Skip and Answer.
-    fn render_question(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let q = self.pending_question()?;
-        let name = self.agent_name()?.to_string();
-        let theme = cx.theme();
-        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
-        let header = h_flex()
-            .gap(rems(0.375))
-            .items_center()
-            .text_size(theme.font_size * 0.9)
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-            .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-            .child(div().flex_none().child("asks you"))
-            .when_some(q.step, |d, step| {
-                d.child(
-                    Button::new("question-step")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Step {step}"))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
-                )
-            });
-        let options = q.options.iter().enumerate().map(|(i, o)| {
-            h_flex()
-                .id(("question-option", i))
-                .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.choose_option(i, window, cx)))
-                .child(Radio::new(("question-radio", i)).small().checked(q.chosen == i).accessibility_label(o.label.clone()).on_click(cx.listener(
-                    move |this, _: &bool, window, cx| this.choose_option(i, window, cx),
-                )))
-                .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(o.label.clone()))
-                .children(o.detail.clone().map(|d| div().min_w_0().truncate().text_color(theme.muted_foreground).child(d)))
-                .into_any_element()
-        });
-        let other_ix = q.options.len();
-        let other = q.other.as_ref().map(|input| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(Radio::new("question-radio-other").small().checked(q.other_chosen()).accessibility_label("Something else").on_click(cx.listener(
-                    move |this, _: &bool, window, cx| this.choose_option(other_ix, window, cx),
-                )))
-                .child(div().w(rems(22.)).child(Input::new(input).small()))
-                .into_any_element()
-        });
-        let footer = h_flex()
-            .gap_2()
-            .items_center()
-            .text_size(theme.font_size * 0.9)
-            .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(format!("Your answer goes back to {name}. Skip if you'd rather not say.")))
-            .child(Button::new("question-skip").ghost().xsmall().label("Skip").on_click(cx.listener(|this, _, window, cx| this.answer_question(true, window, cx))))
-            .child(Button::new("question-answer").primary().xsmall().label("Answer ↵").on_click(cx.listener(|this, _, window, cx| this.answer_question(false, window, cx))));
-        Some(
-            h_flex()
-                .items_start()
-                .gap_2()
-                .px_4()
-                .child(gutter_cell(line_h).child(ring))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1p5()
-                        .pl_2()
-                        .pb_1()
-                        .border_l_2()
-                        .border_color(theme.primary.opacity(0.45))
-                        .font_family(theme.font_family.clone())
-                        .text_size(theme.font_size)
-                        .whitespace_normal()
-                        .child(header)
-                        .child(div().max_w(rems(48.)).text_size(theme.font_size * 1.05).text_color(theme.foreground).child(q.text.clone()))
-                        .child(v_flex().gap_1().children(options).children(other))
-                        .child(footer),
-                )
-                .into_any_element(),
-        )
-    }
-
     /// An agent's terminal: whose tab it is, Stop while it runs, and
     /// Release while the agent holds the connection (canvas AgentStrip).
     /// Connected: "{name} is working in this tab", tinted. Not connected
     /// (it left, or the tab came back with its connection): a hollow ring,
     /// "{name} · not connected", on the chrome; the terminal is the user's.
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
+        // 17i: the registered name while the agent is here.
+        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
         let connected = self.agent.is_some() && self.agent_connected;
+        // Its AgentMark opens AgentDetails (the name in the sentence stays
+        // words). While a code run of it lives here, a RunMark before the
+        // state chip (canvas EntryPoints: the strip's RunMark chip): the
+        // waiting colour while the run waits for you.
+        let mark = connected.then(|| self.agent_details("terminal-strip-agent", &name, AgentTrigger::Mark, cx));
+        let run_mark = self.collab.code_run.as_ref().filter(|_| connected).map(|run| {
+            let (card, ask) = self.collab.code_run_waits(&run.run);
+            jnana_ui::RunMark::new("terminal-strip-run", if card || ask { jnana_ui::Tone::Warning } else { jnana_ui::Tone::Agent })
+        });
         let theme = cx.theme();
         let copy = super::last_agent::strip_copy(&name, connected);
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
@@ -1634,13 +1574,27 @@ impl TerminalTab {
                 .bg(if copy.gone { theme.title_bar } else { theme.primary.opacity(0.07) })
                 .text_sm()
                 .when(copy.gone, |d| d.child(div().flex_none().size(rems(0.5)).rounded_full().border_1().border_color(theme.muted_foreground)))
+                .children(mark)
                 .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
+                .children(run_mark)
                 // The agent's state ("Working · step 21"), pushed by the app.
                 .children(self.agent_chip.as_ref().filter(|_| connected).map(|c| jnana_ui::agent_status::agent_chip(c, cx)))
                 // What you always allow here: the agent's chip, then yours.
                 .children(if connected { self.render_allow_chips(cx) } else { Vec::new() })
                 .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
-                .when(self.running.is_some() && self.agent.is_some(), |d| {
+                // 17c (decision 22): while a code run lives here, its Stop
+                // (one click, as today) in place of Stop statement; the app
+                // stops the run, which cancels its statement here.
+                .when_some(self.collab.code_run.as_ref().filter(|_| connected).map(|r| r.run.clone()), |d, run| {
+                    d.child(
+                        Button::new("agent-stop-run")
+                            .outline()
+                            .xsmall()
+                            .label("Stop code run")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::StopCodeRun { run: run.clone() }))),
+                    )
+                })
+                .when(self.running.is_some() && self.agent.is_some() && !(connected && self.collab.code_run.is_some()), |d| {
                     d.child(
                         Button::new("agent-stop")
                             .outline()
@@ -1741,6 +1695,15 @@ impl Render for TerminalTab {
         transcript.extend(self.render_answers(None, line_h, cx));
         for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
+            if b.agent_note {
+                // The agent's note line: its head alone, in the blocks'
+                // indent (one item, as every block).
+                transcript.push(
+                    h_flex().gap_2().px_4().py_0p5().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(self.run_header(b, RunBy::Agent, cx))).into_any_element(),
+                );
+                transcript.extend(self.render_answers(Some(b.id), line_h, cx));
+                continue;
+            }
             transcript.push(with_note(self.render_block(ix, b, rail, level, line_h, here, kinds, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
@@ -1751,7 +1714,6 @@ impl Render for TerminalTab {
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_approval(line_h, cx));
         transcript.extend(self.render_ask(line_h, cx));
-        transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
@@ -1864,7 +1826,9 @@ mod ui_tests {
     use uuid::Uuid;
 
     use super::{TerminalEvent, TerminalTab};
-    use crate::block::{Block, BlockAgent, Mark, RunBy};
+    use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
+    use crate::tab::collab::Ask;
+    use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 
     fn agent_block(id: u64, step: Option<u32>) -> Block {
         let mut b = Block::new(id, "shop=#".into(), "SELECT 1;".into());
@@ -1882,6 +1846,8 @@ mod ui_tests {
             always_allowed: None,
             sent_by: None,
             confirmed: None,
+            code_run: None,
+            display: None,
         });
         b
     }
@@ -1948,6 +1914,156 @@ mod ui_tests {
         cx.update_window(window, |_, window, cx| window.click(link, cx)).expect("the test window is open");
         cx.run_until_parked();
         assert_eq!(*shown.borrow(), [6]);
+
+        // 17d: a code run's step says so at the end of its agent line.
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(3, Some(263));
+            b.agent.as_mut().unwrap().code_run = Some(CodeRunStep::new("c4", 6));
+            t.blocks.push(b);
+            t.next_block = 4;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            // One number pair: the chip says the run's step, not "Step 263".
+            assert_eq!(window.find(("terminal-step", 3usize)).label(), Some("code run c4, step 6"));
+            assert_eq!(window.find(("terminal-step", 1usize)).label(), Some("Step 6"), "outside a run, the page's step");
+        })
+        .expect("the test window is open");
+
+        // 17d: the run's stop cancels its statement with the run's line.
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(4, Some(264));
+            b.mark = Mark::Running;
+            b.agent.as_mut().unwrap().code_run = Some(CodeRunStep::new("c4", 7));
+            t.blocks.push(b);
+            t.next_block = 5;
+            t.collab.code_run_stopped = Some(4);
+            t.end_block(4, Mark::Cancelled, cx);
+            let b = t.blocks.iter().find(|b| b.id == 4).unwrap();
+            assert_eq!(b.lines.last().map(|l| l.text.as_str()), Some(CODE_RUN_STOPPED));
+            assert_eq!(t.collab.code_run_stopped, None);
+        });
+
+        // 17i: the registered name shows; the program's stays the key.
+        tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false, environment: String::new() }, cx);
+            t.set_agent_connected(true, cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before register: the program");
+            let who = AgentIdentity { name: "RaviBot".into(), program: "Claude Code".into(), path: "/usr/bin/claude".into(), session: Some("as_7f3a91c2".into()), ..Default::default() };
+            t.set_agent_identity(Some(who), cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("RaviBot"));
+            assert_eq!(t.agent_name(), Some("Claude Code"), "the key is unchanged");
+            // A block made now keeps the name it was made under.
+            t.collab.next = Some(crate::tab::collab::NextRun {
+                by: RunBy::Agent,
+                reason: "r".into(),
+                step: Some(300),
+                from_history: false,
+                guest: None,
+                dry_run: false,
+                approved: None,
+                added: Vec::new(),
+                names: Vec::new(),
+                ask_name: None,
+                always_allowed: None,
+                sent_by: None,
+                confirmed: None,
+                code_run: None,
+            });
+            let mut b = Block::new(5, "shop=#".into(), "SELECT 5;".into());
+            t.stamp_block(&mut b);
+            let agent = b.agent.clone().expect("the agent's block");
+            assert_eq!((agent.name.as_str(), agent.shown_name()), ("Claude Code", "RaviBot"));
+            b.mark = Mark::Ok;
+            t.blocks.push(b);
+            t.next_block = 6;
+            // Rename: refused shows why and keeps the field; done closes it.
+            t.set_agent_rename_result(Err("ShopBot is another agent session's name".into()), cx);
+            assert_eq!(t.agent_rename_state(), (true, Some("ShopBot is another agent session's name")));
+            t.set_agent_rename_result(Ok(()), cx);
+            assert_eq!(t.agent_rename_state(), (false, None));
+            // One session, one name: a rename relabels its earlier blocks.
+            let renamed = t.agent_identity().cloned().map(|i| AgentIdentity { name: "OpsBot".into(), ..i });
+            t.set_agent_identity(renamed, cx);
+            let b = t.blocks.iter().find(|b| b.id == 5).unwrap();
+            assert_eq!(b.agent.as_ref().map(|a| (a.name.as_str(), a.shown_name())), Some(("Claude Code", "OpsBot")));
+            let back = t.agent_identity().cloned().map(|i| AgentIdentity { name: "RaviBot".into(), ..i });
+            t.set_agent_identity(back, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            // Its mark opens AgentDetails; the name stays the step's link.
+            let trigger = jnana_ui::AgentDetails::part("terminal-agent-5", "trigger");
+            assert_eq!(window.find(trigger).label(), Some("About RaviBot"));
+            assert_eq!(window.find(("terminal-step-answer", 5usize)).label(), Some("Show step 300 on the Agent page"));
+            // The strip's mark too.
+            assert_eq!(window.find(jnana_ui::AgentDetails::part("terminal-strip-agent", "trigger")).label(), Some("About RaviBot"));
+        })
+        .expect("the test window is open");
+
+        // A note line of the agent's (a saved-code step), kept with the blocks.
+        let note = tab.update(cx, |t, cx| t.push_agent_note("Saved code 'Table sizes' for reuse", None, Some(CodeRunStep::new("c4", 9)), cx)).expect("an agent's terminal");
+        tab.update(cx, |t, _| {
+            let b = t.blocks.iter().find(|b| b.id == note).unwrap();
+            assert!(b.agent_note && b.input.is_empty() && b.statements.is_empty(), "a note, nothing sent");
+            assert_eq!(b.agent.as_ref().map(|a| (a.shown_name(), a.reason.as_str())), Some(("RaviBot", "Saved code 'Table sizes' for reuse")));
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(jnana_ui::AgentDetails::part(&format!("terminal-agent-{note}"), "trigger")).label(), Some("About RaviBot"));
+        })
+        .expect("the test window is open");
+
+        // 17c: while a run lives here, the strip's Stop stops the run.
+        tab.update(cx, |t, cx| {
+            t.set_code_run_step(Some(CodeRunStep::new("c4", 7)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("agent-stop-run").is_some(), "Stop code run on the strip");
+            assert!(window.try_find("terminal-strip-run").is_some(), "the strip's RunMark");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| {
+            t.set_code_run_step(None);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("agent-stop-run").is_none(), "no run, no Stop code run");
+        })
+        .expect("the test window is open");
+
+        // 17d: the run's end withdraws what it handed over, and only that.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_code_run_step(Some(CodeRunStep::new("c4", 8)));
+                assert_eq!(t.code_run_step(), Some(&CodeRunStep::new("c4", 8)));
+                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned() });
+                t.set_input("SELECT 2;", window, cx);
+                // Another run's end leaves it.
+                assert!(t.end_code_run("c5", window, cx).is_empty());
+                assert!(t.ask().is_some());
+                let ended = t.end_code_run("c4", window, cx);
+                assert_eq!(ended.ask.as_deref(), Some("SELECT 2;"));
+                assert_eq!((ended.cancelled, ended.card.as_ref(), ended.question.as_ref()), (None, None, None));
+                assert!(t.ask().is_none(), "withdrawn");
+                assert_eq!(t.ask_outcome(), None, "withdrawn, not declined: the user never answered it");
+                assert_eq!(t.input(cx), "", "the prompt held only what was handed over");
+                assert_eq!(t.code_run_step(), None, "the run's tag goes with it");
+                let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
+                assert!(line.starts_with(&format!("Not run. {CODE_RUN_ENDED} · ")), "{line}");
+            });
+        })
+        .expect("the test window is open");
     }
 }
 

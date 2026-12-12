@@ -19,12 +19,12 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("IconButton::new", &["tone", "pressed", "expanded", "on_click", "selected"]),
     ("IconButton::in_header", &["tone", "pressed", "expanded", "on_click", "selected"]),
     ("FactList::new", &["fact", "fact_tone", "fact_mono"]),
-    ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle"]),
+    ("Disclosure::new", &["open", "lines", "external_trigger", "on_toggle", "told"]),
     ("EmptyState::new", &["description", "action", "inline"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
     ("AgentMark::new", &[]),
-    ("StepRail::new", &["label", "hot", "picked", "on_pick"]),
+    ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
     ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
     ("HoldLine::new", &["release"]),
     ("AllowChip::new", &["item", "on_preferences", "on_revoke"]),
@@ -33,11 +33,21 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "EventRow::new",
         &[
             "actor_tone", "time", "place", "sentence", "why", "quote", "stamp", "facts", "pointer", "answer", "answer_open", "on_answer", "mark", "compact", "quiet", "rail",
-            "rail_end", "selected", "step", "on_click",
+            "rail_end", "selected", "step", "on_click", "in_run", "diff", "told",
         ],
     ),
     ("RailHead::new", &["meta", "why"]),
-    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished"]),
+    ("StatusHeader::new", &["status", "ring", "working", "sub", "sub_link", "action", "rail", "hold", "allow", "finished", "run", "rail_run", "agent"]),
+    // Phase 17.
+    ("RunMark::new", &["ended"]),
+    ("RunHead::new", &["ended", "meta", "outcome", "pointer", "time", "told", "answer_open", "on_answer", "selected", "on_click"]),
+    ("AnswerFacts::new", &["caption", "on_copy"]),
+    ("LineDiff::new", &["more", "on_open"]),
+    ("NumberSetting::new", &["note", "range", "default_value", "on_change", "error"]),
+    (
+        "AgentDetails::new",
+        &["trigger", "program", "folder", "purpose", "started", "session", "holds", "renaming", "rename_error", "on_renaming", "on_rename"],
+    ),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];

@@ -143,7 +143,8 @@ impl QueryTab {
     /// source.
     pub(super) fn source_request(&self) -> RunRequest {
         let source = self.next_run_source.clone().unwrap_or_else(|| self.run_source());
-        RunRequest { source_file: self.file_path().map(Path::to_path_buf), source: Some(source), ..RunRequest::default() }
+        // An agent's step here (17f, 17i): its rows carry its name and step.
+        RunRequest { source_file: self.file_path().map(Path::to_path_buf), source: Some(source), agent: self.agent_note.clone(), ..RunRequest::default() }
     }
 
     /// What "Show history" opens for the statement at the cursor: the tab's

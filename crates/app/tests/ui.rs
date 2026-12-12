@@ -1551,10 +1551,10 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
             s.push(id, step(1, "select count(*) from orders", None, Some("1 row")), cx);
             s.push(id, step(2, "update orders set status = status", Some("dry run"), Some("UPDATE 3")), cx);
             // 4: the user's Always allow, then the approved run and a
-            // question that still waits.
+            // statement handed over that still waits (17-0: no questions).
             s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
             s.push(id, step(3, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
-            s.push(id, Entry { tag: Some(jnana::agent_log::QUESTION.into()), name: None, outcome: None, ..step(4, "Asked: Keep going?", None, None) }, cx);
+            s.push(id, Entry { outcome: None, ..step(4, "update orders set status = status", Some("waiting"), None) }, cx);
             s.push(id, yours("You always allow Claude Code’s edits on Shop"), cx);
             s.push(id, step(5, "update orders set status = status", Some("approved"), Some("UPDATE 3")), cx);
         });
@@ -1563,7 +1563,7 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
         assert!(labels.iter().filter(|l| *l == "CC").count() >= 3, "a head per thread of Claude Code: {labels:?}");
-        assert!(labels.iter().any(|l| l == "asks you a question"), "the waiting question: {labels:?}");
+        assert!(labels.iter().any(|l| l == "asks you to run “Touch three”"), "the waiting hand-over: {labels:?}");
         for ix in 0..9 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }

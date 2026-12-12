@@ -43,9 +43,10 @@ pub use history::{
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{
-    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CoveredQuestion, MovedAgentPrefs,
-    YourAllow,
+    AgentAccess, AgentAccessByEnvironment, AgentAllow, AgentPrefs, AllowKind, AllowedClient, BringToFront, CodeLimit, CodeRunLimits,
+    CoveredQuestion, MovedAgentPrefs, YourAllow,
 };
+pub use agents::code_runs::{CodeRefs, CodeSha, CodeStepRef, CodeStore, RunId as CodeRunId};
 pub use catalog::{CatalogColumn, ForeignKey};
 pub use error::DbError;
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
@@ -331,6 +332,19 @@ tokio::task_local! {
     /// The place in the run's script (split order) of the statement now
     /// running, for [`RUN_NAMES`].
     pub(crate) static RUN_STATEMENT: usize;
+    /// The agent the current run is for ([`gate::RunRequest::agent`]).
+    pub(crate) static RUN_AGENT: Option<AgentNote>;
+}
+
+/// The agent the current run was started for ([`gate::RunRequest::agent`]),
+/// which overrides the session's own agent tag on its rows.
+pub(crate) fn current_run_agent() -> Option<AgentNote> {
+    RUN_AGENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// Runs `work` as the run of `agent` (see [`current_run_agent`]).
+pub(crate) async fn as_run_of<T>(agent: Option<AgentNote>, work: impl std::future::Future<Output = T>) -> T {
+    RUN_AGENT.scope(agent, work).await
 }
 
 /// The name the current run gave the statement now running, if any.
@@ -543,12 +557,20 @@ pub struct ActivityEntry {
 }
 
 /// Who sent a statement for an agent, and why (Activity's agent lines).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Default` lets callers build one with `..Default::default()`, so fields
+/// added later do not break them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentNote {
     /// The client's name as it gave it ("Claude Code").
     pub name: Arc<str>,
     /// The reason it gave for the statement it ran.
     pub reason: Option<Arc<str>>,
+    /// The name its session registered ("RaviBot", phase 17g), as it was
+    /// when the row was made (decision 33).
+    pub agent_name: Option<Arc<str>>,
+    /// The code run and step that sent it (phase 17f): `code_run`,
+    /// `code_step`, `code_sha`, `code_saved`.
+    pub code: Option<agents::code_runs::CodeStepRef>,
 }
 
 /// An agent's session tag: its name, and the reason for the statement it
@@ -557,6 +579,12 @@ pub struct AgentNote {
 pub struct AgentTag {
     pub name: Arc<str>,
     reason: parking_lot::RwLock<Option<Arc<str>>>,
+    /// The name the session registered (phase 17g); renaming changes it
+    /// from the next row on.
+    agent_name: parking_lot::RwLock<Option<Arc<str>>>,
+    /// The code step being run now (phase 17f), if the agent's statement
+    /// comes from a code run.
+    code: parking_lot::RwLock<Option<agents::code_runs::CodeStepRef>>,
     /// The agent runs what the session runs now (phase 9: the user types in
     /// the same terminal, and the user's runs carry no tag).
     active: std::sync::atomic::AtomicBool,
@@ -564,7 +592,32 @@ pub struct AgentTag {
 
 impl AgentTag {
     pub fn new(name: Arc<str>) -> Self {
-        Self { name, reason: parking_lot::RwLock::new(None), active: std::sync::atomic::AtomicBool::new(true) }
+        Self {
+            name,
+            reason: parking_lot::RwLock::new(None),
+            agent_name: parking_lot::RwLock::new(None),
+            code: parking_lot::RwLock::new(None),
+            active: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    /// The name the session registered ("RaviBot"); `None` clears it.
+    pub fn set_agent_name(&self, name: Option<&str>) {
+        *self.agent_name.write() = name.map(str::trim).filter(|n| !n.is_empty()).map(Arc::from);
+    }
+
+    pub fn agent_name(&self) -> Option<Arc<str>> {
+        self.agent_name.read().clone()
+    }
+
+    /// The code step the agent's next statements belong to; `None` outside
+    /// a code run.
+    pub fn set_code_step(&self, step: Option<agents::code_runs::CodeStepRef>) {
+        *self.code.write() = step;
+    }
+
+    pub fn code_step(&self) -> Option<agents::code_runs::CodeStepRef> {
+        self.code.read().clone()
     }
 
     /// Whether the session's current run is the agent's.
@@ -587,7 +640,7 @@ impl AgentTag {
     }
 
     pub fn note(&self) -> AgentNote {
-        AgentNote { name: self.name.clone(), reason: self.reason() }
+        AgentNote { name: self.name.clone(), reason: self.reason(), agent_name: self.agent_name(), code: self.code_step() }
     }
 }
 
@@ -653,6 +706,75 @@ impl ActivityEntry {
             (Some(b), Some(e)) if !b.binds.is_empty() => Some(b.literal(e, engine::LiteralStyle::default())),
             _ => None,
         }
+    }
+
+    /// The row as the Activity export writes it (one JSON object; a line of
+    /// a `.jsonl` export). Agent rows carry the agent's client name, its
+    /// registered `agent_name`, the reason, and for a code run's steps the
+    /// debug reference `code_run`, `code_step`, `code_sha` and `code_saved`
+    /// (docs/PHASE17.md, decision 9). Absent values are left out.
+    pub fn export_json(&self) -> serde_json::Value {
+        use serde_json::{Map, Value, json};
+        let mut o = Map::new();
+        o.insert("seq".into(), json!(self.seq));
+        o.insert("at".into(), json!(self.at.to_rfc3339()));
+        o.insert("connection".into(), json!(self.connection));
+        if let Some(id) = self.connection_id {
+            o.insert("connection_id".into(), json!(id.to_string()));
+        }
+        let origin = match (self.origin, &self.agent) {
+            (_, Some(_)) => "agent",
+            (Origin::User, None) => "user",
+            (Origin::Internal, None) => "jnana",
+        };
+        o.insert("origin".into(), json!(origin));
+        if let Some(lane) = self.lane {
+            let lane = match lane {
+                Lane::Query => "query",
+                Lane::Ui => "ui",
+                Lane::Cancel => "cancel",
+            };
+            o.insert("lane".into(), json!(lane));
+        }
+        if let Some(s) = self.session {
+            o.insert("session".into(), json!(s.number()));
+        }
+        if let Some(pid) = &self.pid {
+            o.insert("pid".into(), json!(pid));
+        }
+        o.insert("sql".into(), json!(self.copied_sql()));
+        o.insert("elapsed_ms".into(), json!(self.elapsed.as_secs_f64() * 1000.0));
+        match &self.status {
+            Ok(s) => {
+                o.insert("ok".into(), Value::Bool(true));
+                o.insert("status".into(), json!(s));
+            }
+            Err(e) => {
+                o.insert("ok".into(), Value::Bool(false));
+                o.insert("error".into(), json!(e));
+            }
+        }
+        if let Some(name) = &self.name {
+            o.insert("name".into(), json!(name));
+        }
+        if let Some(a) = &self.agent {
+            o.insert("agent".into(), json!(&*a.name));
+            if let Some(n) = &a.agent_name {
+                o.insert("agent_name".into(), json!(&**n));
+            }
+            if let Some(r) = &a.reason {
+                o.insert("reason".into(), json!(&**r));
+            }
+            if let Some(c) = &a.code {
+                o.insert("code_run".into(), json!(c.run.to_string()));
+                o.insert("code_step".into(), json!(c.step));
+                o.insert("code_sha".into(), json!(c.sha.as_str()));
+                if let Some(saved) = &c.saved {
+                    o.insert("code_saved".into(), json!(saved));
+                }
+            }
+        }
+        Value::Object(o)
     }
 }
 
@@ -872,7 +994,8 @@ impl Tracer {
             pid: self.pid.as_ref().and_then(|p| p.read().clone()),
             binds,
             engine: self.engine,
-            agent: self.agent.as_ref().and_then(|a| a.active_note()),
+            // The run's own agent (a step in a tab) before the session's tag.
+            agent: current_run_agent().or_else(|| self.agent.as_ref().and_then(|a| a.active_note())),
             // Only the user's statements carry the run's names.
             name: if origin == Origin::User { current_run_name().map(|n| n.name) } else { None },
         });
@@ -1232,6 +1355,7 @@ impl Shared {
         captured: Option<stream::Captured>,
         columns: &[Column],
         schema: Option<String>,
+        agent: Option<AgentNote>,
     ) {
         let history = self.history.lock().clone();
         let Some(history) = history else { return };
@@ -1288,6 +1412,11 @@ impl Shared {
             run.named_by = Some(n.by);
             run.name_was = n.was;
             run.reason = n.reason;
+        }
+        // The agent's run (phase 17): its registered name and its code step.
+        if let Some(a) = agent {
+            run.agent_name = a.agent_name.map(|n| n.to_string());
+            run.code = a.code;
         }
         // History is a convenience: queued, never failing the statement.
         let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {
@@ -2353,6 +2482,69 @@ mod tests {
             agent: None,
             name: None,
         }
+    }
+
+    #[test]
+    fn the_activity_export_carries_the_agent_name_and_the_code_reference() {
+        let tag = AgentTag::new("Claude Code".into());
+        tag.set_reason(Some("Table sizes"));
+        tag.set_agent_name(Some(" RaviBot "));
+        let sha = agents::code_runs::CodeSha::of("return 1");
+        tag.set_code_step(Some(agents::code_runs::CodeStepRef {
+            run: agents::code_runs::RunId(4),
+            step: 6,
+            sha: sha.clone(),
+            saved: Some("Sizes".into()),
+        }));
+        let e = ActivityEntry { agent: tag.active_note(), ..entry("select 1") };
+        let j = e.export_json();
+        assert_eq!(j["origin"], "agent");
+        assert_eq!(j["agent"], "Claude Code");
+        assert_eq!(j["agent_name"], "RaviBot");
+        assert_eq!(j["reason"], "Table sizes");
+        assert_eq!(j["code_run"], "c4");
+        assert_eq!(j["code_step"], 6);
+        assert_eq!(j["code_sha"], sha.as_str());
+        assert_eq!(j["code_saved"], "Sizes");
+        assert_eq!(j["ok"], true);
+
+        // A user's row has none of it.
+        let j = ActivityEntry { status: Err("ERROR: boom".into()), ..entry("select 1") }.export_json();
+        assert_eq!(j["origin"], "user");
+        assert_eq!(j["error"], "ERROR: boom");
+        for key in ["agent", "agent_name", "code_run", "code_step", "code_sha", "code_saved"] {
+            assert!(j.get(key).is_none(), "{key}");
+        }
+        // Outside a code run the agent's rows carry no code reference.
+        tag.set_code_step(None);
+        let j = ActivityEntry { agent: Some(tag.note()), ..entry("select 1") }.export_json();
+        assert!(j.get("code_run").is_none());
+        assert_eq!(j["agent_name"], "RaviBot");
+    }
+
+    #[test]
+    fn a_runs_own_agent_stamps_its_rows_in_place_of_the_sessions_tag() {
+        let log = ActivityLog::default();
+        let mut tracer = Tracer::new(log.clone(), "shop".into(), None);
+        let own = AgentNote { name: "Claude Code".into(), agent_name: Some("RaviBot".into()), ..Default::default() };
+        // A tab's session: no tag. Its run for an agent carries the agent.
+        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+            tracer.record(Origin::User, "select 1", Instant::now(), Ok("1 row".into()));
+        }));
+        tracer.record(Origin::User, "select 2", Instant::now(), Ok("1 row".into()));
+        // A session with its own tag: the run's agent wins inside the run.
+        tracer.agent = Some(Arc::new(AgentTag::new("Cursor".into())));
+        futures::executor::block_on(as_run_of(Some(own.clone()), async {
+            tracer.record(Origin::User, "select 3", Instant::now(), Ok("1 row".into()));
+        }));
+        futures::executor::block_on(as_run_of(None, async {
+            tracer.record(Origin::User, "select 4", Instant::now(), Ok("1 row".into()));
+        }));
+        let rows = log.since(0);
+        assert_eq!(rows[0].agent.as_ref(), Some(&own));
+        assert_eq!(rows[1].agent, None);
+        assert_eq!(rows[2].agent.as_ref(), Some(&own));
+        assert_eq!(rows[3].agent.as_ref().map(|a| &*a.name), Some("Cursor"));
     }
 
     #[test]

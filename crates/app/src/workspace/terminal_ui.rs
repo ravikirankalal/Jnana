@@ -136,11 +136,30 @@ impl Workspace {
     /// names their runs by.
     fn number_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
+            // A restored agent's terminal no agent holds yet keeps its
+            // agent's name (QA pass 2: it showed plain "Terminal").
+            let (owner, shown) = {
+                let t = tab.read(cx);
+                let owner = t.agent().is_none().then(|| t.last_agent().and_then(|a| a.session).and_then(|token| crate::agents::owner_name(&token, t.id(), cx))).flatten();
+                // An agent's terminal before its identity arrived: its
+                // session's registered name.
+                let shown = t.agent().and_then(|_| crate::agents::terminal_owner(t.id(), cx));
+                (owner, shown)
+            };
             tab.update(cx, |t, cx| {
                 // An agent's terminal carries the agent's name ("Claude Code · Terminal 2").
+                // Its registered name once it has one (QA: not the program's).
+                // QA pass 3 (17-60): always numbered ("RaviBot · Terminal 1"),
+                // in its registered name, never the program's.
                 let title = match t.agent() {
-                    Some(a) => SharedString::from(format!("{} · {}", a.name, terminal_title(n))),
-                    None => terminal_title(n),
+                    Some(a) => {
+                        let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| shown.clone()).unwrap_or_else(|| a.name.to_string());
+                        SharedString::from(format!("{name} · Terminal {}", n + 1))
+                    }
+                    None => match &owner {
+                        Some(name) => SharedString::from(format!("{name} · Terminal {}", n + 1)),
+                        None => terminal_title(n),
+                    },
                 };
                 t.set_title(title, cx)
             });
@@ -361,6 +380,18 @@ impl Workspace {
             // once and it is told `stopped`.
             TerminalEvent::StopAgentReconnect => {
                 crate::agents::reconnect::stop_terminal(tab, cx);
+            }
+            // 17g: Rename… in AgentDetails (decision 35). The agent is told
+            // in its next answer; every tab of the session shows the name.
+            TerminalEvent::RenameAgent { session, name } => {
+                let result = crate::agents::rename_agent(session, name, cx);
+                tab.update(cx, |t, cx| t.set_agent_rename_result(result, cx));
+            }
+            // 17c: the strip's Stop code run (one click, decision 22).
+            TerminalEvent::StopCodeRun { run } => {
+                if let Some(id) = jnana_db::CodeRunId::parse(run) {
+                    crate::agents::code::stop_run(id, jnana_db::agents::code_runs::StoppedBy::User, cx);
+                }
             }
             TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }

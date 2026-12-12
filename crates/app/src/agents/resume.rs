@@ -80,13 +80,16 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         .cloned()
         .and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(name, &p));
     let (who, session) = (name.to_string(), token.to_string());
+    // Shown under its registered name when it has one (QA); `who` stays
+    // the program's, the key the terminal remembers.
+    let shown = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone())).unwrap_or_else(|| who.clone());
     tab.update(cx, |t, cx| {
         if let Some(agent) = agent {
             t.set_agent(agent, cx);
         }
         // An agent's terminal carries its name in the strip and in every
-        // answer ("Claude Code · Terminal"), from the moment it is taken.
-        let title = agent_title(&who, &t.title());
+        // answer ("RaviBot · Terminal"), from the moment it is taken.
+        let title = agent_title(&shown, &t.title());
         t.set_title(title.into(), cx);
         t.set_agent_connected(true, cx);
         t.set_last_agent(Some(LastAgent { name: who, session: Some(session) }), cx);
@@ -97,6 +100,9 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
 /// terminal; a title that has it already is kept.
 pub(crate) fn agent_title(name: &str, title: &str) -> String {
     let plain = title.split_once(" · ").map_or(title, |(_, rest)| rest);
+    // QA pass 3 (17-60): an agent's terminal always has its number
+    // ("RaviBot · Terminal 1"), as number_terminals titles it.
+    let plain = if plain == "Terminal" { "Terminal 1" } else { plain };
     format!("{name} · {plain}")
 }
 
@@ -181,7 +187,23 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
     // 14b: the session's requests still open (pending, or done and not
     // collected).
     let requests = hub.read(cx).requests.of_session(token);
-    json!({ "session": token, "terminals": terminals, "files": files, "requests": requests, "notes": notes })
+    // 17g: resume keeps the session's name (the user's rename included).
+    let agent_name = hub.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone());
+    // 17b (decision 13): code runs that ended while it was away (stopped
+    // because it left, or by Jnana's quit), each told once.
+    let code_runs = super::code::told_on_resume(token, cx);
+    for run in &code_runs {
+        notes.push(format!(
+            "Code run {} ended while you were away: {}.",
+            run["run"].as_str().unwrap_or("?"),
+            run["message"].as_str().unwrap_or("it stopped")
+        ));
+    }
+    let mut out = json!({ "session": token, "name": agent_name, "terminals": terminals, "files": files, "requests": requests, "notes": notes });
+    if !code_runs.is_empty() {
+        out["code_runs"] = Value::Array(code_runs);
+    }
+    out
 }
 
 /// `list_tabs { resumable: true }`: the sessions of the same client name
@@ -257,7 +279,8 @@ mod tests {
 
     #[test]
     fn a_taken_terminal_has_the_same_title_in_every_answer() {
-        assert_eq!(agent_title("Claude Code", "Terminal"), "Claude Code · Terminal");
+        assert_eq!(agent_title("Claude Code", "Terminal"), "Claude Code · Terminal 1");
+        assert_eq!(agent_title("RaviBot", "Claude Code · Terminal"), "RaviBot · Terminal 1");
         assert_eq!(agent_title("Claude Code", "Claude Code · Terminal 2"), "Claude Code · Terminal 2");
         assert_eq!(agent_title("Codex", "Claude Code · Terminal 2"), "Codex · Terminal 2");
     }

@@ -40,7 +40,7 @@ mod shots {
     };
     use jnana::agent_steps::{AgentState, AgentSteps, Entry, Told};
     use jnana::restore::{SavedConnection, SavedSession};
-    use jnana_terminal::{QuestionOption, RunBy, TerminalTab};
+    use jnana_terminal::{RunBy, TerminalTab};
     use jnana::{ShellCommand, Workspace};
     use jnana_connections::{CatalogState, ConnStatus, ConnectionRegistry, SchemaCatalog, StatementLog};
     use jnana_db::history::{Capture, CapturedResult, History, HistoryLimits, NewRun, QueryKey, RunSource};
@@ -938,8 +938,8 @@ mod shots {
 
     const AGENT: &str = "Claude Code";
 
-    /// The session board's question, and its options on the card.
-    const QUESTION: &str = "Archive the 3 shipped orders from 2024 too?";
+    /// The session board's statement handed to the user (ask_to_run).
+    const HANDED: &str = "insert into orders_2024 select * from orders where shipped and created < '2025-01-01';";
 
     impl Shot {
         /// shop and warehouse connected, shop in agent mode, the Agent page
@@ -1132,7 +1132,7 @@ mod shots {
             };
             self.push(codex, Some(busy));
             // 12 min later: a second thread, a merge note, a reconnect, an
-            // error, and a question waiting in its terminal.
+            // error, and a statement handed over waiting in its terminal.
             self.agent_step(&tab, "Customers without orders", "select id, name, email from customers where id > 2;", "find customers without orders", told_ok(r#"{"step":5,"status":"done","rows":4}"#));
             let merged = Entry { by: RunBy::Jnana, title: "The copy it asked for is now shop".into(), outcome: Some("merged".into()), ..Entry::default() };
             self.push(merged, Some(Told {
@@ -1154,7 +1154,17 @@ mod shots {
                 at: Local::now(),
                 failed: true,
             });
-            self.ask(&tab);
+            // A statement handed to the user with ask_to_run, waiting (17-0:
+            // agents no longer ask questions in Jnana).
+            let handed = Entry {
+                step: Some(8),
+                title: HANDED.into(),
+                name: Some("Archive 2024 orders".into()),
+                tag: Some("waiting".into()),
+                tab: Some(tab.downgrade()),
+                ..agent_entry("archive the shipped 2024 orders, which your access doesn't allow me to run")
+            };
+            self.push(handed, None);
             // Seconds before the capture, entry by entry: 12 quiet minutes
             // after Codex; steps 6 and 7 in one 20 s slot of the rail.
             self.steps(move |s, cx| s.set_times_ago_for_test(shop, &[1010, 1000, 995, 990, 985, 970, 960, 959, 955, 215, 200, 152, 145, 30], cx));
@@ -1163,31 +1173,6 @@ mod shots {
             (tab, error)
         }
 
-        /// The agent asks [`QUESTION`] in its terminal (async), as
-        /// ask_user does: its step in the log and the card in the terminal.
-        fn ask(&mut self, tab: &Entity<TerminalTab>) {
-            let got: Rc<std::cell::RefCell<Option<(String, usize)>>> = Rc::default();
-            let (g, t) = (got.clone(), tab.clone());
-            self.cx.update(move |cx| {
-                cx.spawn(async move |cx| {
-                    let asked = jnana::agents::ask_async_for_test(&t, QUESTION, cx).await;
-                    *g.borrow_mut() = Some(asked);
-                })
-                .detach()
-            });
-            self.wait("the question's step", |_| got.borrow().is_some());
-            let (_, ix) = got.borrow().clone().expect("asked");
-            let shop = self.shop();
-            let step = self.steps(move |s, _| s.entries(shop)[ix].step);
-            let t = tab.clone();
-            self.act(move |window, cx| {
-                let options = vec![
-                    QuestionOption { label: "Archive them".into(), detail: Some("Move them to sales.orders_2024".into()) },
-                    QuestionOption { label: "Leave them".into(), detail: None },
-                ];
-                t.update(cx, |t, cx| t.ask_question(QUESTION, options, true, step, window, cx)).expect("the card shows");
-            });
-        }
     }
 
     /// An entry of [`AGENT`]'s, for `why`.
@@ -1236,7 +1221,7 @@ mod shots {
         shot.steps(move |s, cx| s.set_state(shop, AgentState::Working("Running “Ship order 1041”".into()), cx));
         shot.look(|w, _| assert!(w.try_find("agent-stop-all").is_some(), "Working has Stop"));
         shot.capture("agent-header-working");
-        shot.steps(move |s, cx| s.set_state(shop, AgentState::Waiting("It asked you a question in Terminal 2".into()), cx));
+        shot.steps(move |s, cx| s.set_state(shop, AgentState::Waiting("Its statement waits in Terminal 2's prompt".into()), cx));
         shot.capture("agent-header-waiting");
         shot.steps(move |s, cx| {
             s.set_state(shop, AgentState::Idle, cx);

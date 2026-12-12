@@ -48,7 +48,6 @@ pub(super) const ACTS: &[&str] = &[
     "dry_run",
     "open_terminal",
     "close_terminal",
-    "ask_user",
     "ask_to_run",
     "annotate",
     "bring_to_front",

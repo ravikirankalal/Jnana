@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RunMark</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<span role="img" aria-label="{{label}}" style="{{s.mark}}"></span>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tone":{"editor":"text","default":"agent"},"ended":{"editor":"boolean","default":false},"label":{"editor":"text","default":"Code run"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":12,"height":6}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = window.JN.theme(this.props.theme ?? 'dark');
+    const c = (t.tone[this.props.tone ?? 'agent'] || t.tone.agent).fg;
+    const ended = this.props.ended === true || this.props.ended === 'true';
+    // The step rail's run band in miniature: a 12 × 6 pill. Filled while the run lives (Agent running,
+    // Warning waiting for you); a ring once it has ended (Muted, Success completed, Danger error).
+    return {
+      label: this.props.label ?? 'Code run',
+      s: { mark: 'display: inline-block; flex: none; width: 12px; height: 6px; box-sizing: border-box; border-radius: 3px; ' + (ended ? 'border: 1.5px solid ' + c + ';' : 'background: ' + c + ';') }
+    };
+  }
+}
+</script>
+</body>
+</html>

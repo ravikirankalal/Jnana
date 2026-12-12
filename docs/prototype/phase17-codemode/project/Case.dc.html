@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>One scenario of a code run</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<section aria-label="{{c.title}}" style="{{s.card}}">
+  <div style="{{s.cap}}">
+    <div style="{{s.capTop}}"><span style="{{s.tag}}">{{c.id}}</span><span style="{{s.title}}">{{c.title}}</span></div>
+    <div style="{{s.note}}">{{c.note}}</div>
+  </div>
+  <div style="{{s.panel}}">
+    <sc-if value="{{c.hasHead}}" hint-placeholder-val="{{ true }}">
+      <dc-import name="StatusHeader" theme="{{theme}}" context="{{c.conn}}" tone="{{h.tone}}" ring="{{h.ring}}" run="{{h.run}}" title="{{h.title}}" sub="{{h.sub}}" sub-link="{{h.subLink}}" action="{{h.action}}" slots="{{h.slots}}" rail-label="{{h.railLabel}}" rail-run="{{h.band}}" rail-run-waits="{{h.waits}}" rail-run-live="{{h.live}}" hold="" allow="" hint-size="370px,120px"></dc-import>
+    </sc-if>
+    <div style="{{s.list}}">
+      <sc-for list="{{c.items}}" as="it" hint-placeholder-count="6">
+        <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}"><div style="{{s.group}}"><dc-import name="RailHead" theme="{{theme}}" actor="{{it.actor}}" meta="{{it.meta}}" why="{{it.why}}" hint-size="358px,44px"></dc-import></div></sc-if>
+        <sc-if value="{{it.isRun}}" hint-placeholder-val="{{ false }}"><dc-import name="RunHead" theme="{{theme}}" reason="{{it.reason}}" meta="{{it.meta}}" tone="{{it.tone}}" ended="{{it.ended}}" outcome="{{it.outcome}}" pointer="{{it.pointer}}" time="{{it.time}}" answer="{{it.answer}}" answer-open="{{it.answerOpen}}" selected="{{it.selected}}" agent="{{c.agent}}" hint-size="358px,84px"></dc-import></sc-if>
+        <sc-if value="{{it.isEntry}}" hint-placeholder-val="{{ true }}">
+          <dc-import name="EventRow" theme="{{theme}}" icon="{{it.icon}}" tone="{{it.tone}}" actor="{{it.actor}}" actor-kind="{{it.actorKind}}" mark="{{it.mark}}" text="{{it.text}}" time="{{it.time}}" link="{{it.link}}" link-icon="{{it.linkIcon}}" link-detail="{{it.linkDetail}}" sentence="{{it.sentence}}" quote="{{it.quote}}" diff="{{it.diff}}" diff-more="{{it.diffMore}}" stamp="{{it.stamp}}" facts="{{it.facts}}" pointer="{{it.pointer}}" answer="{{it.answer}}" answer-open="{{it.answerOpen}}" agent="{{c.agent}}" variant="{{it.variant}}" quiet="{{it.quiet}}" rail="{{it.rail}}" rail-end="{{it.railEnd}}" run="{{it.run}}" run-end="{{it.runEnd}}" selected="{{it.selected}}" hint-size="358px,60px"></dc-import>
+        </sc-if>
+      </sc-for>
+    </div>
+    <sc-if value="{{c.hasCtx}}" hint-placeholder-val="{{ false }}">
+      <div style="{{s.ctx}}">
+        <div style="{{s.ctxLabel}}">{{x.label}}</div>
+        <sc-if value="{{x.hasStrip}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.strip}}">
+            <div style="{{s.stripRow}}"><span style="{{s.who}}">{{x.strip.who}}</span><span style="{{s.stripText}}">{{x.strip.text}}</span></div>
+            <sc-if value="{{x.strip.hasRow2}}" hint-placeholder-val="{{ true }}"><div style="{{s.stripRow2}}"><sc-if value="{{x.strip.chip}}" hint-placeholder-val="{{ true }}"><span style="{{s.chip}}"><dc-import name="RunMark" tone="agent" theme="{{theme}}" hint-size="12px,6px"></dc-import>{{x.strip.chip}}</span></sc-if><span style="flex: 1"></span><sc-if value="{{x.strip.hasAction}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="{{x.strip.action}}" variant="outline" theme="{{theme}}" hint-size="104px,24px"></dc-import></sc-if></div></sc-if>
+          </div>
+        </sc-if>
+        <sc-if value="{{x.hasEditor}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.ed}}">
+            <div style="{{s.edTab}}"><dc-import name="Icon" icon="file" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span style="{{s.edTitle}}">{{x.editor.title}}</span><span style="{{s.mutedXs}}">{{x.editor.meta}}</span></div>
+            <sc-for list="{{x.editor.lines}}" as="ln" hint-placeholder-count="6">
+              <div style="{{ln.style}}"><span style="{{s.edN}}">{{ln.n}}</span><span style="{{ln.bar}}"></span><span style="{{ln.textStyle}}">{{ln.text}}</span></div>
+            </sc-for>
+            <sc-if value="{{x.editor.hasFoot}}" hint-placeholder-val="{{ false }}"><div style="{{s.edFoot}}">{{x.editor.foot}}</div></sc-if>
+          </div>
+        </sc-if>
+        <sc-if value="{{x.hasGrid}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.ed}}">
+            <div style="{{s.edTab}}"><dc-import name="Icon" icon="table" tone="muted" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span style="{{s.edTitle}}">{{x.grid.title}}</span><span style="{{s.mutedXs}}">{{x.grid.meta}}</span></div>
+            <sc-if value="{{x.grid.hasPills}}" hint-placeholder-val="{{ false }}"><div style="{{s.pills}}"><sc-for list="{{x.grid.pills}}" as="pl" hint-placeholder-count="2"><span style="{{pl.style}}">{{pl.t}}</span></sc-for></div></sc-if>
+            <div style="{{x.grid.headStyle}}"><sc-for list="{{x.grid.cols}}" as="cl" hint-placeholder-count="4"><span style="{{s.cell}}">{{cl}}</span></sc-for></div>
+            <sc-for list="{{x.grid.rows}}" as="rw" hint-placeholder-count="4">
+              <div style="{{rw.style}}"><sc-for list="{{rw.cells}}" as="ce" hint-placeholder-count="4"><span style="{{ce.style}}">{{ce.t}}</span></sc-for></div>
+            </sc-for>
+            <sc-if value="{{x.grid.hasNote}}" hint-placeholder-val="{{ false }}"><div style="{{s.gridNote}}"><dc-import name="AgentMark" agent="RaviBot" theme="{{theme}}" hint-size="16px,16px"></dc-import><span>{{x.grid.note}}</span></div></sc-if>
+            <sc-if value="{{x.grid.hasFoot}}" hint-placeholder-val="{{ false }}"><div style="{{s.edFoot}}">{{x.grid.foot}}</div></sc-if>
+          </div>
+        </sc-if>
+        <sc-if value="{{x.hasCard}}" hint-placeholder-val="{{ false }}">
+          <div style="{{x.cardStyle}}">
+            <div style="font-weight: 500">{{x.card.title}}</div>
+            <sc-for list="{{x.card.lines}}" as="ln" hint-placeholder-count="2"><div style="{{ln.style}}">{{ln.t}}</div></sc-for>
+            <sc-if value="{{x.card.hasField}}" hint-placeholder-val="{{ false }}"><label style="{{s.fieldRow}}">{{x.card.fieldLabel}}<input type="text" value="{{x.card.fieldValue}}" style="{{s.field}}"></label></sc-if>
+            <div style="{{s.btns}}">
+              <sc-for list="{{x.card.buttons}}" as="b" hint-placeholder-count="2"><dc-import name="Button" label="{{b.label}}" variant="{{b.variant}}" focus="{{b.focus}}" theme="{{theme}}" hint-size="80px,24px"></dc-import></sc-for>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{x.hasTerm}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.term}}"><sc-for list="{{x.term}}" as="ln" hint-placeholder-count="2"><div style="{{ln.style}}">{{ln.t}}</div></sc-for></div>
+        </sc-if>
+        <sc-if value="{{x.hasDetails}}" hint-placeholder-val="{{ false }}">
+          <dc-import name="AgentDetails" theme="{{theme}}" name="{{x.details.name}}" renaming="{{x.details.renaming}}" value="{{x.details.value}}" error="{{x.details.error}}" named="{{x.details.named}}" hint-size="300px,300px"></dc-import>
+        </sc-if>
+        <sc-if value="{{x.hasBar}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.bar}}">
+            <sc-for list="{{x.bar}}" as="p" hint-placeholder-count="2"><span style="{{s.pill}}"><dc-import name="RunMark" tone="{{p.tone}}" theme="{{theme}}" hint-size="12px,6px"></dc-import><span style="overflow: hidden; text-overflow: ellipsis">{{p.text}}</span></span></sc-for>
+          </div>
+        </sc-if>
+        <sc-if value="{{x.hasAct}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.act}}">
+            <span style="flex: none; display: inline-flex; margin-top: 6px"><dc-import name="RunMark" tone="{{x.act.tone}}" ended="true" theme="{{theme}}" hint-size="12px,6px"></dc-import></span>
+            <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0"><span style="{{s.actReason}}">{{x.act.reason}}</span><span style="{{s.actOut}}">{{x.act.outcome}}</span></div>
+          </div>
+        </sc-if>
+      </div>
+    </sc-if>
+  </div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"case":{"editor":"text","default":"L1"},"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":370,"height":520}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const t = window.JN.theme(theme);
+    const T1 = 'Terminal 1';
+    // Helpers: the same shapes as CodeActivity (the Agent activity panel with code run c4).
+    const z = (m) => { const a = new Array(30).fill(0); Object.keys(m).forEach(k => { a[Number(k)] = m[k]; }); return a.join(','); };
+    const A = (pairs) => pairs.map(([k, v], i) => '"' + k + '":|' + v + (i < pairs.length - 1 ? ',' : '')).join('; ');
+    const SC = (d, r, de, f, extra) => '{"done":' + d + ', "refused":' + r + ', "declined":' + de + ', "failed":' + f + (extra ? ', ' + extra : '') + '}';
+    const G = (meta, why, actor) => ({ isGroup: true, actor: actor || 'RaviBot', meta, why });
+    const R = (o) => Object.assign({ isRun: true, reason: 'Expire stale pending orders that were never paid', meta: '', tone: 'agent', ended: false, outcome: '', pointer: '', time: '15:11:25', answer: '', answerOpen: false, selected: false }, o);
+    const E = (o) => ({ isEntry: true, icon: o.icon || 'success', tone: o.tone || 'success', actor: o.actor || '', actorKind: o.actorKind || 'agent', mark: o.mark || '',
+      text: o.text, time: o.time || '', link: o.link || '', linkIcon: o.linkIcon || 'terminal', linkDetail: o.block ? '· ' + o.block : (o.detail || ''), sentence: o.sentence || '', stamp: o.stamp || '', facts: o.facts || '',
+      quote: o.quote || '', diff: o.diff || '', diffMore: o.diffMore || '',
+      pointer: o.pointer || '', answer: o.answer || '', answerOpen: !!o.answerOpen, variant: o.compact ? 'compact' : 'full', quiet: !!o.quiet,
+      rail: o.rail !== false, railEnd: !!o.railEnd, run: o.run || '', runEnd: !!o.runEnd, selected: !!o.selected });
+    // A step on a live (L) or ended (D) run's line; Q is a compact done step.
+    const L = (o) => E(Object.assign({ run: 'live' }, o));
+    const D = (o) => E(Object.assign({ run: 'ended' }, o));
+    const Q = (run, text, time, icon, tone) => E({ run, compact: true, icon: icon || 'success', tone: tone || 'success', text, time });
+    // A long run folds to its last five steps; the fold row reads as in the results' Activity.
+    const F = (run, n) => E({ run, compact: true, quiet: true, icon: 'chevronRight', tone: 'muted', text: 'Steps 1 to ' + n + ' · Show ' + n + ' more' });
+    const H = (o) => Object.assign({ tone: 'agent', ring: false, run: false, title: '', sub: '', subLink: false, action: '', slots: z({}), band: '', waits: '', live: false, railLabel: '' }, o);
+    const c4 = (run) => [Q(run, 'described orders', '15:11:26', 'table', 'muted'), Q(run, 'ran “Stale pending orders”', '15:11:31'), Q(run, 'ran “How old they are”', '15:11:33'), Q(run, 'ran “Customers they belong to”', '15:11:36')];
+    const btn = (label, variant, focus) => ({ label, variant: variant || 'outline', focus: !!focus });
+    // Step outcomes inside a run (O1–O8): the failing step, then the code either goes on (caught) or the run ends (uncaught).
+    const outcome = (id, kind, caught) => {
+      const K = {
+        refused: { run: 'c10', conn: 'shop-reports', reason: 'Clean up the test orders', time: '15:50:02', why: 'Why: “are the test orders still there?”', steps: '320–322',
+          step: { icon: 'ban', tone: 'danger', text: 'was refused “Delete test orders”', sentence: 'shop-reports is Read only for agents. Not sent. On Production with No access, every statement is refused the same way.', facts: 'Result=Refused · read only=danger', answer: A([['step', '321'], ['status', '"refused"'], ['code', '"read_only"']]) },
+          count: [1, 1, 0, 0], short: 'refused', code: 'read_only', title: 'refused (Read only)' },
+        declined: { run: 'c11', conn: 'shop-dev', reason: 'Archive last year’s cancelled orders', time: '15:52:10', why: 'Why: “tidy up the cancelled orders”', steps: '323–325',
+          step: { icon: 'ban', tone: 'muted', text: 'wanted to run “Archive cancelled orders”', link: T1, block: 'block 21', stamp: 'You chose Don’t run at 15:52:31, in Terminal 1.', facts: 'Result=Declined', answer: A([['step', '324'], ['status', '"declined"']]) },
+          count: [1, 0, 1, 0], short: 'declined', code: 'declined', title: 'declined by you' },
+        dry: { run: 'c12', conn: 'shop-dev', reason: 'Add an expiry date to old orders', time: '15:54:40', why: 'Why: “mark when an order expired”', steps: '326–328',
+          step: { icon: 'error', tone: 'danger', text: 'dry-ran “Set the expiry date”', link: T1, block: 'block 24', sentence: 'The dry run failed: column “expired_at” does not exist. Not run; nothing changed.', facts: 'Result=Dry run failed 42703=danger', answer: A([['step', '327'], ['status', '"dry_run_failed"'], ['sqlstate', '"42703"']]) },
+          count: [1, 0, 0, 1], short: 'failed its dry run', code: 'dry_run_failed', title: 'dry run failed' },
+        db: { run: 'c13', conn: 'shop-dev', reason: 'Count orders per region', time: '15:57:05', why: 'Why: “where do the orders come from?”', steps: '329–331',
+          step: { icon: 'error', tone: 'danger', text: 'ran “Orders per region”', link: T1, block: 'block 27', sentence: 'The server refused it: relation “regions” does not exist. Nothing changed.', facts: 'Result=Error 42P01=danger', answer: A([['step', '330'], ['status', '"error"'], ['code', '"db_error"'], ['sqlstate', '"42P01"']]) },
+          count: [1, 0, 0, 1], short: 'failed', code: 'db_error', title: 'database error' }
+      }[kind];
+      const run = 'ended';
+      const n = K.count;
+      const short = K.steps.slice(0, 3) + '–' + (Number(K.steps.slice(0, 3)) + 1);
+      const items = [G('steps ' + (caught ? K.steps : short) + ' · ' + K.time.slice(0, 5), K.why)];
+      const notDone = '"not_done":[{"step":2, "tool":"run", "error":"' + K.code + '"}]';
+      if (caught) {
+        items.push(R({ run: K.run, reason: K.reason, time: K.time, tone: 'success', ended: true, meta: 'code run ' + K.run + ' · steps ' + K.steps, outcome: 'Completed · 2 done, 1 ' + K.short,
+          answer: A([['status', '"completed"'], ['run', '"' + K.run + '"'], ['steps', SC(2, n[1], n[2], n[3], notDone)]]), answerOpen: true }));
+        items.push(Q(run, 'ran “The ones to change”', K.time.slice(0, 6) + '04'));
+        items.push(D(Object.assign({ time: K.time.slice(0, 6) + '21' }, K.step)));
+        items.push(E({ run, compact: true, icon: 'success', tone: 'success', text: 'ran “What is left”', time: K.time.slice(0, 6) + '22', runEnd: true, railEnd: true }));
+      } else {
+        items.push(R({ run: K.run, reason: K.reason, time: K.time, tone: 'danger', ended: true, meta: 'code run ' + K.run + ' · steps ' + short, outcome: 'Error · step 2 ' + K.short + ', the rest not run',
+          answer: A([['status', '"error"'], ['run', '"' + K.run + '"'], ['error', '{"code":"' + K.code + '", "step":2}'], ['steps', SC(1, n[1], n[2], n[3], notDone)], ['not_run', '["The code after step 2 did not run"]']]), answerOpen: true }));
+        items.push(Q(run, 'ran “The ones to change”', K.time.slice(0, 6) + '04'));
+        items.push(D(Object.assign({ time: K.time.slice(0, 6) + '21', runEnd: true, railEnd: true }, K.step)));
+      }
+      return { id, title: K.title + (caught ? ', caught: the run goes on' : ', not caught: the run ends'),
+        note: caught ? 'Code run ' + K.run + ' on ' + K.conn + '. The code catches the JnanaError and goes on; the answer still lists the step that did not end done.'
+          : 'The same step with the code not catching it: the run ends Error at that step, and the answer says what did not run.',
+        conn: K.conn, items };
+    };
+
+    const CASES = {
+      // Lifecycle
+      L1: { title: 'A run starts and opens its home terminal', note: 'Code run c5 at 15:20:07, 3 s in. RaviBot had no terminal open on shop-dev, so the run’s first step opened one, as open_terminal would. That terminal’s strip is the run’s home.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 2 · Table sizes for shop-dev again', action: 'Stop code run', slots: z({ 29: 2 }), band: '29-29', live: true, railLabel: 'Running code 3 s' }),
+        items: [G('steps 266–267 · 15:20', 'Why: “which tables grew this week?”'),
+          R({ reason: 'Table sizes for shop-dev again', meta: 'code run c5 · steps 266–267 · 3 s', outcome: 'Running code · step 2', time: '15:20:04' }),
+          L({ icon: 'terminal', tone: 'agent', text: 'opened Terminal 2 for the run', time: '15:20:04', link: 'Terminal 2', sentence: 'None was open on shop-dev. Its own terminal, pid 41907.' }),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Table sizes”', time: '15:20:05', link: 'Terminal 2', block: 'block 1', runEnd: true, railEnd: true })],
+        ctx: { label: 'Terminal 2’s strip', strip: { who: 'RaviBot', text: 'Running code: Table sizes for shop-dev again', chip: '1 step · 3 s' } } },
+      L2: { title: 'Quiet: the code runs, the agent isn’t calling', note: 'Code run c4 at 15:12:05, had RaviBot called with wait_s 30: its call returned paused at 15:11:55 while step 5 ran. The run goes on and the band keeps growing. Its answer is paused with nothing pending.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 5 has run 25 s; the run goes on', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 4 }), band: '27-29', live: true, railLabel: 'No new step 25 s' }),
+        items: [R({ meta: 'code run c4 · steps 258–262 · 40 s', outcome: 'Running code · step 5 · RaviBot isn’t calling',
+            answer: A([['status', '"paused"'], ['run', '"c4"'], ['pending', '[]'], ['running', 'true'], ['steps', SC(4, 0, 0, 0)]]), answerOpen: true }),
+          ...c4('live'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Items on them”', time: '15:11:40', link: T1, block: 'block 5', sentence: 'Running for 25 s.', runEnd: true, railEnd: true })] },
+      L3: { title: 'You allow step 8: the run completes, its transaction waits for your Commit', note: 'Code run c4 had you chosen Allow at 15:14:02. RaviBot picked the run up again with wait at 15:13:58. The UPDATE ran in an open transaction; ending the run never commits or rolls back by itself.',
+        head: H({ tone: 'warning', title: 'RaviBot is waiting for your Commit', sub: 'Step 267 · Commit or Roll back in Terminal 1', subLink: true, slots: z({ 16: 2, 20: 4, 21: 1, 23: 3, 26: 1, 27: 1 }), band: '20-26', railLabel: 'Waiting 30 s' }),
+        items: [R({ tone: 'success', ended: true, selected: true, meta: 'code run c4 · steps 258–265 · 2 min 37 s', outcome: 'Completed · 8 done · its transaction waits for your Commit',
+            answer: A([['status', '"completed"'], ['run', '"c4"'], ['result', '{"expired":1284}'], ['steps', SC(8, 0, 0, 0)], ['transaction', '{"open":true, "writes":1, "rows_changed":1284, "waits_for_user":true}'], ['next', '"wait_transaction"']]), answerOpen: true }),
+          ...c4('ended'), Q('ended', 'ran “Items on them”', '15:12:18'), Q('ended', 'ran “Any paid or shipped since”', '15:12:20'), Q('ended', 'ran “A sample of three”', '15:12:22'),
+          D({ icon: 'success', tone: 'success', text: 'ran “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'You allowed it at 15:14:02, in Terminal 1.', facts: 'Result=1,284 rows changed; Transaction=Open, not saved yet=warning', runEnd: true }),
+          E({ compact: true, icon: 'clock', tone: 'agent', text: 'picked code run c4 up again (wait)', time: '15:13:58' }),
+          E({ icon: 'clock', tone: 'warning', text: 'is waiting for your Commit', time: '15:14:31', sentence: '1 write, 1,284 rows, not saved yet.', pointer: 'Commit or Roll back in Terminal 1', railEnd: true })],
+        ctx: { label: 'Terminal 1’s Commit bar', card: { title: 'RaviBot is waiting for your Commit or Roll back', lines: ['1 write · 1,284 rows changed · open since 15:14:02'], buttons: [btn('Roll back'), btn('Commit', 'primary')] } } },
+      L4: { title: 'Completed with no steps', note: 'Code run c6 at 15:22:10: the code only worked out dates and called nothing in Jnana. It still shows, as one slot of band, and the agent is told it ran no steps.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c6 completed at 15:22:10 · no steps', slots: z({}), band: '29-29', railLabel: 'Completed 15:22:10' }),
+        items: [G('no steps · 15:22', 'Why: “which weeks does Q4 reporting cover?”'),
+          R({ tone: 'success', ended: true, reason: 'Work out the reporting weeks for Q4', meta: 'code run c6 · no steps · 0.2 s', outcome: 'Completed · it called nothing in Jnana', time: '15:22:10',
+            answer: A([['status', '"completed"'], ['run', '"c6"'], ['result', '["2026-W40", "2026-W41", …11 more]'], ['steps', SC(0, 0, 0, 0)]]), answerOpen: true })] },
+      L5: { title: 'Error before any step: the code doesn’t parse', note: 'Code run c7 at 15:23:02. Nothing ran in Jnana; what RaviBot was told gives the error and says so. Listed under Problems.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c7 ended in an error at 15:23:02 · no steps', slots: z({}), band: '29-29', railLabel: 'Error 15:23:02' }),
+        items: [G('no steps · 15:23', 'Why: “expire them in batches”'),
+          R({ tone: 'danger', ended: true, reason: 'Expire the stale pending orders in batches of 200', meta: 'code run c7 · no steps · 0 s', outcome: 'Error · a syntax error, nothing ran', time: '15:23:02',
+            answer: A([['status', '"error"'], ['run', '"c7"'], ['error', '{"code":"syntax_error", "message":"SyntaxError: unexpected token at line 4"}'], ['steps', SC(0, 0, 0, 0)], ['not_run', '["The code did not run: it has a syntax error"]']]), answerOpen: true })] },
+
+      // Needs you inside a run
+      N1: { conn: 'shop-prod', title: 'Production: Run it needs the name typed', note: 'Code run c14 on shop-prod (Production, Ask before writes) at 16:02:40. Step 3 dry-ran; Run it waits for “shop-prod” typed, and the code waits with it.',
+        head: H({ tone: 'warning', run: true, title: 'RaviBot is waiting for your OK · code run', sub: 'Step 3 · a write in Terminal 1', subLink: true, slots: z({ 26: 2, 27: 1 }), band: '26-29', waits: '28-29', live: true, railLabel: 'Waiting 40 s' }),
+        items: [G('steps 332–334 · 16:01', 'Why: “fix the orders with a negative total”'),
+          R({ tone: 'warning', reason: 'Fix the 3 orders with a negative total', meta: 'code run c14 · steps 332–334 · 1 min 2 s', outcome: 'Waiting for your OK · step 3', time: '16:01:38' }),
+          Q('live', 'ran “Orders with a negative total”', '16:01:40'), Q('live', 'ran “Their items”', '16:01:44'),
+          L({ icon: 'clock', tone: 'warning', text: 'wants to run “Fix the totals”', time: '16:02:00', sentence: 'An UPDATE of 3 rows (dry run). On Production, Run it needs the name typed.', pointer: 'Type shop-prod, then Run it, in Terminal 1', runEnd: true, railEnd: true })],
+        ctx: { label: 'Terminal 1’s card', card: { title: 'Run it on Production?', lines: ['UPDATE orders · 3 rows in the dry run · code run c14, step 3'], hasField: true, fieldLabel: 'Type shop-prod to run it', fieldValue: 'shop-p', buttons: [btn('Don’t run', 'outline', true), btn('Run it', 'danger')] } } },
+      N2: { title: 'The code hands you a statement to run (ask_to_run)', note: 'Code run c8 at 15:31:20. VACUUM can’t run inside a transaction while Confirm commits is on, so the code hands it to you with ask_to_run: it waits in Terminal 1’s prompt, and the run waits with it. The agent’s own questions are asked in its client, never in Jnana (17-0).',
+        head: H({ tone: 'warning', run: true, title: 'RaviBot is waiting for you · code run', sub: 'Step 4 · a statement for you to run in Terminal 1', subLink: true, slots: z({ 25: 3, 26: 1 }), band: '25-29', waits: '27-29', live: true, railLabel: 'Waiting 50 s' }),
+        items: [G('steps 274–277 · 15:30', 'Why: “tidy the archive too”'),
+          R({ tone: 'warning', reason: 'Tidy the orders archive after expiring', meta: 'code run c8 · steps 274–277 · 1 min 6 s', outcome: 'Waiting for you to run a statement · step 4', time: '15:30:14' }),
+          Q('live', 'described orders_archive', '15:30:15', 'table', 'muted'), Q('live', 'ran “Dead rows in the archive”', '15:30:20'), Q('live', 'ran “Its size”', '15:30:24'),
+          L({ icon: 'terminal', tone: 'warning', text: 'asks you to run “Vacuum the archive”', time: '15:30:30', sentence: 'VACUUM can’t run in a transaction while Confirm commits is on, so it is yours to run.', pointer: 'Run it in Terminal 1', runEnd: true, railEnd: true })],
+        ctx: { label: 'Terminal 1’s prompt, filled in for you', term: ['-- jnana: Vacuum the archive', 'vacuum (analyze) orders_archive;'] } },
+      N3: { title: 'Always allow covers the write: no card', note: 'Code run c4 had RaviBot’s edits on shop-dev been always allowed (you chose it at 14:35). Step 8 ran at once; with Confirm commits on, it waits for your Commit as in L3.',
+        items: [R({ tone: 'success', ended: true, meta: 'code run c4 · steps 258–265 · 58 s', outcome: 'Completed · 8 done · its transaction waits for your Commit' }),
+          ...c4('ended'), Q('ended', 'ran “Items on them”', '15:12:18'), Q('ended', 'ran “Any paid or shipped since”', '15:12:20'), Q('ended', 'ran “A sample of three”', '15:12:22'),
+          D({ icon: 'success', tone: 'success', text: 'ran “Expire the stale pending orders”', time: '15:12:23', link: T1, block: 'block 8', stamp: 'Always allowed: you chose Always allow RaviBot’s edits on shop-dev at 14:35.', facts: 'Result=1,284 rows changed; Transaction=Open, not saved yet=warning',
+            answer: A([['step', '265'], ['status', '"done"'], ['by', '"always_allow"'], ['always_allowed', '{"kind":"edits", "since":"14:35"}']]), answerOpen: true, runEnd: true, railEnd: true })] },
+
+      // More endings
+      E1: { title: 'Stopped by you while a step runs', note: 'Code run c4 had you pressed Stop code run at 15:12:10, while step 5’s statement ran. The statement is cancelled; the terminal says why.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'You stopped code run c4 at 15:12:10 · 4 steps ran', slots: z({ 22: 1, 23: 1, 27: 4 }), band: '27-28', railLabel: 'Stopped 15:12:10' }),
+        items: [R({ tone: 'muted', ended: true, selected: true, meta: 'code run c4 · steps 258–262 · 45 s', outcome: 'Stopped by you · 4 done, the rest not run',
+            answer: A([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', SC(4, 0, 0, 0)], ['not_run', '["Step 5 (run, block 5) was cancelled after 30 s, nothing changed", "The code after step 5 did not run"]']]), answerOpen: true }),
+          ...c4('ended'),
+          D({ icon: 'stop', tone: 'muted', text: 'ran “Items on them”', time: '15:11:40', link: T1, block: 'block 5', stamp: 'Cancelled at 15:12:10: you stopped the code run, after 30 s.', sentence: 'Nothing changed.', runEnd: true, railEnd: true })],
+        ctx: { label: 'Terminal 1, block 5', term: ['Cancelled. · code run stopped'] } },
+      E2: { title: 'Stopped by you between steps', note: 'Code run c4 had you stopped it at 15:12:21, after step 6 and before the code sent step 7. Nothing was running or waiting, so nothing is cancelled.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'You stopped code run c4 at 15:12:21 · 6 steps ran', slots: z({ 22: 1, 23: 1, 27: 5 }), band: '27-29', railLabel: 'Stopped 15:12:21' }),
+        items: [R({ tone: 'muted', ended: true, selected: true, meta: 'code run c4 · steps 258–263 · 56 s', outcome: 'Stopped by you · 6 done, the rest not run',
+            answer: A([['status', '"stopped"'], ['run', '"c4"'], ['by', '"user"'], ['steps', SC(6, 0, 0, 0)], ['not_run', '["The code after step 6 did not run"]']]), answerOpen: true }),
+          ...c4('ended'), Q('ended', 'ran “Items on them”', '15:12:18'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Any paid or shipped since”', time: '15:12:20', runEnd: true, railEnd: true })] },
+      E3: { title: 'Jnana quit mid-run; the agent resumes later', note: 'Jnana quit at 15:13:10 while step 8 waited; it started again at 15:15:40. Agent activity keeps nothing from before a restart, so it opens with Jnana’s line; RaviBot learns how c4 ended on resume (by “jnana”); the results’ Activity marks the run Stopped: Jnana quit.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Resumed its session at 15:16:02 · code run c4 stopped when Jnana quit', slots: z({ 29: 1 }), railLabel: '1 step in 10 min' }),
+        items: [E({ rail: false, compact: true, icon: 'power', tone: 'muted', actor: 'Jnana', actorKind: 'jnana', text: 'started at 15:15:40. Code run c4 stopped when Jnana quit at 15:13:10.', time: '15:15:40' }),
+          G('step 1 · 15:16', 'Why: “pick up where I left off”'),
+          E({ icon: 'undo', tone: 'agent', text: 'resumed its session (resume)', time: '15:16:02', sentence: 'Told: code run c4 stopped when Jnana quit, 7 done, the UPDATE not run.',
+            answer: A([['status', '"resumed"'], ['code_runs', '[{"run":"c4", "status":"stopped", "by":"jnana", "steps":' + SC(7, 0, 0, 0) + ', "not_run":["Allow card for UPDATE orders (step 8) was cancelled, nothing ran", "The code after step 8 did not run"]}]']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The results’ Activity, after the restart', act: { tone: 'muted', reason: 'Expire stale pending orders that were never paid · 8 steps', outcome: 'Stopped: Jnana quit · 7 done, the rest not run' } } },
+
+      // Limits
+      X1: { title: 'Stopped at the Code time limit', note: 'Code run c9 at 15:44:51: 30 s of JavaScript running (waits for the database don’t count). Long runs fold to their last five steps.',
+        items: [R({ tone: 'warning', ended: true, reason: 'Match every payment to its order', meta: 'code run c9 · steps 301–312 · 41 s', outcome: 'Stopped at a limit · Code time, 30 s · 12 done', time: '15:44:10',
+            answer: A([['status', '"stopped"'], ['run', '"c9"'], ['by', '"limit"'], ['message', '"Code time limit reached: 30 s of JavaScript running"'], ['steps', SC(12, 0, 0, 0)], ['not_run', '["The code after step 12 did not run"]']]), answerOpen: true }),
+          F('ended', 7), Q('ended', 'ran “Payments 801 to 900”', '15:44:40'), Q('ended', 'ran “Payments 901 to 1000”', '15:44:44'), Q('ended', 'ran “Payments 1001 to 1100”', '15:44:46'), Q('ended', 'ran “Payments 1101 to 1200”', '15:44:48'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Payments 1201 to 1300”', time: '15:44:50', runEnd: true, railEnd: true })] },
+      X2: { title: 'Stopped at the Whole run limit', note: 'Code run c15, 16:10:02 to 16:44:12: 30 min from start to end, not counting the 4 min 10 s it waited for you.',
+        items: [R({ tone: 'warning', ended: true, reason: 'Rebuild the monthly totals', meta: 'code run c15 · steps 340–385 · 34 min 10 s, 4 min 10 s of it waiting for you', outcome: 'Stopped at a limit · Whole run, 30 min · 46 done', time: '16:10:02',
+            answer: A([['status', '"stopped"'], ['run', '"c15"'], ['by', '"limit"'], ['message', '"Whole run limit reached: 30 min, not counting 4 min 10 s waiting for you"'], ['steps', SC(46, 0, 0, 0)], ['not_run', '["The code after step 46 did not run"]']]), answerOpen: true }),
+          F('ended', 41), Q('ended', 'ran “Totals for August”', '16:43:20'), Q('ended', 'ran “Totals for September”', '16:43:41'), Q('ended', 'ran “Totals for October”', '16:43:58'), Q('ended', 'ran “Totals for November”', '16:44:05'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Totals for December”', time: '16:44:11', runEnd: true, railEnd: true })] },
+      X3: { title: 'Stopped at the Steps limit', note: 'Code run c2 at 14:53:02, as in the results’ Activity: 200 calls of jnana.* in one run. The answer’s hint says to split the work.',
+        items: [R({ tone: 'warning', ended: true, reason: 'Weekly revenue by country for the last 8 weeks', meta: 'code run c2 · steps 45–244 · 52 s', outcome: 'Stopped at a limit · Steps, 200 · 200 done', time: '14:52:10',
+            answer: A([['status', '"stopped"'], ['run', '"c2"'], ['by', '"limit"'], ['message', '"Steps limit reached: 200 calls of jnana.* in one run"'], ['hint', '"split the work into smaller runs"'], ['steps', SC(200, 0, 0, 0)], ['not_run', '["The code after step 200 did not run"]']]), answerOpen: true }),
+          F('ended', 195), Q('ended', 'ran “Revenue, GB”', '14:53:01'), Q('ended', 'ran “Revenue, FR”', '14:53:01'), Q('ended', 'ran “Revenue, SE”', '14:53:01'), Q('ended', 'ran “Revenue, IN”', '14:53:02'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Revenue, US”', time: '14:53:02', runEnd: true, railEnd: true })] },
+      X4: { title: 'Stopped at the Memory limit', note: 'Code run c1 at 14:41:15, as in the results’ Activity. The run’s memory reached its 64 MB ceiling holding step 41’s rows; it stops like the other three limits, by “limit”.',
+        items: [R({ tone: 'warning', ended: true, reason: 'Check every order total against its items', meta: 'code run c1 · steps 3–43 · 44 s', outcome: 'Stopped at a limit · Memory, 64 MB · 41 done', time: '14:40:31',
+            answer: A([['status', '"stopped"'], ['run', '"c1"'], ['by', '"limit"'], ['message', '"Memory limit reached: the run’s memory hit its 64 MB ceiling"'], ['steps', SC(41, 0, 0, 0)], ['not_run', '["The code after step 41 did not run"]']]), answerOpen: true }),
+          F('ended', 36), Q('ended', 'ran “Orders 1,800,000 on”', '14:41:03'), Q('ended', 'ran “Orders 1,850,000 on”', '14:41:06'), Q('ended', 'ran “Orders 1,900,000 on”', '14:41:09'), Q('ended', 'ran “Orders 1,950,000 on”', '14:41:12'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Orders 2,000,000 on”', time: '14:41:15', runEnd: true, railEnd: true })] },
+
+      // Concurrency
+      K1: { title: 'A second codemode call while c4 is alive: busy', note: 'At 15:12:30 RaviBot called codemode again. One run per agent session: it is told busy, nothing starts, and c4 goes on. The busy entry shows under All only.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 6 · Expire stale pending orders that were never paid', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), band: '27-29', live: true, railLabel: 'Running code 1 min 5 s' }),
+        items: [R({ meta: 'code run c4 · steps 258–263 · 1 min 5 s', outcome: 'Running code · step 6' }),
+          ...c4('live'), Q('live', 'ran “Items on them”', '15:12:18'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Any paid or shipped since”', time: '15:12:20', link: T1, block: 'block 6', runEnd: true }),
+          E({ icon: 'ban', tone: 'muted', text: 'was told busy: code run c4 is still alive', time: '15:12:30', answer: A([['status', '"error"'], ['error', '{"code":"busy", "message":"Code run c4 is still alive", "hint":"wait for run c4, or stop it"}']]), answerOpen: true, railEnd: true })] },
+      K2: { title: 'Two agents running code: RaviBot on shop-dev', note: 'At 17:03:10 RaviBot runs code run c17 on shop-dev and OrdersBot runs c18 on shop-reports. One agent per connection, so each connection’s header covers one run and keeps its Stop; each strip has its own Stop code run. The status bar shows both.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 4 · Refresh yesterday’s daily totals', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 25: 1, 27: 1 }), band: '22-29', live: true, railLabel: 'Running code 1 min 2 s' }),
+        items: [G('steps 391–394 · 17:02', 'Why: “are yesterday’s totals in?”'),
+          R({ reason: 'Refresh yesterday’s daily totals', meta: 'code run c17 · steps 391–394 · 1 min 2 s', outcome: 'Running code · step 4', time: '17:02:08' }),
+          Q('live', 'described daily_totals', '17:02:10', 'table', 'muted'), Q('live', 'ran “Stores”', '17:02:21'), Q('live', 'ran “Orders from yesterday”', '17:02:40'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Totals per store”', time: '17:03:02', link: T1, block: 'block 30', runEnd: true, railEnd: true })],
+        ctx: { label: 'shop-dev’s strip, and the status bar', strip: { who: 'RaviBot', text: 'Running code: Refresh yesterday’s daily totals', chip: '4 steps · 1 min 2 s' },
+          bar: [{ tone: 'agent', text: 'RaviBot · running code on shop-dev · 4 steps' }, { tone: 'agent', text: 'OrdersBot · running code on shop-reports · 3 steps' }] } },
+      K4: { conn: 'shop-reports', agent: 'OrdersBot', title: '… and OrdersBot on shop-reports', note: 'The same moment in shop-reports’ Agent activity: OrdersBot’s own thread, run and band, with its own Stop in the header and on its strip. Run ids are counted across sessions; steps per session.',
+        head: H({ run: true, title: 'OrdersBot is running code', sub: 'Step 3 · Find duplicate customers by email', action: 'Stop code run', slots: z({ 24: 1, 27: 1, 28: 1 }), band: '25-29', live: true, railLabel: 'Running code 22 s' }),
+        items: [G('steps 12–14 · 17:02', 'Why: “find duplicate customers”', 'OrdersBot'),
+          R({ reason: 'Find duplicate customers by email', meta: 'code run c18 · steps 12–14 · 22 s', outcome: 'Running code · step 3', time: '17:02:48' }),
+          Q('live', 'described customers', '17:02:49', 'table', 'muted'), Q('live', 'ran “Emails used twice”', '17:02:52'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Their orders”', time: '17:03:05', link: T1, block: 'block 2', runEnd: true, railEnd: true })],
+        ctx: { label: 'shop-reports’ strip', strip: { who: 'OrdersBot', text: 'Running code: Find duplicate customers by email', chip: '3 steps · 22 s' } } },
+      K5: { conn: 'shop-reports', agent: 'OrdersBot', title: 'OrdersBot’s code reaches shop-dev, which RaviBot holds', note: 'Code run c19 at 17:10:08: step 2 asks for a terminal on shop-dev. RaviBot holds it, so it is refused with connection_busy, naming who and since when. The code doesn’t catch it: the run ends Error and the rest doesn’t run.',
+        head: H({ tone: 'success', title: 'OrdersBot is active', sub: 'Code run c19 ended in an error at 17:10:08 · 1 step ran', slots: z({ 28: 2 }), band: '28-29', railLabel: 'Error 17:10:08' }),
+        items: [G('steps 17–18 · 17:10', 'Why: “compare with shop-dev”', 'OrdersBot'),
+          R({ tone: 'danger', ended: true, reason: 'Compare the duplicates with shop-dev', meta: 'code run c19 · steps 17–18 · 3 s', outcome: 'Error · step 2 refused, the rest not run', time: '17:10:05',
+            answer: A([['status', '"error"'], ['run', '"c19"'], ['error', '{"code":"connection_busy", "step":2}'], ['steps', SC(1, 1, 0, 0, '"not_done":[{"step":2, "tool":"open_terminal", "error":"connection_busy"}]')], ['not_run', '["The code after step 2 did not run"]']]), answerOpen: true }),
+          Q('ended', 'ran “Duplicate emails”', '17:10:06'),
+          D({ icon: 'ban', tone: 'danger', text: 'was refused shop-dev: RaviBot holds it', time: '17:10:08', sentence: 'RaviBot has worked on shop-dev since 14:31. Nothing was opened or sent there.', facts: 'Result=Refused: connection busy=danger',
+            answer: A([['step', '18'], ['status', '"error"'], ['code', '"connection_busy"'], ['message', '"RaviBot is working on shop-dev since 14:31 IST"'], ['frees_at', 'null'], ['hint', '"it frees when RaviBot releases it or leaves: ask the user to release it, or wait"']]), answerOpen: true, runEnd: true, railEnd: true })] },
+      K6: { title: '… seen from shop-dev', note: 'RaviBot’s connection shows the refusal too, as today’s busy line: OrdersBot by name, its run and step. Nothing in RaviBot’s thread changes, and it is counted under All only.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c17 completed at 17:04:30 · 6 steps', slots: z({ 28: 1 }), railLabel: 'Completed 17:04:30' }),
+        items: [G('steps 391–396 · 17:02', 'Why: “are yesterday’s totals in?”'),
+          R({ tone: 'success', ended: true, reason: 'Refresh yesterday’s daily totals', meta: 'code run c17 · steps 391–396 · 2 min 22 s', outcome: 'Completed · 6 done', time: '17:02:08' }),
+          Q('ended', 'described daily_totals', '17:02:10', 'table', 'muted'), Q('ended', 'ran “Stores”', '17:02:21'), Q('ended', 'ran “Orders from yesterday”', '17:02:40'), Q('ended', 'ran “Totals per store”', '17:03:40'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Write yesterday’s totals”', time: '17:04:30', runEnd: true, railEnd: true }),
+          E({ rail: false, icon: 'ban', tone: 'muted', actor: 'OrdersBot', mark: 'OrdersBot', text: 'was refused shop-dev: RaviBot holds it', time: '17:10:08', sentence: 'Code run c19, step 2 (open_terminal). Nothing was opened.' })] },
+      K3: { title: 'One run across two terminals and two connections', note: 'Code run c16 at 16:50:14. Steps in Terminal 1 and Terminal 2 show here; the ones on reports-dev show in full in that connection’s terminal, with one pointer line here. The two finished reads are quick, so compact.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 5 · Compare the pending orders with reports-dev’s copy', action: 'Stop code run', slots: z({ 26: 2, 27: 1, 28: 1, 29: 1 }), band: '26-29', live: true, railLabel: 'Running code 1 min 8 s' }),
+        items: [R({ reason: 'Compare the pending orders with reports-dev’s copy', meta: 'code run c16 · steps 386–390 · on shop-dev and reports-dev', outcome: 'Running code · step 5', time: '16:49:06' }),
+          Q('live', 'ran “Pending orders”', '16:49:08'),
+          Q('live', 'ran “Their totals” in Terminal 2', '16:49:30'),
+          E({ run: 'live', compact: true, quiet: true, icon: 'link', tone: 'muted', text: '2 steps on reports-dev, in its terminal', time: '16:49:51' }),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Missing from the copy”', time: '16:50:10', link: T1, block: 'block 13', runEnd: true, railEnd: true })] },
+
+      // Agent names
+      A1: { title: 'An agent registers its name first', note: 'At 14:31:02 the agent’s first call was register. The bridge sends the name with its hello, so the first-connection dialog already says RaviBot, with the program Jnana checked: the one place the program shows unasked, because you are deciding whether to let it in.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Registered at 14:31:02 · Tidy up stale orders', slots: z({ 29: 1 }), railLabel: '1 step 2 s' }),
+        items: [G('step 1 · 14:31', 'Why: “tidy up the stale orders”'),
+          E({ icon: 'agent', tone: 'agent', text: 'registered as RaviBot (register)', time: '14:31:02', sentence: 'Purpose: Tidy up stale orders.',
+            answer: A([['status', '"registered"'], ['name', '"RaviBot"'], ['session', '"as_7f3a91c2"']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The first-connection dialog', card: { neutral: true, title: 'RaviBot wants to use Jnana', lines: ['Program: Claude Code, /usr/local/bin/claude', 'Folder: /Users/ravi/work/shop-api (read by Jnana)', 'It may ask for agent mode on the connections you allow.'], buttons: [btn('Not now', 'outline', true), btn('Allow', 'primary')] } } },
+      A2: { agent: 'the agent', title: 'A tool before a name: needs_name', note: 'At 14:30:51 the agent called list_connections before register. Nothing ran; it is told how to name itself. Until it does, the log calls it “An agent”.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Registered at 14:30:58, after one call without a name', slots: z({ 28: 1, 29: 1 }), railLabel: '2 steps 7 s' }),
+        items: [G('step 1 · 14:30', 'Why: “which databases are there?”', 'An agent'),
+          E({ icon: 'ban', tone: 'warning', text: 'was told to register a name first (list_connections)', time: '14:30:51', sentence: 'Nothing ran. Every agent registers a name before any other tool.',
+            answer: A([['ok', 'false'], ['error', '{"code":"needs_name", "message":"Register a name before any other tool", "hint":"call register({name}) first: one word ending in Bot, letters and digits, up to 20, e.g. RaviBot"}']]), answerOpen: true }),
+          G('step 2 · 14:30', 'Why: “which databases are there?”'),
+          E({ compact: true, icon: 'agent', tone: 'agent', text: 'registered as RaviBot', time: '14:30:58', railEnd: true })] },
+      A3: { agent: 'the agent', title: 'A name that breaks the rule: bad_args', note: 'At 14:30:40 the agent tried “claude”. It is told the rule and tries again; RaviBot is taken at once.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Registered at 14:30:44, on its second try', slots: z({ 29: 2 }), railLabel: '2 steps 4 s' }),
+        items: [G('step 1 · 14:30', 'Why: “tidy up the stale orders”', 'An agent'),
+          E({ icon: 'ban', tone: 'warning', text: 'tried to register as “claude”', time: '14:30:40', sentence: 'Not taken: a name is one word ending in Bot.',
+            answer: A([['ok', 'false'], ['error', '{"code":"bad_args", "message":"A name is one word ending in Bot: letters and digits, up to 20 characters", "hint":"e.g. RaviBot"}']]), answerOpen: true }),
+          G('step 2 · 14:30', 'Why: “tidy up the stale orders”'),
+          E({ compact: true, icon: 'agent', tone: 'agent', text: 'registered as RaviBot', time: '14:30:44', railEnd: true })] },
+      A4: { agent: 'the agent', title: 'A name another session holds: name_taken', note: 'OrdersBot left at 14:20 and can resume until 14:35, so its name is still its own. A new session asking for it is told so, with a free name to use.',
+        head: H({ tone: 'success', title: 'OrdersBot2 is active', sub: 'Registered at 14:24:12', slots: z({ 29: 2 }), railLabel: '2 steps 2 s' }),
+        items: [G('step 1 · 14:24', 'Why: “check the order totals”', 'An agent'),
+          E({ icon: 'ban', tone: 'warning', text: 'asked for the name OrdersBot, which is taken', time: '14:24:10', sentence: 'OrdersBot left at 14:20 and can still resume, until 14:35.',
+            answer: A([['ok', 'false'], ['error', '{"code":"name_taken", "message":"OrdersBot belongs to a session that can resume until 14:35", "hint":"use another name, e.g. OrdersBot2"}']]), answerOpen: true }),
+          G('step 2 · 14:24', 'Why: “check the order totals”', 'OrdersBot2'),
+          E({ compact: true, icon: 'agent', tone: 'agent', text: 'registered as OrdersBot2', time: '14:24:12', railEnd: true })] },
+      A5: { title: 'Resume keeps the name', note: 'Jnana restarted at 15:15:40. RaviBot’s session resumed with its token at 15:16:02 and is RaviBot again, with no new register. The answer says the name it holds.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Resumed its session at 15:16:02', slots: z({ 29: 1 }), railLabel: '1 step in 10 min' }),
+        items: [E({ rail: false, compact: true, icon: 'power', tone: 'muted', actor: 'Jnana', actorKind: 'jnana', text: 'started at 15:15:40', time: '15:15:40' }),
+          G('step 1 · 15:16', 'Why: “pick up where I left off”'),
+          E({ icon: 'undo', tone: 'agent', text: 'resumed its session (resume)', time: '15:16:02', sentence: 'Still RaviBot; it holds shop-dev again.',
+            answer: A([['status', '"resumed"'], ['name', '"RaviBot"'], ['session', '"as_7f3a91c2"']]), answerOpen: true, railEnd: true })] },
+      A6: { agent: 'ShopBot', title: 'You rename it', note: 'At 15:20:04 you renamed RaviBot to ShopBot from its details. Rows from before keep the name they were made under; from now on it shows as ShopBot, and its next answer says so.',
+        head: H({ tone: 'success', title: 'ShopBot is active', sub: 'Step 7 · Tidy up stale orders', slots: z({ 28: 1, 29: 1 }), railLabel: '1 step 26 s' }),
+        items: [E({ rail: false, compact: true, icon: 'edit', tone: 'muted', actor: 'You', actorKind: 'you', text: 'renamed RaviBot to ShopBot', time: '15:20:04' }),
+          G('step 7 · 15:20', 'Why: “and the archived ones?”', 'ShopBot'),
+          E({ icon: 'success', tone: 'success', text: 'ran “Stale archived orders”', time: '15:20:30', link: T1, block: 'block 9', sentence: '1 row: 212 of them.',
+            answer: A([['step', '271'], ['status', '"done"'], ['renamed', '{"from":"RaviBot", "to":"ShopBot", "by":"user", "at":"15:20:04"}']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'Its details, Rename…', details: { name: 'RaviBot', renaming: true, value: 'ShopBot' } } },
+      A7: { title: 'Its details, only when asked', note: 'You clicked RaviBot in the header. The same popover opens from its name or mark anywhere: the strip, the terminal label, the status bar pill, Activity, cards, history. Nothing in it shows anywhere else.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 6 · Expire stale pending orders that were never paid', action: 'Stop code run', slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), band: '27-29', live: true, railLabel: 'Running code 56 s' }),
+        items: [R({ meta: 'code run c4 · steps 258–263 · 56 s', outcome: 'Running code · step 6' }),
+          ...c4('live'), Q('live', 'ran “Items on them”', '15:12:18'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Any paid or shipped since”', time: '15:12:20', link: T1, block: 'block 6', runEnd: true, railEnd: true })],
+        ctx: { label: 'Clicked: RaviBot', details: { name: 'RaviBot' } } },
+
+      // Saved code
+      S1: { title: 'Completed, and the code saved for reuse', note: 'Code run c3 at 15:07:50, read only. Its last step saved the code as “Table sizes”: a step like any other. The code itself is never shown.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c3 completed at 15:07:50 · 9 steps', slots: z({ 20: 2, 21: 3, 22: 2, 24: 2 }), band: '20-25', railLabel: 'Completed 15:07:50' }),
+        items: [G('steps 245–254 · 15:05', 'Why: “which tables are big enough to matter?”'),
+          R({ tone: 'success', ended: true, reason: 'Find tables over a million rows and their largest indexes', meta: 'code run c3 · steps 246–254 · 1 min 48 s', outcome: 'Completed · 9 done', time: '15:06:02',
+            answer: A([['status', '"completed"'], ['run', '"c3"'], ['result', '[{"table":"order_items", "rows":3019442}, …3 more]'], ['steps', SC(9, 0, 0, 0)]]), answerOpen: true }),
+          Q('ended', 'ran “Tables”', '15:06:03'), Q('ended', 'ran “Row counts”', '15:06:05'), Q('ended', 'described order_items', '15:06:40', 'table', 'muted'), Q('ended', 'described orders', '15:06:52', 'table', 'muted'),
+          Q('ended', 'described products', '15:07:02', 'table', 'muted'), Q('ended', 'ran “Index sizes”', '15:07:20'), Q('ended', 'ran “Largest indexes”', '15:07:30'), Q('ended', 'ran “Unused indexes”', '15:07:40'),
+          D({ icon: 'file', tone: 'success', text: 'saved code “Table sizes” for reuse', time: '15:07:49', sentence: 'Kept inside Jnana; no list or view shows it. Preferences › Agents counts it.', answer: A([['step', '254'], ['status', '"saved"'], ['name', '"Table sizes"']]), runEnd: true, railEnd: true })] },
+      S2: { title: 'A run that calls saved code', note: 'Code run c5 at 15:20:10 ran “Table sizes” with codemode.run. Its steps show like the run’s own, through the same gates; only the run’s line names the saved code.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c5 completed at 15:20:10 · 6 steps', slots: z({ 29: 6 }), band: '29-29', railLabel: 'Completed 15:20:10' }),
+        items: [R({ tone: 'success', ended: true, reason: 'Table sizes for shop-dev again', meta: 'code run c5 · steps 266–271 · runs saved code “Table sizes” · 6 s', outcome: 'Completed · 6 done', time: '15:20:04',
+            answer: A([['status', '"completed"'], ['run', '"c5"'], ['saved_code', '"Table sizes"'], ['result', '[{"table":"order_items", "rows":3021870}, …3 more]'], ['steps', SC(6, 0, 0, 0)]]), answerOpen: true }),
+          Q('ended', 'opened Terminal 2 for the run', '15:20:04', 'terminal', 'agent'), Q('ended', 'ran “Table sizes”', '15:20:05'), Q('ended', 'ran “Row counts”', '15:20:06'), Q('ended', 'described order_items', '15:20:08', 'table', 'muted'), Q('ended', 'described orders', '15:20:09', 'table', 'muted'),
+          E({ run: 'ended', compact: true, icon: 'success', tone: 'success', text: 'ran “Largest indexes”', time: '15:20:10', runEnd: true, railEnd: true })] },
+
+      // Query and file tabs (RaviBot on shop-dev, steps 397–407). The file it works on: reports/monthly_revenue.sql.
+      F9: { title: 'Opens a new query tab (proposed)', note: 'At 17:15:02 RaviBot called open_file with no path: Jnana opens an untitled query tab on shop-dev, as ⌘T would. Proposed, not yet decided: today open_file needs a path or a tab you opened.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 397 · opened Query 3', slots: z({ 29: 1 }), railLabel: '1 step' }),
+        items: [G('step 397 · 17:15', 'Why: “try the revenue query first”'),
+          E({ icon: 'file', tone: 'agent', text: 'opened a new query tab', time: '17:15:02', link: 'Query 3', linkIcon: 'file', detail: '· untitled', sentence: 'Empty, on shop-dev. Nothing is saved until it saves it with a path.',
+            answer: A([['step', '397'], ['handle', '"f3"'], ['path', 'null'], ['title', '"Query 3"'], ['unsaved', 'false'], ['lines', '0']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The new tab, Query 3', strip: { who: 'RaviBot', text: 'is working in this tab with you. Its edits are undone with ⌘Z.', action: '' },
+          editor: { title: 'Query 3', meta: 'untitled · shop-dev', lines: [[1, '', '']] } } },
+      F1: { title: 'Opens a file you keep', note: 'At 17:15:40 RaviBot opened reports/monthly_revenue.sql with open_file. It opens as your tab would, with the agent’s strip on top; the answer gives its text by line.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 398 · opened monthly_revenue.sql', slots: z({ 28: 1, 29: 1 }), railLabel: '2 steps' }),
+        items: [G('step 398 · 17:15', 'Why: “fix the monthly revenue report”'),
+          E({ compact: true, icon: 'file', tone: 'muted', text: 'opened monthly_revenue.sql', time: '17:15:40', link: 'monthly_revenue.sql', linkIcon: 'file',
+            answer: A([['step', '398'], ['handle', '"f4"'], ['path', '"reports/monthly_revenue.sql"'], ['unsaved', 'false'], ['lines', '6'], ['statements', '1'], ['version', '"a91c"']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'Its tab', strip: { who: 'RaviBot', text: 'is working in this file with you. Its edits are undone with ⌘Z.', action: '' },
+          editor: { title: 'monthly_revenue.sql', meta: 'reports · shop-dev', lines: [[1, '-- jnana: Revenue by month', ''], [2, "select date_trunc('month', placed_at) as month,", ''], [3, '       sum(total) as revenue', ''], [4, '  from orders', ''], [5, ' group by 1', ''], [6, ' order by 1;', '']] } } },
+      F3: { title: 'Edits lines: who changed what', note: 'At 17:16:10 RaviBot replaced line 3 with two lines (edit_file, with the version it read). Its new lines stay tinted in the tab until you type or it saves; the row shows the change, and ⌘Z undoes it.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 399 · edited monthly_revenue.sql', slots: z({ 28: 2, 29: 1 }), railLabel: '3 steps' }),
+        items: [G('step 399 · 17:16', 'Why: “leave out cancelled orders”'),
+          E({ icon: 'edit', tone: 'agent', text: 'edited lines 3–4 of monthly_revenue.sql', time: '17:16:10', link: 'monthly_revenue.sql', linkIcon: 'file', detail: '· unsaved',
+            diff: [{ n: 3, sign: '-', text: '       sum(total) as revenue' }, { n: 3, sign: '+', text: "       sum(total) filter (where status <> 'cancelled') as revenue," }, { n: 4, sign: '+', text: '       count(*) as orders' }],
+            answer: A([['step', '399'], ['removed', '1'], ['added', '2'], ['unsaved', 'true'], ['version', '"c02e"']]), railEnd: true })],
+        ctx: { label: 'Its tab: the agent’s lines', strip: { who: 'RaviBot', text: 'is editing this file with you. ⌘Z undoes its edit.', action: '' },
+          editor: { title: 'monthly_revenue.sql ●', meta: 'reports · unsaved', lines: [[1, '-- jnana: Revenue by month', ''], [2, "select date_trunc('month', placed_at) as month,", ''], [3, "       sum(total) filter (where status <> 'cancelled') as revenue,", 'agent'], [4, '       count(*) as orders', 'agent'], [5, '  from orders', ''], [6, ' group by 1', ''], [7, ' order by 1;', '']], foot: 'Lines 3–4 by RaviBot at 17:16:10 · ⌘Z undoes' } } },
+      F4: { title: 'Saves the file', note: 'At 17:16:12 RaviBot saved it (save_file). Quick and done, so compact; the tint on its lines goes with the save, and the file is as on disk.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 400 · saved monthly_revenue.sql', slots: z({ 28: 3, 29: 1 }), railLabel: '4 steps' }),
+        items: [G('steps 399–400 · 17:16', 'Why: “leave out cancelled orders”'),
+          E({ compact: true, icon: 'edit', tone: 'agent', text: 'edited lines 3–4 of monthly_revenue.sql', time: '17:16:10' }),
+          E({ compact: true, icon: 'file', tone: 'success', text: 'saved monthly_revenue.sql', time: '17:16:12', link: 'monthly_revenue.sql', linkIcon: 'file',
+            answer: A([['step', '400'], ['saved', 'true'], ['error', 'null'], ['path', '"reports/monthly_revenue.sql"']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The results’ Activity', act: { tone: 'success', reason: 'Saved monthly_revenue.sql · RaviBot', outcome: 'Saved at 17:16:12 · reports/monthly_revenue.sql' } } },
+      F2: { title: 'Creates a file', note: 'At 17:17:30 RaviBot created fixes/expire_unpaid_orders.sql (open_file with a new path and its text). Every line is its own, so every line carries its tint until you type in it or it saves.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 401 · created expire_unpaid_orders.sql', slots: z({ 27: 4, 29: 1 }), railLabel: '5 steps' }),
+        items: [G('step 401 · 17:17', 'Why: “expire orders unpaid for 90 days”'),
+          E({ icon: 'file', tone: 'agent', text: 'created expire_unpaid_orders.sql', time: '17:17:30', link: 'expire_unpaid_orders.sql', linkIcon: 'file', detail: '· fixes/',
+            sentence: '4 lines, 2 statements: a count, then an UPDATE. Nothing ran.',
+            answer: A([['step', '401'], ['handle', '"f5"'], ['path', '"fixes/expire_unpaid_orders.sql"'], ['lines', '4'], ['statements', '2'], ['unsaved', 'false']]), railEnd: true })],
+        ctx: { label: 'Its new tab', strip: { who: 'RaviBot', text: 'created this file. You can type in it too; its edits are undone with ⌘Z.', action: '' },
+          editor: { title: 'expire_unpaid_orders.sql', meta: 'fixes · shop-dev', lines: [[1, '-- jnana: Unpaid for 90 days', 'agent'], [2, "select count(*) from orders where status = 'pending' and placed_at < now() - interval '90 days';", 'agent'], [3, '-- jnana: Expire them', 'agent'], [4, "update orders set status = 'expired' where status = 'pending' and placed_at < now() - interval '90 days';", 'agent']], foot: 'Created by RaviBot at 17:17:30' } } },
+      F5: { title: 'A code run runs one statement of a file', note: 'Code run c20 at 17:20:05: its step 3 runs statement 1 of monthly_revenue.sql (run_file with statement). The tab shows the statement running and says which run and step; results show below it as when you run it.',
+        head: H({ run: true, title: 'RaviBot is running code', sub: 'Step 3 · Check the fixed report against last month', action: 'Stop code run', slots: z({ 28: 1, 29: 2 }), band: '29-29', live: true, railLabel: 'Running code 6 s' }),
+        items: [G('steps 402–404 · 17:20', 'Why: “does the report match the totals now?”'),
+          R({ reason: 'Check the fixed report against last month', meta: 'code run c20 · steps 402–404 · 6 s', outcome: 'Running code · step 3', time: '17:20:05' }),
+          Q('live', 'read monthly_revenue.sql', '17:20:05', 'file', 'muted'), Q('live', 'ran “Last month from daily_totals”', '17:20:07'),
+          L({ icon: 'clock', tone: 'agent', text: 'is running “Revenue by month” in monthly_revenue.sql', time: '17:20:09', link: 'monthly_revenue.sql', linkIcon: 'file', detail: '· statement 1', runEnd: true, railEnd: true })],
+        ctx: { label: 'monthly_revenue.sql’s tab', strip: { who: 'RaviBot', text: 'Code run c20, step 3: is running this file. Results and Messages show below.', chip: '3 steps · 6 s' },
+          editor: { title: 'monthly_revenue.sql', meta: 'running statement 1', lines: [[1, '-- jnana: Revenue by month', 'run'], [2, "select date_trunc('month', placed_at) as month,", 'run'], [3, "       sum(total) filter (where status <> 'cancelled') as revenue,", 'run'], [4, '       count(*) as orders', 'run']], foot: 'Running 2 s · code run c20, step 3 · RaviBot' } } },
+      F6: { title: 'Runs the file: its write waits for Run it', note: 'At 17:22:10 RaviBot ran expire_unpaid_orders.sql (run_file). Statement 1 ran; the UPDATE waits on the approval card in its terminal on shop-dev, and the file run stops there until you answer. Files can’t be dry-run yet, so the card says so.',
+        head: H({ tone: 'warning', title: 'RaviBot is waiting for your OK', sub: 'Step 405 · a write in Terminal 1', subLink: true, slots: z({ 27: 1, 29: 1 }), railLabel: 'Waiting 20 s' }),
+        items: [G('step 405 · 17:22', 'Why: “expire orders unpaid for 90 days”'),
+          E({ icon: 'clock', tone: 'warning', text: 'wants to run expire_unpaid_orders.sql', time: '17:22:10', link: 'expire_unpaid_orders.sql', linkIcon: 'file', detail: '· 2 statements',
+            sentence: 'Statement 1 ran: 41 rows. Statement 2 is an UPDATE: it waits for you.', pointer: 'Allow or Don’t run in Terminal 1', railEnd: true })],
+        ctx: { label: 'Terminal 1’s approval card', card: { title: 'Run expire_unpaid_orders.sql’s write?', lines: ['UPDATE orders · statement 2 of 2 · not dry-run: files can’t be dry-run yet', 'Statement 1 ran: 41 rows'], buttons: [btn('Don’t run', 'outline', true), btn('Run it', 'primary')] } } },
+      F7: { title: 'Deletes a file: it asks you (proposed)', note: 'At 17:25:00 RaviBot asked to delete reports/old_totals.sql (delete_file, proposed). Like a write, it waits for you: the card is in the file’s tab, opened to ask. Delete moves it to the Trash, so it can be put back; Don’t delete tells it so.',
+        head: H({ tone: 'warning', title: 'RaviBot is waiting for your OK', sub: 'Step 406 · delete a file, in its tab', slots: z({ 26: 1, 29: 1 }), railLabel: 'Waiting 12 s' }),
+        items: [G('step 406 · 17:25', 'Why: “old_totals.sql is replaced by monthly_revenue.sql”'),
+          E({ icon: 'clock', tone: 'warning', text: 'wants to delete old_totals.sql', time: '17:25:00', link: 'old_totals.sql', linkIcon: 'file', detail: '· reports/',
+            sentence: 'Last saved 3 Dec. Delete moves it to the Trash.', pointer: 'Delete or Don’t delete in old_totals.sql', railEnd: true })],
+        ctx: { label: 'old_totals.sql’s tab, opened to ask', card: { title: 'RaviBot wants to delete reports/old_totals.sql', lines: ['It moves to the Trash; you can put it back from there', 'Why: old_totals.sql is replaced by monthly_revenue.sql'], buttons: [btn('Don’t delete', 'outline', true), btn('Delete', 'danger')] } } },
+      F8: { title: 'Releases the file: yours again', note: 'At 17:26:00 RaviBot released monthly_revenue.sql (release_file). The strip goes and the tab is yours alone; it stays open. Compact, as a quick step.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 407 · released monthly_revenue.sql', slots: z({ 26: 2, 29: 1 }), railLabel: '11 steps' }),
+        items: [G('steps 406–407 · 17:25', 'Why: “done with the report”'),
+          E({ compact: true, icon: 'ban', tone: 'muted', text: 'wanted to delete old_totals.sql', time: '17:25:00', stamp: 'You chose Don’t delete at 17:25:21.' }),
+          E({ compact: true, icon: 'release', tone: 'muted', text: 'released monthly_revenue.sql', time: '17:26:00', link: 'monthly_revenue.sql', linkIcon: 'file',
+            answer: A([['released', '"monthly_revenue.sql"'], ['file', '"f4"'], ['opened_by', '"the agent"']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'Its tab, no strip', editor: { title: 'monthly_revenue.sql', meta: 'reports · shop-dev', lines: [[1, '-- jnana: Revenue by month', ''], [2, "select date_trunc('month', placed_at) as month,", ''], [3, "       sum(total) filter (where status <> 'cancelled') as revenue,", '']], foot: 'RaviBot released it at 17:26:00 · yours alone' } } },
+
+      // Table tabs (RaviBot on shop-dev, steps 408–414): orders.
+      T1: { title: 'Opens a table tab (proposed)', note: 'At 17:30:02 RaviBot opened orders on shop-dev (open_table, proposed): the same tab as opening it from the sidebar, with the agent’s strip. Today an agent can only work in a table tab you opened.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 408 · opened orders', slots: z({ 29: 1 }), railLabel: '1 step' }),
+        items: [G('step 408 · 17:30', 'Why: “find the unpaid orders”'),
+          E({ icon: 'table', tone: 'agent', text: 'opened the table orders', time: '17:30:02', link: 'orders', linkIcon: 'table', detail: '· shop-dev',
+            answer: A([['step', '408'], ['handle', '"t1"'], ['table', '"public.orders"'], ['rows', '48210'], ['columns', '["id", "customer_id", "status", "placed_at", "total"]']]), railEnd: true })],
+        ctx: { label: 'The orders tab', strip: { who: 'RaviBot', text: 'is working in this table. You can filter, sort and edit too.', action: '' },
+          grid: { title: 'orders', meta: '48,210 rows', cols: ['id', 'status', 'placed_at', 'total'], widths: '56px 72px minmax(0, 1fr) 64px',
+            rows: [{ cells: ['10398', 'paid', '2026-08-01', '42.00'] }, { cells: ['10412', 'pending', '2026-08-02', '84.00'] }, { cells: ['10419', 'shipped', '2026-08-03', '17.25'] }, { cells: ['10431', 'pending', '2026-08-05', '12.50'] }] } } },
+      T2: { title: 'A code run filters, reads and marks rows', note: 'Code run c21 at 17:31:10. Step 1 sets the filter (table_query): you see the pills change, tinted as the agent’s. Step 2 reads rows (compact). Step 3 marks three rows and leaves a note under the grid.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Code run c21 completed at 17:31:14 · 3 steps', slots: z({ 29: 3 }), band: '29-29', railLabel: 'Completed 17:31:14' }),
+        items: [G('steps 409–411 · 17:31', 'Why: “which unpaid orders are older than 90 days?”'),
+          R({ tone: 'success', ended: true, reason: 'Find unpaid orders older than 90 days and mark them', meta: 'code run c21 · steps 409–411 · 4 s', outcome: 'Completed · 3 done', time: '17:31:10',
+            answer: A([['status', '"completed"'], ['run', '"c21"'], ['result', '{"unpaid":41, "marked":3}'], ['steps', SC(3, 0, 0, 0)]]), answerOpen: true }),
+          Q('ended', 'filtered orders: pending, over 90 days', '17:31:11', 'search', 'muted'), Q('ended', 'read 41 rows of orders', '17:31:12', 'table', 'muted'),
+          D({ icon: 'eye', tone: 'agent', text: 'marked 3 rows of orders', time: '17:31:14', link: 'orders', linkIcon: 'table', sentence: 'No payment row at all, and over 120 days old.', answer: A([['step', '411'], ['marked', '3']]), runEnd: true, railEnd: true })],
+        ctx: { label: 'The orders tab', strip: { who: 'RaviBot', text: 'Code run c21, step 3: is working in this table. You can filter, sort and edit too.', chip: '3 steps · 4 s', action: '' },
+          grid: { title: 'orders', meta: '41 of 48,210 rows', pills: ['status = pending', 'placed_at < 90 days ago', 'placed_at ↑'], pillsAgent: true, cols: ['id', 'status', 'placed_at', 'total'], widths: '56px 72px minmax(0, 1fr) 64px',
+            rows: [{ cells: ['10412', 'pending', '2026-08-02', '84.00'], mark: true }, { cells: ['10431', 'pending', '2026-08-05', '12.50'], mark: true }, { cells: ['10457', 'pending', '2026-08-11', '230.10'], mark: true }, { cells: ['10502', 'pending', '2026-08-19', '9.99'] }],
+            note: 'No payment at all, over 120 days old' } } },
+      T5: { title: 'Edits cells: they wait for your Review', note: 'At 17:33:00 RaviBot set status to expired on the three marked rows (table_edit). Nothing is written: the cells wait unsaved, tinted, and it asks you to review them (table_review). Only you apply them.',
+        head: H({ tone: 'warning', title: 'RaviBot is waiting for your Review', sub: 'Step 413 · 3 changes, in the orders tab', slots: z({ 27: 2, 29: 1 }), railLabel: 'Waiting 40 s' }),
+        items: [G('steps 412–413 · 17:33', 'Why: “expire the three with no payment”'),
+          E({ compact: true, icon: 'edit', tone: 'agent', text: 'edited 3 cells of orders', time: '17:33:00', link: 'orders', linkIcon: 'table',
+            answer: A([['step', '412'], ['unsaved_changes', '3'], ['hint', '"Nothing is written yet. Call table_review so the user can apply them."']]) }),
+          E({ icon: 'clock', tone: 'warning', text: 'asked you to review 3 changes', time: '17:33:02', sentence: '3 rows of orders: status pending → expired. Nothing is written until you apply.', pointer: 'Review in the orders tab', railEnd: true })],
+        ctx: { label: 'The orders tab', strip: { who: 'RaviBot', text: 'asked you to review its 3 changes.', action: 'Review' },
+          grid: { title: 'orders ●', meta: '3 unsaved', pills: ['status = pending', 'placed_at < 90 days ago'], pillsAgent: true, cols: ['id', 'status', 'placed_at', 'total'], widths: '56px 72px minmax(0, 1fr) 64px',
+            rows: [{ cells: ['10412', 'pending', '2026-08-02', '84.00'], mark: true, edits: { 1: 'expired' } }, { cells: ['10431', 'pending', '2026-08-05', '12.50'], mark: true, edits: { 1: 'expired' } }, { cells: ['10457', 'pending', '2026-08-11', '230.10'], mark: true, edits: { 1: 'expired' } }, { cells: ['10502', 'pending', '2026-08-19', '9.99'] }],
+            foot: '3 changes by RaviBot, not written · Review applies them in one transaction' } } },
+      T6: { title: 'You review and apply', note: 'You opened Review at 17:34:05 and chose Apply at 17:34:12: one transaction, 3 rows written. The review step gets your stamp, and RaviBot is told how it ended.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 413 · you applied its 3 changes', slots: z({ 27: 2, 29: 1 }), railLabel: 'Applied 17:34:12' }),
+        items: [G('steps 412–413 · 17:33', 'Why: “expire the three with no payment”'),
+          E({ compact: true, icon: 'edit', tone: 'agent', text: 'edited 3 cells of orders', time: '17:33:00' }),
+          E({ icon: 'success', tone: 'success', text: 'asked you to review 3 changes', time: '17:33:02', link: 'orders', linkIcon: 'table', stamp: 'You applied them at 17:34:12, in the orders tab.', facts: 'Result=3 rows written',
+            answer: A([['step', '413'], ['status', '"applied"'], ['review', '{"outcome":"applied", "at":"17:34:12", "rows_written":3}'], ['unsaved_changes', '0']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The results’ Activity', act: { tone: 'success', reason: 'Asked you to review 3 changes · RaviBot', outcome: 'Applied by you at 17:34:12 · 3 rows written' } } },
+      T7: { title: 'Exports what the tab shows', note: 'At 17:35:20 RaviBot exported the filtered rows (export) to shop-dev’s exports folder. Done and quick, so compact, with the file as its link.',
+        head: H({ tone: 'success', title: 'RaviBot is active', sub: 'Step 414 · exported orders', slots: z({ 27: 2, 28: 1, 29: 1 }), railLabel: '7 steps' }),
+        items: [G('step 414 · 17:35', 'Why: “send finance the expired list”'),
+          E({ compact: true, icon: 'download', tone: 'success', text: 'exported 41 rows of orders', time: '17:35:20', link: 'orders.csv', linkIcon: 'download',
+            answer: A([['status', '"done"'], ['exported_rows', '41'], ['path', '"exports/orders.csv"'], ['bytes', '3218'], ['block', 'null']]), answerOpen: true, railEnd: true })],
+        ctx: { label: 'The results’ Activity', act: { tone: 'success', reason: 'Exported to exports/orders.csv · RaviBot', outcome: 'Done at 17:35:20 · 41 rows · 3.2 KB' } } }
+    };
+    ['O1', 'O2', 'O3', 'O4'].forEach((id, i) => { CASES[id] = outcome(id, ['refused', 'declined', 'dry', 'db'][i], true); });
+    ['O5', 'O6', 'O7', 'O8'].forEach((id, i) => { CASES[id] = outcome(id, ['refused', 'declined', 'dry', 'db'][i], false); });
+
+    const id = this.props.case ?? 'L1';
+    const raw = CASES[id] || CASES.L1;
+    const c = Object.assign({ id, conn: 'shop-dev', agent: 'RaviBot', items: [] }, raw);
+    c.hasHead = !!raw.head;
+    const h = raw.head || H({});
+    const ctx = raw.ctx || null;
+    c.hasCtx = !!ctx;
+    const line = (tx, strong) => ({ t: tx, style: 'font-size: 12px; line-height: 17px; color: ' + (strong ? t.fg : t.mutedFg) + ';' });
+    const x = { label: '', hasStrip: false, strip: { who: '', text: '', chip: '' }, hasCard: false, card: { title: '', lines: [], hasField: false, fieldLabel: '', fieldValue: '', buttons: [] }, hasTerm: false, term: [], hasAct: false, act: { tone: 'muted', reason: '', outcome: '' },
+      hasDetails: false, details: { name: 'RaviBot', renaming: false, value: '', error: '', named: '' }, hasBar: false, bar: [],
+      hasEditor: false, editor: { title: '', meta: '', lines: [], foot: '', hasFoot: false }, hasGrid: false, grid: { title: '', meta: '', cols: [], rows: [], pills: [], hasPills: false, note: '', hasNote: false, foot: '', hasFoot: false, headStyle: '' } };
+    // A waiting card is tinted Warning; a dialog (neutral) is a plain popover surface.
+    x.cardStyle = 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + t.tone.warning.line + '; background: ' + t.tone.warning.faint + ';';
+    if (ctx) {
+      x.label = ctx.label || '';
+      if (ctx.strip) { x.hasStrip = true; x.strip = Object.assign({ action: 'Stop code run' }, ctx.strip); x.strip.hasAction = !!x.strip.action; x.strip.hasRow2 = !!(x.strip.action || x.strip.chip); }
+      // A file tab, drawn as context: lines the agent changed carry its tint and a 2 px Agent bar (who changed them).
+      if (ctx.editor) {
+        x.hasEditor = true;
+        x.editor = { title: ctx.editor.title, meta: ctx.editor.meta || '', foot: ctx.editor.foot || '', hasFoot: !!ctx.editor.foot,
+          lines: ctx.editor.lines.map(([n, text, mark]) => ({ n: String(n), text,
+            style: 'display: grid; grid-template-columns: 22px 2px minmax(0, 1fr); column-gap: 6px; padding: 0 8px 0 4px; background: ' + (mark === 'agent' ? t.tone.agent.tint : mark === 'run' ? t.tone.success.faint : 'transparent') + ';',
+            bar: 'align-self: stretch; background: ' + (mark === 'agent' ? t.primary : mark === 'run' ? t.green : 'transparent') + ';',
+            textStyle: 'white-space: pre; overflow: hidden; text-overflow: ellipsis; color: ' + (/^\s*--/.test(text) ? t.mutedFg : t.fg) + ';' })) };
+      }
+      // A table tab, drawn as context: filter pills, the grid, rows the agent marked (Agent tint) and cells it
+      // edited (pending: Warning tint, the old value struck through), the agent's note under the grid.
+      if (ctx.grid) {
+        const g = ctx.grid;
+        const cols = 'display: grid; grid-template-columns: ' + (g.widths || g.cols.map(() => 'minmax(0, 1fr)').join(' ')) + '; column-gap: 8px; padding: 0 8px;';
+        x.hasGrid = true;
+        x.grid = { title: g.title, meta: g.meta || '', cols: g.cols, note: g.note || '', hasNote: !!g.note, foot: g.foot || '', hasFoot: !!g.foot,
+          pills: (g.pills || []).map(p => ({ t: p, style: 'display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11.5px; background: ' + (g.pillsAgent ? t.tone.agent.tint : t.muted) + '; color: ' + t.fg + '; white-space: nowrap;' })),
+          hasPills: !!(g.pills && g.pills.length),
+          headStyle: cols + ' font-size: 11.5px; line-height: 22px; font-weight: 500; color: ' + t.mutedFg + '; border-bottom: 1px solid ' + t.border + ';',
+          rows: g.rows.map(r => ({ style: cols + ' font-family: ' + t.mono + '; font-size: 11.5px; line-height: 22px; font-variant-ligatures: none; border-bottom: 1px solid ' + t.border + '; background: ' + (r.mark ? t.tone.agent.tint : 'transparent') + ';' + (r.mark ? ' box-shadow: inset 2px 0 0 ' + t.primary + ';' : ''),
+            cells: r.cells.map((v, i) => {
+              const ed = r.edits && r.edits[i] !== undefined;
+              return { t: ed ? r.edits[i] : v, style: 'min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' + (ed ? ' margin: 0 -4px; padding: 0 4px; background: ' + t.tone.warning.tint + '; color: ' + t.fg + '; font-weight: 500;' : ' color: ' + t.fg + ';') };
+            }) })) };
+      }
+      if (ctx.card) { x.hasCard = true; x.card = Object.assign({ hasField: false, fieldLabel: '', fieldValue: '' }, ctx.card, { lines: ctx.card.lines.map((l, i) => line(l, !ctx.card.neutral || i === 0)) }); }
+      if (ctx.card && ctx.card.neutral) x.cardStyle = 'display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + ';';
+      if (ctx.details) { x.hasDetails = true; x.details = Object.assign({}, x.details, ctx.details); }
+      if (ctx.term) { x.hasTerm = true; x.term = ctx.term.map(l => ({ t: l, style: 'font-family: ' + t.mono + '; font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';' })); }
+      if (ctx.act) { x.hasAct = true; x.act = ctx.act; }
+      if (ctx.bar) { x.hasBar = true; x.bar = ctx.bar; }
+    }
+    return {
+      theme, c, h, x,
+      s: {
+        card: 'width: 370px; display: flex; flex-direction: column; gap: 10px; font-family: ' + t.sans + '; color: ' + t.fg + '; font-size: 13px; line-height: 20px;',
+        cap: 'display: flex; flex-direction: column; gap: 2px; min-height: 76px;',
+        capTop: 'display: flex; align-items: baseline; gap: 8px;',
+        tag: 'flex: none; padding: 0 6px; border-radius: 4px; font-size: 11.5px; line-height: 18px; font-weight: 600; color: ' + t.primary + '; background: ' + t.sel + '; font-variant-numeric: tabular-nums;',
+        title: 'font-weight: 600; line-height: 19px;',
+        note: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        panel: 'display: flex; flex-direction: column; border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.chrome + ';',
+        list: 'display: flex; flex-direction: column; gap: 1px; padding: 8px 6px 4px;',
+        group: 'margin-top: 4px;',
+        ctx: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; border-top: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+        ctxLabel: 'font-size: 11.5px; line-height: 16px; font-weight: 500; color: ' + t.mutedFg + ';',
+        strip: 'display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; background: ' + t.tone.agent.faint + '; font-size: 12.5px;',
+        stripRow: 'display: flex; align-items: baseline; gap: 8px; min-width: 0;',
+        stripRow2: 'display: flex; align-items: center; gap: 8px; min-width: 0;',
+        who: 'flex: none; font-weight: 500; color: ' + t.primary + ';',
+        stripText: 'flex: 1; min-width: 0; line-height: 17px;',
+        chip: 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; font-size: 12px; white-space: nowrap;',
+        cardBox: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + t.tone.warning.line + '; background: ' + t.tone.warning.faint + ';',
+        fieldRow: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        field: 'height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 400 13px ' + t.sans + ';',
+        btns: 'display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px;',
+        term: 'padding: 6px 10px; border-radius: 6px; background: ' + t.chrome + ';',
+        bar: 'display: flex; flex-direction: column; gap: 6px;',
+        pill: 'display: flex; align-items: center; gap: 6px; min-width: 0; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + '; font-size: 12px; white-space: nowrap; overflow: hidden;',
+        act: 'display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 6px; background: ' + t.sel + ';',
+        actReason: 'font-size: 12.5px; line-height: 18px; color: ' + t.fg + ';',
+        actOut: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        ed: 'display: flex; flex-direction: column; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; overflow: hidden; font-family: ' + t.mono + '; font-size: 11.5px; line-height: 19px; font-variant-ligatures: none;',
+        edTab: 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-family: ' + t.sans + '; font-size: 12px;',
+        edTitle: 'font-weight: 500; color: ' + t.fg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+        mutedXs: 'margin-left: auto; flex: none; font-size: 11.5px; color: ' + t.mutedFg + ';',
+        edN: 'text-align: right; color: ' + t.faint + ';',
+        edFoot: 'padding: 4px 8px; border-top: 1px solid ' + t.border + '; font-family: ' + t.sans + '; font-size: 11.5px; line-height: 16px; color: ' + t.mutedFg + '; background: ' + t.chrome + ';',
+        pills: 'display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px; border-bottom: 1px solid ' + t.border + '; font-family: ' + t.sans + ';',
+        cell: 'min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+        gridNote: 'display: flex; align-items: center; gap: 6px; padding: 5px 8px; font-family: ' + t.sans + '; font-size: 12px; line-height: 17px; color: ' + t.fg + '; background: ' + t.tone.agent.faint + ';'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

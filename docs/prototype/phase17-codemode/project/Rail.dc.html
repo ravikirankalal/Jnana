@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The step rail with code runs</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div>
+    <h1 style="{{s.h1}}">The step rail: a code run is one band</h1>
+    <div style="{{s.muted}}">Code run c4 on the Agent activity header’s rail (StepRail with its new run band) at each moment of the story. 30 slots of 20 s, the last 10 minutes, newest on the right. Drawn at 3x; actual size at the right.</div>
+  </div>
+  <div style="flex: 1; min-height: 0; display: flex; gap: 40px">
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+      <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+        <div style="display: flex; gap: 20px; align-items: flex-end">
+          <div style="flex: none; width: 170px; padding-bottom: 2px">
+            <div style="display: flex; align-items: center; gap: 8px; font-weight: 500">
+              <sc-if value="{{r.isRun}}" hint-placeholder-val="{{ true }}"><dc-import name="RunMark" tone="{{r.tone}}" ended="{{r.ended}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if>
+              <sc-if value="{{r.isDot}}" hint-placeholder-val="{{ false }}"><dc-import name="StatusDot" tone="{{r.tone}}" ring="{{r.ring}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>
+              {{r.name}}
+            </div>
+            <div style="{{s.small}}">{{r.when}}</div>
+          </div>
+          <div style="flex: none; display: flex; flex-direction: column; gap: 6px">
+            <div style="width: 540px; height: 48px; overflow: hidden">
+              <div style="width: 180px; transform: scale(3); transform-origin: top left">
+                <dc-import name="StepRail" theme="{{theme}}" slots="{{r.slots}}" run="{{r.band}}" run-waits="{{r.waits}}" run-live="{{r.live}}" label="" hint-size="180px,16px"></dc-import>
+              </div>
+            </div>
+            <div style="{{s.caption}}">{{r.caption}}</div>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+    <div style="flex: none; width: 390px; display: flex; flex-direction: column; gap: 16px">
+      <section aria-label="How to read it" style="{{s.card}}">
+        <div style="font-weight: 600">How to read it</div>
+        <sc-for list="{{legend}}" as="g" hint-placeholder-count="5">
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <dc-import name="StepRail" theme="{{theme}}" slots="{{g.slots}}" run="{{g.band}}" run-waits="{{g.waits}}" run-live="{{g.live}}" label="{{g.name}}" hint-size="360px,16px"></dc-import>
+            <div style="{{s.small}}">{{g.text}}</div>
+          </div>
+        </sc-for>
+      </section>
+      <section aria-label="Actual size" style="{{s.card}}">
+        <div style="font-weight: 600">Actual size, in the Agent activity header</div>
+        <div style="{{s.frame}}">
+          <dc-import name="StatusHeader" theme="{{theme}}" context="shop-dev" tone="agent" run="true" title="RaviBot is running code" sub="Step 6 · Expire stale pending orders that were never paid" sub-link="false" action="Stop code run" slots="{{runSlots}}" rail-label="Running code 56 s" rail-run="27-29" rail-run-waits="" rail-run-live="true" hold="" allow="" hint-size="360px,120px"></dc-import>
+        </div>
+        <div style="{{s.small}}">The RunMark before the title is the run’s mark everywhere: this header, the terminal strip’s chip and the status bar pill. Stop code run is this header’s action and the strip’s; the log holds no button that acts.</div>
+      </section>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const t = window.JN.theme(theme);
+    const z = (m) => { const a = new Array(30).fill(0); Object.keys(m).forEach(k => { a[Number(k)] = m[k]; }); return a.join(','); };
+    const run = (o) => Object.assign({ isRun: true, isDot: false, ring: false, ended: false, band: '', waits: '', live: false }, o);
+    const rows = [
+      run({ isRun: false, isDot: true, tone: 'success', name: 'Direct calls', when: '15:11:20 · before the run', slots: z({ 22: 1, 25: 2, 29: 1 }),
+        caption: 'Unchanged from phase 16: a tick per 20 s slot with steps, its height how many. Steps 256 and 257 were direct calls.' }),
+      run({ tone: 'agent', name: 'Running code', when: '15:12:21 · Main', slots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }), band: '27-29', live: true,
+        caption: 'Code run c4 is one band from its start, 56 s ago, to now; its steps are ticks on it. The bright right edge is now. Direct calls before it stay grey.' }),
+      run({ tone: 'agent', name: 'Quiet, still live', when: '15:12:05 · step 5 running', slots: z({ 22: 1, 23: 1, 27: 4 }), band: '27-29', live: true,
+        caption: 'Step 5’s statement has run for 25 s. No new ticks, but the band keeps growing at the bright edge, so a busy run never reads as idle.' }),
+      run({ tone: 'warning', name: 'Waiting for you', when: '15:13:53 · Waiting', slots: z({ 18: 2, 22: 2, 23: 3, 25: 3 }), band: '22-29', waits: '25-29', live: true,
+        caption: 'Step 8 is behind the Allow card. The slots it has waited, 1 min 30 s, take the Warning tone, and the band grows until you answer or stop it.' }),
+      run({ tone: 'muted', ended: true, name: 'Stopped by you', when: '15:14:17 · Stopped', slots: z({ 16: 2, 20: 4, 21: 1, 23: 3 }), band: '20-29', waits: '23-29',
+        caption: 'The band ends where the run ended, 15:14:05, and goes Muted, wait included. A run that completes, hits a limit or errors ends the same way.' }),
+      run({ tone: 'muted', ended: true, name: 'Released', when: '15:12:10 · Released', slots: z({ 23: 2, 27: 1, 28: 4 }), band: '27-29',
+        caption: 'You released shop-dev at 15:12:05; the run ended with the hold, step 5 cancelled after 25 s.' }),
+      run({ tone: 'muted', ended: true, name: 'RaviBot left', when: '15:13:50 · Left', slots: z({ 17: 2, 21: 4, 22: 1, 24: 3 }), band: '21-29', waits: '24-29',
+        caption: 'RaviBot left at 15:13:40 with step 8 waiting. The run stopped at once: the band ends there and goes Muted, as when you stop it.' })
+    ];
+    const legend = [
+      { name: 'Tick', text: 'A 20 s slot with steps; its height is how many.', slots: z({ 20: 1, 24: 2, 28: 3 }), band: '', waits: '', live: false },
+      { name: 'Band', text: 'A code run from its start; ticks on it are its steps, bare stretches are the run alive with no new step.', slots: z({ 23: 1, 26: 2, 28: 1 }), band: '22-29', waits: '', live: true },
+      { name: 'Warning', text: 'A card or a statement of the run waits for you.', slots: z({ 23: 2 }), band: '22-29', waits: '25-29', live: true },
+      { name: 'Bright edge', text: 'Now: the run is still alive (2 px right edge while live, 1 px once ended).', slots: z({ 28: 1 }), band: '26-29', waits: '', live: true },
+      { name: 'Muted', text: 'The run has ended, however it ended.', slots: z({ 23: 1, 25: 2 }), band: '22-28', waits: '', live: false }
+    ];
+    return {
+      theme, rows, legend, runSlots: z({ 22: 1, 23: 1, 27: 5, 29: 1 }),
+      s: {
+        root: 'width: 1280px; height: 960px; box-sizing: border-box; padding: 28px 40px; display: flex; flex-direction: column; gap: 20px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        h1: 'margin: 0; font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'color: ' + t.mutedFg + ';',
+        small: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        caption: 'width: 540px; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+        card: 'display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+        frame: 'margin: 0 -6px; border: 1px solid ' + t.border + '; border-radius: 6px; overflow: hidden;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

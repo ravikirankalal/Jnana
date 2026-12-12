@@ -26,7 +26,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::code::TOOLS.contains(&name) || super::identity::TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name) || super::result_tools::TOOLS.contains(&name) || super::table_tools::TOOLS.contains(&name) || super::wait_tools::TOOLS.contains(&name) || super::check_tools::TOOLS.contains(&name) || super::catalog_tools::TOOLS.contains(&name) || super::reconnect::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -179,6 +179,10 @@ async fn run_tool(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &m
 }
 
 async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    // 17b: codemode, and wait or stop on a code run.
+    if let Some(res) = Box::pin(super::code::intercept(client, tool, args, t, cx)).await {
+        return res;
+    }
     // 14b: async: true runs a waiting tool as a request of the session.
     if super::requests::wants_request(tool, args) {
         return super::wait_tools::start_request(client, tool, args, t, cx);
@@ -191,6 +195,8 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
     }
     match tool {
         "list_connections" => Ok(cx.update(|cx| list_connections(client, cx))),
+        // 17g: names the session (the gate before every other tool is the hub's).
+        "register" => cx.update(|cx| super::register_call(client, args, cx)),
         "open_terminal" => open_terminal(client, args, t, cx).await,
         "run" => run_input(client, args, t, cx).await,
         "read_terminal" => {
@@ -593,7 +599,8 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     let wait_ms = args.get("wait_ms").and_then(Value::as_u64);
     // Phase 14: Always allow is per client: its name and program.
     let program = cx.update(|cx| Hub::global(cx).read(cx).client_of(client)).map(|(_, path)| path).unwrap_or_default();
-    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &program, &reason, &profile, access, wait_ms, t, cx).await? {
+    let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| name.clone());
+    if let super::turn_on::Turned::NeedsUser(answer) = super::turn_on::ensure(&name, &shown, &program, &reason, &profile, access, wait_ms, t, cx).await? {
         return Ok(answer);
     }
     // The access as it is now, after the turn-on dialog: the terminal's
@@ -1174,7 +1181,8 @@ pub(super) async fn gate(client: ClientId, connection: Uuid, args: &Value, t: &T
     let access = cx.update(|cx| AppPrefs::global(cx).prefs().agents.access_to(&profile));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     // Never waits on the dialog: the agent calls again (14b).
-    match super::turn_on::ensure(&name, &program, &reason, &profile, access, None, t, cx).await? {
+    let shown = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| name.clone());
+    match super::turn_on::ensure(&name, &shown, &program, &reason, &profile, access, None, t, cx).await? {
         super::turn_on::Turned::On => Ok(None),
         super::turn_on::Turned::NeedsUser(answer) => Ok(Some(answer)),
     }
@@ -1918,7 +1926,7 @@ pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confir
         format!("{} not committed yet ({} changed)", if writes == 1 { "1 write is".to_string() } else { format!("{writes} writes are") }, jnana_terminal::write_report::rows_word(rows))
     };
     let message = if confirms {
-        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks. Call wait_transaction to learn how it ended; don't ask_user whether they committed.")
+        format!("{what}. Confirm commits is on for this connection, so the user commits or rolls back in Jnana (the Commit bar). Nothing is saved until then; don't send COMMIT yourself unless the user asks. Call wait_transaction to learn how it ended.")
     } else {
         format!("{what}. Send COMMIT to save it or ROLLBACK to undo it.")
     };
@@ -1927,7 +1935,7 @@ pub(super) fn open_transaction(writes: usize, uncounted: bool, rows: u64, confir
     } else {
         json!({ "open": true, "writes": writes, "rows_changed": rows, "waits_for_user": confirms, "message": message })
     };
-    // 14a: the hand-off goes through wait_transaction, never ask_user.
+    // 14a: the hand-off goes through wait_transaction.
     if confirms {
         out["next"] = json!("wait_transaction");
     }
@@ -2588,7 +2596,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Run it, on every access level (read_write too). On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next), never ask_user, to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Run it, on every access level (read_write too). On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next) to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2630,6 +2638,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
     ]
     .into_iter()
+    .chain(super::identity::tool_list())
     .chain(super::collab_tools::tool_list())
     .chain(super::object_tools::tool_list())
     .chain(super::file_tools::tool_list())
@@ -2777,7 +2786,7 @@ mod tests {
         assert!(message.starts_with("1 write is not committed yet (5 rows changed)"), "{message}");
         assert!(message.contains("Commit bar") && message.contains("don't send COMMIT yourself"), "{message}");
         assert_eq!(waits["next"], json!("wait_transaction"), "14a");
-        assert!(message.contains("Call wait_transaction") && message.contains("don't ask_user"), "{message}");
+        assert!(message.contains("Call wait_transaction") && !message.contains("ask_user"), "{message}");
 
         let own = open_transaction(2, false, 1, false);
         assert_eq!(own["waits_for_user"], json!(false));
@@ -2937,7 +2946,7 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).chain(super::super::reconnect::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::identity::TOOLS.iter()).chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).chain(super::super::result_tools::TOOLS.iter()).chain(super::super::table_tools::TOOLS.iter()).chain(super::super::wait_tools::TOOLS.iter()).chain(super::super::check_tools::TOOLS.iter()).chain(super::super::catalog_tools::TOOLS.iter()).chain(super::super::reconnect::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         // Canvas terminal-offline: reconnect always says why.
         let reconnect = list.iter().find(|t| t["name"] == "reconnect").unwrap();

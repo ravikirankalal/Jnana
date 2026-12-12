@@ -297,6 +297,12 @@ pub struct RunRequest {
     /// script as sent (split order): History and Activity keep each with
     /// its statement. The recorded SQL never holds the `-- jnana:` line.
     pub names: Vec<RunName>,
+    /// The agent this run is for, when an agent's step runs on a session
+    /// that is not its own (a query or table tab, phase 17i): stamped on
+    /// the run's Activity and History rows in place of the session's own
+    /// agent tag (name, reason, registered name, code run and step).
+    /// `None`: the session's tag, if any, as before.
+    pub agent: Option<crate::AgentNote>,
 }
 
 /// A statement's name for History (phase 12).

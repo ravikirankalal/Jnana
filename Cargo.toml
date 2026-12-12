@@ -39,8 +39,12 @@ parking_lot = "0.12"
 log = "0.4"
 # SQL pretty-printer for Format SQL (pure Rust, small).
 sqlformat = "0.3.5"
+# Code mode's sandbox (phase 17): QuickJS, embedded; no file, network or
+# process API unless Jnana adds one (it adds none). Only crates/codemode uses it.
+rquickjs = { version = "=0.15.0", features = ["futures", "macro"] }
 
 jnana-db = { path = "crates/db" }
+jnana-codemode = { path = "crates/codemode" }
 
 # sqlx-mysql 0.9.1 with the statement's warning count exposed, so the terminal
 # shows MariaDB warnings only when a statement raised some (project owner,
@@ -63,6 +67,8 @@ gpui-pre-platform = { opt-level = 3 }
 rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
+# QuickJS's C engine: optimised so code runs aren't slow in debug builds.
+rquickjs-sys = { opt-level = 3 }
 
 [profile.release]
 lto = "thin"

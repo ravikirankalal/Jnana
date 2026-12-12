@@ -410,8 +410,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx))).await
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)));
+            crate::as_run_of(agent, run).await
         })
     }
 
@@ -425,8 +427,9 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx)).await
+            crate::as_run_of(agent, UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx))).await
         })
     }
 
@@ -435,8 +438,10 @@ impl UserSession {
         let script = script.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req))).await
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.script_as(gate::Source::Typed, &script, row_limit, req)));
+            crate::as_run_of(agent, run).await
         })
     }
 
@@ -462,8 +467,10 @@ impl UserSession {
         let typed = typed.map(str::to_string);
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req))).await
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.console_as(&stmt, typed.as_deref(), row_limit, req)));
+            crate::as_run_of(agent, run).await
         })
     }
 
@@ -620,8 +627,9 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req)).await
+            crate::as_run_of(agent, UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req))).await
         })
     }
 
@@ -637,15 +645,18 @@ impl UserSession {
         let src = src.to_string();
         let file = req.run_source();
         let names = Arc::new(req.names.clone());
+        let agent = req.agent.clone();
         self.start_owned(move |s| async move {
-            RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req))).await
+            let run = RUN_SOURCE.scope(file, RUN_NAMES.scope(names, s.statement_at(&src, cursor, row_limit, req)));
+            crate::as_run_of(agent, run).await
         })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
     pub fn start_explain(self: &Arc<Self>, sql_text: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>) {
         let sql_text = sql_text.to_string();
-        self.start_owned(move |s| async move { s.explain(&sql_text, analyze, req).await })
+        let agent = req.agent.clone();
+        self.start_owned(move |s| async move { crate::as_run_of(agent, s.explain(&sql_text, analyze, req)).await })
     }
 
     /// Whether the current owned run (if any) may send its next statement.
@@ -975,6 +986,24 @@ impl UserSession {
     pub fn set_agent_reason(&self, reason: Option<&str>) {
         if let Some(tag) = &self.agent_tag {
             tag.set_reason(reason);
+        }
+    }
+
+    /// The name the agent's session registered ("RaviBot", phase 17g): kept
+    /// with every Activity and history row it makes from now on (a rename
+    /// applies to later rows only). Nothing on a user's session.
+    pub fn set_agent_name(&self, name: Option<&str>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_agent_name(name);
+        }
+    }
+
+    /// The code run step the agent's next statements belong to (phase 17f),
+    /// kept with their Activity and history rows; `None` once the step (or
+    /// the run) is over. Nothing on a user's session.
+    pub fn set_code_step(&self, step: Option<crate::agents::code_runs::CodeStepRef>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_code_step(step);
         }
     }
 
@@ -1345,6 +1374,7 @@ impl UserSession {
                 captured,
                 sink.columns(),
                 self.current_schema(),
+                crate::current_run_agent().or_else(|| self.agent_tag.as_ref().and_then(|t| t.active_note())),
             );
         }
         match input.bound {

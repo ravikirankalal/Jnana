@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AgentDetails</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div role="dialog" aria-label="{{aria}}" style="{{s.pop}}">
+  <div style="{{s.head}}">
+    <dc-import name="AgentMark" agent="{{name}}" theme="{{theme}}" hint-size="16px,16px"></dc-import>
+    <span style="{{s.name}}">{{name}}</span>
+    <span style="{{s.kind}}">agent</span>
+  </div>
+  <dc-import name="FactList" items="{{facts}}" theme="{{theme}}" hint-size="276px,140px"></dc-import>
+  <div style="{{s.foot}}">{{footNote}}</div>
+  <sc-if value="{{renaming}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.rename}}">
+      <label for="agent-new-name" style="{{s.label}}">New name</label>
+      <input id="agent-new-name" type="text" value="{{value}}" aria-invalid="{{invalid}}" aria-describedby="agent-name-rule" style="{{s.input}}">
+      <div id="agent-name-rule" style="{{s.rule}}">{{rule}}</div>
+      <div style="{{s.btns}}">
+        <dc-import name="Button" label="Cancel" variant="outline" theme="{{theme}}" hint-size="64px,24px"></dc-import>
+        <dc-import name="Button" label="Rename" variant="primary" theme="{{theme}}" hint-size="72px,24px"></dc-import>
+      </div>
+    </div>
+  </sc-if>
+  <sc-if value="{{notRenaming}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.btnsLeft}}"><dc-import name="Button" label="Rename…" variant="outline" theme="{{theme}}" hint-size="80px,24px"></dc-import></div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"name":{"editor":"text","default":"RaviBot"},"program":{"editor":"text","default":"Claude Code"},"path":{"editor":"text","default":"/usr/local/bin/claude"},"folder":{"editor":"text","default":"/Users/ravi/work/shop-api"},"purpose":{"editor":"text","default":"Tidy up stale orders"},"started":{"editor":"text","default":"14:31:02 today"},"session":{"editor":"text","default":"as_7f3a91c2"},"holds":{"editor":"text","default":"shop-dev, Terminal 1"},"named":{"editor":"text","default":""},"renaming":{"editor":"boolean","default":false},"value":{"editor":"text","default":""},"error":{"editor":"text","default":""},"theme":{"editor":"text","default":"dark"},"$preview":{"width":300,"height":300}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const p = this.props;
+    // New for phase 17, waiting for review. The details of an agent, shown only when asked:
+    // a kit Popover opened from the agent's name or AgentMark (click, or hover after a delay).
+    // Program and folder are what Jnana read from the agent's process, never what the agent said.
+    const name = p.name ?? 'RaviBot';
+    const facts = [
+      ['Program', (p.program ?? 'Claude Code')],
+      ['Path', (p.path ?? '/usr/local/bin/claude'), 'mono'],
+      ['Folder', (p.folder ?? '/Users/ravi/work/shop-api'), 'mono'],
+      ['Purpose', p.purpose ?? 'Tidy up stale orders'],
+      ['Started', (p.started ?? '14:31:02 today')],
+      ['Session id', (p.session ?? 'as_7f3a91c2'), 'mono'],
+      ['Holds', p.holds ?? 'shop-dev, Terminal 1']
+    ];
+    if (p.named) facts.push(['Named', p.named]);
+    const items = facts.filter(f => f[1]).map(f => f.join('=')).join('; ');
+    const renaming = p.renaming === true || p.renaming === 'true';
+    const err = p.error ?? '';
+    const bad = err !== '';
+    const ring = bad ? t.tone.danger.line : t.tone.agent.line;
+    return {
+      theme, name, facts: items, renaming, notRenaming: !renaming,
+      aria: 'About ' + name, value: p.value || name, invalid: bad ? 'true' : 'false',
+      rule: bad ? err : 'One word ending in Bot: letters and digits, up to 20.',
+      footNote: 'Jnana read the program, path and folder from the agent’s process; the agent gave its name and purpose.',
+      s: {
+        pop: 'width: 300px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: 0 8px 24px rgba(0,0,0,0.3); font-family: ' + t.sans + '; color: ' + t.fg + ';',
+        head: 'display: flex; align-items: center; gap: 8px;',
+        name: 'font-size: 13px; line-height: 20px; font-weight: 600;',
+        kind: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        foot: 'font-size: 11.5px; line-height: 16px; color: ' + t.mutedFg + ';',
+        rename: 'display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid ' + t.border + ';',
+        label: 'font-size: 12px; font-weight: 500;',
+        input: 'height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + ring + '; background: ' + t.bg + '; color: ' + t.fg + '; font: 400 13px ' + t.sans + '; box-shadow: 0 0 0 2px ' + (bad ? t.tone.danger.tint : t.tone.agent.tint) + ';',
+        rule: 'font-size: 11.5px; line-height: 16px; color: ' + (bad ? t.tone.danger.fg : t.mutedFg) + ';',
+        btns: 'display: flex; justify-content: flex-end; gap: 8px;',
+        btnsLeft: 'display: flex; justify-content: flex-start;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

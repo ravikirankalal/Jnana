@@ -174,6 +174,9 @@ pub enum AppIcon {
     Allowed,
     /// An agent's question to the user: Lucide message-circle-question.
     Ask,
+    /// What the agent was told (the told buttons, phase 17): Lucide
+    /// message-square-text.
+    Told,
     /// A connection merged into another: Lucide git-merge.
     Merged,
     /// Refused or not run: Lucide ban.
@@ -187,7 +190,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 86] = [
+    pub const ALL: [AppIcon; 87] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -269,6 +272,7 @@ impl AppIcon {
         Self::Hold,
         Self::Allowed,
         Self::Ask,
+        Self::Told,
         Self::Merged,
         Self::Refused,
         Self::DryRun,
@@ -431,6 +435,7 @@ impl IconNamed for AppIcon {
             Self::Hold => Lucide::Link,
             Self::Allowed => Lucide::Check,
             Self::Ask => Lucide::MessageCircleQuestionMark,
+            Self::Told => Lucide::MessageSquareText,
             Self::Merged => Lucide::GitMerge,
             Self::Refused => Lucide::Ban,
             Self::DryRun => Lucide::FlaskConical,

@@ -23,6 +23,9 @@ jnana-scripts = { path = "../scripts" }
 # One rule for what can carry a name (jnana_terminal::names::is_command).
 jnana-terminal = { path = "../terminal" }
 log.workspace = true
+# Delete on an agent's delete card moves the file to the Trash (17l); the
+# same crate and version jnana-scripts uses (no new package).
+trash = "5.2"
 
 [features]
 # Fixtures for headless UI tests (QueryTab::replay_run); see src/tab/test_support.rs.

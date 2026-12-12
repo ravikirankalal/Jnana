@@ -23,6 +23,8 @@ pub(super) struct AgentView {
     pub status: Status,
     pub rail: [u8; RAIL_SLOTS],
     pub hold: Option<HoldView>,
+    /// 17c: the code run shown here, with its band on the rail.
+    pub run: Option<(crate::agent_status::RunFacts, jnana_ui::RunBand)>,
 }
 
 /// The hold line and its confirmation.
@@ -92,11 +94,6 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
         if t.ask().is_some() {
             out.push(format!("its statement in {title}'s prompt"));
         }
-        // A question shown above the prompt, waited on or not: release
-        // clears it, so it is named (never cleared silently).
-        if let Some(q) = t.open_question() {
-            out.push(format!("its question in {title}: “{q}”"));
-        }
     }
     out
 }
@@ -118,11 +115,21 @@ impl Workspace {
         let hold = crate::agents::hold_of(connection, cx);
         if facts.agent.is_empty() {
             facts.agent = connected_agent(connection, cx).unwrap_or_default();
+        } else {
+            // The record keeps the program (the key); the header and the
+            // pill say the registered name (QA).
+            facts.agent = crate::agents::shown_name(Some(connection), &facts.agent, cx);
         }
-        // A question of the agent's is open in its terminal: waiting.
+        // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
         let facts_hold = HoldFacts { held: hold.is_some(), left: hold.as_ref().and_then(|h| h.left).map(|(a, b)| (local(a), local(b))) };
         let st = status(&facts, &facts_hold, &name, now);
+        // 17c: a code run on top (Running code, its waits, "You stopped …").
+        let run = crate::agents::code::run_on(connection, cx);
+        let st = match &run {
+            Some((r, _)) => crate::agent_status::with_code_run(st, r, &facts.agent, &name, now),
+            None => st,
+        };
         let hold_view = hold.map(|h| {
             // "Terminal 2", not "Claude Code · Terminal 2" (QA D4).
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
@@ -143,11 +150,7 @@ impl Workspace {
                 confirm.push((format!("The open transaction stays open, now yours: Commit or Roll back it in {at}."), true));
             }
             for what in &asks {
-                let line = match what.strip_prefix("its question ") {
-                    Some(rest) => format!("Cancels {}’s question {rest}; it is told no answer will come.", h.agent),
-                    None => format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent),
-                };
-                confirm.push((line, true));
+                confirm.push((format!("{} is cancelled; {} is told it didn't run.", capital(what), h.agent), true));
             }
             for running in running_things(&h, cx) {
                 confirm.push((running, true));
@@ -155,7 +158,7 @@ impl Workspace {
             confirm.push((format!("{} is told you released it; its next call has to ask for the connection again.", h.agent), false));
             HoldView { line: hold_line(&name, local(h.since), h.left.map(|(_, frees)| local(frees))), sub, confirm }
         });
-        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view }
+        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view, run }
     }
 
     /// Starts the 1 s status tick: the header, chips and pill follow the
@@ -337,7 +340,28 @@ impl Workspace {
         if ring {
             header = header.ring();
         }
-        if st.tone == Some(AgentTone::Working) {
+        // 17g (entry points board): the agent's mark before the title opens
+        // its AgentDetails; the title already says its name.
+        if st.tone.is_some() && agent != "Agent" && !agent.is_empty() {
+            header = header.agent(jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark));
+        }
+        // While it waits for you the header's line links to where (no action).
+        let live_run = view.run.as_ref().filter(|(r, _)| r.live && r.waiting.is_none()).is_some();
+        if let Some((r, band)) = &view.run {
+            header = header.run(r.live).rail_run(band.clone());
+        }
+        if live_run {
+            // 17c (decision 22): Stop code run is the header's action and
+            // the strip's, nowhere else. One click, no confirmation.
+            header = header.working().action(
+                "agent-stop-code-run",
+                "Stop code run",
+                cx.listener(move |_, _, _, cx| {
+                    crate::agents::code::stop_on_connection(connection, cx);
+                    cx.notify();
+                }),
+            );
+        } else if st.tone == Some(AgentTone::Working) {
             // Stop cancels the running statement in every terminal here
             // (the strip's Stop statement cancels one).
             header = header.working().action(
@@ -352,9 +376,20 @@ impl Workspace {
         }
         // Waiting: the line is a link doing what Show it did (the step
         // selected, its terminal forward with its prompt).
+        // QA pass 2: a code run's "Code run c14: …" opens that run on the
+        // page (unfolded, its newest step selected and in view).
+        let run_step = view.run.as_ref().filter(|(r, _)| r.live).and_then(|_| crate::agents::code::run_page_step(connection, cx));
         let last_step = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).last_step.map(|(n, _, _)| n));
-        header = match last_step.filter(|_| st.show_it) {
-            Some(step) => header.sub_link(LinkButton::new("agent-waits-in", AppIcon::Terminal, st.detail.clone()).on_click(cx.listener(move |this, _, window, cx| {
+        let target = match run_step {
+            Some((run, step)) => step.or(last_step).map(|s| (Some(run), s)),
+            None => last_step.map(|s| (None, s)),
+        };
+        header = match target.filter(|_| st.show_it) {
+            Some((run, step)) => header.sub_link(LinkButton::new("agent-waits-in", AppIcon::Terminal, st.detail.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(run) = run {
+                    this.agent_log.runs_unfolded.insert(run);
+                }
+                this.agent_log.filter = crate::agent_log::Filter::All;
                 this.show_agent_step(connection, step, window, cx);
             }))),
             None => header.sub(st.detail.clone()),
@@ -493,12 +528,12 @@ impl Workspace {
 /// Jnana (it connected and hasn't called here yet). `None`: no agent yet.
 pub(super) fn connected_agent(connection: Uuid, cx: &App) -> Option<String> {
     if let Some(name) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).agent(connection).map(str::to_string)) {
-        return Some(name);
+        return Some(crate::agents::shown_name(Some(connection), &name, cx));
     }
     if let Some(h) = crate::agents::hold_of(connection, cx) {
-        return Some(h.agent);
+        return Some(crate::agents::shown_name(Some(connection), &h.agent, cx));
     }
-    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected()).unwrap_or_default();
+    let names = crate::agents::Hub::try_global(cx).map(|h| h.read(cx).connected_labels()).unwrap_or_default();
     match names.as_slice() {
         [one] => Some(one.clone()),
         _ => None,

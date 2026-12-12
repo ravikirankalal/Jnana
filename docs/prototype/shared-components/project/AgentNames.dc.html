@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent names</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="{{s.h1}}">AgentDetails: an agent’s details, only when asked</div>
+  <div style="{{s.muted}}">New for phase 17, waiting for review. Every agent registers a name (a proper noun ending in Bot) and is shown everywhere by that name alone, with its AgentMark. Clicking the name or the mark opens this kit Popover: what Jnana checked about the agent, and Rename… for you. Nothing in it shows anywhere else. Proposed API in docs/PHASE17.md.</div>
+  <div style="{{s.row}}">
+    <sc-for list="{{themes}}" as="th" hint-placeholder-count="2">
+      <div style="{{th.panel}}">
+        <div style="{{th.cap}}">{{th.label}}</div>
+        <div style="{{s.pair}}">
+          <div style="{{s.cell}}">
+            <div style="{{th.sub}}">Opened from “RaviBot”</div>
+            <dc-import name="AgentDetails" theme="{{th.theme}}" hint-size="300px,300px"></dc-import>
+          </div>
+          <div style="{{s.cell}}">
+            <div style="{{th.sub}}">Rename…, a name that breaks the rule</div>
+            <dc-import name="AgentDetails" theme="{{th.theme}}" renaming="{{yes}}" value="Shop bot" error="One word ending in Bot, letters and digits: “ShopBot”, say." hint-size="300px,420px"></dc-import>
+          </div>
+        </div>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const d = window.JN.theme('dark');
+    const themes = ['dark', 'light'].map(name => {
+      const t = window.JN.theme(name);
+      return { theme: name, label: name === 'dark' ? 'Dark' : 'Light check',
+        panel: 'flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 20px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+        cap: 'font-size: 13px; font-weight: 600; color: ' + t.fg + ';',
+        sub: 'font-size: 12px; color: ' + t.mutedFg + ';' };
+    });
+    return {
+      themes, yes: true,
+      s: {
+        root: 'width: 1440px; height: 640px; box-sizing: border-box; padding: 36px 40px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; background: ' + d.bg + '; color: ' + d.fg + '; font-family: ' + d.sans + ';',
+        h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+        muted: 'font-size: 13px; line-height: 19px; color: ' + d.mutedFg + '; max-width: 1200px;',
+        row: 'display: flex; gap: 24px; margin-top: 8px;',
+        pair: 'display: flex; gap: 20px; align-items: flex-start;',
+        cell: 'display: flex; flex-direction: column; gap: 8px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

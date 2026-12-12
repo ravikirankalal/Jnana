@@ -66,10 +66,53 @@ impl QueryTab {
         } else if self.released.take().is_some() {
             cx.notify();
         }
+        // A closed delete card's words stay only while the app still shows
+        // the question it asked.
+        if self.delete_ended.as_ref().is_some_and(|(asked, _)| strip.as_ref().is_none_or(|s| &s.text != asked)) {
+            self.delete_ended = None;
+        }
+        // The agent's next step (a new step number): an ended run's step
+        // gives way to it.
+        if self.last_run_step.is_some() && strip.as_ref().map(|s| s.step) != self.agent_strip.as_ref().map(|s| s.step) {
+            self.last_run_step = None;
+        }
         if self.agent_strip != strip {
             self.agent_strip = strip;
             cx.notify();
         }
+    }
+
+    /// The agent was renamed: the strip shown now (and a table tab's note
+    /// under its grid, and an open delete card) take its new name, keeping
+    /// the step and text. Nothing without a strip.
+    pub fn rename_agent_strip(&mut self, name: &str, cx: &mut Context<Self>) {
+        // An open card asks in the agent's current name, strip or not.
+        if self.rename_delete_ask(name) {
+            cx.notify();
+        }
+        let Some(strip) = self.agent_strip.as_mut() else { return };
+        if strip.agent == name {
+            return;
+        }
+        let old = std::mem::replace(&mut strip.agent, name.to_string());
+        self.results_ui.update(cx, |c, cx| c.rename_agent_note(&old, name, cx));
+        cx.notify();
+    }
+
+    /// The words the agent's strip shows after the agent's name, as shown:
+    /// during a code run's step "Code run c20, step 3: …"; a delete card
+    /// that closed while the strip still asks says what happened instead
+    /// ("Not deleted: …"). `None` without a strip.
+    pub fn agent_strip_text(&self) -> Option<String> {
+        let strip = self.agent_strip.as_ref()?;
+        let said = match &self.delete_ended {
+            Some((asked, ended)) if *asked == strip.text => ended,
+            _ => &strip.text,
+        };
+        Some(match &self.code_run {
+            Some(run) => super::agent_work::code_run_text(run, said),
+            None => said.clone(),
+        })
     }
 
     /// The agent's state on its strip, after the strip's text (canvas Agent
@@ -150,9 +193,11 @@ impl QueryTab {
             editor.set_cursor_position(lsp_types::Position::new(line, character), window, cx);
             editor.set_selected_range_with_direction(range.clone(), true, cx);
         });
-        // A tint that shows with or without the editor's focus; the user's
-        // next edit clears it.
-        let color = cx.theme().primary.opacity(0.14);
+        // The agent's lines (17l), with or without the editor's focus; the
+        // user's next edit or a save clears them. The decoration only keeps
+        // the range as the text moves: the tint across the whole line and
+        // the 2 px Agent bar are painted by `render_agent_bars`.
+        let color = gpui_kit::Hsla::transparent_black();
         self.agent_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
         cx.notify();
     }
@@ -239,7 +284,7 @@ impl QueryTab {
                 .text_size(rems(0.8))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
-                .when(tinted, |d| d.border_color(theme.primary.opacity(0.35)).bg(theme.primary.opacity(0.12)).text_color(theme.primary))
+                .when(tinted, |d| d.border_color(jnana_ui::Tone::Agent.line(cx)).bg(jnana_ui::Tone::Agent.tint(cx)).text_color(jnana_ui::Tone::Agent.fg(cx)))
                 .when(!tinted, |d| d.border_color(theme.border).bg(theme.muted).text_color(theme.foreground))
                 .hover(|s| s.opacity(0.85))
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what is always allowed here").build(window, cx))
@@ -280,40 +325,93 @@ impl QueryTab {
                     })
                 })
         };
-        let theme = cx.theme();
-        Some(
+        // During a code run's step (17l): "Code run c20, step 3: …", the
+        // run's chip and Stop code run.
+        let text = self.agent_strip_text().unwrap_or_default();
+        // The strip's second row (canvas F5, T2): the run's RunMark with
+        // "Running code: <reason>" (or "Waiting for your OK"), "4 steps ·
+        // 56 s", then Stop code run.
+        let reason = self.agent_note.as_ref().and_then(|n| n.reason.as_deref()).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
+        let state = self.code_run_state().unwrap_or("Running code");
+        // Waiting for the user is a warning, as on the Agent page.
+        let run_tone = if state == "Running code" { jnana_ui::Tone::Agent } else { jnana_ui::Tone::Warning };
+        let run_label = match reason {
+            Some(r) => format!("{state}: {r}"),
+            None => state.to_string(),
+        };
+        let chip_text = self.code_run.as_ref().and_then(|r| super::agent_work::run_chip_text(r.chip.as_deref(), self.code_run_started));
+        let run_row = self.code_run.as_ref().map(|r| {
+            let run = r.run.clone();
+            let stop = Button::new("query-agent-stop-run")
+                .outline()
+                .xsmall()
+                .label("Stop code run")
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::StopCodeRun { run: run.clone() })));
             h_flex()
-                .id("query-agent-strip")
-                .test_support()
-                .flex_none()
                 .w_full()
-                .h(rems(2.2667))
-                .px_3()
+                .pb_1()
                 .gap_2()
                 .items_center()
-                .text_size(rems(0.8))
-                .text_color(theme.foreground)
-                .bg(theme.primary.opacity(0.07))
-                .border_b_1()
-                .border_color(theme.border)
-                .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-                .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
-                .child(div().min_w_0().truncate().child(SharedString::from(strip.text.clone())))
+                .child(super::agent_work::run_chip(run_label, run_tone, cx))
                 .child(div().flex_1())
+                .children(chip_text.map(|t| {
+                    div()
+                        .id("query-agent-run-time")
+                        .test_support()
+                        .flex_none()
+                        .text_size(rems(0.8))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(SharedString::from(t))
+                }))
+                .child(stop)
+        });
+        let agent = jnana_ui::Tone::Agent;
+        let (agent_fg, agent_faint) = (agent.fg(cx), agent.faint(cx));
+        let theme = cx.theme();
+        let first = h_flex()
+                .w_full()
+                .min_h(rems(2.2667))
+                .py_1()
+                .gap_2()
+                .items_center()
+                // The agent's mark opens its AgentDetails, as in Activity.
+                .child(jnana_ui::agent_details("query-agent-details", &strip.agent, cx).trigger(jnana_ui::AgentTrigger::Mark))
+                .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
+                // The whole sentence: it wraps rather than cutting off what
+                // the user should know ("Its edits are undone with ⌘Z").
+                .child(div().id("query-agent-strip-text").test_support().flex_1().min_w_0().whitespace_normal().child(SharedString::from(text)))
                 .children(state_chip)
                 .children(your_chip)
                 .children(agent_chip)
                 .children(step.map(|s| {
+                    // During a code run the chip names the run's step, as the
+                    // strip's text does ("Code run c17, step 7"); it still
+                    // opens the session's step on the Agent page.
+                    let shown = self.strip_step_label().unwrap_or(s);
                     Button::new("query-agent-step")
                         .outline()
                         .xsmall()
-                        .label(format!("Step {s}"))
+                        .label(format!("Step {shown}"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
                         .into_any_element()
                 }))
-                .child(more),
+                .child(more);
+        Some(
+            gpui_kit::component::v_flex()
+                .id("query-agent-strip")
+                .test_support()
+                .flex_none()
+                .w_full()
+                .px_3()
+                .text_size(rems(0.8))
+                .text_color(theme.foreground)
+                .bg(agent_faint)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(first)
+                .children(run_row)
+                .into_any_element(),
         )
-        .map(|e| e.into_any_element())
     }
 }
 

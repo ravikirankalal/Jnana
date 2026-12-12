@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PointerRow</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<button type="button" style="{{s.row}}"><dc-import name="Icon" icon="{{icon}}" tone="{{tone}}" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import><span style="{{s.text}}">{{text}}</span><span aria-hidden="true">›</span></button>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"text":{"editor":"text","default":"Allow or Don’t run in Terminal 2"},"tone":{"editor":"text","default":"warning"},"icon":{"editor":"text","default":"clock"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":300,"height":26}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    const tone = this.props.tone ?? 'warning';
+    const tn = t.tone[tone] || t.tone.warning;
+    return {
+      theme, tone, icon: this.props.icon ?? 'clock', text: this.props.text ?? 'Allow or Don’t run in Terminal 2',
+      s: {
+        row: 'width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: ' + tn.tint + '; color: ' + tn.fg + '; font: 500 12px ' + t.sans + '; cursor: pointer; text-align: left;',
+        text: 'flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

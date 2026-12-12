@@ -34,7 +34,7 @@
   <div style="{{s.muted}}">Primitives are single pieces; composites are fixed arrangements of primitives that every screen uses the same way. Each board shows variants, states and tones, where it will be used, and today’s copies it replaces.</div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1400}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1440}}'>
 class Component extends DCLogic {
   renderVals() {
     const t = window.JN.theme('dark');
@@ -47,9 +47,10 @@ class Component extends DCLogic {
       ['LinkButton', 'primitive', 'crates/ui: to build · wraps Button::link()', 'Names a place and goes there: Terminal 2 · block 6 ›.'],
       ['IconButton', 'primitive', 'crates/ui: to build · wraps Button::ghost/outline', 'An icon-only action; its label is required.'],
       ['FactList', 'primitive', 'crates/ui: to build · wraps DescriptionList', 'Label and value pairs; one label width.'],
-      ['Disclosure', 'primitive', 'crates/ui: to build · wraps Collapsible', 'A closed “Exact answer”; opens the raw lines in place.'],
+      ['Disclosure', 'primitive', 'crates/ui: to build · wraps Collapsible', 'A closed “What RaviBot was told”; opens AnswerFacts in place. (Changed)'],
+      ['AnswerFacts', 'composite', 'crates/ui: to build · FactList, IconButton', 'What the agent was told, as plain facts in order; Copy exact answer copies the verbatim JSON, never drawn. (New for phase 17)'],
       ['EmptyState', 'primitive', 'crates/ui: to build · wraps Empty', 'Nothing here yet: icon, title, one line, optional action.'],
-      ['Stamp', 'primitive', 'crates/ui: to build · no kit equivalent', 'Your answer to an agent’s step, in ink.'],
+      ['Stamp', 'primitive', 'crates/ui: to build · no kit equivalent', 'Your choice on an agent’s step (You allowed it …), in ink.'],
       ['PointerRow', 'primitive', 'crates/ui: to build · custom row', 'Waiting for you in a tab; one click goes there. No decision buttons.'],
       ['Divider', 'primitive', 'Kit as is · Separator::horizontal().label()', 'A labelled break in a log: 12 min later.'],
       ['Button', 'primitive', 'Kit as is · Button::small().primary | outline | ghost | danger', 'Text buttons: Show it, Stop, Revoke, Cancel, Release connection. (New)'],
@@ -57,7 +58,7 @@ class Component extends DCLogic {
       ['AgentMark', 'primitive', 'crates/ui: to build · initials box', 'Tells agents apart: CC, Cx. Starts a thread, leads an entry outside one. (New)'],
       ['StepRail', 'primitive', 'crates/ui: to build · ticks + label', 'Steps per 20 s slot over the last 10 minutes; hover and click a slot. (New)'],
       ['ConfirmPopover', 'primitive', 'Kit as is · Popover + Button', 'Confirms a hard-to-undo action; lists what it does; Cancel holds focus. (New)'],
-      ['EventRow', 'composite', 'crates/ui: to build · Icon, AgentMark, IconButton, LinkButton, Stamp, FactList, PointerRow, Disclosure', 'One line of a log: who did what, when, where, and the result; Exact answer behind an icon. (Changed)'],
+      ['EventRow', 'composite', 'crates/ui: to build · Icon, AgentMark, IconButton, LinkButton, Stamp, FactList, PointerRow, Disclosure', 'One line of a log: who did what, when, where, and the result; what the agent was told behind an icon. (Changed)'],
       ['RailHead', 'composite', 'crates/ui: to build · AgentMark', 'Starts an agent’s thread on its line, with its mark and reason. (Changed)'],
       ['HoldLine', 'composite', 'crates/ui: to build · Icon, IconButton, ConfirmPopover', 'What an agent holds, and Release with its confirmation. (New)'],
       ['AllowChip', 'composite', 'crates/ui: to build · DropdownMenu, Button', 'Always allowed kinds, toggles, Preferences, Revoke. (New)'],
@@ -69,7 +70,7 @@ class Component extends DCLogic {
     return {
       rows,
       s: {
-        root: 'width: 1440px; height: 1400px; box-sizing: border-box; padding: 48px 56px; display: flex; flex-direction: column; gap: 24px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+        root: 'width: 1440px; height: 1440px; box-sizing: border-box; padding: 48px 56px; display: flex; flex-direction: column; gap: 24px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
         muted: 'color: ' + t.mutedFg + '; font-size: 13px;',
         mutedSm: 'color: ' + t.mutedFg + '; font-size: 12px;',
         rules: 'display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;',

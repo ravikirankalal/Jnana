@@ -5,7 +5,9 @@
 
 use std::collections::HashSet;
 
+use gpui_kit::AppContext as _;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
@@ -14,7 +16,7 @@ use gpui_kit::{
     Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{AppIcon, EmptyState, EventRow, FactList, Legend, LinkButton, PointerRow, RailHead, SectionHeader, Stamp, Tone, divider};
+use jnana_ui::{AppIcon, EmptyState, EventRow, FactList, Legend, LineDiff, LinkButton, PointerRow, RailHead, SectionHeader, Stamp, Tone, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -22,11 +24,23 @@ use crate::agent_log::{self, Facts, Filter, Item, Kind, Line, Place, View, Who};
 use crate::agent_mode::AgentMode;
 use crate::agent_steps::{AgentSteps, Entry};
 
+/// Where a waiting line's pointer leads: the terminal with the card, or
+/// the file tab with the delete card.
+#[derive(Clone)]
+enum Pointer {
+    Terminal(Entity<TerminalTab>),
+    File(gpui_kit::EntityId),
+}
+
 /// The page's log state: the tab in front and the exact answers open.
 #[derive(Default)]
 pub(super) struct LogState {
     pub filter: Filter,
     pub answers_open: HashSet<(Uuid, usize)>,
+    /// Code runs over 10 steps the user unfolded ("Show N more").
+    pub runs_unfolded: HashSet<jnana_db::CodeRunId>,
+    /// An entry to bring into view on the next draw (a link selected it).
+    pub scroll_to: std::cell::Cell<Option<usize>>,
 }
 
 impl Workspace {
@@ -102,6 +116,43 @@ impl Workspace {
         self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned())
     }
 
+    /// 17l `open_file` with no path: a new untitled query tab on
+    /// `connection` (as ⌘T), held by `agent`, in front.
+    pub(crate) fn open_agent_untitled(&mut self, connection: Uuid, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        self.open_conn_tab(connection, window, cx);
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_untitled(connection, agent, window, cx));
+        self.add_tab(connection, tab.clone(), window, cx);
+        Some(tab)
+    }
+
+    /// 17l `open_table`: the table's tab on `connection` (one per table and
+    /// connection: an open one is brought forward and reused), held by
+    /// `agent`. Whether it was opened now.
+    pub(crate) fn open_agent_table(
+        &mut self,
+        connection: Uuid,
+        schema: &str,
+        name: &str,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<jnana_query::QueryTab>, bool)> {
+        jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        let target = jnana_query::TableTarget::new(schema.to_string(), name.to_string());
+        let existing = self.conns.get(connection).and_then(|c| c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned());
+        if let Some(tab) = existing {
+            self.open_table_tab(connection, schema.to_string().into(), name.to_string().into(), window, cx);
+            return Some((tab, false));
+        }
+        self.open_conn_tab(connection, window, cx);
+        jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| jnana_query::QueryTab::new_agent_table(connection, target, agent, window, cx));
+        self.add_tab(connection, tab.clone(), window, cx);
+        Some((tab, true))
+    }
+
     /// Query tabs the agent may read: those on connections in agent mode.
     pub(crate) fn shared_files(&self, cx: &gpui_kit::App) -> Vec<Entity<jnana_query::QueryTab>> {
         self.conns
@@ -149,6 +200,9 @@ impl Workspace {
         let steps = AgentSteps::global(cx);
         let entry = steps.read(cx).entries(connection).get(ix).cloned();
         self.agent_rail_pick = None;
+        // QA pass 2: the selected entry comes into view (a link to it did
+        // nothing visible when it was off screen).
+        self.agent_log.scroll_to.set(Some(ix));
         steps.update(cx, |s, cx| {
             s.selected = Some((connection, ix));
             cx.notify();
@@ -195,7 +249,13 @@ impl Workspace {
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
                 // "Terminal 2", not "Claude Code · Terminal 2": the agent
                 // leads the line already.
-                let actor = e.actor.as_deref().unwrap_or(agent);
+                // The record keeps the program (the key); the page says the
+                // registered name (QA).
+                let actor = match e.actor.as_deref() {
+                    Some(program) => crate::agents::shown_name(Some(connection), program, cx),
+                    None => agent.to_string(),
+                };
+                let actor = actor.as_str();
                 let tab_title = tab.as_ref().map(|t| agent_log::tab_label(t.read(cx).title().as_ref(), actor));
                 let place = match (&file, &tab_title) {
                     (Some(file), _) => Some(Place { icon: AppIcon::Query, label: file_label(file, cx), detail: None }),
@@ -203,7 +263,7 @@ impl Workspace {
                     _ => None,
                 };
                 let who = match e.by {
-                    RunBy::Agent | RunBy::Assisted => Who::Agent(e.actor.clone().unwrap_or_else(|| agent.to_string())),
+                    RunBy::Agent | RunBy::Assisted => Who::Agent(actor.to_string()),
                     RunBy::You => Who::You,
                     RunBy::Jnana => Who::Jnana,
                 };
@@ -213,7 +273,13 @@ impl Workspace {
                     who,
                     step: e.step,
                     reason: e.reason.clone(),
-                    title: e.title.clone(),
+                    // "Claude Code connected" was recorded by program; the
+                    // line leads with the name (QA pass 2: "RaviBot claude
+                    // Code connected").
+                    title: match e.actor.as_deref().and_then(|p| e.title.strip_prefix(&format!("{p} "))) {
+                        Some(rest) => format!("{actor} {rest}"),
+                        None => e.title.clone(),
+                    },
                     name: e.name.clone(),
                     tag: e.tag.clone(),
                     outcome,
@@ -253,12 +319,48 @@ impl Workspace {
                 facts: Vec::new(),
                 pointer: Some(pointer),
                 answer: Vec::new(),
+                told: None,
+                diff: None,
                 compact: false,
                 kind: Kind::Waiting,
             };
             // When it began to wait (the card came), not now (QA D6).
             let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
             Some((Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at, presence: false, view }, tab))
+        })
+    }
+
+    /// A file of `connection` whose delete card (an agent's `delete_file`)
+    /// waits for the user: one Needs you line pointing to its tab.
+    fn waiting_delete_line(&self, connection: Uuid, agent: &str, ix: usize, cx: &App) -> Option<(Line, Entity<jnana_query::QueryTab>)> {
+        self.all_query_tabs().into_iter().find_map(|file| {
+            let f = file.read(cx);
+            if f.connection(cx) != Some(connection) {
+                return None;
+            }
+            let by = f.delete_asking()?.to_string();
+            let label = file_label(&file, cx);
+            let view = View {
+                icon: AppIcon::Lasts,
+                tone: Tone::Warning,
+                text: format!("asks to delete {label}"),
+                place: None,
+                sentence: Some("It moves to the Trash if you choose Delete; you can put it back from there.".to_string()),
+                quote: None,
+                stamp: None,
+                facts: Vec::new(),
+                pointer: Some(format!("Delete or Don’t delete in {label}")),
+                answer: Vec::new(),
+                told: None,
+                diff: None,
+                compact: false,
+                kind: Kind::Waiting,
+            };
+            // The agent by its name now (QA pass 2: after a rename to OpsBot
+            // the card's own "RaviBot" stayed); the card's name only when no
+            // agent is known here.
+            let who = if !agent.is_empty() && agent != "Agent" { agent.to_string() } else if by.is_empty() { "Agent".to_string() } else { crate::agents::shown_name(Some(connection), &by, cx) };
+            Some((Line { ix, who: Who::Agent(who), step: None, reason: String::new(), at: chrono::Local::now(), presence: false, view }, file.clone()))
         })
     }
 
@@ -286,6 +388,11 @@ impl Workspace {
         let waiting = self.waiting_write_line(connection, &agent, entries.len(), cx);
         let waiting_tab = waiting.as_ref().map(|(_, tab)| tab.clone());
         lines.extend(waiting.map(|(line, _)| line));
+        // A delete card of the agent's open in a file tab waits for the
+        // user too (Needs you).
+        let deleting = self.waiting_delete_line(connection, &agent, entries.len() + 1, cx);
+        let deleting_file = deleting.as_ref().map(|(_, f)| f.entity_id());
+        lines.extend(deleting.map(|(line, _)| line));
         let filter = self.agent_log.filter;
         let counts = agent_log::counts(&lines);
         let items = agent_log::layout(&lines, filter);
@@ -293,7 +400,7 @@ impl Workspace {
         // Like a log: new rows come into view while the user is at the
         // bottom (or on first showing it); scrolled up to read, their
         // place is kept.
-        let size = activity_size(&entries) + usize::from(waiting_tab.is_some());
+        let size = activity_size(&entries) + usize::from(waiting_tab.is_some()) + usize::from(deleting_file.is_some());
         let scroll = &self.agent_activity_scroll;
         let before = self.agent_activity_seen.replace(Some((connection, size)));
         if follows_new_rows(before, connection, size, scroll.offset().y, scroll.max_offset().y) {
@@ -324,22 +431,102 @@ impl Workspace {
         {
             scroll.scroll_to_item(row);
         }
-        let rows: Vec<AnyElement> = items
-            .into_iter()
-            .enumerate()
-            .filter_map(|(at, item)| match item {
+        let scroll_to = self.agent_log.scroll_to.take();
+        if let Some(row) = scroll_to.and_then(|want| items.iter().position(|i| matches!(i, Item::Entry { ix, .. } if *ix == want))) {
+            scroll.scroll_to_item(row);
+        }
+        // 17c: a code run's steps are grouped under its head (its reason,
+        // state and what the agent was told); the head only selects.
+        let mut headed: std::collections::HashSet<jnana_db::CodeRunId> = std::collections::HashSet::new();
+        let mut run_heads: std::collections::HashMap<usize, AnyElement> = std::collections::HashMap::new();
+        // Each step's run (and whether it lives), and each run's last step
+        // shown: its line ends there once the run ended.
+        let mut run_of: std::collections::HashMap<usize, (jnana_db::CodeRunId, bool)> = std::collections::HashMap::new();
+        let mut last_of: std::collections::HashMap<jnana_db::CodeRunId, usize> = std::collections::HashMap::new();
+        let mut steps_of: std::collections::HashMap<jnana_db::CodeRunId, Vec<usize>> = std::collections::HashMap::new();
+        for item in &items {
+            let Item::Entry { ix, .. } = item else { continue };
+            let Some(step) = lines.iter().find(|l| l.ix == *ix).and_then(|l| l.step) else { continue };
+            let Some(head) = crate::agents::code::run_of_step(connection, step, cx) else { continue };
+            run_of.insert(*ix, (head.id, !head.ended));
+            last_of.insert(head.id, *ix);
+            steps_of.entry(head.id).or_default().push(*ix);
+            if headed.insert(head.id) {
+                let mut h = jnana_ui::RunHead::new(format!("agent-run-{}", head.id), head.reason.clone(), head.tone).ended(head.ended).meta(head.meta.clone());
+                if let Some(o) = &head.outcome {
+                    h = h.outcome(o.clone());
+                }
+                if let Some(told) = &head.told {
+                    h = h.told(&head.agent, told);
+                }
+                run_heads.insert(*ix, div().mt_1().child(h).into_any_element());
+            }
+        }
+        // 17c (decision 24, as the results' Activity): a run of more than 10
+        // steps shows its last 5 after "Steps 1 to N · Show N more", unless
+        // the user unfolded it or a step in the fold is selected.
+        let mut folded: std::collections::HashMap<usize, (jnana_db::CodeRunId, usize)> = std::collections::HashMap::new();
+        let mut hidden: HashSet<usize> = HashSet::new();
+        for (id, ixs) in &steps_of {
+            if ixs.len() <= jnana_activity::runs::MAX_STEPS || self.agent_log.runs_unfolded.contains(id) {
+                continue;
+            }
+            let n = ixs.len() - jnana_activity::runs::FOLDED_TAIL;
+            if ixs[..n].iter().any(|ix| selected == Some(*ix) || picked.contains(ix)) {
+                continue;
+            }
+            folded.insert(ixs[0], (*id, n));
+            hidden.extend(ixs[..n].iter().copied());
+        }
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (at, item) in items.into_iter().enumerate() {
+            match item {
                 // Its place in the log keeps it apart from the agent's other
                 // heads (QA: two heads of one agent shared an id).
-                Item::Head { actor, meta, why } => Some(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
+                Item::Head { actor, meta, why } => rows.push(div().mt_1().child(RailHead::new(format!("agent-head-{at}"), actor).meta(meta).why(why)).into_any_element()),
                 // Named for a screen reader ("12 min later"), as it reads.
-                Item::Break(text) => Some(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
+                Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().mx_1p5().mt_1().mb_2p5().child(divider(text)).into_any_element()),
                 Item::Entry { ix, rail, end, why } => {
-                    let line = lines.iter().find(|l| l.ix == ix)?;
-                    let on_pointer = (ix == entries.len()).then(|| waiting_tab.clone()).flatten();
-                    Some(self.render_line(connection, line, (rail, end, why), selected == Some(ix) || picked.contains(&ix), on_pointer, cx))
+                    let Some(line) = lines.iter().find(|l| l.ix == ix) else { continue };
+                    if let Some(head) = run_heads.remove(&ix) {
+                        rows.push(head);
+                    }
+                    if let Some((id, n)) = folded.get(&ix).copied() {
+                        rows.push(
+                            div()
+                                .pl(gpui_kit::rems(2.4))
+                                .py_0p5()
+                                .child(
+                                    Button::new(format!("agent-run-more-{id}"))
+                                        .link()
+                                        .xsmall()
+                                        .label(format!("Steps 1 to {n} · Show {n} more"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.agent_log.runs_unfolded.insert(id);
+                                            cx.notify();
+                                        })),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    if hidden.contains(&ix) {
+                        continue;
+                    }
+                    let on_pointer = if ix == entries.len() {
+                        waiting_tab.clone().map(Pointer::Terminal)
+                    } else if ix == entries.len() + 1 {
+                        deleting_file.map(Pointer::File)
+                    } else {
+                        None
+                    };
+                    let run = run_of.get(&ix).map(|(id, live)| {
+                        let part = if !live && last_of.get(id) == Some(&ix) { jnana_ui::RunPart::Last } else { jnana_ui::RunPart::Step };
+                        (part, *live)
+                    });
+                    rows.push(self.render_line(connection, line, (rail, end, why), run, selected == Some(ix) || picked.contains(&ix), on_pointer, cx));
                 }
-            })
-            .collect();
+            }
+        }
         // Only presence so far (mode on, it connected): those lines, then
         // what will show here.
         let empty = (lines.iter().all(|l| l.presence) && filter == Filter::All).then(|| {
@@ -412,8 +599,9 @@ impl Workspace {
         connection: Uuid,
         line: &Line,
         (rail, end, why): (bool, bool, Option<String>),
+        run: Option<(jnana_ui::RunPart, bool)>,
         selected: bool,
-        waiting_tab: Option<Entity<TerminalTab>>,
+        waiting_tab: Option<Pointer>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ix = line.ix;
@@ -460,16 +648,36 @@ impl Workspace {
             };
         }
         row = row.facts(facts);
+        // 17l: an edit's lines; a click goes to the file, where ⌘Z undoes it.
+        if let Some((lines, more)) = &v.diff {
+            row = row.diff(
+                LineDiff::new(format!("{id}-diff"), lines.clone())
+                    .more(Some(*more))
+                    .on_open(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx))),
+            );
+        }
         if let Some(p) = &v.pointer {
             let pointer = PointerRow::new(format!("{id}-wait"), p.clone());
             row = row.pointer(match waiting_tab {
-                Some(tab) => pointer.on_click(cx.listener(move |this, _, window, cx| this.select_terminal(&tab, window, cx))),
+                Some(Pointer::Terminal(tab)) => pointer.on_click(cx.listener(move |this, _, window, cx| this.select_terminal(&tab, window, cx))),
+                Some(Pointer::File(file)) => pointer.on_click(cx.listener(move |this, _, window, cx| this.show_tab(file, window, cx))),
                 None => pointer.on_click(cx.listener(move |this, _, window, cx| this.select_agent_entry(connection, ix, window, cx))),
             });
         }
         if !v.answer.is_empty() {
             let open = self.agent_log.answers_open.contains(&(connection, ix));
-            row = row.answer(v.answer.clone()).answer_open(open).on_answer({
+            // 17k: what the agent was told, as plain facts (no JSON lines).
+            row = match &v.told {
+                Some(told) => {
+                    let agent = match &line.who {
+                        Who::Agent(name) => name.clone(),
+                        _ => "The agent".to_string(),
+                    };
+                    row.told(&agent, told)
+                }
+                None => row.answer(v.answer.clone()),
+            };
+            row = row.answer_open(open).on_answer({
                 let me = cx.entity().downgrade();
                 move |to, _, cx| {
                     _ = me.update(cx, |this, cx| {
@@ -486,7 +694,10 @@ impl Workspace {
         if v.compact {
             row = row.compact().quiet();
         }
-        if end {
+        // 17c: a code run's step sits on the run's own line.
+        if let Some((part, live)) = run {
+            row = row.in_run(part, live);
+        } else if end {
             row = row.rail_end();
         } else if rail {
             row = row.rail();

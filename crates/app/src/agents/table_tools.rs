@@ -38,7 +38,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 }
 
 /// What to do when the table tab isn't there: only the user opens one.
-const NO_TABLE_TAB: &str = "ask the user to open the table from the sidebar (ask_user), then list_tabs shows it with kind table";
+const NO_TABLE_TAB: &str = "ask the user (in your own chat) to open the table from the sidebar, then list_tabs shows it with kind table";
 
 /// A table tab the agent may use (one the user has open on a connection in
 /// agent mode, or one it opened), in front and counted as the agent's.
@@ -314,7 +314,7 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     let tab = table_tab(client, args, t, cx)?;
     ensure_rows(&tab, t, cx).await?;
     let rows = rows_arg(args)?;
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "Agent".into());
     let note = str_arg(args, "note").map(|n| (agent, n.chars().take(600).collect::<String>()));
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let title = if rows.is_empty() { "Cleared the marks".to_string() } else { format!("Marked {} rows", rows.len()) };
@@ -408,7 +408,7 @@ async fn table_review(client: ClientId, args: &Value, t: &Target, cx: &mut Async
 /// The strip at rest after a table step.
 fn calm_strip_table(client: ClientId, tab: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
     cx.update(|cx| {
-        let Some(agent) = Hub::global(cx).read(cx).client_name(client) else { return };
+        let Some(agent) = Hub::global(cx).read(cx).agent_label(client) else { return };
         tab.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), STRIP)), cx));
     });
 }

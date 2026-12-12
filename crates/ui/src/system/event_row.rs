@@ -13,6 +13,9 @@
 //!   open.
 //! - The entry's accessible label is who and what, led by its step number
 //!   when it has one ("Step 6: ran “Find late refunds”").
+//! - Phase 17: a code run's step sits on the run's own line (`in_run`); an
+//!   `edit_file` step shows its LineDiff under the sentence (`diff`); and
+//!   what the agent was told opens as plain facts (`told`), never as JSON.
 
 use std::rc::Rc;
 
@@ -23,7 +26,9 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, div, prelude::FluentBuilder as _, rems,
 };
 
-use super::{AgentMark, Disclosure, FactList, IconButton, LinkButton, OnClick, PointerRow, Stamp, Tone, words};
+use serde_json::Value;
+
+use super::{AgentMark, AnswerFacts, Disclosure, FactList, IconButton, LineDiff, LinkButton, OnClick, PointerRow, Stamp, Tone, words};
 use crate::AppIcon;
 
 type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -55,6 +60,18 @@ pub struct EventRow {
     selected: bool,
     step: Option<u32>,
     on_click: Option<OnClick>,
+    run: Option<(RunPart, bool)>,
+    diff: Option<LineDiff>,
+    told: Option<(SharedString, Value)>,
+}
+
+/// Where a step sits on its code run's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPart {
+    /// A step; the run's line goes on under it.
+    Step,
+    /// The run's last step: its line ends here.
+    Last,
 }
 
 impl EventRow {
@@ -86,7 +103,32 @@ impl EventRow {
             selected: false,
             step: None,
             on_click: None,
+            run: None,
+            diff: None,
+            told: None,
         }
+    }
+
+    /// A step of a code run, on the run's own line inside the thread (20 px
+    /// in): the agent's line while the run lives, muted once it ended.
+    /// Implies `rail`.
+    pub fn in_run(mut self, part: RunPart, live: bool) -> Self {
+        self.rail = true;
+        self.run = Some((part, live));
+        self
+    }
+
+    /// What an `edit_file` step changed, under the sentence.
+    pub fn diff(mut self, diff: LineDiff) -> Self {
+        self.diff = Some(diff);
+        self
+    }
+
+    /// What `agent` was told (the answer itself): the answer button opens
+    /// it as plain facts (AnswerFacts), never as JSON. Wins over `answer`.
+    pub fn told(mut self, agent: &str, answer: &Value) -> Self {
+        self.told = Some((SharedString::from(agent.to_string()), answer.clone()));
+        self
     }
 
     /// The agent's step number: not drawn (the thread's head gives the
@@ -228,7 +270,7 @@ impl EventRow {
     /// Whether it has an answer button: an answer, and nothing still
     /// waiting on the user.
     fn has_answer(&self) -> bool {
-        !self.answer.is_empty() && self.pointer.is_none()
+        (!self.answer.is_empty() || self.told.is_some()) && self.pointer.is_none()
     }
 }
 
@@ -258,7 +300,8 @@ impl RenderOnce for EventRow {
             .flex()
             .items_center()
             .justify_center()
-            .when(rail, |d| d.ml(rems(-0.5333)).bg(theme.sidebar).rounded_sm())
+            // On the thread's line, or on the run's line inside it.
+            .when(rail, |d| d.ml(rems(if self.run.is_some() { -RAIL_INSET } else { -0.5333 })).bg(theme.sidebar).rounded_sm())
             .child(Icon::new(self.icon).small().text_color(self.tone.fg(cx)));
         let text_color = if self.quiet { theme.muted_foreground } else { theme.foreground };
         // Who and what are one line of text that wraps as a sentence
@@ -291,9 +334,13 @@ impl RenderOnce for EventRow {
             .child(line)
             .map(|d| if self.compact { d.text_xs() } else { d.text_sm() });
         let on_answer = self.on_answer.clone();
+        let (answer_icon, answer_label): (AppIcon, SharedString) = match &self.told {
+            Some((agent, _)) => (AppIcon::Told, AnswerFacts::caption_for(agent).into()),
+            None => (AppIcon::Answer, "Exact answer".into()),
+        };
         let answer_button = has_answer.then(|| {
             div().flex_none().when(!show_answer, |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.))).child(
-                IconButton::new(answer_id.clone(), AppIcon::Answer, "Exact answer")
+                IconButton::new(answer_id.clone(), answer_icon, answer_label.clone())
                     .tone(Tone::Muted)
                     .pressed(open)
                     .expanded(open)
@@ -326,16 +373,32 @@ impl RenderOnce for EventRow {
                 .children(self.sentence.map(|s| words(s).text_xs().text_color(theme.foreground)))
                 .children(self.why.map(|w| words(w).text_xs().text_color(theme.muted_foreground)))
                 .children(self.quote.map(|q| words(q).pl_2().border_l_2().border_color(theme.border).text_xs().text_color(theme.foreground)))
+                .children(self.diff)
                 .children(self.stamp)
                 .children(self.facts)
                 .children(self.pointer)
         });
         let answer = open.then(|| {
-            div().w_full().pl(rems(BODY_INDENT)).mt_0p5().child(Disclosure::new(answer_id.clone(), "Exact answer the agent got").open(true).external_trigger().lines(self.answer.clone()))
+            let disclosure = match &self.told {
+                Some((agent, value)) => Disclosure::new(answer_id.clone(), answer_label.clone()).told(agent, value),
+                None => Disclosure::new(answer_id.clone(), "Exact answer the agent got").lines(self.answer.clone()),
+            };
+            div().w_full().pl(rems(BODY_INDENT)).mt_0p5().child(disclosure.open(true).external_trigger())
         });
 
         let selected = self.selected;
         let on_click = self.on_click;
+        let compact = self.compact;
+        // The run's own line, 13 px into the row; the last step's stops at
+        // its icon (the row's top padding and half a line).
+        let run_line = self.run.map(|(part, live)| {
+            let color = if live { Tone::Agent.line(cx) } else { Tone::Muted.line(cx) };
+            div().absolute().top_0().left(rems(RAIL_INSET)).w(rems(0.1333)).bg(color).map(|d| match part {
+                RunPart::Step => d.bottom_0(),
+                RunPart::Last => d.h(rems(if compact { 0.9333 } else { 1.0667 })),
+            })
+        });
+        let run_last = matches!(self.run, Some((RunPart::Last, _)));
         v_flex()
             .id(self.id.clone())
             .aria_label(spoken)
@@ -352,8 +415,11 @@ impl RenderOnce for EventRow {
             .map(|d| if rail { d.ml(rems(RAIL_INSET)).pr_2().border_l_2().border_color(tint) } else { d.px_2() })
             .map(|d| if rail { d.rounded_tr(radius).rounded_br(radius) } else { d.rounded(radius) })
             .when(self.rail_end, |d| d.mb_3())
+            .when(run_line.is_some(), |d| d.relative().pl(rems(1.3333)))
+            .when(run_last && !self.rail_end, |d| d.mb_1p5())
             .map(|d| if selected { d.bg(tint) } else { d.hover(move |s| s.bg(faint)) })
             .when_some(on_click, |d, f| d.cursor_pointer().on_click(move |e, w, cx| f(e, w, cx)))
+            .children(run_line)
             .child(head)
             .children(body)
             .children(answer)
@@ -412,6 +478,30 @@ mod tests {
         });
         harness::act(cx, window, |window, cx| window.click("step-6", cx));
         assert!(selected.get() >= 1, "a click on the entry selects it");
+    }
+
+    /// Phase 17: a run's step with its diff opens what the agent was told
+    /// as plain facts.
+    #[gpui_kit::test]
+    fn a_run_step_shows_its_diff_and_opens_plain_facts(cx: &mut TestAppContext) {
+        use crate::system::DiffLine;
+        let window = harness::mount(cx, |_, _| {
+            EventRow::new("step-9", AppIcon::Write, Tone::Agent, "", "edited “report.sql”")
+                .sentence("Changed 1 line.")
+                .diff(LineDiff::new("step-9-diff", vec![DiffLine::removed("sum(total)"), DiffLine::added(5, "sum(total) filter (where paid)")]))
+                .told("RaviBot", &serde_json::json!({"status": "done", "path": "report.sql"}))
+                .answer_open(true)
+                .in_run(RunPart::Last, true)
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            assert_eq!(window.find("step-9-diff").label(), Some("Changed 1 line, replacing 1"));
+            assert_eq!(window.find("step-9-answer").label(), Some("What RaviBot was told"));
+            assert_eq!(window.find("step-9-answer-lines").label(), Some("What RaviBot was told"));
+            let labels = harness::labels(window);
+            assert!(labels.iter().any(|l| l == "Done"), "{labels:?}");
+            assert!(!labels.iter().any(|l| l.contains("\"status\"")), "no JSON drawn: {labels:?}");
+        });
     }
 
     #[gpui_kit::test]

@@ -58,6 +58,8 @@ use crate::suggest::Key;
 
 mod agent_ui;
 pub use agent_ui::LineEdit;
+mod agent_work;
+pub use agent_work::{AgentTableOpened, CodeRunStep, DeleteAnswer, DeleteRefusal};
 mod file_tab;
 mod gate_ui;
 pub use gate_ui::confirmation_question;
@@ -171,6 +173,18 @@ pub enum QueryTabEvent {
     /// page with its confirmation and releases there. The tab does nothing
     /// else.
     RequestRelease { connection: Uuid },
+    /// The strip's Stop code run during a code run's step (17l): the app
+    /// stops run `run` ("c20") as the status header's Stop does.
+    StopCodeRun { run: String },
+    /// An agent's delete card opened in this tab ([`QueryTab::ask_delete`]):
+    /// Needs you counts it.
+    DeleteAsked,
+    /// The user (or the app) answered the delete card.
+    DeleteAnswered(DeleteAnswer),
+    /// The tab's file went to the Trash on the user's Delete: the app
+    /// does what it does for a script trashed in the Scripts view (its
+    /// tabs keep their text, the Scripts tree follows).
+    FileTrashed(PathBuf),
 }
 
 /// Which output the lower pane shows.
@@ -655,6 +669,31 @@ pub struct QueryTab {
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
+    /// An agent opened this untitled tab (`open_file` with no path, 17l):
+    /// no file is made on its own; a save needs a path.
+    agent_untitled: bool,
+    /// The code run step the agent's strip names (17l).
+    code_run: Option<CodeRunStep>,
+    /// An agent's delete card, waiting for the user (17l).
+    delete_ask: Option<agent_work::DeleteAsk>,
+    /// When the user last changed the text (not the agent): "typing".
+    last_user_edit: Option<std::time::Instant>,
+    /// The agent (its name, reason, code run and step) the tab's runs
+    /// carry into Activity and History while an agent's step runs here.
+    agent_note: Option<jnana_db::AgentNote>,
+    /// A delete card that closed while the strip still asked: the strip's
+    /// question then, and what happened, which the strip says instead.
+    delete_ended: Option<(String, String)>,
+    /// When the code run began, for the strip's live "N steps · 56 s",
+    /// and the once-a-second repaint while it shows.
+    code_run_started: Option<std::time::Instant>,
+    code_run_tick: Option<Task<()>>,
+    /// The run waits for the user somewhere (a card in another tab,
+    /// Review): the strip says "Waiting for your OK", not "Running code".
+    code_run_waiting: bool,
+    /// The step an ended code run was on: the strip's Step chip keeps it
+    /// until the agent's next step here.
+    last_run_step: Option<u32>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -843,6 +882,16 @@ impl QueryTab {
             run_when_shown: false,
             table_run_queued: false,
             pending_marks: Vec::new(),
+            agent_untitled: false,
+            code_run: None,
+            delete_ask: None,
+            last_user_edit: None,
+            agent_note: None,
+            delete_ended: None,
+            code_run_started: None,
+            code_run_tick: None,
+            code_run_waiting: false,
+            last_run_step: None,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
@@ -1875,6 +1924,8 @@ impl QueryTab {
         if self.agent_text.as_deref() != Some(self.editor.read(cx).value().as_ref()) {
             self.agent_range.clear(cx);
             self.agent_text = None;
+            // Not the agent's own edit: the user's (typing, paste, Format).
+            self.last_user_edit = Some(std::time::Instant::now());
         }
         self.file_marks = false;
         // Splitting again also updates the title (a query's name).
@@ -2926,9 +2977,19 @@ impl QueryTab {
         self.run_script(window, cx);
     }
 
-    fn on_cancel(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_cancel(&mut self, _: &CancelRun, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        if self.waiting.is_some() {
+        // Esc on an agent's delete card is Don't delete, but only when the
+        // keyboard is on the card or in the tab's editor: an Esc that
+        // closes a popover or another overlay (AgentDetails) never answers
+        // the user's question for them.
+        if self.delete_ask.is_some() {
+            if self.delete_esc_answers(window, cx) {
+                self.answer_delete(false, cx);
+            } else {
+                cx.propagate();
+            }
+        } else if self.waiting.is_some() {
             self.end_wait(cx);
         } else if self.running.is_some() || self.pending.is_some() {
             self.cancel(cx);
@@ -4082,6 +4143,7 @@ impl Render for QueryTab {
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
             .children(self.render_agent_strip(cx))
+            .children(self.render_delete_card(cx))
             .children(self.render_file_bars(cx))
             .child(
             div()
@@ -4099,6 +4161,8 @@ impl Render for QueryTab {
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
                 .children(gutter)
+                // The agent's 2 px bar beside the lines it changed (17l).
+                .children(self.render_agent_bars(cx))
                 // Grey text at the caret (phase 13).
                 .children(ghost)
                 .children(suggestion_list)

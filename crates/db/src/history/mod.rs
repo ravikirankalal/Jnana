@@ -512,6 +512,12 @@ pub struct RunRecord {
     /// The reason an agent gave for this run (phase 12); `None` for the
     /// user's own runs.
     pub reason: Option<String>,
+    /// The name the agent's session had registered when this ran (phase
+    /// 17h, decision 33); `None` for the user's own runs and older rows.
+    pub agent_name: Option<String>,
+    /// The code run and step that sent it (phase 17f): `code_run`,
+    /// `code_step`, `code_sha`, `code_saved`. `None` outside code runs.
+    pub code: Option<crate::agents::code_runs::CodeStepRef>,
 }
 
 /// What a run produced, as recorded.
@@ -561,6 +567,10 @@ pub struct NewRun {
     /// The reason an agent gave for this run (phase 12); `None` for the
     /// user's own runs.
     pub reason: Option<String>,
+    /// See [`RunRecord::agent_name`].
+    pub agent_name: Option<String>,
+    /// See [`RunRecord::code`].
+    pub code: Option<crate::agents::code_runs::CodeStepRef>,
 }
 
 /// A change of a connection's Keep results switch ([`History::keep_results_changes`]).
@@ -756,7 +766,19 @@ fn local(us: i64) -> DateTime<Local> {
 
 const RUN_COLUMNS: &str = "r.id, q.key, q.connection, r.at, r.source_kind, r.source_detail, r.class, r.elapsed_us, \
      r.rows, r.ok, r.summary, r.result_state, r.result_id, r.shape, r.columns, r.command, r.affected, r.error_text, \
-     r.key_rule, r.change, r.name, r.named_by, r.name_was, r.reason";
+     r.key_rule, r.change, r.name, r.named_by, r.name_was, r.reason, r.agent_name, r.code_run, r.code_step, r.code_sha, \
+     r.code_saved";
+
+/// A row's code reference: all of run, step and sha, or none.
+fn code_step_of(run: Option<String>, step: Option<i64>, sha: Option<String>, saved: Option<String>) -> Option<crate::agents::code_runs::CodeStepRef> {
+    use crate::agents::code_runs::{CodeSha, CodeStepRef, RunId};
+    Some(CodeStepRef {
+        run: RunId::parse(&run?)?,
+        step: u32::try_from(step?).ok()?,
+        sha: CodeSha::parse(&sha?)?,
+        saved,
+    })
+}
 
 fn key_of(b: Vec<u8>) -> QueryKey {
     let mut k = [0u8; 16];
@@ -795,6 +817,8 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         named_by: row.get::<_, Option<String>>(21)?.map(|b| NamedBy::from_text(&b)),
         name_was: row.get(22)?,
         reason: row.get(23)?,
+        agent_name: row.get(24)?,
+        code: code_step_of(row.get(25)?, row.get(26)?, row.get(27)?, row.get(28)?),
     })
 }
 
@@ -1344,6 +1368,36 @@ impl History {
         let (n, bytes): (i64, i64) =
             db.query_row("SELECT count(*), coalesce(sum(stored), 0) FROM results", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((n.max(0) as u64, bytes.max(0) as u64))
+    }
+
+    /// The code runs and code hashes kept runs point to (phase 17f), for
+    /// [`crate::CodeStore::prune`]: a record a kept row names is never
+    /// pruned. Reads what is written (call [`History::flush`] first to
+    /// include queued runs).
+    pub fn code_refs(&self) -> Result<crate::agents::code_runs::CodeRefs> {
+        use crate::agents::code_runs::{CodeSha, RunId};
+        let db = self.read.lock();
+        let mut refs = crate::agents::code_runs::CodeRefs::default();
+        let mut stmt =
+            db.prepare("SELECT DISTINCT code_run, code_sha FROM runs WHERE code_run IS NOT NULL OR code_sha IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        for row in rows {
+            let (run, sha) = row?;
+            if let Some(run) = run.as_deref().and_then(RunId::parse) {
+                refs.runs.insert(run);
+            }
+            if let Some(sha) = sha.as_deref().and_then(CodeSha::parse) {
+                refs.shas.insert(sha);
+            }
+        }
+        Ok(refs)
+    }
+
+    /// When the oldest kept run ran; `None` when none is kept.
+    pub fn oldest_run_at(&self) -> Result<Option<DateTime<Local>>> {
+        let db = self.read.lock();
+        let at: Option<i64> = db.query_row("SELECT min(at) FROM runs", [], |r| r.get(0))?;
+        Ok(at.map(local))
     }
 
     // -- The old API ----------------------------------------------------------

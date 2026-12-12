@@ -117,6 +117,8 @@ pub(crate) struct Approval {
     pub question: Option<ApprovalQuestion>,
     /// The connection is Production (known when the card was asked).
     pub production: bool,
+    /// The code-run step that asked (17d): the run's end closes the card.
+    pub code_run: Option<crate::block::CodeRunStep>,
 }
 
 /// The card's title and run button: the gate's question and its OK label
@@ -144,7 +146,7 @@ fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, questi
 }
 
 /// "17:21", for answer lines.
-fn now() -> String {
+pub(super) fn now() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
@@ -290,7 +292,7 @@ impl TerminalTab {
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
-        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx) });
+        self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
         self.scroll.scroll_to_bottom();
         cx.notify();
@@ -396,7 +398,7 @@ impl TerminalTab {
         }
     }
 
-    fn add_answer(&mut self, line: AnswerLine) {
+    pub(super) fn add_answer(&mut self, line: AnswerLine) {
         let after = self.blocks.last().map(|b| b.id);
         self.collab.answers.push((after, line));
     }
@@ -495,7 +497,7 @@ impl TerminalTab {
 
     pub(super) fn render_approval(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let a = self.collab.approval.as_ref()?;
-        let name = self.agent_name()?.to_string();
+        let name = self.agent_display_name()?;
         let theme = cx.theme();
         let connection = a.confirm_name.clone().unwrap_or_else(|| self.connection_name(cx));
         let mono = theme.mono_font_family.clone();
@@ -526,6 +528,8 @@ impl TerminalTab {
             // The card says the query's name once, beside its question
             // (board TerminalAsk), so you know which write you answer for.
             .children(self.approval_name(&a.sql).map(|n| div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(n)))
+            // 17i: the agent's mark opens AgentDetails.
+            .child(self.agent_details("terminal-card-agent", &name, jnana_ui::AgentTrigger::Mark, cx))
             .child(div().text_color(theme.muted_foreground).text_size(theme.font_size * 0.92).child(format!("{name} asks before it writes on {connection}")));
         let mut rows: Vec<AnyElement> = vec![row("Why", div().child(a.reason.clone()).into_any_element())];
         // The gate's question: what the run does that the user is asked
@@ -728,6 +732,8 @@ mod tests {
             always_allowed: None,
             sent_by: None,
             confirmed: None,
+            code_run: None,
+            display: None,
         });
         b
     }

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent activity beside the agent's terminal</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="flex: 1; min-height: 0; display: flex">
+    <div style="{{s.side}}"><dc-import name="CodeActivity" theme="{{theme}}" scene="{{scene}}" height="930" hint-size="370px,930px"></dc-import></div>
+    <section aria-label="{{tabName}}" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+      <div style="{{s.tabs}}">
+        <span style="{{s.tabOn}}"><dc-import name="Icon" icon="{{tabIcon}}" tone="{{tabTone}}" size="xsmall" theme="{{theme}}" hint-size="12px,12px"></dc-import>{{tabName}}</span>
+        <span style="{{s.tabOff}}">shop-dev scratch</span>
+        <span style="flex: 1"></span>
+      </div>
+      <div style="{{s.connHead}}"><dc-import name="StatusDot" tone="success" theme="{{theme}}" hint-size="8px,8px"></dc-import><span style="{{s.fg}}">Connected</span><span>localhost:5432</span><span>pid 41822, own connection</span><span style="flex: 1"></span><span>Ask before writes</span></div>
+      <div style="{{s.strip}}">
+        <span style="{{strip.whoStyle}}">{{strip.who}}</span>
+        <span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{strip.text}}</span>
+        <sc-if value="{{strip.chip}}" hint-placeholder-val="{{ true }}"><span style="{{strip.chipStyle}}"><sc-if value="{{strip.run}}" hint-placeholder-val="{{ true }}"><dc-import name="RunMark" tone="{{strip.tone}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if><sc-if value="{{strip.dot}}" hint-placeholder-val="{{ false }}"><dc-import name="StatusDot" tone="{{strip.tone}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>{{strip.chip}}</span></sc-if>
+        <sc-if value="{{strip.stop}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="Stop code run" variant="outline" theme="{{theme}}" hint-size="104px,24px"></dc-import></sc-if>
+        <sc-if value="{{strip.more}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="⋯" variant="outline" theme="{{theme}}" hint-size="30px,24px"></dc-import></sc-if>
+      </div>
+      <div style="{{s.body}}">
+        <sc-for list="{{lines}}" as="l" hint-placeholder-count="12">
+          <div style="{{l.style}}">
+            <sc-for list="{{l.segs}}" as="g" hint-placeholder-count="2"><span style="{{g.style}}">{{g.t}}</span></sc-for>
+            <sc-if value="{{l.code}}" hint-placeholder-val="{{ false }}"><span style="{{s.code}}"><sc-for list="{{l.code}}" as="g" hint-placeholder-count="6"><span style="{{g.style}}">{{g.t}}</span></sc-for></span></sc-if>
+            <sc-for list="{{l.tail}}" as="g" hint-placeholder-count="1"><span style="{{g.style}}">{{g.t}}</span></sc-for>
+          </div>
+        </sc-for>
+        <sc-if value="{{card}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.card}}">
+            <div style="{{s.cardHead}}"><span style="{{s.tag}}">Real run</span><span style="font-weight: 600">Run this write for real?</span><span style="font-weight: 500">Expire the stale pending orders</span></div>
+            <div style="{{s.cardSub}}">RaviBot’s code run c4 asks before it writes on shop-dev</div>
+            <div style="{{s.cardBody}}">
+              <sc-for list="{{card.rows}}" as="c" hint-placeholder-count="4"><div style="display: flex; gap: 8px; align-items: flex-start"><span style="{{s.cardLabel}}">{{c.l}}</span><span style="{{c.style}}">{{c.v}}</span></div></sc-for>
+            </div>
+            <div style="{{s.cardFoot}}"><span style="flex: 1; min-width: 0">Nothing after this step runs until you choose. Esc is Don’t run.</span>
+              <dc-import name="Button" label="Don’t run" variant="outline" theme="{{theme}}" hint-size="80px,24px"></dc-import>
+              <dc-import name="Button" label="Always allow RaviBot’s edits" variant="outline" theme="{{theme}}" hint-size="210px,24px"></dc-import>
+              <dc-import name="Button" label="Allow" variant="primary" theme="{{theme}}" hint-size="56px,24px"></dc-import>
+            </div>
+          </div>
+        </sc-if>
+        <div style="{{s.prompt}}"><span style="{{s.pA}}">pg</span><span style="{{s.pB}}">postgres@shop</span><span style="{{s.caret}}">❯</span><span style="{{s.cursor}}"></span></div>
+      </div>
+    </section>
+  </div>
+  <div style="{{s.status}}">
+    <span>PostgreSQL 16.4</span><span>shop</span><span>public</span>
+    <span style="flex: 1"></span>
+    <span style="{{s.pill}}"><sc-if value="{{bar.run}}" hint-placeholder-val="{{ true }}"><dc-import name="RunMark" tone="{{bar.tone}}" theme="{{theme}}" hint-size="12px,6px"></dc-import></sc-if><sc-if value="{{bar.dot}}" hint-placeholder-val="{{ false }}"><dc-import name="StatusDot" tone="{{bar.tone}}" ring="{{bar.ring}}" theme="{{theme}}" hint-size="8px,8px"></dc-import></sc-if>{{bar.text}}</span>
+    <sc-if value="{{bar.disc}}" hint-placeholder-val="{{ true }}"><dc-import name="Button" label="Disconnect" variant="ghost" theme="{{theme}}" hint-size="80px,24px"></dc-import></sc-if>
+    <span>Limit 10,000 rows</span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"dark"},"scene":{"editor":"enum","options":["running","waiting","stopped","released","left"],"default":"running"},"$preview":{"width":1280,"height":960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+    const scene = this.props.scene ?? 'running';
+    // Tokens from lib/jn.js only. The terminal, its strip and the status bar are context (today’s views);
+    // the Agent activity panel on the left is built only from the design system (CodeActivity).
+    const j = window.JN.theme(theme);
+    const t = Object.assign({}, j, {
+      lineNo: j.faint, kw: j.primary, str: j.green, num: j.ochre,
+      sel: j.tone.agent.tint, agentTint: j.tone.agent.faint, warnTint: j.tone.warning.faint, warnBand: j.tone.warning.tint, warnLine: j.tone.warning.line
+    });
+    const sans = j.sans, mono = j.mono;
+    const RUN = scene === 'running', W = scene === 'waiting', S = scene === 'stopped', REL = scene === 'released', LEFT = scene === 'left';
+    const gone = REL || LEFT;
+    const REASON = 'Expire stale pending orders that were never paid';
+    const SQL5 = "select count(*) from order_items oi join orders o on o.id = oi.order_id where o.status = 'pending' and o.placed_at < now() - interval '90 days';";
+    const SQL8 = "update orders set status = 'expired' where status = 'pending' and placed_at < now() - interval '90 days';";
+
+    // Terminal: every step is an ordinary agent block. Its label names the agent (a link to Agent activity, with
+    // that step selected and its exact answer open) and, proposed, both step numbers.
+    const KW = /^(select|from|where|and|update|set|order|by|count|limit|desc|in|interval|now|as|join|on|distinct|min|max|any)$/i;
+    const hl = (src) => src.split(/('[^']*'|\s+|[(),;*=<>$])/).filter((x) => x).map((w) => ({ t: w, style: 'white-space: pre-wrap; color: ' + (/^'/.test(w) ? t.str : /^\d+$/.test(w) ? t.num : KW.test(w) ? t.kw : t.fg) + ';' }));
+    const lb = 'display: flex; align-items: flex-start; min-height: 20px; padding: 0 16px 0 40px; ';
+    const L = (style, segs, code, tail) => ({ style, segs, code: code || null, tail: tail || [] });
+    const out = (x) => L(lb + 'font-family: ' + mono + ';', [{ t: x, style: 'white-space: pre; color: ' + t.fg + ';' }]);
+    const muted = (x) => L(lb + 'font-family: ' + mono + '; color: ' + t.mutedFg + ';', [{ t: x, style: 'white-space: pre;' }]);
+    const gap = L('height: 10px;', []);
+    const head = (name, n) => L(lb + 'align-items: center; margin-top: 2px; font-family: ' + sans + '; font-size: 12px;', [
+      { t: 'RaviBot', style: 'flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; margin-right: 10px; border-radius: 4px; background: ' + t.sel + '; color: ' + t.primary + '; text-decoration: underline; text-decoration-color: ' + j.tone.agent.line + '; text-underline-offset: 2px;' },
+      { t: name, style: 'flex: 1; min-width: 0; color: ' + t.fg + '; font-size: 13px; font-weight: 500;' },
+      { t: 'Step ' + (257 + n) + ' · code run c4, step ' + n, style: 'flex: none; height: 18px; padding: 0 6px; border: 1px solid ' + t.border + '; border-radius: 4px; color: ' + t.mutedFg + '; font-size: 11px; line-height: 16px; box-sizing: border-box;' }]);
+    const why = (x) => L(lb + 'font-family: ' + sans + '; font-size: 12px; font-style: italic; color: ' + t.mutedFg + ';', [{ t: REASON + ' · ' + x, style: '' }]);
+    const run = (sql, ms, state) => L(lb.replace('padding: 0 16px 0 40px', 'padding: 0 16px 0 18px') + 'gap: 8px; font-family: ' + mono + ';', [
+      { t: state === 'live' ? '' : state === 'cancel' ? '✕' : '●', style: state === 'live' ? 'flex: none; width: 9px; height: 9px; margin: 5px 3px 0 2px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.primary + '; border-right-color: transparent;' : 'flex: none; width: 14px; text-align: center; font-size: ' + (state === 'cancel' ? '10px' : '7px') + '; color: ' + (state === 'cancel' ? t.mutedFg : t.green) + ';' },
+      { t: 'postgres@shop', style: 'flex: none; font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + ';' },
+      { t: '❯', style: 'flex: none; color: ' + t.lineNo + ';' }], hl(sql), [{ t: ms, style: 'flex: none; padding-left: 12px; font-family: ' + sans + '; font-size: 12px; color: ' + (state === 'live' ? t.primary : t.mutedFg) + ';' }]);
+    const say = (x, c) => L(lb + 'font-family: ' + sans + '; font-size: 12px; color: ' + (c || t.mutedFg) + ';', [{ t: x, style: '' }]);
+    const opening = [
+      L(lb + 'font-family: ' + mono + ';', [{ t: 'PostgreSQL 16.4 on localhost:5432 · database shop as postgres', style: 'color: ' + t.fg + ';' }]),
+      muted('Own connection, pid 41822. SQL only: it never starts programs.')
+    ];
+    const s4 = [gap, head('Customers they belong to', 4), why('How many customers it touches'),
+      run("select count(distinct customer_id) from orders where status = 'pending' and placed_at < now() - interval '90 days';", '40 ms'), out(' count'), out('-------'), out('  1102'), out('(1 row)')];
+    const s5 = [gap, head('Items on them', 5), why('What else would change with them'), run(SQL5, '38.2 s'), out(' count'), out('-------'), out('  3019'), out('(1 row)')];
+    const s7 = [gap, head('A sample of three', 7), why('Show what would change'),
+      run("select id, customer_id, total, placed_at from orders where status = 'pending' and placed_at < now() - interval '90 days' order by placed_at limit 3;", '4.4 ms'),
+      out('  id   | customer_id |  total  |       placed_at'), out('-------+-------------+---------+------------------------'),
+      out(' 10233 |       18406 |  412.00 | 2026-06-02 09:14:51+00'), out(' 10871 |        3317 |   96.50 | 2026-06-02 11:40:07+00'), out(' 11002 |       40125 | 1230.00 | 2026-06-03 08:02:33+00'), out('(3 rows)')];
+    let lines, card = null;
+    if (RUN) {
+      lines = opening.concat(s4, s5, [gap, head('Any paid or shipped since', 6), why('Make sure none moved on'), run("select count(*) from orders where id = any($1) and status <> 'pending';", 'running 0.9 s', 'live')]);
+    } else if (REL) {
+      lines = opening.concat([gap, head('How old they are', 3), why('The range of dates'), run("select min(placed_at), max(placed_at) from orders where status = 'pending' and placed_at < now() - interval '90 days';", '41 ms'),
+        out('          min           |          max'), out('------------------------+------------------------'), out(' 2026-06-02 09:14:51+00 | 2026-09-11 17:52:08+00'), out('(1 row)')],
+        s4, [gap, head('Items on them', 5), why('What else would change with them'), run(SQL5, '25.1 s', 'cancel'), muted('Cancelled. · code run stopped'),
+        gap, say('Code run c4 ended: you released shop-dev at 15:12:05 · 4 done, the rest not run. RaviBot is told on its next call.', t.fg)]);
+    } else {
+      lines = opening.concat(s7, [gap, head('Expire the stale pending orders', 8)]);
+      if (W) {
+        card = {
+          rows: [
+            { l: 'Why', v: REASON + ' · Expire the 1,284 stale pending orders', style: 'color: ' + t.fg + ';' },
+            { l: 'Statement', v: SQL8, style: 'font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + ';' },
+            { l: 'Dry run', v: 'Would update 1,284 rows in orders. Rolled back; nothing changed.', style: 'color: ' + t.fg + ';' },
+            { l: 'Runs as', v: 'postgres on shop-dev, in its own transaction', style: 'color: ' + t.fg + ';' }
+          ]
+        };
+      } else if (S) {
+        lines = lines.concat([say('Cancelled: the agent’s code run ended. You stopped code run c4 at 15:14:05; this UPDATE didn’t run.', t.fg), gap,
+          say('Code run c4 stopped by you · 7 done, the rest not run · RaviBot is told on its next call.')]);
+      } else {
+        lines = lines.concat([say('Cancelled: the agent’s code run ended. RaviBot left at 15:13:40 and its code run stopped; this UPDATE didn’t run.', t.fg), gap,
+          say('Stopped: RaviBot left · 7 done, the rest not run · RaviBot is told when it resumes or calls again.')]);
+      }
+    }
+
+    const whoAgent = 'flex: none; font-weight: 500; color: ' + t.primary + ';', whoYou = 'flex: none; font-weight: 500; color: ' + t.fg + ';';
+    const chipS = (bg) => 'flex: none; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + bg + '; color: ' + t.fg + '; font-size: 12px; white-space: nowrap;';
+    const strip = RUN ? { who: 'RaviBot', text: 'Running code: ' + REASON, chip: '6 steps · 56 s', tone: 'agent', run: true, dot: false, stop: true, more: true }
+      : W ? { who: 'RaviBot', text: 'Waiting for your OK · code run: ' + REASON, chip: '8 steps · 2 min 28 s', tone: 'warning', run: true, dot: false, stop: true, more: true }
+      : S ? { who: 'RaviBot', text: 'You stopped its code run at 15:14:05: 7 steps ran, the UPDATE didn’t.', chip: 'Active · 12 s ago', tone: 'success', run: false, dot: true, stop: false, more: true }
+      : REL ? { who: 'Yours', text: 'You released shop-dev at 15:12:05. RaviBot’s code run ended; step 5 was cancelled.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false }
+      : { who: 'Yours', text: 'RaviBot’s hold freed at 15:28:40. Its code run stopped when it left at 15:13:40; step 8 didn’t run.', chip: '', tone: 'muted', run: false, dot: false, stop: false, more: false };
+    strip.whoStyle = gone ? whoYou : whoAgent;
+    strip.chipStyle = chipS(W ? t.warnBand : t.sel);
+    const bar = RUN ? { text: 'RaviBot · running code on shop-dev · 6 steps', tone: 'agent', run: true, dot: false, ring: false, disc: true }
+      : W ? { text: 'RaviBot is waiting for your OK on shop-dev · code run', tone: 'warning', run: true, dot: false, ring: false, disc: true }
+      : S ? { text: 'RaviBot · active on shop-dev', tone: 'success', run: false, dot: true, ring: false, disc: true }
+      : REL ? { text: 'RaviBot connected · holds no connection', tone: 'muted', run: false, dot: true, ring: true, disc: true }
+      : { text: 'RaviBot not connected', tone: 'muted', run: false, dot: true, ring: true, disc: false };
+
+    const s = {
+      root: 'width: 1280px; height: 960px; display: flex; flex-direction: column; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + sans + '; font-size: 13px; line-height: 20px;',
+      side: 'flex: none; width: 370px; border-right: 1px solid ' + t.border + ';',
+      fg: 'color: ' + t.fg + ';',
+      tabs: 'flex: none; display: flex; align-items: stretch; height: 36px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12.5px;',
+      tabOn: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.primary + ';',
+      tabOff: 'display: flex; align-items: center; padding: 0 14px; color: ' + t.mutedFg + '; border-right: 1px solid ' + t.border + ';',
+      connHead: 'flex: none; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      strip: 'flex: none; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 16px; background: ' + (W ? t.warnTint : gone ? t.chrome : t.agentTint) + '; border-bottom: 1px solid ' + t.border + '; font-size: 13px;',
+      body: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 10px 0; font-size: 12.5px; line-height: 20px;',
+      code: 'flex: 1; min-width: 0; display: inline; white-space: pre-wrap;',
+      card: 'display: flex; flex-direction: column; margin: 6px 16px 0 40px; max-width: 760px; border-radius: 8px; border: 1px solid ' + t.warnLine + '; background: ' + t.warnTint + '; font-family: ' + sans + ';',
+      cardHead: 'display: flex; align-items: center; gap: 10px; padding: 10px 14px 0;',
+      cardSub: 'padding: 0 14px; font-size: 12px; color: ' + t.mutedFg + ';',
+      tag: 'flex: none; padding: 0 7px; border-radius: 4px; font-size: 11px; font-weight: 600; line-height: 18px; background: ' + t.ochre + '; color: ' + t.onPrimary + ';',
+      cardBody: 'display: flex; flex-direction: column; gap: 4px; padding: 8px 14px 10px; font-size: 12.5px; line-height: 18px;',
+      cardLabel: 'flex: none; width: 70px; color: ' + t.mutedFg + ';',
+      cardFoot: 'display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid ' + t.warnLine + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      prompt: 'display: flex; align-items: center; margin: 12px 0 0 40px; font-family: ' + mono + '; font-size: 12.5px;',
+      pA: 'display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 5px 0 0 5px; background: ' + t.sel + '; color: ' + t.primary + ';',
+      pB: 'display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 0 5px 5px 0; background: ' + t.muted + '; color: ' + t.fg + ';',
+      caret: 'margin: 0 8px; color: ' + t.primary + '; font-weight: 600;',
+      cursor: 'width: 1.5px; height: 16px; background: ' + t.faint + ';',
+      status: 'flex: none; display: flex; align-items: center; gap: 12px; height: 30px; padding: 0 12px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      pill: 'display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 5px; background: ' + (W ? t.warnBand : gone ? t.muted : t.sel) + '; color: ' + t.fg + '; white-space: nowrap;'
+    };
+    return { theme, scene, s, lines, card, strip, bar,
+      tabName: gone ? 'Terminal 1' : 'RaviBot, Terminal 1', tabIcon: gone ? 'terminal' : 'agent', tabTone: gone ? 'muted' : 'agent' };
+  }
+}
+</script>
+</body>
+</html>

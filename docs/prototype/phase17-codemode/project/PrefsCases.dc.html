@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, Code runs, more states</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <div style="{{s.h1}}">Preferences › Agents › Code runs: the other states</div>
+    <div style="{{s.muted}}">Changed, with a run alive and with saved code, is Prefs. These are the first state anyone sees, and a value Preferences won’t take.</div>
+  </div>
+  <div style="display: flex; gap: 32px; align-items: flex-start">
+    <sc-for list="{{frames}}" as="f" hint-placeholder-count="2">
+      <section aria-label="{{f.title}}" style="{{s.frame}}">
+        <div style="display: flex; flex-direction: column; gap: 2px">
+          <div style="display: flex; align-items: baseline; gap: 8px"><span style="{{s.tag}}">{{f.id}}</span><span style="font-weight: 600">{{f.title}}</span></div>
+          <div style="{{s.small}}">{{f.note}}</div>
+        </div>
+        <div style="{{s.pane}}">
+          <div style="display: flex; align-items: baseline; gap: 10px"><span style="font-weight: 600">Code runs</span><span style="{{s.small}}">A run keeps the values it started with.</span></div>
+          <div role="group" aria-label="Code run limits" style="{{s.box}}">
+            <sc-for list="{{f.limits}}" as="l" hint-placeholder-count="4">
+              <div style="{{l.style}}"><dc-import name="NumberSetting" theme="{{theme}}" label="{{l.label}}" note="{{l.note}}" value="{{l.value}}" unit="{{l.unit}}" default="{{l.def}}" focus="{{l.focus}}" error="{{l.error}}" hint-size="540px,52px"></dc-import></div>
+            </sc-for>
+          </div>
+          <sc-if value="{{f.saved}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; align-items: center; gap: 8px; padding: 2px 0">
+              <span>{{f.savedText}}</span><span style="{{s.muted}}">·</span>
+              <dc-import name="Button" theme="{{theme}}" label="Clear" variant="outline" hint-size="52px,24px"></dc-import>
+            </div>
+          </sc-if>
+          <sc-if value="{{f.none}}" hint-placeholder-val="{{ true }}"><div style="{{s.small}}">{{f.noneText}}</div></sc-if>
+        </div>
+      </section>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1280,"height":640}}'>
+class Component extends DCLogic {
+renderVals() {
+  const theme = (this.props.theme ?? 'dark') === 'light' ? 'light' : 'dark';
+  const t = window.JN.theme(theme);
+  const sep = 'border-top: 1px solid ' + t.border + ';';
+  const L = (over) => [
+    { label: 'Code time', note: 'JavaScript running, not counting waits for the database or for you.', value: '30', unit: 's', def: '30' },
+    { label: 'Whole run', note: 'From start to end, not counting time waiting for you.', value: '30', unit: 'min', def: '30' },
+    { label: 'Memory', note: 'A ceiling on the run’s memory, not a reservation. 16 to 256 MB.', value: '64', unit: 'MB', def: '64' },
+    { label: 'Steps', note: 'Calls to Jnana in one run. Over it, the agent is told to split the work.', value: '200', unit: 'steps', def: '200' }
+  ].map((l, i) => Object.assign({ focus: false, error: '' }, l, over[l.label] || {}, { style: i ? sep : '' }));
+  const frames = [
+    { id: 'P1', title: 'At the defaults, nothing saved', note: 'Every Reset to default is off. With no saved code the line is absent: nothing to count or clear. No run is alive, so no note under the limits.',
+      limits: L({}), saved: false, savedText: '', none: false, noneText: '' },
+    { id: 'P2', title: 'A value out of range', note: 'Memory typed as 300. The field takes the Danger line and says the range; nothing is saved until it’s in range, and Reset puts back 64. One piece of saved code, so the line reads in the singular.',
+      limits: L({ Memory: { value: '300', focus: true, error: 'Memory goes from 16 to 256 MB. Not saved: runs keep 64 MB.' } }), saved: true, savedText: 'Agents saved 1 piece of code for reuse', none: false, noneText: '' }
+  ];
+  return {
+    theme, frames,
+    s: {
+      root: 'width: 1280px; height: 640px; box-sizing: border-box; padding: 32px 40px; display: flex; flex-direction: column; gap: 22px; overflow: hidden; background: ' + t.bg + '; color: ' + t.fg + '; font-family: ' + t.sans + '; font-size: 13px; line-height: 20px;',
+      h1: 'font-size: 20px; line-height: 28px; font-weight: 600;',
+      muted: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
+      small: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      tag: 'flex: none; padding: 0 6px; border-radius: 4px; font-size: 11.5px; line-height: 18px; font-weight: 600; color: ' + t.primary + '; background: ' + t.sel + ';',
+      frame: 'width: 568px; display: flex; flex-direction: column; gap: 10px;',
+      pane: 'display: flex; flex-direction: column; gap: 8px; padding: 16px 20px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.bg + ';',
+      box: 'display: flex; flex-direction: column; border: 1px solid ' + t.border + '; border-radius: 8px;'
+    }
+  };
+}
+}
+</script>
+</body>
+</html>

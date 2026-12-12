@@ -3,6 +3,7 @@
 //! bridge from GPUI tasks to the database runtime, and small domain components.
 
 pub mod actions;
+mod agent_source;
 pub mod agent_status;
 pub mod intent;
 pub mod panes;
@@ -27,6 +28,7 @@ use std::future::Future;
 
 use gpui_kit::App;
 
+pub use agent_source::{agent_details, set_agent_details_source};
 pub use agent_status::{AgentChip, AgentTone};
 pub use assets::JnanaAssets;
 pub use brand::{BrandMark, LOADING_TURN};
@@ -37,8 +39,9 @@ pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
 pub use system::{
-    AgentMark, AllowChip, ConfirmPopover, Disclosure, EmptyState, EventRow, FactList, HoldLine, IconButton, Legend, LinkButton, PointerRow, RailHead,
-    RAIL_SLOTS, SLOT_SECS, SectionHeader, Stamp, StatusDot, StatusHeader, StepRail, Tone, divider,
+    AgentDetails, AgentMark, AgentTrigger, AllowChip, AnswerFacts, AnswerText, ConfirmPopover, DiffLine, DiffSign, Disclosure, EmptyState, EventRow,
+    Fact, FactList, FactLook, HoldLine, IconButton, Legend, LineDiff, LinkButton, NAME_RULE, NumberSetting, PointerRow, RAIL_SLOTS, RailHead,
+    RunBand, RunHead, RunMark, RunPart, SLOT_SECS, SectionHeader, Stamp, StatusDot, StatusHeader, StepRail, Tone, divider,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
 pub use sql_hl::compact as compact_sql;

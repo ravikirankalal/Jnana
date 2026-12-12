@@ -38,12 +38,61 @@ pub struct StepRail {
     hot: bool,
     picked: Option<usize>,
     on_pick: Option<OnPick>,
+    run: Option<RunBand>,
+}
+
+/// A code run on the rail: one band from its start to its end (or now,
+/// while it lives), with the spans it waited for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunBand {
+    pub start: DateTime<Local>,
+    /// `None` while the run lives.
+    pub end: Option<DateTime<Local>>,
+    /// When it waited for the user: from, and until (`None`: still waiting).
+    pub waits: Vec<(DateTime<Local>, Option<DateTime<Local>>)>,
+}
+
+/// Where a slot stands in the run's band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InBand {
+    Out,
+    Run,
+    Waited,
 }
 
 impl StepRail {
     /// `slots`: steps per slot, oldest first, the last ending at `now`.
     pub fn new(id: impl Into<SharedString>, slots: &[u8], now: DateTime<Local>) -> Self {
-        Self { id: id.into(), slots: slots.to_vec(), now, label: None, hot: false, picked: None, on_pick: None }
+        Self { id: id.into(), slots: slots.to_vec(), now, label: None, hot: false, picked: None, on_pick: None, run: None }
+    }
+
+    /// A code run's band: in-band slots in the agent's tint with a 2 px
+    /// line while it lives (Warning where it waited for you), Muted once it
+    /// ended; its last slot's right edge 2 px live, 1 px ended.
+    pub fn run(mut self, band: RunBand) -> Self {
+        self.run = Some(band);
+        self
+    }
+
+    /// Where slot `i` stands in the run's band.
+    pub(crate) fn in_band(&self, i: usize) -> InBand {
+        let Some(band) = &self.run else { return InBand::Out };
+        let n = self.slots.len();
+        let back = |k: usize| self.now - chrono::Duration::seconds(k as i64 * SLOT_SECS);
+        let (from, to) = (back(n - i), back(n - 1 - i));
+        let overlaps = |start: DateTime<Local>, end: Option<DateTime<Local>>| start < to && end.unwrap_or(self.now) > from;
+        if !overlaps(band.start, band.end) {
+            InBand::Out
+        } else if band.waits.iter().any(|(s, e)| overlaps(*s, *e)) {
+            InBand::Waited
+        } else {
+            InBand::Run
+        }
+    }
+
+    /// The band's last slot.
+    fn band_end(&self) -> Option<usize> {
+        (0..self.slots.len()).rev().find(|i| self.in_band(*i) != InBand::Out)
     }
 
     /// The words beside the rail ("Waiting 20 s", "11 steps in 10 min").
@@ -74,7 +123,12 @@ impl StepRail {
     pub fn spoken(&self) -> String {
         let total: usize = self.slots.iter().map(|n| *n as usize).sum();
         let minutes = self.slots.len() as i64 * SLOT_SECS / 60;
-        format!("{} in the last {minutes} minutes, newest on the right", steps_words(total))
+        let run = match &self.run {
+            Some(r) if r.end.is_none() => "; a code run is live",
+            Some(_) => "; a code run ended",
+            None => "",
+        };
+        format!("{} in the last {minutes} minutes, newest on the right{run}", steps_words(total))
     }
 
     /// A tick's hover words: "16:54:00 – 16:54:20 · 3 steps".
@@ -113,13 +167,27 @@ impl RenderOnce for StepRail {
         let spoken = self.spoken();
         let n = self.slots.len();
         let (left, right) = (self.next_pick(false), self.next_pick(true));
+        let band_last = self.band_end();
         let ticks: Vec<_> = (0..n)
             .map(|i| {
                 let count = self.slots[i];
                 let k = count.min(3) as f32;
                 let picked = self.picked == Some(i);
+                let band = self.in_band(i);
+                let live = self.run.as_ref().is_some_and(|r| r.end.is_none());
+                // The band's tone: Agent while it lives (Warning where it
+                // waited for you), Muted once it ended.
+                let band_tone = match band {
+                    InBand::Out => None,
+                    _ if !live => Some(Tone::Muted),
+                    InBand::Waited => Some(Tone::Warning),
+                    InBand::Run => Some(Tone::Agent),
+                };
                 let color = if picked {
                     Tone::Agent.fg(cx)
+                } else if band_tone.is_some() {
+                    // Zero-step slots in the band draw no tick.
+                    if count == 0 { gpui_kit::transparent_black() } else if live { Tone::Agent.fg(cx) } else { theme.muted_foreground }
                 } else if count == 0 {
                     theme.border
                 } else if self.hot && i + 2 >= n {
@@ -127,7 +195,13 @@ impl RenderOnce for StepRail {
                 } else {
                     theme.muted_foreground
                 };
-                let tip: SharedString = self.slot_words(i).into();
+                let tip: SharedString = match band {
+                    InBand::Out => self.slot_words(i),
+                    InBand::Run => format!("{} · in the code run", self.slot_words(i)),
+                    InBand::Waited => format!("{} · the run waiting for you", self.slot_words(i)),
+                }
+                .into();
+                let band_end = band_tone.is_some() && band_last == Some(i);
                 let pick = self.on_pick.clone().filter(|_| count > 0);
                 let focus = focus.clone();
                 div()
@@ -140,6 +214,12 @@ impl RenderOnce for StepRail {
                     .flex()
                     .items_end()
                     .when(picked, |d| d.bg(Tone::Agent.tint(cx)).rounded_sm())
+                    .when_some(band_tone.filter(|_| !picked), |d, tone| {
+                        d.bg(tone.tint(cx))
+                            .border_b_2()
+                            .border_color(tone.fg(cx))
+                            .when(band_end, |d| if live { d.border_r_2() } else { d.border_r_1() })
+                    })
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .when_some(pick, |d, pick| {
                         d.cursor_pointer().on_click(move |_, window, cx| {
@@ -223,6 +303,27 @@ mod tests {
         assert_eq!(rail.slot_words(27), "16:54:00 – 16:54:20 · 3 steps");
         assert_eq!(rail.slot_words(29), "16:54:40 – 16:55:00 · 1 step");
         assert_eq!(rail.slot_words(0), "16:45:00 – 16:45:20 · No steps");
+    }
+
+    /// A run from 16:53:10 to now that waited for you 16:54:05–16:54:30.
+    #[test]
+    fn a_code_run_draws_one_band_with_its_waits() {
+        let at = |h, m, s| Local.with_ymd_and_hms(2026, 12, 11, h, m, s).unwrap();
+        let band = RunBand { start: at(16, 53, 10), end: None, waits: vec![(at(16, 54, 5), Some(at(16, 54, 30)))] };
+        let rail = StepRail::new("rail", &slots(), now()).run(band.clone());
+        // Slot 23 is 16:52:40–16:53:00: before the run.
+        assert_eq!(rail.in_band(23), InBand::Out);
+        assert_eq!(rail.in_band(24), InBand::Run, "16:53:00–16:53:20 holds its start");
+        assert_eq!(rail.in_band(27), InBand::Waited, "16:54:00–16:54:20");
+        assert_eq!(rail.in_band(28), InBand::Waited, "16:54:20–16:54:40");
+        assert_eq!(rail.in_band(29), InBand::Run);
+        assert_eq!(rail.band_end(), Some(29));
+        assert_eq!(rail.spoken(), "7 steps in the last 10 minutes, newest on the right; a code run is live");
+        let ended = StepRail::new("rail", &slots(), now()).run(RunBand { end: Some(at(16, 54, 10)), ..band });
+        assert_eq!(ended.band_end(), Some(27));
+        assert_eq!(ended.in_band(28), InBand::Out);
+        assert!(ended.spoken().ends_with("; a code run ended"));
+        assert_eq!(StepRail::new("rail", &slots(), now()).in_band(29), InBand::Out, "no run, no band");
     }
 
     #[test]

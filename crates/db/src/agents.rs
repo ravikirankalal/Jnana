@@ -2,6 +2,8 @@
 //! Pure data and rules; the app's `agents` module serves the socket, asks
 //! the user and opens the agents' terminals.
 
+pub mod code_runs;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -355,10 +357,10 @@ pub struct AgentPrefs {
     /// approval card's Always allow (issue #85). Never applies on
     /// Production.
     pub per_connection: std::collections::BTreeMap<uuid::Uuid, AgentAccess>,
-    /// One agent session per connection (phase 14i): another agent session
-    /// is refused (`connection_busy`) while one holds the connection. On by
-    /// default.
-    pub one_per_connection: bool,
+    // `one_per_connection` (phase 14i) was retired in phase 17j: one agent
+    // session per connection is always the rule. Files that still hold the
+    // field load as before (unknown fields are ignored) and it is not
+    // written again.
     /// How many terminals one agent session may open on one connection
     /// (phase 14k). Read it through [`AgentPrefs::terminals_per_connection`],
     /// which keeps it within [`AgentPrefs::TERMINALS_PER_CONNECTION`].
@@ -369,6 +371,9 @@ pub struct AgentPrefs {
     /// The user's own Always allow per connection (Yours), each with when it
     /// was turned on (RFC 3339).
     pub your_allow: BTreeMap<uuid::Uuid, BTreeMap<YourAllow, String>>,
+    /// Code mode's limits (phase 17, decision 10): Preferences › Agents ›
+    /// Code runs. Absent in older files: the defaults.
+    pub code_runs: CodeRunLimits,
 }
 
 impl Default for AgentPrefs {
@@ -379,11 +384,167 @@ impl Default for AgentPrefs {
             clients: Vec::new(),
             bring_to_front: BringToFront::default(),
             per_connection: Default::default(),
-            one_per_connection: true,
             max_terminals_per_connection: 2,
             agent_allow: Vec::new(),
             your_allow: BTreeMap::new(),
+            code_runs: CodeRunLimits::default(),
         }
+    }
+}
+
+/// One of code mode's four limits (docs/PHASE17.md, "Limits").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CodeLimit {
+    /// Seconds of JavaScript running, not counting waits for the database
+    /// or the user.
+    CodeTime,
+    /// Minutes of the whole run while the agent is present, not counting
+    /// waits for the user (decision 17).
+    WholeRun,
+    /// Megabytes of the run's JavaScript heap (a ceiling, not a reservation).
+    Memory,
+    /// Calls of `jnana.*`.
+    Steps,
+}
+
+impl CodeLimit {
+    pub const ALL: [CodeLimit; 4] = [CodeLimit::CodeTime, CodeLimit::WholeRun, CodeLimit::Memory, CodeLimit::Steps];
+
+    /// Its value when not set.
+    pub fn default_value(self) -> u32 {
+        match self {
+            CodeLimit::CodeTime => 30,
+            CodeLimit::WholeRun => 30,
+            CodeLimit::Memory => 64,
+            CodeLimit::Steps => 200,
+        }
+    }
+
+    /// The values a setting may take.
+    pub fn range(self) -> std::ops::RangeInclusive<u32> {
+        match self {
+            CodeLimit::CodeTime => 1..=600,
+            CodeLimit::WholeRun => 1..=480,
+            CodeLimit::Memory => 16..=256,
+            CodeLimit::Steps => 1..=2_000,
+        }
+    }
+
+    /// The field's label in Preferences.
+    pub fn label(self) -> &'static str {
+        match self {
+            CodeLimit::CodeTime => "Code time",
+            CodeLimit::WholeRun => "Whole run",
+            CodeLimit::Memory => "Memory",
+            CodeLimit::Steps => "Steps",
+        }
+    }
+
+    /// The unit after the field ("s", "min", "MB", "steps").
+    pub fn unit(self) -> &'static str {
+        match self {
+            CodeLimit::CodeTime => "s",
+            CodeLimit::WholeRun => "min",
+            CodeLimit::Memory => "MB",
+            CodeLimit::Steps => "steps",
+        }
+    }
+
+    /// `value` if it is in range; else the red message under the field
+    /// (decision 27): "Between 16 and 256 MB."
+    pub fn check(self, value: u32) -> Result<u32, String> {
+        let r = self.range();
+        if r.contains(&value) {
+            Ok(value)
+        } else {
+            Err(format!("Between {} and {} {}.", r.start(), r.end(), self.unit()))
+        }
+    }
+
+    /// A typed value: a whole number in range.
+    pub fn parse(self, text: &str) -> Result<u32, String> {
+        match text.trim().parse::<u32>() {
+            Ok(v) => self.check(v),
+            Err(_) => {
+                let r = self.range();
+                Err(format!("A whole number between {} and {} {}.", r.start(), r.end(), self.unit()))
+            }
+        }
+    }
+}
+
+/// Code mode's limits as saved (Preferences › Agents › Code runs). A run
+/// takes the values in force when it starts. Read them through the getters,
+/// which keep a hand-edited file's values in range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeRunLimits {
+    pub code_time_secs: u32,
+    pub whole_run_mins: u32,
+    pub memory_mb: u32,
+    pub steps: u32,
+}
+
+impl Default for CodeRunLimits {
+    fn default() -> Self {
+        Self {
+            code_time_secs: CodeLimit::CodeTime.default_value(),
+            whole_run_mins: CodeLimit::WholeRun.default_value(),
+            memory_mb: CodeLimit::Memory.default_value(),
+            steps: CodeLimit::Steps.default_value(),
+        }
+    }
+}
+
+impl CodeRunLimits {
+    /// The saved value of `limit`, as stored.
+    pub fn get(&self, limit: CodeLimit) -> u32 {
+        match limit {
+            CodeLimit::CodeTime => self.code_time_secs,
+            CodeLimit::WholeRun => self.whole_run_mins,
+            CodeLimit::Memory => self.memory_mb,
+            CodeLimit::Steps => self.steps,
+        }
+    }
+
+    /// The value in force: the saved one kept within the limit's range.
+    pub fn effective(&self, limit: CodeLimit) -> u32 {
+        let r = limit.range();
+        self.get(limit).clamp(*r.start(), *r.end())
+    }
+
+    /// Sets `limit` when `value` is in range; else the message under the
+    /// field, and nothing changes (decision 27).
+    pub fn set(&mut self, limit: CodeLimit, value: u32) -> Result<(), String> {
+        let v = limit.check(value)?;
+        match limit {
+            CodeLimit::CodeTime => self.code_time_secs = v,
+            CodeLimit::WholeRun => self.whole_run_mins = v,
+            CodeLimit::Memory => self.memory_mb = v,
+            CodeLimit::Steps => self.steps = v,
+        }
+        Ok(())
+    }
+
+    /// Reset to default.
+    pub fn reset(&mut self, limit: CodeLimit) {
+        let _ = self.set(limit, limit.default_value());
+    }
+
+    pub fn code_time(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.effective(CodeLimit::CodeTime).into())
+    }
+
+    pub fn whole_run(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.effective(CodeLimit::WholeRun)) * 60)
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.effective(CodeLimit::Memory) as usize * 1024 * 1024
+    }
+
+    pub fn max_steps(&self) -> u32 {
+        self.effective(CodeLimit::Steps)
     }
 }
 
@@ -731,12 +892,58 @@ mod tests {
         // A phase 13 file: agents on, no 14i/14k fields.
         let p: AgentPrefs = serde_json::from_str(r#"{"enabled": true, "clients": []}"#).unwrap();
         assert!(p.enabled);
-        assert!(p.one_per_connection);
         assert_eq!(p.max_terminals_per_connection, 2);
         assert_eq!(p.terminals_per_connection(), 2);
+        assert_eq!(p.code_runs, CodeRunLimits::default());
         let p: crate::Preferences = serde_json::from_str(r#"{"agents": {"enabled": true}}"#).unwrap();
-        assert!(p.agents.one_per_connection);
         assert_eq!(p.agents.terminals_per_connection(), 2);
+    }
+
+    #[test]
+    fn a_file_with_the_retired_one_per_connection_still_loads_and_drops_it() {
+        // Phase 14i files hold the switch, on or off; 17j retired it.
+        for on in [true, false] {
+            let json = format!(r#"{{"enabled": true, "one_per_connection": {on}, "max_terminals_per_connection": 3}}"#);
+            let p: AgentPrefs = serde_json::from_str(&json).unwrap();
+            assert!(p.enabled);
+            assert_eq!(p.max_terminals_per_connection, 3);
+            let back = serde_json::to_string(&p).unwrap();
+            assert!(!back.contains("one_per_connection"), "{back}");
+        }
+    }
+
+    #[test]
+    fn code_run_limits_have_defaults_ranges_and_messages() {
+        let l = CodeRunLimits::default();
+        assert_eq!((l.code_time_secs, l.whole_run_mins, l.memory_mb, l.steps), (30, 30, 64, 200));
+        assert_eq!(l.code_time(), std::time::Duration::from_secs(30));
+        assert_eq!(l.whole_run(), std::time::Duration::from_secs(30 * 60));
+        assert_eq!(l.memory_bytes(), 64 * 1024 * 1024);
+        assert_eq!(l.max_steps(), 200);
+        assert_eq!(CodeLimit::Memory.range(), 16..=256);
+
+        let mut l = CodeRunLimits::default();
+        assert_eq!(l.set(CodeLimit::Memory, 8), Err("Between 16 and 256 MB.".to_string()));
+        assert_eq!(l.memory_mb, 64, "an out-of-range value is not saved");
+        assert_eq!(l.set(CodeLimit::Memory, 128), Ok(()));
+        assert_eq!(l.memory_mb, 128);
+        assert_eq!(CodeLimit::Steps.parse(" 50 "), Ok(50));
+        assert!(CodeLimit::Steps.parse("lots").is_err());
+        assert!(CodeLimit::CodeTime.parse("0").is_err());
+        l.reset(CodeLimit::Memory);
+        assert_eq!(l.memory_mb, 64);
+        for limit in CodeLimit::ALL {
+            assert!(limit.range().contains(&limit.default_value()), "{limit:?}");
+        }
+
+        // A hand-edited file: kept as written, used within range.
+        let p: AgentPrefs = serde_json::from_str(r#"{"code_runs": {"memory_mb": 4096, "steps": 0}}"#).unwrap();
+        assert_eq!(p.code_runs.memory_mb, 4096);
+        assert_eq!(p.code_runs.effective(CodeLimit::Memory), 256);
+        assert_eq!(p.code_runs.max_steps(), 1);
+        assert_eq!(p.code_runs.code_time_secs, 30, "missing fields take their defaults");
+        let back: AgentPrefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back, p);
     }
 
     fn on(env: Option<Environment>) -> ConnectionProfile {

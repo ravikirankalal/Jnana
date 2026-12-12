@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ConfirmPopover</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>body{margin:0}</style>
+</helmet>
+<div role="dialog" aria-label="{{title}}" style="{{s.pop}}">
+  <div style="{{s.title}}">{{title}}</div>
+  <div style="{{s.lines}}">
+    <sc-for list="{{lines}}" as="l" hint-placeholder-count="3">
+      <div style="{{s.line}}"><span style="{{s.bullet}}"></span><span style="{{l.style}}">{{l.text}}</span></div>
+    </sc-for>
+  </div>
+  <div style="{{s.foot}}">
+    <dc-import name="Button" label="{{cancel}}" variant="outline" focus="{{yes}}" theme="{{theme}}" hint-size="64px,24px"></dc-import>
+    <dc-import name="Button" label="{{confirm}}" variant="danger" icon="{{confirmIcon}}" theme="{{theme}}" hint-size="150px,24px"></dc-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"title":{"editor":"text","default":"Release Shop from Claude Code?"},"lines":{"editor":"text","default":"Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s waiting write in Terminal 2: “Archive old orders”; it is told it didn’t run.|strong § Claude Code is told you released it; its next call has to ask for the connection again."},"cancel":{"editor":"text","default":"Cancel"},"confirm":{"editor":"text","default":"Release connection"},"confirmIcon":{"editor":"text","default":"release"},"theme":{"editor":"text","default":"dark"},"$preview":{"width":288,"height":230}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const theme = this.props.theme ?? 'dark';
+    const t = window.JN.theme(theme);
+    // Lines are separated by §; a line ending in |strong is drawn in the foreground colour.
+    const raw = this.props.lines || 'Its terminal Terminal 2 becomes yours. Nothing in it is closed.|strong § Cancels Claude Code’s waiting write in Terminal 2: “Archive old orders”; it is told it didn’t run.|strong § Claude Code is told you released it; its next call has to ask for the connection again.';
+    const list = Array.isArray(raw) ? raw : String(raw).split('§').map(x => { const [text, w] = x.trim().split('|'); return { text, strong: w === 'strong' }; });
+    const lines = list.map(l => ({ text: l.text, style: 'flex: 1; min-width: 0; color: ' + (l.strong ? t.fg : t.mutedFg) + ';' }));
+    // Kit Popover (anchor top right) with two kit Buttons. Cancel holds focus, so Return never confirms.
+    return {
+      theme, yes: true, title: this.props.title ?? 'Release Shop from Claude Code?', lines,
+      cancel: this.props.cancel ?? 'Cancel', confirm: this.props.confirm ?? 'Release connection', confirmIcon: this.props.confirmIcon ?? 'release',
+      s: {
+        pop: 'width: 288px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: 0 8px 24px rgba(0,0,0,0.3); font-family: ' + t.sans + '; color: ' + t.fg + ';',
+        title: 'font-size: 13px; line-height: 20px; font-weight: 500;',
+        lines: 'display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 17px;',
+        line: 'display: flex; gap: 8px; align-items: flex-start;',
+        bullet: 'flex: none; width: 4px; height: 4px; margin-top: 7px; border-radius: 50%; background: ' + t.mutedFg + ';',
+        foot: 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px;'
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

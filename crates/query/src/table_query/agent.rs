@@ -3,10 +3,9 @@
 //! edits cells in edit mode. Its edits wait as unsaved changes, like the
 //! user's, and are written only when the user applies them in Review.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{AnyElement, App, Context, FontWeight, IntoElement as _, ParentElement as _, Styled as _, Window, div, rems};
 use jnana_db::sql::{Filter, FilterOp};
-use jnana_ui::AppIcon;
 
 use super::{EditAvailability, ResultsControls};
 
@@ -148,8 +147,22 @@ impl ResultsControls {
             self.query.limit = limit;
         }
         self.agent_note = None;
+        self.agent_set = Some(self.query.clone());
         self.query_changed(window, cx);
         Ok(())
+    }
+
+    /// Whether the bar's pills are the agent's (17l): it set the table
+    /// query and the user hasn't changed it since.
+    pub fn agent_pills(&self) -> bool {
+        self.agent_set.as_ref().is_some_and(|q| *q == self.query && q.is_refined())
+    }
+
+    /// Rows (view rows) an agent marked, for its tint (17l).
+    pub fn agent_marked_rows(&self, cx: &App) -> Vec<usize> {
+        let Some(grid) = self.grid() else { return Vec::new() };
+        let g = grid.read(cx).delegate();
+        (0..g.row_count()).filter(|r| g.is_marked(*r)).collect()
     }
 
     /// Whether the grid shows the table query's rows (not the user's own
@@ -227,6 +240,14 @@ impl ResultsControls {
         self.last_review().cloned()
     }
 
+    /// The agent `old` was renamed `new`: its note under the grid says so.
+    pub fn rename_agent_note(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        if let Some((by, _)) = self.agent_note.as_mut().filter(|(by, _)| by == old) {
+            *by = new.to_string();
+            cx.notify();
+        }
+    }
+
     /// Marks shown rows (0-based) and puts a note under the grid; empty
     /// rows and no note clear them.
     pub fn agent_mark(&mut self, rows: &[usize], note: Option<(String, String)>, cx: &mut Context<Self>) -> Result<(), String> {
@@ -279,7 +300,7 @@ impl ResultsControls {
         }
         grid.update(cx, |t, cx| {
             for (row, c, value) in resolved {
-                t.delegate_mut().set_cell_value(row, c, value);
+                t.delegate_mut().set_agent_cell_value(row, c, value);
             }
             cx.notify();
         });
@@ -314,7 +335,7 @@ impl ResultsControls {
                 .px_3()
                 .py_1()
                 .rounded(theme.radius)
-                .bg(theme.primary.opacity(0.07))
+                .bg(jnana_ui::Tone::Agent.faint(cx))
                 .text_size(rems(0.8))
                 .child(
                     h_flex()
@@ -323,7 +344,8 @@ impl ResultsControls {
                         .items_center()
                         .text_color(theme.primary)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                        // The agent's mark opens its AgentDetails, as in Activity.
+                        .child(jnana_ui::agent_details("table-agent-note-details", by, cx).trigger(jnana_ui::AgentTrigger::Mark))
                         .child(by.clone()),
                 )
                 .child(div().min_w_0().child(note.clone()))

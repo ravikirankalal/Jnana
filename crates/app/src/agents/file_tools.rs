@@ -24,7 +24,7 @@ use super::tools::{Res, own_terminal, sleep, str_arg};
 use super::{ClientId, Hub, Target};
 use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
-pub const TOOLS: [&str; 6] = ["open_file", "read_file", "edit_file", "save_file", "run_file", "release_file"];
+pub const TOOLS: [&str; 8] = ["open_file", "read_file", "edit_file", "save_file", "run_file", "release_file", "open_table", "delete_file"];
 
 /// How long `run_file` waits for the run by default.
 const RUN_WAIT: Duration = Duration::from_secs(30);
@@ -42,8 +42,270 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "save_file" => save_file(client, args, t, cx),
         "run_file" => run_file(client, args, t, cx).await,
         "release_file" => release_file(client, args, cx),
+        "open_table" => open_table(client, args, t, cx).await,
+        "delete_file" => delete_file(client, args, t, cx).await,
         _ => return None,
     })
+}
+
+/// The connection a tab tool works on: `connection` (name or id), else
+/// that of the agent's terminal.
+fn tab_connection(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<(Uuid, AgentAccess), AgentError> {
+    cx.update(|cx| match str_arg(args, "connection") {
+        Some(c) => super::tools::resolve_connection(c, cx).map(|(p, a)| (p.id, a)),
+        None => {
+            let tab = own_terminal(client, args, cx).map_err(|_| bad_args("connection", "connection is required when you have no terminal open: a name or id from list_connections"))?;
+            let connection = tab.read(cx).connection();
+            super::tools::resolve_connection(&connection.to_string(), cx).map(|(p, a)| (p.id, a))
+        }
+    })
+}
+
+/// 17l `open_file` with no path: a new untitled query tab on the agent's
+/// connection (as ⌘T does), held by the agent. No gate: nothing is read or
+/// written. `save_file` later needs a path.
+fn open_untitled(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let (connection, _) = tab_connection(client, args, cx)?;
+    cx.update(|cx| super::check_hold(client, connection, cx))?;
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
+    let file = cx
+        .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_untitled(connection, &agent, window, cx)))
+        .map_err(window_gone)?
+        .ok_or_else(|| err(Code::Disconnected, "the tab didn't open (its connection is gone)"))?;
+    cx.update(|cx| super::claim_file(client, &file, cx))?;
+    let title = cx.update(|cx| file.read(cx).title().to_string());
+    let (step, ix) = begin_step(client, &file, &format!("Opened {title}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
+    finish(&file, ix, None, cx);
+    let mut out = cx.update(|cx| file_json(client, &file, cx));
+    out["step"] = json!(step);
+    out["path"] = Value::Null;
+    out["lines"] = json!(0);
+    out["created"] = json!(false);
+    Ok(out)
+}
+
+/// 17l `open_table`: the table's tab (as the sidebar opens it), held by the
+/// agent; table_query, table_read, table_mark and table_edit then work in
+/// it. Gate: the agent's access on the connection.
+async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let table = str_arg(args, "table").map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| bad_args("table", "table is required: schema.name, or name"))?.to_string();
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let (connection, access) = tab_connection(client, args, cx)?;
+    if access == AgentAccess::None {
+        return Err(err(Code::NoAccess, "You have no access to this connection").hint("the user gives agents access in the connection's dialog or Preferences › Agents"));
+    }
+    cx.update(|cx| super::check_hold(client, connection, cx))?;
+    // `name` alone is the table in the session's current schema (QA:
+    // `"".orders` opened a broken tab); never a guess between schemas.
+    let (schema, name) = resolve_table(client, connection, &table, cx).await?;
+    // Never a tab on `"".name` (QA pass 2).
+    let schema = match schema.trim() {
+        "" => cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(default_schema)).unwrap_or_default(),
+        s => s.to_string(),
+    };
+    if schema.is_empty() {
+        return Err(bad_args("table", format!("Jnana can't tell which schema {name} is in")).hint("give schema.name"));
+    }
+    let table = format!("{schema}.{name}");
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
+    let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
+    let (file, _opened) = cx
+        .update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_table(connection, &schema, &name, &agent, window, cx)))
+        .map_err(window_gone)?
+        .ok_or_else(|| err(Code::Disconnected, "the table's tab didn't open (its connection is gone)"))?;
+    cx.update(|cx| super::claim_file(client, &file, cx))?;
+    let (step, ix) = begin_step(client, &file, &format!("Opened {table}"), &reason, "is working in this table. You can filter, sort and edit too.", AgentState::Working(format!("Opening {table}")), cx)?;
+    // Its rows show when the table query ends.
+    let begun = Instant::now();
+    let opened = loop {
+        if let Some(o) = cx.update(|cx| file.read(cx).agent_table_opened(cx)) {
+            break Some(o);
+        }
+        if begun.elapsed() > RUN_WAIT {
+            break None;
+        }
+        sleep(cx, Duration::from_millis(50)).await;
+    };
+    finish(&file, ix, None, cx);
+    let handle = cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.handle(client, super::handles::Kind::File, file.entity_id().as_u64())));
+    let mut out = json!({ "step": step, "handle": handle, "file": file.entity_id().as_u64() });
+    match opened {
+        Some(o) => {
+            out["table"] = json!(o.table);
+            out["rows"] = json!(o.rows);
+            out["truncated"] = json!(o.truncated);
+            out["columns"] = json!(o.columns);
+        }
+        None => {
+            out["table"] = json!(table);
+            out["rows"] = Value::Null;
+            out["message"] = json!("The table's tab is open; its rows haven't shown yet. table_read reads them.");
+        }
+    }
+    Ok(out)
+}
+
+/// `open_table`'s `table` (`schema.name` or `name`) as the catalog has it.
+/// A name alone is looked up in the current schema (the agent's terminal's
+/// session on that connection; else the engine's default: `public`, the
+/// database, the user), then anywhere if only one schema has it. Missing
+/// or ambiguous: `bad_args` naming the schemas tried or found, and no tab
+/// opens.
+async fn resolve_table(client: ClientId, connection: Uuid, table: &str, cx: &mut AsyncApp) -> Result<(String, String), AgentError> {
+    let source = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).metadata(connection)).ok_or_else(super::object_tools::not_connected)?;
+    let all = source.list_objects(jnana_db::MetaRequest::now(None)).await.map_err(super::object_tools::catalog_error)?;
+    let current = cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let from_session = Hub::try_global(cx)
+            .map(|h| h.read(cx).terminals(client))
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t.read(cx).connection() == connection)
+            .find_map(|t| t.read(cx).session_key().and_then(|k| registry.current_schema(k)).map(|s| s.to_string()));
+        from_session.or_else(|| registry.profile(connection).map(default_schema))
+    });
+    let objects: Vec<(String, String)> = all.iter().map(|o| (o.schema.clone(), o.name.clone())).collect();
+    pick_table(&objects, table, current.as_deref())
+}
+
+/// The schema a name alone means when no session says (Postgres `public`,
+/// MariaDB the profile's database, Oracle the user).
+pub(crate) fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
+    match p.engine {
+        jnana_db::Engine::Postgres => "public".to_string(),
+        jnana_db::Engine::Oracle => p.user.to_uppercase(),
+        _ => p.database.clone(),
+    }
+}
+
+/// [`resolve_table`]'s choice among `objects` (schema, name).
+fn pick_table(objects: &[(String, String)], table: &str, current: Option<&str>) -> Result<(String, String), AgentError> {
+    let unquote = |s: &str| s.trim().trim_matches('"').to_string();
+    let (schema, name) = match table.rsplit_once('.') {
+        Some((s, n)) => (Some(unquote(s)), unquote(n)),
+        None => (None, unquote(table)),
+    };
+    let named: Vec<&(String, String)> = objects.iter().filter(|(_, n)| n.eq_ignore_ascii_case(&name)).collect();
+    if let Some(schema) = schema {
+        return named
+            .iter()
+            .find(|(s, _)| s.eq_ignore_ascii_case(&schema))
+            .map(|(s, n)| (s.clone(), n.clone()))
+            .ok_or_else(|| bad_args("table", format!("No table or view {schema}.{name}")).hint("search_objects finds names; give schema.name"));
+    }
+    if let Some(cur) = current
+        && let Some((s, n)) = named.iter().find(|(s, _)| s.eq_ignore_ascii_case(cur))
+    {
+        return Ok((s.clone(), n.clone()));
+    }
+    let schemas: Vec<&str> = named.iter().map(|(s, _)| s.as_str()).collect();
+    match named.as_slice() {
+        [(s, n)] => Ok((s.clone(), n.clone())),
+        [] => Err(bad_args("table", format!("No table or view {name} in {}", current.map_or_else(|| "any schema".to_string(), |c| format!("{c} (the current schema) or any other schema"))))
+            .hint("search_objects finds names; give schema.name")
+            .with(json!({ "schemas_tried": current.map_or_else(|| json!("all"), |c| json!([c, "all"])) }))),
+        _ => Err(bad_args("table", format!("{name} is in several schemas ({}), none of them the current one", schemas.join(", ")))
+            .hint(format!("give schema.name, e.g. {}.{name}", schemas[0]))
+            .with(json!({ "schemas": schemas }))),
+    }
+}
+
+/// 17l `delete_file`: asks the user, like a write, in the file's tab (opened
+/// to ask when it isn't open): Don't delete (focused; Esc) or Delete, which
+/// moves it to the system Trash. Always allow never covers it.
+async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(120_000));
+    // The file: one of its tabs, or a path in the connection's Jnana folder.
+    let file = match str_arg(args, "path") {
+        Some(name) if args.get("file").is_none_or(Value::is_null) => {
+            let terminal = cx.update(|cx| own_terminal(client, args, cx))?;
+            let connection: Uuid = cx.update(|cx| terminal.read(cx).connection());
+            cx.update(|cx| super::check_hold(client, connection, cx))?;
+            let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
+            let path = file_in(&folder, name)?;
+            if !path.exists() {
+                return Err(err(Code::NoFile, format!("{name} doesn't exist in the connection's Jnana folder")));
+            }
+            let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
+            cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.open_agent_file(connection, &path, window, cx)))
+                .map_err(window_gone)?
+                .ok_or_else(|| err(Code::Disconnected, "the file didn't open (its connection is gone)"))?
+        }
+        _ => readable_file(client, args, t, cx)?,
+    };
+    show(&file, t, cx)?;
+    let (agent, label) = cx.update(|cx| {
+        let h = Hub::global(cx).read(cx);
+        (h.client_name(client).unwrap_or_default(), h.agent_label(client).unwrap_or_default())
+    });
+    let (shown, connection) = cx.update(|cx| {
+        let tab = file.read(cx);
+        let path = tab.file_path().map(Path::to_path_buf);
+        let connection = tab.connection(cx);
+        let shown = match (&path, connection) {
+            (Some(p), Some(c)) => {
+                let folder = crate::scripts::jnana_folder(c, cx);
+                p.strip_prefix(&folder).unwrap_or(p).display().to_string()
+            }
+            (Some(p), None) => p.display().to_string(),
+            _ => String::new(),
+        };
+        (shown, connection)
+    });
+    if let Some(c) = connection {
+        cx.update(|cx| super::check_hold(client, c, cx))?;
+    }
+    let (tx, rx) = futures::channel::oneshot::channel::<jnana_query::DeleteAnswer>();
+    let asked = cx
+        .update_window(t.window, |_, window, cx| {
+            file.update(cx, |f, cx| {
+                f.ask_delete(&label, &shown, &reason, move |answer, _| {
+                    let _ = tx.send(answer);
+                }, window, cx)
+            })
+        })
+        .map_err(window_gone)?;
+    if let Err(refusal) = asked {
+        let code = match refusal.code() {
+            "unsaved_changes" => Code::UnsavedChanges,
+            "no_file" => Code::NoFile,
+            _ => Code::Busy,
+        };
+        return Err(err(code, refusal.message()));
+    }
+    let file_name = Path::new(&shown).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| shown.clone());
+    let waiting = AgentState::Waiting(format!("Wants to delete {file_name}"));
+    let (step, ix) = begin_step(client, &file, &format!("Wants to delete {file_name}"), &reason, "wants to delete this file. Delete or Don't delete.", waiting, cx)?;
+    let _ = agent;
+    // Waits as for a write; a tab closed while asking is no answer.
+    let answer = {
+        let mut rx = rx;
+        let begun = Instant::now();
+        loop {
+            match rx.try_recv() {
+                Ok(Some(a)) => break a,
+                Ok(None) => {}
+                Err(_) => break jnana_query::DeleteAnswer::NoAnswer,
+            }
+            if begun.elapsed() > wait {
+                cx.update(|cx| file.update(cx, |f, cx| f.cancel_delete_ask(cx)));
+                break rx.try_recv().ok().flatten().unwrap_or(jnana_query::DeleteAnswer::NoAnswer);
+            }
+            sleep(cx, Duration::from_millis(50)).await;
+        }
+    };
+    let status = answer.status();
+    // The page says it in words ("No answer", not "No_answer"); the agent
+    // gets the status. Lower case: the page matches "declined".
+    finish(&file, ix, Some(answer.words().to_lowercase()), cx);
+    let mut out = json!({ "step": step, "status": status, "path": shown });
+    if let jnana_query::DeleteAnswer::Failed(why) = &answer {
+        out["error"] = json!(why);
+    }
+    Ok(out)
 }
 
 /// `name` inside `folder`: relative, no `..`, ending in `.sql`. An absolute
@@ -135,7 +397,9 @@ pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str,
             s.set_state(connection, state, cx);
             (step, ix)
         });
-        file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), strip)), cx));
+        // The strip says the registered name; the record keeps the program.
+        let shown = Hub::global(cx).read(cx).agent_label(client).unwrap_or_else(|| agent.clone());
+        file.update(cx, |f, cx| f.set_agent_strip(Some((&shown, Some(step), strip)), cx));
         Ok((step, ix))
     })
 }
@@ -207,7 +471,7 @@ fn names_json(answers: &[(String, &'static str)], jnana: &[String]) -> Value {
 /// Back to the resting strip once the step is done.
 pub(super) fn calm_strip(client: ClientId, file: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
     cx.update(|cx| {
-        let Some(agent) = Hub::global(cx).read(cx).client_name(client) else { return };
+        let Some(agent) = Hub::global(cx).read(cx).agent_label(client) else { return };
         file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
     });
 }
@@ -252,6 +516,10 @@ fn file_json_named(client: ClientId, file: &Entity<QueryTab>, engine: Option<jna
 fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     if args.get("file").is_some_and(|f| !f.is_null()) && str_arg(args, "path").is_none() {
         return adopt_file(client, args, t, cx);
+    }
+    // 17l: no path and no file: a new untitled query tab.
+    if str_arg(args, "path").is_none_or(|p| p.trim().is_empty()) {
+        return open_untitled(client, args, t, cx);
     }
     let name = str_arg(args, "path").ok_or_else(|| bad_args("path", "\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql"))?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
@@ -464,7 +732,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     };
     let jnana_named = jnana_names(&filled);
     let names = super::names::only_names(&filled);
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // Shown as "by X" / "Named by X": the registered name (QA).
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     // The `-- jnana:` lines go into the edit itself (one ⌘Z undoes both)
     // where nothing sits above a statement; the tab then records them.
     let before = cx.update(|cx| file.read(cx).sql(cx));
@@ -482,6 +751,9 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
         )));
     }
     let asked = text.clone();
+    // The lines the edit replaces, as they were (17l: Agent activity shows
+    // them struck through under the entry; the agent sees what it replaced).
+    let replaced: Vec<String> = if end >= start { before.lines().skip(start.saturating_sub(1)).take(end + 1 - start).map(str::to_string).collect() } else { Vec::new() };
     // Inserted after a last line that has no line break: it starts a line
     // of its own, never joined onto that line.
     let text = if end < start && !text.is_empty() && prefix >= before.len() && !before.is_empty() && !before.ends_with('\n') { format!("\n{text}") } else { text };
@@ -560,6 +832,8 @@ async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp
     let end_at = now.len().saturating_sub(tail_len).max(prefix);
     let written = now.get(prefix..end_at).unwrap_or_default().to_string();
     out["written"] = json!(written);
+    out["start_line"] = json!(start);
+    out["replaced"] = json!(replaced.join("\n"));
     // Counted from what is there: the agent's lines, and Jnana's name lines
     // apart.
     fn jnana_lines(s: &str) -> usize {
@@ -1012,7 +1286,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         _ => {
             return Err(err(
                 Code::ReadOnly,
-                "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or ask the user to run the file (ask_user).",
+                "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or hand a write to the user with ask_to_run.",
             ));
         }
     }
@@ -1032,7 +1306,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     // Phase 12: one name per statement that runs (one already named in the
     // file needs none), written above it before the run.
     let engine = engine_of(&file, cx).ok_or_else(file_connection_gone)?;
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or_else(client_gone)?;
+    // Shown as "by X" / "Named by X": the registered name (QA).
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let text_now = cx.update(|cx| file.read(cx).sql(cx));
     let all = jnana_db::sql::split_with_ranges(&text_now, engine);
     let chosen: Vec<usize> = match statement {
@@ -1870,7 +2145,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "open_file",
-            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. With text, name: one per statement, written above each as its -- jnana: comment (Jnana names any you leave out). Returns its id, numbered text and each query's name.",
+            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). With neither, opens a new untitled query tab on your connection (path null; save_file later needs a path). The user can type in it too. With text, name: one per statement, written above each as its -- jnana: comment (Jnana names any you leave out). Returns its id, numbered text and each query's name.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "A name inside the connection's Jnana folder, like fixes/orders.sql" },
                 "file": file,
@@ -1903,7 +2178,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, esc, none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too), on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Don't run or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file, never ask_user).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, esc, none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Needs read and write or ask_writes access; with read-only access run statements in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, on every access level (read_write too), on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Don't run or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
@@ -1913,14 +2188,67 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Gives a file tab you opened or adopted (the user's scratch, say) back to the user when you are done with it: it is theirs again (list_tabs: opened_by the user), its agent strip goes, and you no longer edit or run it. Your edits stay. A tab you still work in stays yours until you release it or your session ends.",
             "inputSchema": { "type": "object", "properties": { "file": file, "reason": reason }, "required": ["file"] },
         }),
+        json!({
+            "name": "open_table",
+            "description": "Opens a table's tab (as the sidebar does), in front, held by you: table_query, table_read, table_mark and table_edit then work in it, and the user can filter, sort and edit too. One tab per table and connection: an open one is reused. Needs access to the connection. Returns step, handle, table, rows shown (truncated when more) and columns.",
+            "inputSchema": { "type": "object", "properties": {
+                "table": { "type": "string", "description": "schema.name, or name" },
+                "connection": { "type": "string", "description": "The connection's name or id. Default: your terminal's." },
+                "reason": reason,
+            }, "required": ["table"] },
+        }),
+        json!({
+            "name": "delete_file",
+            "description": "Asks the user to delete a file they keep, like a write: a card in the file's tab (opened to ask when it isn't open), Don't delete or Delete; Always allow never covers it. Delete moves the file to the system Trash. Answers status deleted, declined or no_answer, with the path. A file with unsaved changes, or one the user is typing in, is refused (unsaved_changes), nothing asked.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file,
+                "path": { "type": "string", "description": "A file in the connection's Jnana folder, like reports/old_totals.sql" },
+                "wait_ms": { "type": "integer", "description": "How long to wait for the user's answer (default 120000); past it, no_answer." },
+                "reason": reason,
+            } },
+        }),
     ]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, edit_args, file_in};
+    use super::{Code, edit_args, file_in, pick_table};
     use serde_json::json;
     use std::path::Path;
+
+    /// QA blocker: `open_table("orders")` opened `"".orders`. A name alone
+    /// is the current schema's, else the only schema's; missing or
+    /// ambiguous is refused and no tab opens.
+    #[test]
+    fn a_table_name_alone_resolves_to_one_schema() {
+        let objects: Vec<(String, String)> = [("public", "orders"), ("audit", "orders"), ("audit", "log")].iter().map(|(s, n)| (s.to_string(), n.to_string())).collect();
+        assert_eq!(pick_table(&objects, "orders", Some("public")).unwrap(), ("public".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "ORDERS", Some("audit")).unwrap(), ("audit".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "log", Some("public")).unwrap(), ("audit".into(), "log".into()), "only one schema has it");
+        assert_eq!(pick_table(&objects, "audit.orders", Some("public")).unwrap(), ("audit".into(), "orders".into()));
+        assert_eq!(pick_table(&objects, "\"public\".\"orders\"", None).unwrap(), ("public".into(), "orders".into()));
+        let two = pick_table(&objects, "orders", Some("shop")).unwrap_err();
+        assert_eq!(two.code, Code::BadArgs);
+        assert!(two.message.contains("several schemas (public, audit)"), "{}", two.message);
+        let none = pick_table(&objects, "refunds", Some("public")).unwrap_err();
+        assert_eq!(none.code, Code::BadArgs);
+        assert!(none.message.contains("No table or view refunds in public"), "{}", none.message);
+        assert!(pick_table(&objects, "sales.orders", None).is_err());
+    }
+
+    /// QA pass 2: a name alone never becomes `"".orders`; with no session
+    /// it means the connection's default schema.
+    #[test]
+    fn the_default_schema_is_never_empty() {
+        use jnana_db::{ConnectionProfile, Engine};
+        assert_eq!(super::default_schema(&ConnectionProfile::new(Engine::Postgres)), "public");
+        let mut oracle = ConnectionProfile::new(Engine::Oracle);
+        oracle.user = "jnana".into();
+        assert_eq!(super::default_schema(&oracle), "JNANA");
+        let mut maria = ConnectionProfile::new(Engine::MySql);
+        maria.database = "shop".into();
+        assert_eq!(super::default_schema(&maria), "shop");
+    }
 
     #[test]
     fn mysql_near_text_gives_the_position() {

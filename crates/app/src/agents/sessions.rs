@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::ClientId;
 use super::errors::{AgentError, Code, err};
+use super::identity::Identity;
 
 /// Decision 8: a disconnected agent keeps its session this long.
 pub const GRACE: Duration = Duration::from_secs(15 * 60);
@@ -40,9 +41,17 @@ pub struct SessionRec {
     pub held_by: Option<ClientId>,
     /// 14i: the connections it holds, since when.
     pub holds: Vec<(Uuid, DateTime<Utc>)>,
+    /// 17g: its name, purpose, folder and start.
+    pub identity: Identity,
 }
 
 impl SessionRec {
+    /// How the app names it: its registered name (17g), else its program's
+    /// name (before `register`).
+    pub fn label(&self) -> &str {
+        self.identity.name.as_deref().unwrap_or(&self.name)
+    }
+
     /// A session that left and waits out its grace: when it left, and when
     /// its holds free unless that agent resumes. `None` while attached.
     pub fn left(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -117,6 +126,7 @@ impl Sessions {
             detached_at: None,
             held_by: Some(client),
             holds: Vec::new(),
+            identity: Identity { started: Some(now), ..Identity::default() },
         });
         token
     }
@@ -145,13 +155,23 @@ impl Sessions {
     pub fn attach(&mut self, token: &str, name: &str, path: &str, client: ClientId, now: DateTime<Utc>) -> Result<(), AgentError> {
         self.check(token, name, path, client, now)?;
         let (mut terminals, mut files, mut holds) = (Vec::new(), Vec::new(), Vec::new());
+        let mut identity = None;
         if let Some(at) = self.list.iter().position(|s| s.held_by == Some(client) && s.token != token) {
             let old = self.list.remove(at);
             terminals = old.terminals;
             files = old.files;
             holds = old.holds;
+            identity = Some(old.identity);
         }
         let s = self.get_mut(token).expect("checked");
+        // 17g: the resumed session keeps its name; one that had none takes
+        // the name its client registered meanwhile.
+        if let Some(old) = identity
+            && s.identity.name.is_none()
+        {
+            s.identity.name = old.name;
+            s.identity.purpose = s.identity.purpose.take().or(old.purpose);
+        }
         s.held_by = Some(client);
         s.detached_at = None;
         s.last_seen = now;
@@ -182,18 +202,16 @@ impl Sessions {
         self.list.iter().filter(|s| !s.expired(now)).find_map(|s| s.holds.iter().find(|(c, _)| *c == connection).map(|(_, since)| (s, *since)))
     }
 
-    /// Whether session `token` may work on `connection`: with "One agent
-    /// per connection" on, no other session holds it. `connection_name`
-    /// for the refusal.
-    pub fn check_hold(&self, token: &str, connection: Uuid, connection_name: &str, one_per_connection: bool, now: DateTime<Utc>) -> Result<(), AgentError> {
-        if !one_per_connection {
-            return Ok(());
-        }
+    /// Whether session `token` may work on `connection`: no other session
+    /// holds it (one agent per connection, always on since 17j).
+    /// `connection_name` for the refusal.
+    pub fn check_hold(&self, token: &str, connection: Uuid, connection_name: &str, now: DateTime<Utc>) -> Result<(), AgentError> {
         match self.holder(connection, now) {
             Some((s, since)) if s.token != token => {
                 let me = self.get(token);
-                let who = if me.is_some_and(|m| m.name == s.name) { format!("{} (another session)", s.name) } else { s.name.clone() };
-                let mut e = busy_refusal(&who, &s.name, connection_name, since, s.left());
+                // 17j: the holder by its name (17g), and since when.
+                let who = if me.is_some_and(|m| m.label() == s.label()) { format!("{} (another session)", s.label()) } else { s.label().to_string() };
+                let mut e = busy_refusal(&who, s.label(), connection_name, since, s.left());
                 // The same agent program's own session that left: resume it.
                 if s.left().is_some() && me.is_some_and(|m| m.name == s.name && m.path == s.path) {
                     e.message = format!("{} — this is your earlier session", e.message);
@@ -348,6 +366,13 @@ impl Sessions {
                 "last_seen": s.last_seen.to_rfc3339(),
                 "detached_at": s.detached_at.map(|d| d.to_rfc3339()),
                 "holds": s.holds.iter().map(|(c, since)| json!({ "connection": c.to_string(), "since": since.to_rfc3339() })).collect::<Vec<_>>(),
+                // 17g: a resumed session keeps its name, across a restart too.
+                "agent": {
+                    "name": s.identity.name,
+                    "purpose": s.identity.purpose,
+                    "folder": s.identity.folder.as_ref().map(|f| f.display().to_string()),
+                    "started": s.identity.started.map(|d| d.to_rfc3339()),
+                },
             })).collect::<Vec<_>>(),
         })
     }
@@ -379,6 +404,16 @@ impl Sessions {
                                 .and_then(Value::as_array)
                                 .map(|h| h.iter().filter_map(|h| Some((h.get("connection")?.as_str()?.parse().ok()?, time(h.get("since")?)?))).collect())
                                 .unwrap_or_default(),
+                            identity: {
+                                let text = |k: &str| s.pointer(&format!("/agent/{k}")).and_then(Value::as_str).map(str::to_string);
+                                Identity {
+                                    name: text("name").filter(|n| super::identity::valid_name(n)),
+                                    purpose: text("purpose"),
+                                    folder: text("folder").map(PathBuf::from),
+                                    started: s.pointer("/agent/started").and_then(time),
+                                    renamed: None,
+                                }
+                            },
                         })
                     })
                     .collect()
@@ -527,18 +562,48 @@ mod tests {
         let first = s.issue(CLAUDE, BIN, 1, at(0));
         let second = s.issue(CLAUDE, BIN, 2, at(0));
         let codex = s.issue("Codex", "/usr/local/bin/codex", 3, at(0));
-        assert!(s.check_hold(&first, conn, "Local Postgres", true, at(1)).is_ok(), "free");
+        assert!(s.check_hold(&first, conn, "Local Postgres", at(1)).is_ok(), "free");
         assert!(s.hold(&first, conn, at(1)));
         assert!(!s.hold(&first, conn, at(2)), "held once");
-        assert!(s.check_hold(&first, conn, "Local Postgres", true, at(2)).is_ok(), "its own hold");
-        let busy = s.check_hold(&second, conn, "Local Postgres", true, at(2)).unwrap_err();
+        assert!(s.check_hold(&first, conn, "Local Postgres", at(2)).is_ok(), "its own hold");
+        let busy = s.check_hold(&second, conn, "Local Postgres", at(2)).unwrap_err();
         assert_eq!(busy.code, Code::ConnectionBusy);
         assert_eq!(busy.message, "Claude Code (another session) is working on Local Postgres since 16:31 IST");
         assert_eq!(busy.hint.as_deref(), Some("ask the user to release it, or wait"));
-        let other = s.check_hold(&codex, conn, "Local Postgres", true, at(2)).unwrap_err();
+        let other = s.check_hold(&codex, conn, "Local Postgres", at(2)).unwrap_err();
         assert_eq!(other.message, "Claude Code is working on Local Postgres since 16:31 IST");
-        assert!(s.check_hold(&second, Uuid::new_v4(), "Other", true, at(2)).is_ok(), "other connections aren't affected");
-        assert!(s.check_hold(&second, conn, "Local Postgres", false, at(2)).is_ok(), "preference off: shared");
+        assert!(s.check_hold(&second, Uuid::new_v4(), "Other", at(2)).is_ok(), "other connections aren't affected");
+        // 17g/17j: once named, the holder is named by its Bot name.
+        super::super::identity::register(&mut s, &first, &json!({ "name": "RaviBot" }), at(2)).unwrap();
+        let named = s.check_hold(&codex, conn, "Local Postgres", at(2)).unwrap_err();
+        assert_eq!(named.message, "RaviBot is working on Local Postgres since 16:31 IST");
+    }
+
+    /// 17g: the name, purpose, folder and start survive a restart.
+    #[test]
+    fn a_session_keeps_its_name_across_a_restart() {
+        let mut s = Sessions::default();
+        let token = s.issue(CLAUDE, BIN, 1, at(0));
+        super::super::identity::register(&mut s, &token, &json!({ "name": "RaviBot", "purpose": "Tidy orders" }), at(1)).unwrap();
+        s.get_mut(&token).unwrap().identity.folder = Some(PathBuf::from("/home/ravi/shop"));
+        let back = Sessions::from_json(&s.to_json());
+        let id = &back.get(&token).unwrap().identity;
+        assert_eq!((id.name.as_deref(), id.purpose.as_deref()), (Some("RaviBot"), Some("Tidy orders")));
+        assert_eq!((id.folder.clone(), id.started), (Some(PathBuf::from("/home/ravi/shop")), Some(at(0))));
+        assert_eq!(back.get(&token).unwrap().label(), "RaviBot");
+    }
+
+    /// 17g: resume keeps the resumed session's name.
+    #[test]
+    fn resume_keeps_the_name() {
+        let mut s = Sessions::default();
+        let old = s.issue(CLAUDE, BIN, 1, at(0));
+        super::super::identity::register(&mut s, &old, &json!({ "name": "RaviBot" }), at(0)).unwrap();
+        s.detach(1, at(1));
+        let new = s.issue(CLAUDE, BIN, 2, at(2));
+        s.attach(&old, CLAUDE, BIN, 2, at(3)).unwrap();
+        assert!(s.get(&new).is_none(), "the new session went into the old one");
+        assert_eq!(s.get(&old).unwrap().identity.name.as_deref(), Some("RaviBot"));
     }
 
     /// A holder that left is named as such, with when it frees.
@@ -550,7 +615,7 @@ mod tests {
         let second = s.issue(CLAUDE, BIN, 2, at(0));
         assert!(s.hold(&first, conn, at(1)));
         s.detach(1, at(2));
-        let busy = s.check_hold(&second, conn, "Local Oracle", true, at(3)).unwrap_err();
+        let busy = s.check_hold(&second, conn, "Local Oracle", at(3)).unwrap_err();
         assert_eq!(busy.code, Code::ConnectionBusy);
         assert!(busy.message.starts_with("Local Oracle is held by a Claude Code session that left at 16:32 IST; it frees at 16:47 IST unless that agent resumes"));
         assert_eq!(busy.frees_at.as_deref(), Some("16:47 IST"));
@@ -571,15 +636,15 @@ mod tests {
         s.hold(&first, conn, at(1));
         // Disconnected within the grace: still held.
         s.detach(1, at(2));
-        assert!(s.check_hold(&second, conn, "c", true, at(10)).is_err(), "kept within the grace");
+        assert!(s.check_hold(&second, conn, "c", at(10)).is_err(), "kept within the grace");
         // Release (the user, or its last tab there closed).
         assert_eq!(s.release(conn), vec![first.clone()]);
-        assert!(s.check_hold(&second, conn, "c", true, at(10)).is_ok());
+        assert!(s.check_hold(&second, conn, "c", at(10)).is_ok());
         // Expiry.
         s.hold(&first, conn, at(11));
         assert!(s.holder(conn, at(18)).is_none(), "expired 15 minutes after it left");
         s.expire(at(18));
-        assert!(s.check_hold(&second, conn, "c", true, at(18)).is_ok());
+        assert!(s.check_hold(&second, conn, "c", at(18)).is_ok());
         // Agents turned off.
         s.hold(&second, conn, at(19));
         assert_eq!(s.release_all(), vec![conn]);
@@ -596,15 +661,13 @@ mod tests {
         s.hold(&first, other, at(1));
         // A terminal closed, another of its tabs is still open there.
         assert!(!s.release_unused(conn, at(2), |_| true));
-        assert!(s.check_hold(&second, conn, "c", true, at(2)).is_err(), "still held");
+        assert!(s.check_hold(&second, conn, "c", at(2)).is_err(), "still held");
         // Its last one closed.
         assert!(s.release_unused(conn, at(3), |_| false));
-        assert!(s.check_hold(&second, conn, "c", true, at(3)).is_ok(), "free for another agent");
-        assert!(s.check_hold(&second, other, "c", true, at(3)).is_err(), "other connections stay held");
-        // The preference off: nobody is refused.
-        assert!(s.check_hold(&second, other, "c", false, at(3)).is_ok());
+        assert!(s.check_hold(&second, conn, "c", at(3)).is_ok(), "free for another agent");
+        assert!(s.check_hold(&second, other, "c", at(3)).is_err(), "other connections stay held");
         // Its own session is never refused.
-        assert!(s.check_hold(&first, other, "c", true, at(3)).is_ok());
+        assert!(s.check_hold(&first, other, "c", at(3)).is_ok());
     }
 
     #[test]

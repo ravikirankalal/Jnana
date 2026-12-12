@@ -4,7 +4,7 @@ The Agent page grew entry by entry and every screen drew its own copy of a dot, 
 
 This phase does two things together. It builds the first part of Jnana's design system as Rust components, and it rebuilds the Agent page from them as "Agent activity": a log of what agents did, with the exact answer each one got.
 
-Status: **built on branch `phase16/agent-activity`** (11 Dec 2026; commits 24761bf to 1712a78), not yet merged and not yet through QA. The plan follows two approved canvases (both approved by the project owner on 11 Dec; sources in `docs/prototype/`): "Jnana: agent activity" (`agent-activity/project/`) and "Jnana: shared components" (`shared-components/project/`). The test status is not recorded here; QA runs all tests together.
+Status: **built on branch `phase16/agent-activity`** (11 Dec 2026; commits 24761bf to 1712a78), not yet merged and not yet through QA. The plan follows two approved canvases (both approved by the project owner on 11 Dec; sources in `docs/prototype/`): "Jnana: agent activity" (`agent-activity/project/`) and "Jnana: shared components" (`shared-components/project/`, published at https://claude.ai/artifact/BPKEPBqNgDhrE9V1iN4uGG on 11 Dec, with phase 17's additions marked waiting for review). The test status is not recorded here; QA runs all tests together.
 
 ## The design system (`crates/ui/src/system`)
 

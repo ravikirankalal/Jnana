@@ -1,5 +1,5 @@
 //! The tools of agent mode (phase 9, docs/PHASE9.md): ask the user to run,
-//! highlight and explain results, ask a question, search the shared
+//! highlight and explain results, search the shared
 //! history, list its terminals, come to the front. Thin: each checks its
 //! arguments, calls the terminal or the record, and shapes the JSON. They
 //! return as soon as the work is done; the ones that wait for the user stop
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_terminal::{AskOutcome, QuestionAnswer, QuestionOption, RunBy, TerminalTab};
+use jnana_terminal::{AskOutcome, RunBy, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
@@ -24,7 +24,8 @@ const USER_WAIT_MS: u64 = 300_000;
 const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
-pub const TOOLS: [&str; 9] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front", "resume", "close_terminal"];
+/// `ask_user` is gone (17-0): agents ask their questions in their own client.
+pub const TOOLS: [&str; 8] = ["batch", "list_tabs", "ask_to_run", "annotate", "history_search", "bring_to_front", "resume", "close_terminal"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -35,7 +36,6 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "list_tabs" => list_tabs(client, args, t, cx),
         "ask_to_run" => ask_to_run(client, args, t, cx).await,
         "annotate" => annotate(client, args, t, cx),
-        "ask_user" => ask_user(client, args, t, cx).await,
         "history_search" => history_search(client, args, cx),
         "bring_to_front" => bring_to_front(args, t, cx),
         "resume" => resume(client, args, t, cx),
@@ -161,7 +161,7 @@ fn bring_to_front(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
 fn not_in_front_reason(pref: jnana_db::BringToFront) -> &'static str {
     match pref {
         jnana_db::BringToFront::WhenNeeded => {
-            "The user's preference (Preferences › Agents › Bring Jnana to the front) is \"When an agent needs you\": Jnana comes forward by itself when you ask_user or ask_to_run, not on request."
+            "The user's preference (Preferences › Agents › Bring Jnana to the front) is \"When an agent needs you\": Jnana comes forward by itself when you ask_to_run, not on request."
         }
         jnana_db::BringToFront::Never => "The user's preference (Preferences › Agents › Bring Jnana to the front) is Never.",
         jnana_db::BringToFront::WheneverAsked => "A dialog is open in Jnana, or its window is gone; it isn't brought over a dialog.",
@@ -723,98 +723,7 @@ fn rows_and_note(args: &Value) -> Result<(Option<Vec<usize>>, Option<String>), A
     Ok((rows, note))
 }
 
-/// Asks the user a question in the agent's terminal (board "Agent asks you
-/// a question"); waits for the answer.
-async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let text = str_arg(args, "question").ok_or_else(|| bad_args("question", "\"question\" is required"))?.to_string();
-    let options: Vec<QuestionOption> = args
-        .get("options")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|o| match o {
-                    Value::String(s) => Some(QuestionOption { label: s.clone(), detail: None }),
-                    Value::Object(_) => Some(QuestionOption {
-                        label: o.get("label")?.as_str()?.to_string(),
-                        detail: o.get("detail").and_then(Value::as_str).map(str::to_string),
-                    }),
-                    _ => None,
-                })
-                .take(6)
-                .collect()
-        })
-        .unwrap_or_default();
-    let allow_other = args.get("allow_other").and_then(Value::as_bool).unwrap_or(true);
-    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
-    show_tab(&tab, t, cx)?;
-    let (title, connection) = cx.update(|cx| (tab.read(cx).title().to_string(), tab.read(cx).connection()));
-    let waiting = AgentState::Waiting(format!("It asked you a question in {title}"));
-    // The same question again: wait on (or collect) the one already asked,
-    // as one step, rather than asking twice.
-    let open = cx.update(|cx| {
-        let step = tab.read(cx).question_open_for(&text)??;
-        AgentSteps::global(cx).read(cx).step_entry(connection, step).map(|ix| (step, ix))
-    });
-    let (step, ix) = match open {
-        Some(found) => {
-            set_state(&tab, waiting, cx);
-            found
-        }
-        _ => {
-            let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", waiting, cx);
-            super::record::claim_tab(args, &tab, ix, cx);
-            // The log: "asks you a question" while it waits (QA D11).
-            cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.tag = Some(crate::agent_log::QUESTION.into()), cx)));
-            let replaced = cx
-                .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
-                .map_err(window_gone)?
-                .map_err(tab_refusal)?;
-            if let Some(old) = replaced {
-                end_step(connection, old, "replaced by a new question", cx);
-            }
-            (step, ix)
-        }
-    };
-    front(t, true, cx);
-    let started = Instant::now();
-    loop {
-        if let Some(answer) = cx.update(|cx| tab.update(cx, |t, _| t.take_question_answer())) {
-            let (status, answer) = match answer {
-                QuestionAnswer::Answered(a) => ("answered", a),
-                QuestionAnswer::Skipped => ("skipped", String::new()),
-            };
-            cx.update(|cx| {
-                AgentSteps::global(cx).update(cx, |s, cx| {
-                    s.update(connection, ix, |e| e.outcome = Some(status.into()), cx);
-                    s.set_state(connection, AgentState::Idle, cx);
-                })
-            });
-            return Ok(json!({ "step": step, "status": status, "answer": answer }));
-        }
-        // The user released the connection: the question went with it.
-        if let Some(released) = cx.update(|cx| super::release::during(client, connection, started, cx)) {
-            end_step(connection, step, "cancelled: you released the connection", cx);
-            return Ok(json!({
-                "step": step,
-                "status": "cancelled",
-                "why": "released",
-                "message": "Your question was cancelled by the user's release of the connection: it is no longer asked, and no answer will come.",
-                "released": [released],
-            }));
-        }
-        if started.elapsed() > wait {
-            return Ok(json!({
-                "step": step,
-                "status": "waiting",
-                "hint": "The question stays in your terminal. Call ask_user again with the same question to keep waiting (or get the answer if the user gave it meanwhile); a different question replaces it. async: true returns a request at once; collect it with wait.",
-            }));
-        }
-        sleep(cx, POLL).await;
-    }
-}
-
-/// Gives an earlier step its outcome by step number (a question replaced).
+/// Gives an earlier step its outcome by step number.
 fn end_step(connection: uuid::Uuid, step: u32, outcome: &str, cx: &mut AsyncApp) {
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| {
@@ -903,22 +812,6 @@ pub fn tool_list() -> Vec<Value> {
                     "terminal": terminal,
                 },
                 "required": ["block"],
-            },
-        }),
-        json!({
-            "name": "ask_user",
-            "description": "Asks the user a question in your terminal, with options (and Something else unless allow_other is false); brings Jnana to the front. Waits for the answer (the user can skip). After status waiting the question stays: ask the same question again to keep waiting for it (or get the answer given meanwhile); a different question replaces it.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "question": { "type": "string" },
-                    "options": { "type": "array", "items": { "type": "object", "properties": { "label": { "type": "string" }, "detail": { "type": "string" } }, "required": ["label"] } },
-                    "allow_other": { "type": "boolean" },
-                    "terminal": terminal,
-                    "wait_ms": { "type": "integer", "description": "Default 300000." },
-                    "async": super::requests::async_schema(),
-                },
-                "required": ["question"],
             },
         }),
         json!({
