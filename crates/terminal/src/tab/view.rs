@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
@@ -1624,11 +1625,13 @@ impl TerminalTab {
         let run_state = self.collab.code_run.as_ref().filter(|_| connected).map(|run| {
             let (card, ask) = self.collab.code_run_waits(&run.run);
             let state = h_flex().id("terminal-strip-run").flex_none().gap(rems(0.4)).items_center().whitespace_nowrap();
-            if card || ask {
+            let state = if card || ask {
                 state.child(waiting_ring(theme)).child(div().text_color(theme.warning).child(format!("Waiting for your OK · code run {}", run.run)))
             } else {
                 state.child(Spinner::new().xsmall().color(theme.foreground)).child(div().text_color(theme.foreground).child(format!("Running code · step {}", run.step)))
-            }
+            };
+            // Observed, so headless tests find the run's state on the strip.
+            state.test_support()
         });
         let copy = super::last_agent::strip_copy(&name, connected);
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
@@ -1959,7 +1962,7 @@ mod ui_tests {
     }
 
     #[gpui_kit::test]
-    fn the_agent_s_name_opens_its_step_s_answer(cx: &mut TestAppContext) {
+    fn the_margin_s_step_button_shows_its_step(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("create a temp folder");
         // SAFETY: set before this test's App reads them; the crate's only
@@ -2105,7 +2108,7 @@ mod ui_tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            // Its mark opens AgentDetails; the name stays the step's link.
+            // Its margin mark opens AgentDetails; the step button shows the step.
             let trigger = jnana_ui::AgentDetails::part("terminal-agent-5", "trigger");
             assert_eq!(window.find(trigger).label(), Some("About RaviBot"));
             assert_eq!(window.find(("terminal-step", 5usize)).label(), Some("Step 300"));
@@ -2137,7 +2140,7 @@ mod ui_tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("agent-stop-run").is_some(), "Stop code run on the strip");
-            assert!(window.try_find("terminal-strip-run").is_some(), "the strip's RunMark");
+            assert!(window.try_find("terminal-strip-run").is_some(), "the strip's run state (Running code · step 7)");
         })
         .expect("the test window is open");
         tab.update(cx, |t, cx| {
