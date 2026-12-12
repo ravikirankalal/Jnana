@@ -882,15 +882,15 @@ mod tests {
         assert_eq!(title_and_button(real, false, Some(&q)), (q.title.clone(), "Run anyway".to_string()));
         assert_eq!(answer_text(true, real, None, Some(&q)), "You chose Run anyway");
         assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), Some(&q)), "Run anyway · you typed prod");
-        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run. You chose Don't run");
+        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run · you chose Don\u{2019}t allow");
         // The dry-run question never takes it.
         assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
         // Without a question, the card's own words stay.
-        // Off Production the agent's card says Allow (canvas v11).
-        assert_eq!(title_and_button(real, false, None), ("Run this write for real?".to_string(), "Allow".to_string()));
+        // Phase 19: one word on every card, Production included.
+        assert_eq!(title_and_button(real, false, None), ("Allow this write?".to_string(), "Allow".to_string()));
+        assert_eq!(title_and_button(real, true, None).1, "Allow");
         assert_eq!(answer_text(true, real, None, None), "You chose Allow");
-        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Run and commit · you typed prod");
-        assert_eq!(answer_text(true, real, Some("prod"), None), "Run it · you typed prod");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Allow · you typed prod");
     }
 
     #[test]

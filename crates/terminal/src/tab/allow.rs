@@ -411,8 +411,9 @@ mod tests {
     #[test]
     fn always_allow_names_the_owner_and_the_kind() {
         let (label, tip) = always_copy("Claude Code", AllowKind::Edits, "Staging Postgres", false);
-        assert_eq!(label, "Always allow Claude Code's edits");
-        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking."), "{tip}");
+        // Phase 19: the button names the kind; the card already says who.
+        assert_eq!(label, "Always allow edits");
+        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking; each commits as it runs."), "{tip}");
         assert!(tip.contains("dry-runs first"));
         assert!(!always_copy("Claude Code", AllowKind::Schema, "S", false).1.contains("dry-runs"));
         assert!(always_copy("Claude Code", AllowKind::Edits, "S", true).1.starts_with("Production asks every time."));

@@ -2345,7 +2345,8 @@ mod ui_tests {
         let none = ElementId::from(("terminal-step", 2usize));
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find(link.clone()).label(), Some("Step 6"));
+            // Phase 19: the agent's name is the button, labelled with its step.
+            assert_eq!(window.find(link.clone()).label(), Some("Claude Code, Step 6"));
             assert!(window.try_find(("terminal-step-answer", 1usize)).is_none(), "no name link");
             // A block without a step has no step button.
             assert!(window.try_find(none).is_none(), "a block without a step has no step button");
@@ -2368,8 +2369,9 @@ mod ui_tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             // One number pair: the chip says the run's step, not "Step 263".
-            assert_eq!(window.find(("terminal-step", 3usize)).label(), Some("code run c4, step 6"));
-            assert_eq!(window.find(("terminal-step", 1usize)).label(), Some("Step 6"), "outside a run, the page's step");
+            // Phase 19: the agent's name is the button; its label adds the step.
+            assert_eq!(window.find(("terminal-step", 3usize)).label(), Some("Claude Code, code run c4, step 6"));
+            assert_eq!(window.find(("terminal-step", 1usize)).label(), Some("Claude Code, Step 6"), "outside a run, the page's step");
         })
         .expect("the test window is open");
 
@@ -2440,7 +2442,7 @@ mod ui_tests {
             // Its margin mark opens AgentDetails; the step button shows the step.
             let trigger = jnana_ui::AgentDetails::part("terminal-agent-5", "trigger");
             assert_eq!(window.find(trigger).label(), Some("About RaviBot"));
-            assert_eq!(window.find(("terminal-step", 5usize)).label(), Some("Step 300"));
+            assert_eq!(window.find(("terminal-step", 5usize)).label(), Some("RaviBot, Step 300"));
             // The strip's mark too.
             assert_eq!(window.find(jnana_ui::AgentDetails::part("terminal-strip-agent", "trigger")).label(), Some("About RaviBot"));
         })
