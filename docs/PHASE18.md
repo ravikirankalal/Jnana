@@ -87,9 +87,9 @@ Each item names its owner. Tokens come from `cx.theme()` only, and there are no 
     - `follow()` scrolls only when the view was within one line of the bottom. The user's own ↵, typing and ⌘↓ always scroll.
     - The transcript is laid out from the top, so a new terminal starts with the prompt at the top, and the prompt follows the last block.
 14. **Agent typing:**
-    - An agent statement types into its agent line at 3 ms per character, capped at 280 ms: max(5, len ÷ 17) characters per 16 ms frame.
-    - It runs only once typed. The text is final and never altered, and highlighting fills in as it types.
-    - It appears instantly under reduced motion, or when the next statement is already queued.
+    - Every agent statement types into its agent line over 2 seconds, spread evenly across its characters, whatever its length (the user's decision, 12 Dec; it replaces 3 ms per character capped at 280 ms). The title · reason line shows at once.
+    - It runs only once typed. The text is final and never altered, and highlighting fills in as it types. The terminal repaints every frame while typing.
+    - It appears instantly only under reduced motion, or under an approval card, where the full statement must be readable for the decision. Statements in a code run each type over their own 2 seconds.
     - It never types into the user's prompt; ask_to_run keeps decision 3.
 
 **shell-owner** (`crates/ui/src/themes/jnana.json`):
