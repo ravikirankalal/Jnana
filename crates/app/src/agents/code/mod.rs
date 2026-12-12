@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::errors::{AgentError, Code, bad_args, client_gone, err};
 use super::tools::{Res, sleep, str_arg};
 use super::{ClientId, Hub, Target};
-use run::{CodeRuns, Ended, Run, RunsEvent, Step};
+use run::{CodeRuns, Ended, Run, RunsEvent, Step, StepEnd};
 
 /// The tool this module adds.
 pub const TOOLS: [&str; 1] = ["codemode"];
@@ -518,9 +518,24 @@ fn end_in_tabs(id: CodeRunId, cancel: bool, cx: &mut App) {
 struct CodeTarget(gpui_kit::AnyWindowHandle);
 impl gpui_kit::Global for CodeTarget {}
 
+/// Steps still open when the run ends did not run: not_run.
+fn cut_off_steps(run: &mut Run) {
+    for s in run.steps.iter_mut().filter(|s| s.end.is_none()) {
+        s.end = Some(StepEnd::Cancelled);
+    }
+}
+
 /// The sandbox ended run `id`: its answer, its record, its tabs.
 fn finish(id: CodeRunId, f: Finished, _t: &Target, cx: &mut App) {
     let connected = |client: ClientId, cx: &App| Hub::try_global(cx).is_some_and(|h| h.read(cx).client_name(client).is_some());
+    // QA pass 3: a step the end cut off (Stop, an error, a limit) never
+    // finished: it counts not_run, so `steps.not_run` agrees with the
+    // answer's `not_run` list and `not_done`.
+    CodeRuns::global(cx).update(cx, |r, _| {
+        if let Some(run) = r.get_mut(id) {
+            cut_off_steps(run);
+        }
+    });
     let Some((mut answer, by, outcome, record, cancel)) = CodeRuns::global(cx).read(cx).get(id).map(|run| ended(run, &f, connected(run.client, cx))) else { return };
     // A transaction the run left open is said, as on `run` (ending the run
     // never commits or rolls back by itself).
@@ -794,7 +809,10 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
                 Some(StoppedBy::Jnana) => RunEndBy::Jnana,
                 Some(StoppedBy::Released) => RunEndBy::Released,
             };
-            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, run.counts().ran() as usize))
+            // One count everywhere (QA pass 3): "N steps" is every step
+            // (a declined one too); a stopped run says "N steps ran".
+            let steps = if matches!(by, RunEndBy::Completed | RunEndBy::Error) { run.steps.len() } else { run.counts().ran() as usize };
+            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps))
         }),
     };
     Some((facts, run.band()))
@@ -822,6 +840,30 @@ pub struct RunHeadFacts {
     pub told: Option<Value>,
 }
 
+/// A run head's meta and outcome, on the one count (QA pass 3): "Code run
+/// c19 · 7 steps · 17 s" (every step); a stopped run "Code run c19 · 2
+/// steps ran · 17 s", its outcome "Stopped by you · 2 done, the rest not
+/// run" (the approved copy).
+pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
+    let c = run.counts();
+    let stopped = run.ended.as_ref().is_some_and(|e| e.stopped_by.is_some());
+    let n = if stopped { c.ran() as usize } else { run.steps.len() };
+    let steps = match (stopped, n) {
+        (false, 1) => "1 step".to_string(),
+        (false, n) => format!("{n} steps"),
+        (true, 1) => "1 step ran".to_string(),
+        (true, n) => format!("{n} steps ran"),
+    };
+    let meta = format!("Code run {} · {steps} · {}", run.id, run::short_duration(run.elapsed()));
+    let not_all_done = c.refused + c.declined + c.failed + c.waiting + c.not_run > 0;
+    let outcome = run.ended.as_ref().map(|e| match (stopped, not_all_done) {
+        (true, _) => format!("{} · {} done, the rest not run", e.outcome, c.done),
+        (false, true) => format!("{} · {} done", e.outcome, c.done),
+        (false, false) => e.outcome.clone(),
+    });
+    (meta, outcome)
+}
+
 /// The run that made the Agent page's step `page_step` on `connection`,
 /// with its head's facts.
 pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHeadFacts> {
@@ -839,18 +881,14 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
             _ => Tone::Success,
         },
     };
-    let c = run.counts();
-    let mut meta = format!("Code run {} · {}", run.id, run.chip());
-    if c.refused + c.declined + c.failed + c.waiting + c.not_run > 0 {
-        meta.push_str(&format!(" · {} done", c.done));
-    }
+    let (meta, outcome) = run_head_words(run);
     Some(RunHeadFacts {
         id: run.id,
         reason: run.reason.clone(),
         tone,
         ended: !run.is_live(),
         meta,
-        outcome: run.ended.as_ref().map(|e| e.outcome.clone()),
+        outcome,
         agent: run.agent.clone(),
         told: run.ended.as_ref().map(|e| e.answer.clone()),
     })
@@ -898,8 +936,11 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
                 refused: c.refused,
                 declined: c.declined,
                 failed: c.failed,
-                // A step the end cut short counts once, ended or not.
-                not_run: c.not_run + c.waiting + if run.is_live() { 0 } else { run.steps.iter().filter(|s| s.end.is_none()).count() as u32 },
+                // One count everywhere (QA pass 3): every step the run
+                // started; a step the end cut short is already not_run.
+                started: run.steps.len() as u32,
+                waiting: c.waiting,
+                not_run: c.not_run,
             }),
             not_run,
             told: run.ended.as_ref().map(|e| e.answer.clone()),
@@ -943,6 +984,37 @@ mod tests {
         assert_eq!(a["steps"]["done"], json!(1));
         assert!(a.get("not_run").is_none(), "nothing is said not run when all ran");
         assert_eq!((by, words.as_str(), record, cancel), (None, "Completed", RunOutcome::Completed, false));
+    }
+
+    /// QA pass 3: the step a Stop cut off counts not_run, as the answer's
+    /// `not_run` list and `not_done` say it.
+    #[test]
+    fn a_step_cut_off_by_stop_counts_not_run() {
+        let mut run = two_steps();
+        cut_off_steps(&mut run);
+        let (a, ..) = ended(&run, &stopped(StopBy::User, Some((2, "run"))), true);
+        assert_eq!(a["steps"]["not_run"], json!(1));
+        assert_eq!(a["steps"]["done"], json!(1));
+        assert_eq!(a["steps"]["not_done"][0]["ended"], json!("not_run"));
+        assert!(a["not_run"][0].as_str().unwrap().starts_with("Step 2 (run) was cancelled"));
+    }
+
+    /// QA pass 3: one count. Completed: every step, a declined one too;
+    /// stopped: the steps that ran, and the approved outcome copy.
+    #[test]
+    fn run_heads_use_the_one_count() {
+        let mut run = test_run(19);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Done)), test_step(2, "run", Some(StepEnd::Done)), test_step(3, "delete_file", Some(StepEnd::Declined))];
+        let at = run.started;
+        run.ended = Some(Ended { at, answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() });
+        let (meta, outcome) = run_head_words(&run);
+        assert!(meta.starts_with("Code run c19 · 3 steps · "), "{meta}");
+        assert_eq!(outcome.as_deref(), Some("Completed · 2 done"));
+        run.steps[2].end = Some(StepEnd::Cancelled);
+        run.ended = Some(Ended { at, answer: json!({ "status": "stopped" }), stopped_by: Some(StoppedBy::User), outcome: "Stopped by you".into() });
+        let (meta, outcome) = run_head_words(&run);
+        assert!(meta.starts_with("Code run c19 · 2 steps ran · "), "{meta}");
+        assert_eq!(outcome.as_deref(), Some("Stopped by you · 2 done, the rest not run"));
     }
 
     #[test]
@@ -1135,6 +1207,20 @@ mod tests {
         assert_eq!(end(&json!({ "blocks": [{ "status": "ok" }, { "error": { "message": "No terminator" } }] }), false), StepEnd::Failed);
         assert_eq!(end(&json!({ "status": "ok", "error": null, "rows": 3 }), false), StepEnd::Done);
         assert_eq!(end(&json!({ "status": "deleted" }), false), StepEnd::Done);
+    }
+
+    /// QA pass 3 (c16): open_terminal on an adopted terminal lists its old
+    /// blocks; an incomplete one there is not this step failing. A failed
+    /// step's error is its own error, never the whole answer.
+    #[test]
+    fn only_this_steps_blocks_count() {
+        use serde_json::json;
+        let adopted = json!({ "connected": true, "error": null, "blocks": [{ "block": 3, "status": "incomplete" }] });
+        assert_eq!(host::step_end_of(&host::own_blocks("open_terminal", &adopted), false), StepEnd::Done);
+        assert_eq!(host::step_end_of(&host::own_blocks("run", &adopted), false), StepEnd::Failed, "run's blocks are its own");
+        let ran = json!({ "status": "ok", "blocks": [{ "block": 7, "error": { "message": "No terminator" } }] });
+        assert_eq!(host::failure_of(&ran), json!({ "message": "No terminator", "block": 7 }));
+        assert_eq!(host::failure_of(&json!({ "error": { "code": "db_error" }, "rows": 1 })), json!({ "code": "db_error" }));
     }
 
     #[test]

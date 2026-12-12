@@ -138,17 +138,26 @@ impl Workspace {
         for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
             // A restored agent's terminal no agent holds yet keeps its
             // agent's name (QA pass 2: it showed plain "Terminal").
-            let owner = {
+            let (owner, shown) = {
                 let t = tab.read(cx);
-                t.agent().is_none().then(|| t.last_agent().and_then(|a| a.session).and_then(|token| crate::agents::owner_name(&token, t.id(), cx))).flatten()
+                let owner = t.agent().is_none().then(|| t.last_agent().and_then(|a| a.session).and_then(|token| crate::agents::owner_name(&token, t.id(), cx))).flatten();
+                // An agent's terminal before its identity arrived: its
+                // session's registered name.
+                let shown = t.agent().and_then(|_| crate::agents::terminal_owner(t.id(), cx));
+                (owner, shown)
             };
             tab.update(cx, |t, cx| {
                 // An agent's terminal carries the agent's name ("Claude Code · Terminal 2").
                 // Its registered name once it has one (QA: not the program's).
+                // QA pass 3 (17-60): always numbered ("RaviBot · Terminal 1"),
+                // in its registered name, never the program's.
                 let title = match t.agent() {
-                    Some(a) => SharedString::from(format!("{} · {}", t.agent_identity().map(|i| i.name.to_string()).unwrap_or_else(|| a.name.to_string()), terminal_title(n))),
+                    Some(a) => {
+                        let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| shown.clone()).unwrap_or_else(|| a.name.to_string());
+                        SharedString::from(format!("{name} · Terminal {}", n + 1))
+                    }
                     None => match &owner {
-                        Some(name) => SharedString::from(format!("{name} · {}", terminal_title(n))),
+                        Some(name) => SharedString::from(format!("{name} · Terminal {}", n + 1)),
                         None => terminal_title(n),
                     },
                 };

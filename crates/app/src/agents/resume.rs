@@ -100,6 +100,9 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
 /// terminal; a title that has it already is kept.
 pub(crate) fn agent_title(name: &str, title: &str) -> String {
     let plain = title.split_once(" · ").map_or(title, |(_, rest)| rest);
+    // QA pass 3 (17-60): an agent's terminal always has its number
+    // ("RaviBot · Terminal 1"), as number_terminals titles it.
+    let plain = if plain == "Terminal" { "Terminal 1" } else { plain };
     format!("{name} · {plain}")
 }
 
@@ -276,7 +279,8 @@ mod tests {
 
     #[test]
     fn a_taken_terminal_has_the_same_title_in_every_answer() {
-        assert_eq!(agent_title("Claude Code", "Terminal"), "Claude Code · Terminal");
+        assert_eq!(agent_title("Claude Code", "Terminal"), "Claude Code · Terminal 1");
+        assert_eq!(agent_title("RaviBot", "Claude Code · Terminal"), "RaviBot · Terminal 1");
         assert_eq!(agent_title("Claude Code", "Claude Code · Terminal 2"), "Claude Code · Terminal 2");
         assert_eq!(agent_title("Codex", "Claude Code · Terminal 2"), "Codex · Terminal 2");
     }

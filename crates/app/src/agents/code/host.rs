@@ -144,12 +144,13 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     let stopping = cx.update(|cx| CodeRuns::global(cx).read(cx).get(id).is_some_and(|r| r.stopping.is_some()));
     let (end, error, block) = match &result {
         Ok(v) => {
-            let end = step_end_of(v, stopping);
+            let end = step_end_of(&own_blocks(tool, v), stopping);
             // QA pass 2: a card the Stop took back says so, never
             // "no_answer" (the user didn't fail to answer: they stopped it).
             let error = match end {
                 StepEnd::Done => None,
                 StepEnd::Cancelled if stopping => Some(json!({ "status": "cancelled", "message": "The code run was stopped before this step finished; nothing of it happened unless its block says so." })),
+                StepEnd::Failed => Some(failure_of(&own_blocks(tool, v))),
                 _ => Some(v.clone()),
             };
             (end, error, v.get("block").and_then(Value::as_u64))
@@ -188,6 +189,12 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             cx.emit(super::run::RunsEvent::Step(id));
             cx.notify();
         });
+        // QA pass 3: a step the Stop took back reads "Not run" on the Agent
+        // page too (a delete card it closed said "No answer"), as the agent
+        // is told.
+        if let (StepEnd::Cancelled, true, Some(page)) = (end, stopping, page_step) {
+            mark_not_run(id, page, cx);
+        }
         untag_files(id, cx);
         // A terminal it opened in this step joins the run.
         tag_tabs_quietly(client, id, cx);
@@ -385,6 +392,51 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
     }
+}
+
+/// The Agent page's step `page` of run `id` says it did not run.
+fn mark_not_run(id: CodeRunId, page: u32, cx: &mut gpui_kit::App) {
+    use crate::agent_steps::AgentSteps;
+    let connections = CodeRuns::global(cx).read(cx).get(id).map(|r| r.connections.clone()).unwrap_or_default();
+    let Some(steps) = AgentSteps::try_global(cx) else { return };
+    steps.update(cx, |s, cx| {
+        for c in connections {
+            if let Some(ix) = s.step_entry(c, page) {
+                s.update(c, ix, |e| e.outcome = Some("not run".into()), cx);
+            }
+        }
+    });
+}
+
+/// The answer as the step's end reads it: only blocks this step sent count.
+/// open_terminal on an adopted or restored terminal, and read_terminal,
+/// list the terminal's earlier blocks; an old error or incomplete block
+/// there is not this step failing (QA pass 3, c16).
+pub(crate) fn own_blocks(tool: &str, v: &Value) -> Value {
+    let mut v = v.clone();
+    if matches!(tool, "open_terminal" | "read_terminal")
+        && let Some(o) = v.as_object_mut()
+    {
+        o.remove("blocks");
+    }
+    v
+}
+
+/// What a failed step's `error` says: the answer's own error, else its
+/// first failed block (with the block's number), never the whole answer.
+pub(crate) fn failure_of(v: &Value) -> Value {
+    if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+        return e.clone();
+    }
+    let failed = |b: &&Value| b.get("error").is_some_and(|e| !e.is_null()) || matches!(b.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
+    if let Some(b) = v.get("blocks").and_then(Value::as_array).and_then(|bs| bs.iter().find(failed)) {
+        let mut e = b.get("error").filter(|e| !e.is_null()).cloned().unwrap_or_else(|| json!({ "status": b.get("status") }));
+        if let (Some(o), Some(n)) = (e.as_object_mut(), b.get("block")) {
+            o.insert("block".into(), n.clone());
+        }
+        return e;
+    }
+    json!({ "status": v.get("status"), "message": v.get("message") })
 }
 
 /// How a step whose tool answered `v` ended (QA pass 2): waiting for the

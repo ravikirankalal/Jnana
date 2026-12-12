@@ -319,8 +319,8 @@ pub enum RunEndBy {
 /// step isn't one): "7 steps" once it completed, "14 steps ran" otherwise.
 pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
     let steps = match (by, steps) {
-        (RunEndBy::Completed, 1) => "1 step".to_string(),
-        (RunEndBy::Completed, n) => format!("{n} steps"),
+        (RunEndBy::Completed | RunEndBy::Error, 1) => "1 step".to_string(),
+        (RunEndBy::Completed | RunEndBy::Error, n) => format!("{n} steps"),
         (_, 1) => "1 step ran".to_string(),
         (_, n) => format!("{n} steps ran"),
     };

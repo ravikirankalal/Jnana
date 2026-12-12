@@ -928,6 +928,7 @@ pub fn start(window: AnyWindowHandle, startup: Entity<Startup>, cx: &mut App) {
     // agents working there.
     allow::watch_access(cx);
     let (target_window, target_startup) = (window, startup.clone());
+    cx.set_global(StartupRef(startup.clone()));
     let (tx, mut rx) = mpsc::unbounded::<Job>();
 
     let follow = {
@@ -1206,6 +1207,16 @@ pub(crate) fn owner_name(token: &str, terminal: uuid::Uuid, cx: &App) -> Option<
     rec.terminals.contains(&terminal).then(|| rec.label().to_string())
 }
 
+/// The registered name of the session whose terminal `terminal` is (one
+/// it holds now first), for its title.
+pub(crate) fn terminal_owner(terminal: uuid::Uuid, cx: &App) -> Option<String> {
+    let hub = Hub::try_global(cx)?;
+    let h = hub.read(cx);
+    let all = h.sessions.all();
+    let mine: Vec<_> = all.iter().filter(|s| s.terminals.contains(&terminal) && s.identity.name.is_some()).collect();
+    mine.iter().find(|s| s.held_by.is_some()).or(mine.first()).map(|s| s.label().to_string())
+}
+
 /// 17g (QA): how the user knows the agent whose program is `program` (the
 /// key rows and logs keep) on `connection`: the registered name of the
 /// session that holds it (attached first), else of the only attached
@@ -1348,9 +1359,42 @@ pub fn rename_agent(token: &str, name: &str, cx: &mut App) -> Result<(), String>
             f.update(cx, |f, cx| f.rename_agent_strip(&shown, cx));
         }
     }
-    // Its terminals' titles follow (number_terminals reads the name).
+    // QA pass 3: every terminal of the session takes the new name, the
+    // restored and adopted ones too (push_identity reaches only the live
+    // ones); answers then name them so. Old Activity rows keep theirs
+    // (decision 33).
+    if let Some(shown) = hub.read(cx).sessions.get(token).map(|s| s.label().to_string()) {
+        for tab in session_terminals_anywhere(token, cx) {
+            tab.update(cx, |t, cx| {
+                let title = resume::agent_title(&shown, &t.title());
+                t.set_title(title.into(), cx);
+            });
+        }
+    }
     cx.refresh_windows();
     Ok(())
+}
+
+/// The window's workspace, for what the hub has no handle to.
+struct StartupRef(Entity<Startup>);
+impl gpui_kit::Global for StartupRef {}
+
+/// Every open terminal of session `token`: the ones it holds, the ones it
+/// opened or adopted, and restored ones that remember it.
+fn session_terminals_anywhere(token: &str, cx: &App) -> Vec<Entity<TerminalTab>> {
+    let Some(hub) = Hub::try_global(cx) else { return Vec::new() };
+    let h = hub.read(cx);
+    let ids: Vec<uuid::Uuid> = h.sessions.get(token).map(|s| s.terminals.clone()).unwrap_or_default();
+    let mut tabs = h.session_terminals(token);
+    let Some(ws) = cx.try_global::<StartupRef>().and_then(|s| s.0.read(cx).workspace()) else { return tabs };
+    for tab in ws.read(cx).terminal_tabs() {
+        let t = tab.read(cx);
+        let mine = ids.contains(&t.id()) || t.last_agent().is_some_and(|a| a.session.as_deref() == Some(token));
+        if mine && !tabs.contains(&tab) {
+            tabs.push(tab);
+        }
+    }
+    tabs
 }
 
 /// Who holds `connection` now (the Agent page): the agent and since when.

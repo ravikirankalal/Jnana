@@ -16,8 +16,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Subscription,
-    Window, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Subscription, Window, prelude::FluentBuilder as _, rems,
 };
 
 use super::{AgentMark, FactList, Tone, words};
@@ -235,17 +235,37 @@ struct Field {
     _enter: Subscription,
 }
 
+/// The popover's own keyboard stop, kept across frames: the content holds
+/// it, so Esc reaches the popover (and only the popover) even after the
+/// rename field that had the keyboard is gone.
+struct Keys {
+    content: FocusHandle,
+    field: Option<FocusHandle>,
+}
+
 impl RenderOnce for AgentDetails {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
+        let keys = window.use_keyed_state(AgentDetails::part(&id, "keys"), cx, |_, cx| Keys { content: cx.focus_handle(), field: None });
+        let content_focus = keys.read(cx).content.clone();
         let trigger = Trigger { id: AgentDetails::part(&id, "trigger"), name: self.name.clone(), kind: self.trigger, open: false };
         let facts = Rc::new(self.facts());
         let name = self.name.clone();
         let (renaming, error) = (self.renaming, self.rename_error.clone());
         let (on_renaming, on_rename) = (self.on_renaming.clone(), self.on_rename.clone());
-        Popover::new(AgentDetails::part(&id, "popover")).trigger(trigger).content(move |_, window, cx| {
+        Popover::new(AgentDetails::part(&id, "popover")).trigger(trigger).track_focus(&content_focus).content(move |_, window, cx| {
             let theme = cx.theme().clone();
             let part = |p: &str| AgentDetails::part(&id, p);
+            // The field closed (renamed, or Cancel) while it had the
+            // keyboard: the keyboard comes back to the popover, never to
+            // whatever is under it (a card's Esc there would answer it).
+            if !renaming {
+                let lost = keys.update(cx, |k, _| k.field.take()).filter(|f| f.is_focused(window));
+                if lost.is_some() {
+                    let content = keys.read(cx).content.clone();
+                    window.defer(cx, move |window, cx| content.focus(window, cx));
+                }
+            }
             let facts = fact_list(part("facts"), &facts);
             let rename = renaming.then(|| {
                 let initial = name.clone();
@@ -268,6 +288,8 @@ impl RenderOnce for AgentDetails {
                     (f.input.clone(), f.on_enter.clone())
                 };
                 *enter.borrow_mut() = on_rename.clone();
+                let field_focus = input.read(cx).focus_handle(cx);
+                keys.update(cx, |k, _| k.field = Some(field_focus));
                 let bad = error.is_some();
                 let rule: SharedString = error.clone().unwrap_or_else(|| NAME_RULE.into());
                 let (cancel, save) = (on_renaming.clone(), on_rename.clone());
@@ -304,6 +326,8 @@ impl RenderOnce for AgentDetails {
             });
             let start = on_renaming.clone();
             v_flex()
+                .id(part("body"))
+                .track_focus(&content_focus)
                 .w(rems(20.))
                 .gap_2()
                 .child(
@@ -390,5 +414,41 @@ mod tests {
         assert_eq!(renamed.borrow().as_deref(), Some("RaviBot"), "Rename sends the typed name");
         harness::act(cx, window, |window, cx| window.click("ravi-cancel", cx));
         assert!(!renaming.get(), "Cancel closes the field");
+    }
+
+    /// QA 17-59: after a rename from the field, the keyboard stays in the
+    /// popover, so Esc closes it and goes nowhere else (a delete card under
+    /// it once took that Esc as Don't delete).
+    #[gpui_kit::test]
+    fn esc_after_a_rename_closes_only_the_popover(cx: &mut TestAppContext) {
+        let renaming = Rc::new(Cell::new(false));
+        let state = renaming.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let (open, done) = (state.clone(), state.clone());
+            AgentDetails::new("ravi", "RaviBot")
+                .session("as_7f3a91c2")
+                .renaming(state.get())
+                .on_renaming(move |to, _, cx| {
+                    open.set(to);
+                    cx.refresh_windows();
+                })
+                .on_rename(move |_, _, cx| {
+                    done.set(false);
+                    cx.refresh_windows();
+                })
+                .into_any_element()
+        });
+        harness::act(cx, window, |window, cx| window.click("ravi-trigger", cx));
+        harness::act(cx, window, |window, cx| window.click("ravi-rename", cx));
+        harness::act(cx, window, |window, cx| window.click("ravi-field", cx));
+        harness::act(cx, window, |window, cx| window.press("enter", cx));
+        assert!(!renaming.get(), "Return renames and closes the field");
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("ravi-rename").is_some(), "still open after the rename");
+        });
+        harness::act(cx, window, |window, cx| window.press("escape", cx));
+        harness::look(cx, window, |window, _| {
+            assert!(window.try_find("ravi-rename").is_none(), "Esc closed the popover: the keyboard was in it");
+        });
     }
 }
