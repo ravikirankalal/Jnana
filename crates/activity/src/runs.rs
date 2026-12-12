@@ -48,6 +48,10 @@ pub struct RunSummary {
     /// What the agent was told (its last answer about the run); `None`
     /// before one.
     pub told: Option<serde_json::Value>,
+    /// When the run's last step ran, when that was after its end (a step
+    /// the user answered once the run had ended): the Outcome adds ",
+    /// last ran 17:12:05". `None` otherwise.
+    pub last_ran: Option<DateTime<Local>>,
 }
 
 /// A run's steps by how they ended.
@@ -256,7 +260,11 @@ impl RunGroup {
     pub fn facts(&self, summary: Option<&RunSummary>) -> Vec<(String, String, Option<Tone>)> {
         let mut facts = Vec::new();
         let (outcome, tone) = self.outcome(summary);
-        let at = summary.and_then(|s| s.end).map(|e| format!(" at {}", e.format("%H:%M:%S"))).unwrap_or_default();
+        let mut at = summary.and_then(|s| s.end).map(|e| format!(" at {}", e.format("%H:%M:%S"))).unwrap_or_default();
+        // A step answered after the run ended ran later than its end.
+        if let Some(last) = summary.and_then(|s| s.last_ran) {
+            at.push_str(&format!(", last ran {}", last.format("%H:%M:%S")));
+        }
         let tone = matches!(tone, Tone::Warning | Tone::Danger | Tone::Success).then_some(tone);
         facts.push(("Outcome".into(), format!("{outcome}{at}"), tone));
         if let Some(start) = summary.and_then(|s| s.start) {
@@ -401,6 +409,17 @@ mod tests {
         assert_eq!(shown.steps.iter().map(|s| s.step).collect::<Vec<_>>(), [8, 9, 10, 11, 12]);
         assert_eq!(g.shown_steps(true).steps.len(), 12);
         assert_eq!(group(10).shown_steps(false).hidden, 0, "ten steps all show");
+    }
+
+    #[test]
+    fn a_step_answered_after_the_end_says_when_it_last_ran() {
+        use chrono::{Local, TimeZone};
+        let g = group(2);
+        let end = Local.with_ymd_and_hms(2026, 12, 12, 17, 11, 0).unwrap();
+        let ended = RunSummary { outcome: Some(RunOutcome::Completed), end: Some(end), ..Default::default() };
+        assert_eq!(g.facts(Some(&ended))[0].1, "Completed at 17:11:00", "unchanged without last_ran");
+        let later = RunSummary { last_ran: Some(end + chrono::Duration::seconds(65)), ..ended };
+        assert_eq!(g.facts(Some(&later))[0].1, "Completed at 17:11:00, last ran 17:12:05");
     }
 
     #[test]
