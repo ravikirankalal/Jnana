@@ -2,6 +2,7 @@
 # Package a release build of Jnana as a macOS .app and zip it.
 #   script/bundle-macos.sh <target-triple> <version>
 # e.g. script/bundle-macos.sh aarch64-apple-darwin 0.1.0-alpha.1
+# PROFILE=release-local bundles a local build of that profile (default release).
 # Output: dist/Jnana-<version>-macos-<arch>.zip
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,7 +11,7 @@ TARGET=${1:?target triple}
 VERSION=${2:?version}
 ARCH=${TARGET%%-*}
 [ "$ARCH" = "aarch64" ] && ARCH=arm64
-BIN="target/$TARGET/release/jnana"
+BIN="target/$TARGET/${PROFILE:-release}/jnana"
 APP="dist/Jnana.app"
 
 rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

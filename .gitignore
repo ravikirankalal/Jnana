@@ -6,3 +6,6 @@
 
 # Product page build output (site/build.sh)
 /_site/
+
+# macOS app bundle and zip (script/bundle-macos.sh)
+/dist/
