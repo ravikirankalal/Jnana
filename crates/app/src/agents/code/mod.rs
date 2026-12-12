@@ -842,7 +842,14 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             // One count everywhere (QA pass 3): "N steps" is every step
             // (a declined one too); a stopped run says "N steps ran".
             let steps = if matches!(by, RunEndBy::Completed | RunEndBy::Error) { run.steps.len() } else { run.counts().ran() as usize };
-            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps))
+            let mut line = crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps);
+            // N9: a completed run says what didn't end done.
+            if matches!(by, RunEndBy::Completed)
+                && let Some(words) = tally_words(&run.counts())
+            {
+                line.push_str(&format!(" ({words})"));
+            }
+            (e.at, line)
         }),
     };
     Some((facts, run.band()))
@@ -885,13 +892,36 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
         (true, n) => format!("{n} steps ran"),
     };
     let meta = format!("Code run {} · {steps} · {}", run.id, run::short_duration(run.elapsed()));
-    let not_all_done = c.refused + c.declined + c.failed + c.waiting + c.not_run > 0;
-    let outcome = run.ended.as_ref().map(|e| match (stopped, not_all_done) {
-        (true, _) => format!("{} · {} done, the rest not run", e.outcome, c.done),
-        (false, true) => format!("{} · {} done", e.outcome, c.done),
-        (false, false) => e.outcome.clone(),
+    let outcome = run.ended.as_ref().map(|e| match stopped {
+        true => format!("{} · {} done, the rest not run", e.outcome, c.done),
+        // N9 (Phase 18 QA): never a plain "Completed · 1 done" when steps
+        // failed: every count that isn't zero, as the agent was told.
+        false => match tally_words(&c) {
+            Some(words) => format!("{} · {words}", e.outcome),
+            None => e.outcome.clone(),
+        },
     });
     (meta, outcome)
+}
+
+/// "1 done, 2 failed": the run's counts that aren't zero, when some step
+/// did not end done; `None` when every step did.
+fn tally_words(c: &run::Tally) -> Option<String> {
+    if c.refused + c.declined + c.failed + c.waiting + c.not_run == 0 {
+        return None;
+    }
+    let parts: Vec<String> = [(c.done, "done"), (c.failed, "failed"), (c.refused, "refused"), (c.declined, "declined"), (c.waiting, "waiting"), (c.not_run, "not run")]
+        .into_iter()
+        .filter(|(n, word)| *n > 0 || *word == "done")
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect();
+    Some(parts.join(", "))
+}
+
+/// A finished run whose steps failed or were refused is never Success.
+fn run_had_trouble(run: &Run) -> bool {
+    let c = run.counts();
+    c.failed + c.refused > 0
 }
 
 /// The run that made the Agent page's step `page_step` on `connection`,
@@ -908,6 +938,7 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
             (Some(StoppedBy::Limit), _) => Tone::Warning,
             (Some(_), _) => Tone::Muted,
             (None, Some("error")) => Tone::Danger,
+            _ if run_had_trouble(run) => Tone::Warning,
             _ => Tone::Success,
         },
     };
@@ -1052,7 +1083,14 @@ mod tests {
         run.ended = Some(Ended { at, answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() });
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 3 steps · "), "{meta}");
-        assert_eq!(outcome.as_deref(), Some("Completed · 2 done"));
+        assert_eq!(outcome.as_deref(), Some("Completed · 2 done, 1 declined"));
+        // N9: failed steps are said, never a plain Completed.
+        run.steps[1].end = Some(StepEnd::Failed);
+        run.steps[2].end = Some(StepEnd::Failed);
+        assert_eq!(run_head_words(&run).1.as_deref(), Some("Completed · 1 done, 2 failed"));
+        assert!(run_had_trouble(&run));
+        run.steps[1].end = Some(StepEnd::Done);
+        run.steps[2].end = Some(StepEnd::Declined);
         run.steps[2].end = Some(StepEnd::Cancelled);
         run.ended = Some(Ended { at, answer: json!({ "status": "stopped" }), stopped_by: Some(StoppedBy::User), outcome: "Stopped by you".into() });
         let (meta, outcome) = run_head_words(&run);
