@@ -41,4 +41,14 @@ Pass-1 retakes (`<num>-after-<theme>`): D1 (10/11), D2 (31/32/33, agent-failed-r
 | 68/69 running, cancelled | Cancel | partial: error-red text on neutral Cancelled tag; counted as failed |
 | 70/71 scrolled-up before/after | Follow rule | pass: view did not move when the agent's output arrived |
 
-Not tested: Commit bar, MariaDB, Oracle.
+Re-run on the 15:17 binary (typing takes 2 s, painted every frame):
+
+| Shot | Area | Verdict |
+|---|---|---|
+| 50/51-typing-* (mp4 + 8-frame sheets) | Agent typing animation | pass: text grows steadily, title and reason from the first frame, about 2.0 s for 41 and 280+ characters, result only after the last character |
+| 80-agent-panel-wrap-dark | Agent panel | FAIL: "1 agent terminal is finished" drawn one character per line (shell-owner) |
+| 81-commit-bar-agent-dark | Transaction open after an agent write | note: header, tab badge and txn chip show it, but no Commit bar until the agent waits |
+| 82-commit-wait-dark | Commit bar with wait_transaction | pass; card says "Claude Code" while the agent is Ravi5Bot |
+| 83-commit-rolledback-dark | Roll back | pass ("Rolled back ... by you") |
+| 84-mariadb-dark | MariaDB | pass (mysql-style table); header chip said "Running code" after completion |
+| 85/86-oracle-*-dark | Oracle | pass (error surface and SQL*Plus-style result) |
