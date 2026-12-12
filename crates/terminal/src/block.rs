@@ -99,7 +99,7 @@ pub enum Look {
     /// "Ran as: …" and its continuation lines: muted italic.
     RanAs,
     /// The statement inside an error, after `prefix` bytes (psql's
-    /// `LINE 1: `), in SQL colours.
+    /// `LINE 1: `), plain after its muted prefix (phase 18, board Errors).
     ErrorStatement { prefix: usize },
     /// The caret under the error's place: danger, semibold.
     Caret,

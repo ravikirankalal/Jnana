@@ -85,9 +85,6 @@ pub enum TerminalEvent {
     OpenTerminalPreferences,
     /// A block's Step chip: show that step of the agent (phase 9).
     ShowStep(u32),
-    /// The agent's label on a block of step N: the Agent page with that
-    /// step selected and its exact answer open (canvas agent activity).
-    ShowStepAnswer(u32),
     /// The header's Agent mode switch was flipped (phase 9).
     SetAgentMode(bool),
     /// The user released the agent on the strip (14i, 14l): the terminal
@@ -321,6 +318,10 @@ pub struct TerminalTab {
     offline: offline::OfflineState,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
+    scroll_aimed: bool,
+    /// Each result surface's sideways scroll, by block id.
+    result_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     link: Link,
     /// When the current connect began (reset while the keychain waits),
     /// and the watch that fails it past [`CONNECT_TIMEOUT`].
@@ -480,6 +481,8 @@ impl TerminalTab {
             offline: Default::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            scroll_aimed: false,
+            result_scrolls: RefCell::default(),
             link: Link::Closed,
             connect_since: None,
             connect_watch: None,
@@ -1416,10 +1419,37 @@ impl TerminalTab {
             // ⌘↓ onto the last block also brings the prompt under it into
             // view (phase 18, 13).
             Some(ix) if !up && ix + 1 == self.blocks.len() => self.reveal_foot(),
-            Some(ix) => self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM),
+            Some(ix) => self.aim_at_block(ix),
             None => {}
         }
         cx.notify();
+    }
+
+    /// Block `id`'s result surface's sideways scroll (kept across frames).
+    pub(crate) fn result_scroll(&self, id: u64) -> ScrollHandle {
+        self.result_scrolls.borrow_mut().entry(id).or_default().clone()
+    }
+
+    /// Scrolls block `ix` into view; this frame doesn't pull the view back
+    /// to the foot (see [`Self::keep_at_foot`]).
+    pub(crate) fn aim_at_block(&mut self, ix: usize) {
+        self.scroll_aimed = true;
+        self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
+    }
+
+    /// Phase 18 QA D1, D2: a view that ended the last frame at the foot
+    /// stays there while what is below grows, whenever it grows (a card,
+    /// the aborted bar, a code run's output that lands a frame later). The
+    /// test uses the last frame's position, before anything was appended,
+    /// and the scroll itself happens in this frame's prepaint, after
+    /// layout. A block scrolled to on purpose wins for its frame.
+    pub(crate) fn keep_at_foot(&mut self, rem: Pixels) {
+        if std::mem::take(&mut self.scroll_aimed) {
+            return;
+        }
+        if follows(self.scroll.offset().y, self.scroll.max_offset().y, gpui_kit::rems(0.1333).to_pixels(rem)) {
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     pub fn select_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
@@ -3106,6 +3136,11 @@ mod tests {
         assert!(follows(gpui_kit::px(-380.), gpui_kit::px(400.), line), "within one line of it");
         assert!(!follows(gpui_kit::px(-300.), gpui_kit::px(400.), line), "scrolled up to read: stays put");
         assert!(!follows(gpui_kit::px(0.), gpui_kit::px(400.), line), "at the top of a long transcript");
+        // D1, D2: kept at the foot frame to frame (2 px), from where the
+        // last frame ended, whatever grew since.
+        let pin = gpui_kit::px(2.);
+        assert!(follows(gpui_kit::px(-400.), gpui_kit::px(400.), pin), "ended the last frame at the foot");
+        assert!(!follows(gpui_kit::px(-390.), gpui_kit::px(400.), pin), "a small scroll up is the user's");
     }
 
     #[test]

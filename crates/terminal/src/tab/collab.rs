@@ -212,7 +212,7 @@ impl TerminalTab {
     pub fn reveal_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         self.select_block(ix, cx);
         if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix + super::view::FIRST_BLOCK_ITEM);
+            self.aim_at_block(ix);
         }
     }
 

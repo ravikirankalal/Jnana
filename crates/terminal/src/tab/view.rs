@@ -21,7 +21,8 @@ use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::base::InteractiveElementExt as _;
+use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarMode};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -392,11 +393,11 @@ impl TerminalTab {
                 let italic = HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() };
                 row().text_color(theme.muted_foreground).child(StyledText::new(text.to_string()).with_highlights(vec![(label..text.len(), italic)])).into_any_element()
             }
+            // Phase 18 QA N1 (board Errors): `LINE 1: ` muted, the echoed
+            // statement plain ink, as the server printed it.
             Look::ErrorStatement { prefix } => {
                 let prefix = prefix.min(text.len());
-                let styles = self.sql_styles(&text[prefix..], theme);
-                let mut highlights = vec![(0..prefix, style(theme.danger))];
-                highlights.extend(styles.iter().map(|(r, s)| (r.start + prefix..r.end + prefix, *s)));
+                let mut highlights = vec![(0..prefix, style(theme.muted_foreground))];
                 highlights.retain(|(r, _)| !r.is_empty());
                 row().text_color(theme.foreground).child(StyledText::new(text.to_string()).with_highlights(highlights)).into_any_element()
             }
@@ -713,8 +714,30 @@ impl TerminalTab {
                         })),
                 )
             });
+            // Phase 18 QA N3 (board ResultStyles): a wide result shows the
+            // kit's scrollbar at rest, so it is built from the kit's own
+            // parts as its Scrollable builds them, with the bar Always.
+            let x = self.result_scroll(block_id);
+            let content = v_flex()
+                .id(("terminal-block-x-content", block_id as usize))
+                .flex_none()
+                .w_auto()
+                .min_w_full()
+                .items_start()
+                .px_3()
+                .py(rems(0.4))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(theme.mono_font_size)
+                .line_height(result_h)
+                .map(|d| match shaped {
+                    Some(panel) => d.child(panel),
+                    None => d.children(lines),
+                })
+                .children(show_more);
             div()
                 .relative()
+                .flex()
+                .flex_row()
                 .mt(rems(0.4))
                 .w_full()
                 .rounded(rems(0.4))
@@ -724,21 +747,24 @@ impl TerminalTab {
                 .bg(bg)
                 .overflow_hidden()
                 .child(
-                    v_flex()
-                        .items_start()
-                        .px_3()
-                        .py(rems(0.4))
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(theme.mono_font_size)
-                        .line_height(result_h)
-                        .map(|d| match shaped {
-                            Some(panel) => d.child(panel),
-                            None => d.children(lines),
-                        })
-                        .children(show_more)
-                        .overflow_x_scrollbar()
-                        .id(("terminal-block-x", block_id as usize)),
+                    div()
+                        .id(("terminal-block-x", block_id as usize))
+                        .size_full()
+                        .flex()
+                        .flex_row()
+                        .track_scroll(&x)
+                        .overflow_x_scroll()
+                        .lock_scroll_axis()
+                        .child(content),
                 )
+                .child(ScrollableMask::vertical_wheel(&x).id(("terminal-block-x-wheel", block_id as usize)))
+                .when(wide, |d| {
+                    d.child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::horizontal(&x).id(("terminal-block-x-bar", block_id as usize)).mode(ScrollbarMode::Always).viewport_from_layout(),
+                        ),
+                    )
+                })
                 .when(wide, |d| {
                     d.child(
                         div()
@@ -1298,7 +1324,10 @@ impl TerminalTab {
             if a.dry_run {
                 out.push(margin_line(theme).child(tag("Dry run", theme.muted_foreground, None, true, theme)).into_any_element());
             } else if let Some(how) = a.approved.as_ref().filter(|_| block.mark == Mark::Ok && a.always_allowed.is_none()) {
-                out.push(margin_line(theme).child(tag(format!("Ran {how}"), theme.success, Some(jnana_ui::Tone::Success.tint(cx)), false, theme)).into_any_element());
+                // Phase 18 QA N8: the board's two words fit the margin; the
+                // details stay in the outcome line under the result.
+                let ran = if how.starts_with("without asking") { "Ran without asking" } else { "Ran after your OK" };
+                out.push(margin_line(theme).child(tag(ran, theme.success, Some(jnana_ui::Tone::Success.tint(cx)), false, theme)).into_any_element());
             }
             if a.always_allowed.is_some() {
                 out.push(margin_line(theme).child(tag("Always allowed", theme.muted_foreground, None, false, theme)).into_any_element());
@@ -1374,7 +1403,15 @@ impl TerminalTab {
             );
         }
         let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        let title = block.name.as_ref().map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running());
+        // Phase 18 QA N4 (board "you alone"): your unnamed queries go
+        // straight to the ❯; only a name you gave shows, with Rename (the
+        // block's ⋯ menu still renames any of them).
+        let title = block
+            .name
+            .as_ref()
+            .filter(|n| !(by == RunBy::You && n.by == block::NameBy::Jnana))
+            .map(|n| n.text.clone())
+            .filter(|_| agent.is_some() || !block.is_running());
         // The reason, unless it says the same as the name (board
         // TerminalRules); ran without asking, whose allowance it was.
         let mut reason = agent.map(|a| a.reason.clone()).filter(|r| !r.is_empty());
@@ -1761,6 +1798,7 @@ impl Render for TerminalTab {
         // in characters (the tab is at most the window's width; the gutter
         // and padding aside).
         let rem = window.rem_size();
+        self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
         self.sync_offline_placeholder(window, cx);
