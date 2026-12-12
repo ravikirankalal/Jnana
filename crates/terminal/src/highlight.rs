@@ -63,6 +63,17 @@ pub fn variables(sql: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// The double-quoted identifiers in `sql` (`"Customer Id"`), which the
+/// grammar reads as literals and colours by guesswork: they stay in ink
+/// (Phase 18 QA T10). MySQL's `"x"` is a string and keeps its colour.
+pub fn quoted_idents(sql: &str, engine: jnana_db::Engine) -> Vec<Range<usize>> {
+    jnana_db::sql::tokenize(sql, engine)
+        .into_iter()
+        .filter(|t| t.kind == jnana_db::sql::TokenKind::QuotedIdent && sql[t.start..].starts_with('"'))
+        .map(|t| t.start..t.end)
+        .collect()
+}
+
 /// A part of a JSON value, for Colour results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonPart {
@@ -178,6 +189,15 @@ mod tests {
         assert_eq!(texts("select :'name', :\"tbl\", :1"), [":'name'", ":\"tbl\"", ":1"]);
         assert_eq!(texts("select '1'::int, ':nope', a && b -- :not"), Vec::<&str>::new());
         assert_eq!(texts("x := 1; select &cid from dual"), ["&cid"]);
+    }
+
+    #[test]
+    fn every_double_quoted_identifier_is_found_and_no_string() {
+        use jnana_db::Engine;
+        let sql = "SELECT \"id\" AS \"Customer Id\", 'it''s' FROM \"customers\"";
+        let q: Vec<&str> = quoted_idents(sql, Engine::Postgres).into_iter().map(|r| &sql[r]).collect();
+        assert_eq!(q, ["\"id\"", "\"Customer Id\"", "\"customers\""]);
+        assert!(quoted_idents("select \"text\"", Engine::MySql).is_empty(), "MySQL's \"x\" is a string");
     }
 
     #[test]

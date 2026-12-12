@@ -37,6 +37,10 @@ pub(crate) struct PromptSuggest {
     /// replace (made on first use; empty otherwise).
     strike: Option<TextDecorationCollection>,
     struck: bool,
+    /// Double-quoted identifiers put back in ink (Phase 18 QA T10), and
+    /// the text they were found in.
+    ink: Option<TextDecorationCollection>,
+    inked: Option<(String, gpui_kit::Hsla)>,
     /// The switches the suggestions were last made with (a Preferences
     /// change that touches them rebuilds; others are ignored).
     on: Option<Switches>,
@@ -304,6 +308,33 @@ impl TerminalTab {
         }
         self.sync_strike(cx);
         self.schedule_suggestions(cx);
+    }
+
+    /// Puts the prompt's double-quoted identifiers in ink (Phase 18 QA
+    /// T10): the grammar reads `"id"` as a literal. Redone only when the
+    /// prompt's text changed; called each frame.
+    pub(super) fn sync_quoted_ink(&mut self, cx: &mut Context<Self>) {
+        const MAX_BYTES: usize = 256 * 1024;
+        let text = self.input(cx);
+        let fg = cx.theme().foreground;
+        if self.suggest.inked.as_ref().is_some_and(|(t, c)| *t == text && *c == fg) {
+            return;
+        }
+        let ranges = if text.len() <= MAX_BYTES { crate::highlight::quoted_idents(&text, self.engine) } else { Vec::new() };
+        self.suggest.inked = Some((text, fg));
+        if ranges.is_empty() && self.suggest.ink.is_none() {
+            return;
+        }
+        let ink = match &self.suggest.ink {
+            Some(s) => s.clone(),
+            None => {
+                let s = self.editor.update(cx, |e, cx| e.create_decorations_collection(Vec::new(), cx));
+                self.suggest.ink = Some(s.clone());
+                s
+            }
+        };
+        let style = HighlightStyle { color: Some(fg), ..HighlightStyle::default() };
+        ink.set(ranges.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
     }
 
     /// Strikes through the statement a chosen whole query would replace

@@ -229,21 +229,33 @@ fn result_highlights(text: &str, spans: &[block::Span], colour: bool, theme: &Th
                 };
                 (r.start + s.range.start..r.end + s.range.start, style)
             }));
-        } else if let Some(style) = span_style(s.kind, colour, theme) {
+        } else if let Some(style) = span_style(binary_by_look(s.kind, &text[s.range.clone()]), colour, theme) {
             out.push((s.range.clone(), style));
         }
     }
     out
 }
 
+/// A value the console couldn't type (a function's result, `decode(…)`)
+/// that is psql's bytea form `\x…` (hex) reads as binary, so it is muted
+/// like a typed bytea (Phase 18 QA N6).
+fn binary_by_look(kind: SpanKind, value: &str) -> SpanKind {
+    let v = value.trim();
+    let hex = v.strip_prefix("\\x").is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if matches!(kind, SpanKind::Text | SpanKind::Other) && hex { SpanKind::Binary } else { kind }
+}
+
 /// A statement in the editor's SQL colours, with `:var` / `&var` in the
 /// theme's `variable.special` (phase 18: the function rose, so ochre keeps
 /// meaning "waits on you").
-fn statement_styles(sql: &str, theme: &Theme) -> SqlStyles {
+fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> SqlStyles {
     let rope = Rope::from(sql);
     let mut highlighter = SyntaxHighlighter::new("sql");
     highlighter.update(None, &rope, None);
     let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+    // Phase 18 QA T10: every double-quoted identifier in ink.
+    let ink = HighlightStyle { color: Some(theme.foreground), ..Default::default() };
+    let base = highlight::overlay(&base, &highlight::quoted_idents(sql, engine), ink);
     let var = HighlightStyle { color: Some(syntax(theme, "variable.special", syntax(theme, "function", theme.foreground))), ..Default::default() };
     highlight::overlay(&base, &highlight::variables(sql), var)
 }
@@ -363,7 +375,7 @@ impl TerminalTab {
         if let Some(s) = cache.1.get(sql) {
             return s.clone();
         }
-        let styles = Rc::new(statement_styles(sql, theme));
+        let styles = Rc::new(statement_styles(sql, self.engine, theme));
         cache.1.insert(sql.to_string(), styles.clone());
         styles
     }
@@ -543,26 +555,18 @@ impl TerminalTab {
             }
             let highlights = highlight::slice(&styles, range);
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-            // Narrow (QA pass 2): each line wraps under itself, after its lead.
-            if narrow {
-                return h_flex()
-                    .w_full()
-                    .items_start()
-                    .text_color(theme.foreground)
-                    .child(lead(li))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
-                    .into_any_element();
-            }
+            // Each line wraps at the body's edge, hanging under its own text
+            // after its lead (QA pass 2 narrow; pass 4 N2 at every width).
             h_flex()
-                .h(query_h)
-                .whitespace_nowrap()
+                .w_full()
+                .items_start()
                 .text_color(theme.foreground)
                 .child(lead(li))
-                .child(StyledText::new(text).with_highlights(highlights))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
                 .into_any_element()
         }));
-        let statement = statement.when(narrow, |s| s.w_full());
-        let input_rows = div().when(!narrow, |d| d.flex_none()).when(narrow, |d| d.w_full()).font_family(theme.mono_font_family.clone()).child(statement);
+        let statement = statement.w_full();
+        let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
         // While it runs: how to stop it, under the query (the spinner and
         // the time are in the margin).
         let running = (block.mark == Mark::Running).then(|| {
@@ -969,8 +973,8 @@ impl TerminalTab {
             let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().when(top, |d| d.items_start()).gap_3().child(text.flex_1()).child(buttons) };
             surface
                 .flex_none()
-                .when(narrow, |d| d.w_full())
-                .max_w(rems(46.6667))
+                // QA pass 4 N5: as wide as the result surface above it.
+                .w_full()
                 .mt(rems(0.5333))
                 .mb(rems(0.1333))
                 .px(rems(0.9333))
@@ -1006,7 +1010,9 @@ impl TerminalTab {
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
-            let what = txn.as_ref().map(|t| format!("its {} of {}", verb(t), rows_word(t.rows))).unwrap_or_else(|| "it".into());
+            // QA pass 4 N5: "its UPDATE of 3 rows" only when a write is
+            // known; otherwise "it" (never "its The transaction of 0 rows").
+            let what = failed_txn_what(txn.as_ref().and_then(|t| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).map(|v| (v, t.rows))));
             return Some((
                 under,
                 bar(
@@ -1196,6 +1202,15 @@ fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
 /// "1 row", "2 rows".
 fn rows_word(n: u64) -> String {
     format!("{n} {}", if n == 1 { "row" } else { "rows" })
+}
+
+/// What a failed transaction can't commit: "its UPDATE of 3 rows" when its
+/// first write is known, else "it".
+fn failed_txn_what(write: Option<(String, u64)>) -> String {
+    match write {
+        Some((verb, rows)) => format!("its {verb} of {}", rows_word(rows)),
+        None => "it".into(),
+    }
 }
 
 /// What each engine calls a session's server id.
@@ -1895,6 +1910,7 @@ impl Render for TerminalTab {
         if self.type_agent_line(cx) {
             window.request_animation_frame();
         }
+        self.sync_quoted_ink(cx);
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
@@ -2022,8 +2038,24 @@ pub(super) const FIRST_BLOCK_ITEM: usize = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::{pid_word, rows_word, short_version_line};
+    use super::{failed_txn_what, pid_word, rows_word, short_version_line};
     use jnana_db::Engine;
+
+    #[test]
+    fn untyped_hex_bytes_read_as_binary() {
+        use crate::block::SpanKind;
+        assert_eq!(super::binary_by_look(SpanKind::Other, " \\xdeadbeef "), SpanKind::Binary);
+        assert_eq!(super::binary_by_look(SpanKind::Text, "\\xdeadbeef"), SpanKind::Binary);
+        assert_eq!(super::binary_by_look(SpanKind::Text, "\\x"), SpanKind::Text);
+        assert_eq!(super::binary_by_look(SpanKind::Text, "\\xyz"), SpanKind::Text);
+        assert_eq!(super::binary_by_look(SpanKind::Number, "\\xdead"), SpanKind::Number);
+    }
+
+    #[test]
+    fn a_failed_transaction_names_its_write_or_says_it() {
+        assert_eq!(failed_txn_what(Some(("UPDATE".into(), 3))), "its UPDATE of 3 rows");
+        assert_eq!(failed_txn_what(None), "it");
+    }
 
     #[test]
     fn one_row_is_singular() {
