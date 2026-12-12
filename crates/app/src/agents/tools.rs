@@ -1448,7 +1448,14 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
     super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), tag, cx);
     show_tab(&tab, t, cx)?;
-    cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
+    // Its title · reason from the first frame (Phase 18 item 14).
+    let line_title = step_name(&names).or_else(|| str_arg(args, "_title").map(str::to_string));
+    cx.update(|cx| {
+        tab.update(cx, |tab, cx| {
+            tab.show_agent_line(&sql, from_history, cx);
+            tab.describe_agent_line(line_title.as_deref(), Some(&reason), cx);
+        })
+    });
     // The transaction open before the run, to say when the run ends it.
     let txn_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| ConnectionRegistry::global(cx).read(cx).txn(k).map(|t| (k, t.id))));
     // And the last one that ended, to tell one the run both began and
