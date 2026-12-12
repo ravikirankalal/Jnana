@@ -627,6 +627,11 @@ impl CodeRunStep {
         format!("code run {}, step {}", self.run, self.step)
     }
 
+    /// "c4 · step 6": the step in a block's margin (phase 18).
+    pub fn margin_label(&self) -> String {
+        format!("{} · step {}", self.run, self.step)
+    }
+
     /// A step's label: inside a code run only the run's numbers ("code run
     /// c4, step 6"), never the page's step beside them (one number pair);
     /// "Step 263" for a step outside a run.
@@ -1150,6 +1155,7 @@ mod tests {
     fn a_code_run_step_says_its_run_s_numbers_and_is_kept_with_its_block() {
         let tag = super::CodeRunStep::new("c4", 6);
         assert_eq!(tag.label(), "code run c4, step 6");
+        assert_eq!(tag.margin_label(), "c4 · step 6", "phase 18: the margin's short form");
         assert_eq!(super::CodeRunStep::step_label(Some(&tag), Some(263)).as_deref(), Some("code run c4, step 6"), "one number pair");
         assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
         assert_eq!(super::CodeRunStep::step_label(None, None), None);

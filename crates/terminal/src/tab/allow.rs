@@ -313,10 +313,11 @@ impl TerminalTab {
         {
             let me = cx.entity().downgrade();
             let allow = allow.clone();
-            let (primary, border, muted) = (theme.primary, theme.border, theme.muted_foreground);
+            // A quiet tag (phase 18: chips stop being blue).
+            let (border, muted) = (theme.border, theme.muted_foreground);
             chips.push(
                 Popover::new("allow-chip-agent")
-                    .trigger(Button::new("allow-chip-agent-button").outline().xsmall().label(text).text_color(primary))
+                    .trigger(Button::new("allow-chip-agent-button").outline().xsmall().label(text).text_color(muted))
                     .content(move |_, _, _| {
                         let rows = AllowKind::ALL.iter().map(|kind| {
                             let kind = *kind;
@@ -348,10 +349,10 @@ impl TerminalTab {
         }
         if self.allowances.your_commits {
             let me = cx.entity().downgrade();
-            let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
+            let (border, muted) = (theme.border, theme.muted_foreground);
             chips.push(
                 Popover::new("allow-chip-yours")
-                    .trigger(Button::new("allow-chip-yours-button").outline().xsmall().label("Your commits: always allowed").text_color(fg))
+                    .trigger(Button::new("allow-chip-yours-button").outline().xsmall().label("Your commits: always allowed").text_color(muted))
                     .content(move |_, _, _| {
                         let (me_switch, me_prefs) = (me.clone(), me.clone());
                         v_flex()

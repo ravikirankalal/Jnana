@@ -23,7 +23,7 @@
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AnyElement, App, Context, FontWeight, Hsla, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, Window, div, rems};
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 
@@ -560,86 +560,52 @@ impl TerminalTab {
         }
     }
 
-    /// The prompt's lead while it isn't live (the pill, its buttons, and
-    /// the Production tag), or None for the live pills.
+    /// The prompt's margin while it isn't live (phase 18, 9): the state
+    /// word in its tone, then what fixes it (Enter password… / Try again,
+    /// Stop), one per line; or None for the live prompt's lines.
     pub(super) fn render_offline_lead(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let state = self.prompt_mode(cx);
-        let pill = |bg: Hsla, fg: Hsla| {
-            h_flex()
-                .flex_none()
-                .items_center()
-                .h(rems(1.375))
-                .gap(rems(0.375))
-                .pl(rems(0.5))
-                .pr(rems(0.1875))
-                .rounded(theme.radius)
-                .bg(bg)
-                .text_color(fg)
-                .text_size(rems(0.75))
-                .font_family(theme.font_family.clone())
-        };
-        let ring = |c: Hsla| div().flex_none().size(rems(0.5625)).rounded_full().border_1().border_color(c);
-        let el = match state {
+        // Margin lines: Inter 12, 26 high so a button fits.
+        let line = || h_flex().flex_none().items_center().h(rems(1.7333)).gap(rems(0.4)).whitespace_nowrap();
+        let word = |t: SharedString, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::MEDIUM).child(t);
+        let ring = |c: Hsla| div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(c);
+        let mut lines: Vec<AnyElement> = Vec::new();
+        match state {
             PromptMode::Live => return None,
-            PromptMode::Held => h_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .h(rems(1.375))
-                        .px(rems(0.5))
-                        .rounded(theme.radius)
-                        .bg(jnana_ui::tokens::danger_tint(cx))
-                        .text_color(theme.danger)
-                        .text_size(rems(0.75))
-                        .font_weight(FontWeight::MEDIUM)
-                        .font_family(theme.font_family.clone())
-                        .child("Production"),
-                )
-                .child(pill(theme.muted, theme.muted_foreground).pr(rems(0.5)).child("Waiting for Connect")),
+            PromptMode::Held => lines.push(line().child(word("Waiting for Connect".into(), theme.muted_foreground)).into_any_element()),
             PromptMode::Down(kind) => {
-                let p = pill(theme.muted, theme.muted_foreground).child("Not connected");
-                let p = if kind == Offline::PasswordRefused {
+                lines.push(line().child(word("Not connected".into(), theme.danger)).into_any_element());
+                if kind == Offline::PasswordRefused {
                     let connection = self.connection;
-                    p.child(
-                        Button::new("terminal-enter-password")
-                            .outline()
-                            .xsmall()
-                            .label("Enter password…")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                    lines.push(
+                        line()
+                            .child(Button::new("terminal-enter-password").outline().xsmall().label("Enter password…").on_click(cx.listener(move |this, _, _, cx| {
                                 // The user acts: once the password works,
                                 // the terminal reopens by itself.
                                 this.offline.stopped = false;
                                 cx.emit(TerminalEvent::EnterPassword { connection });
-                            })),
-                    )
-                } else {
-                    p
-                };
-                h_flex().child(p.child(Button::new("terminal-try-again").ghost().xsmall().label("Try again").on_click(cx.listener(|this, _, _, cx| this.try_again(cx)))))
+                            })))
+                            .into_any_element(),
+                    );
+                }
+                lines.push(line().child(Button::new("terminal-try-again").outline().xsmall().label("Try again").on_click(cx.listener(|this, _, _, cx| this.try_again(cx)))).into_any_element());
             }
-            PromptMode::Retrying => h_flex().child(
-                pill(jnana_ui::tokens::warning_tint(cx), theme.warning)
-                    .pr(rems(0.5))
-                    .child(ring(theme.warning))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Reconnecting…")),
-            ),
-            PromptMode::Agent(a) => h_flex().child(
-                pill(jnana_ui::tokens::warning_tint(cx), theme.warning)
-                    .child(ring(theme.warning))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(agent_pill_text(&a)))
-                    .child(stop_button("terminal-agent-reconnect-stop", cx)),
-            ),
-        };
-        Some(el.into_any_element())
+            PromptMode::Retrying => lines.push(line().child(ring(theme.warning)).child(word("Reconnecting…".into(), theme.warning)).into_any_element()),
+            PromptMode::Agent(a) => {
+                lines.push(line().child(ring(theme.warning)).child(word(agent_pill_text(&a).into(), theme.warning)).into_any_element());
+                lines.push(line().child(stop_button("terminal-agent-reconnect-stop", cx)).into_any_element());
+            }
+        }
+        Some(v_flex().children(lines).into_any_element())
     }
 
     /// Why ↵ didn't run, under the prompt.
     pub(super) fn render_offline_note(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let note = self.offline.note.as_ref().filter(|_| self.session().is_none())?;
         // Wraps at the tab's edge (Phase 15 QA D4).
-        Some(div().w_full().text_color(cx.theme().muted_foreground).whitespace_normal().child(note.clone()).into_any_element())
+        // Phase 18: ochre, as Not run reads everywhere.
+        Some(div().w_full().text_color(cx.theme().warning).whitespace_normal().child(note.clone()).into_any_element())
     }
 
     /// The strip while an agent reconnects (board f1), in place of its
