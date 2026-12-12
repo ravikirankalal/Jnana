@@ -774,7 +774,19 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
         steps: run.steps.len(),
         waiting: run.current().and_then(|s| s.waits_for),
         live: run.is_live(),
-        stopped_by_you: run.ended.as_ref().filter(|e| e.stopped_by == Some(StoppedBy::User)).map(|e| e.at),
+        ended: run.ended.as_ref().map(|e| {
+            use crate::agent_status::RunEndBy;
+            let by = match e.stopped_by {
+                None if e.answer.get("status").and_then(Value::as_str) == Some("error") => RunEndBy::Error,
+                None => RunEndBy::Completed,
+                Some(StoppedBy::User) => RunEndBy::You,
+                Some(StoppedBy::Agent) => RunEndBy::Agent(run.agent.clone()),
+                Some(StoppedBy::Limit) => RunEndBy::Limit,
+                Some(StoppedBy::Jnana) => RunEndBy::Jnana,
+                Some(StoppedBy::Released) => RunEndBy::Released,
+            };
+            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, run.steps.len()))
+        }),
     };
     Some((facts, run.band()))
 }
@@ -1051,6 +1063,21 @@ mod tests {
         for s in ["deleted", "ok", "done", "confirmed", "approved", "committed", ""] {
             assert!(!host::not_done_status(s), "{s}");
         }
+    }
+
+    /// QA round 2: open_terminal answered needs_user (waiting for agent
+    /// mode) and the step counted done.
+    #[test]
+    fn a_step_waiting_for_the_user_is_not_done() {
+        use serde_json::json;
+        assert!(host::waits_for_user(&json!({ "status": "needs_user" })));
+        assert!(host::waits_for_user(&json!({ "request": "r1", "status": "pending" })));
+        assert!(host::waits_for_user(&json!({ "terminal": "t1", "pending": true })));
+        assert!(!host::waits_for_user(&json!({ "status": "ok", "terminal": "t1" })));
+        let mut run = test_run(5);
+        run.steps = vec![test_step(1, "open_terminal", Some(StepEnd::Waiting))];
+        assert_eq!(run.counts(), (0, 0, 1, 0));
+        assert_eq!(StepEnd::Waiting.word(), "waiting_for_user");
     }
 
     #[test]

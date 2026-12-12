@@ -146,7 +146,10 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
             let failed = matches!(status, "failed" | "error" | "dry_run_failed");
             let declined = not_done_status(status);
-            let end = if declined {
+            let waiting = waits_for_user(v);
+            let end = if waiting {
+                StepEnd::Waiting
+            } else if declined {
                 StepEnd::Declined
             } else if failed {
                 StepEnd::Failed
@@ -232,10 +235,13 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
                 code: step_ref.clone(),
             })
         });
+        // The strip counts the run's time from its start (query-owner).
+        let started = CodeRuns::try_global(cx).and_then(|r| r.read(cx).get(id).map(|run| run.started_at));
         for f in &files {
             f.update(cx, |f, cx| {
                 f.set_agent_note(note.clone());
-                f.set_code_run_step(Some(jnana_query::CodeRunStep { run: id.to_string(), step: n, chip: chip.clone() }), cx)
+                f.set_code_run_step(Some(jnana_query::CodeRunStep { run: id.to_string(), step: n, chip: chip.clone() }), cx);
+                f.set_code_run_started(started, cx);
             });
         }
     }
@@ -360,6 +366,12 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
     }
+}
+
+/// An answer saying the step still waits for the user (open_terminal
+/// waiting for agent mode, a request left pending): never done.
+pub(crate) fn waits_for_user(v: &Value) -> bool {
+    matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting")) || v.get("pending") == Some(&json!(true))
 }
 
 /// An answer's `status` saying nothing of the step happened: the user said

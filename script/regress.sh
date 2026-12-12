@@ -91,7 +91,9 @@ start() {
   DISPLAY=$DISP xdotool mousemove 0 0 2>/dev/null || true
   # UTC timestamps, a fixed locale, every statement in the log (wait_log),
   # and only the fonts in tests/visual/fonts.conf besides the embedded ones.
-  TZ=UTC LANG=C.UTF-8 JNANA_LOG=debug FONTCONFIG_FILE=$VIS/fonts.conf \
+  # JNANA_NO_DISCOVERY: the start view lists only the config's connections,
+  # never what this computer happens to run (ports, Docker, environment).
+  TZ=UTC LANG=C.UTF-8 JNANA_LOG=debug JNANA_NO_DISCOVERY=1 FONTCONFIG_FILE=$VIS/fonts.conf \
     "$SHOT" start "$DISP" "$cfg" "$SCALE"
   local geo
   geo=$(DISPLAY=$DISP xwininfo -root -children | grep -oE '[0-9]{3,}x[0-9]{3,}\+[0-9]+\+[0-9]+' | head -1)
@@ -101,6 +103,10 @@ start() {
     echo "window is ${WIN_W}x${WIN_H}, expected 2880x1800 (is $DISP a 3200x2000 Xvfb?)" >&2; return 1
   fi
   if grep -q '"engine"' "$cfg/connections.json"; then
+    # Since phase 11f a launch shows the start view and connects nothing by
+    # itself: Enter in its focused Find field connects the selected (first)
+    # row, as a user would.
+    "$SHOT" key "$DISP" Return
     wait_log 'c\.relkind::text, c\.reltuples'
   fi
   park

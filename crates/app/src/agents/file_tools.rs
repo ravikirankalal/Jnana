@@ -290,7 +290,9 @@ async fn delete_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncA
         }
     };
     let status = answer.status();
-    finish(&file, ix, Some(status.to_string()), cx);
+    // The page says it in words ("No answer", not "No_answer"); the agent
+    // gets the status. Lower case: the page matches "declined".
+    finish(&file, ix, Some(answer.words().to_lowercase()), cx);
     let mut out = json!({ "step": step, "status": status, "path": shown });
     if let jnana_query::DeleteAnswer::Failed(why) = &answer {
         out["error"] = json!(why);

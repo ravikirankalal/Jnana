@@ -25,6 +25,10 @@ pub enum StepEnd {
     Refused,
     Declined,
     Failed,
+    /// The step's answer said it waits for the user (`needs_user`,
+    /// `pending`): not done, counted with `declined` (QA round 2: an
+    /// open_terminal waiting for agent mode was counted done).
+    Waiting,
 }
 
 impl StepEnd {
@@ -34,6 +38,7 @@ impl StepEnd {
             StepEnd::Refused => "refused",
             StepEnd::Declined => "declined",
             StepEnd::Failed => "failed",
+            StepEnd::Waiting => "waiting_for_user",
         }
     }
 }
@@ -134,7 +139,7 @@ impl Run {
             match s.end {
                 Some(StepEnd::Done) => c.0 += 1,
                 Some(StepEnd::Refused) => c.1 += 1,
-                Some(StepEnd::Declined) => c.2 += 1,
+                Some(StepEnd::Declined | StepEnd::Waiting) => c.2 += 1,
                 Some(StepEnd::Failed) => c.3 += 1,
                 None => {}
             }

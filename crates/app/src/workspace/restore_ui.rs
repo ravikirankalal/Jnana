@@ -188,7 +188,17 @@ impl Workspace {
                     let terminal = *terminal;
                     let tab = cx.new(|cx| jnana_terminal::TerminalTab::new(terminal, id, true, window, cx));
                     let (last_agent, open_writes) = (last_agent.clone(), *open_writes);
+                    // QA round 2: its title names the agent as registered
+                    // ("RaviBot · Terminal"), not the program it saved with.
+                    let shown = last_agent.as_ref().and_then(|a| a.session.as_deref()).and_then(|token| crate::agents::registered_name(token, cx));
                     tab.update(cx, |t, cx| {
+                        // Only a tab titled for the agent ("Claude Code ·
+                        // Terminal"): a user's terminal it worked in keeps its own.
+                        let agents_tab = last_agent.as_ref().is_some_and(|a| t.title().starts_with(&format!("{} · ", a.name)));
+                        if let Some(name) = shown.as_ref().filter(|_| agents_tab) {
+                            let title = crate::agents::agent_title(name, &t.title());
+                            t.set_title(title.into(), cx);
+                        }
                         // 14j: who last worked in it, so that agent can take it back.
                         t.set_last_agent(last_agent, cx);
                         if let Some(writes) = open_writes {

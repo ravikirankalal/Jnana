@@ -340,6 +340,11 @@ impl Workspace {
         if ring {
             header = header.ring();
         }
+        // 17g (entry points board): the agent's mark before the title opens
+        // its AgentDetails; the title already says its name.
+        if st.tone.is_some() && agent != "Agent" && !agent.is_empty() {
+            header = header.agent(jnana_ui::agent_details("agent-status-agent", agent, cx).trigger(jnana_ui::AgentTrigger::Mark));
+        }
         // While it waits for you the header's line links to where (no action).
         let live_run = view.run.as_ref().filter(|(r, _)| r.live && r.waiting.is_none()).is_some();
         if let Some((r, band)) = &view.run {

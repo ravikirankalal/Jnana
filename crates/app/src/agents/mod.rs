@@ -1191,6 +1191,17 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     });
 }
 
+/// The registered name of session `token`, while Jnana still knows it.
+pub(crate) fn registered_name(token: &str, cx: &App) -> Option<String> {
+    Hub::try_global(cx)?.read(cx).sessions.get(token)?.identity.name.clone()
+}
+
+/// "RaviBot · Terminal 2" from a terminal's title (its old agent prefix
+/// replaced).
+pub(crate) fn agent_title(name: &str, title: &str) -> String {
+    resume::agent_title(name, title)
+}
+
 /// 17g (QA): how the user knows the agent whose program is `program` (the
 /// key rows and logs keep) on `connection`: the registered name of the
 /// session that holds it (attached first), else of the only attached
@@ -1200,14 +1211,15 @@ pub fn shown_name(connection: Option<uuid::Uuid>, program: &str, cx: &App) -> St
     let h = hub.read(cx);
     let named: Vec<&sessions::SessionRec> = h.sessions.all().iter().filter(|s| s.name == program && s.identity.name.is_some()).collect();
     let holds = |s: &&sessions::SessionRec| connection.is_some_and(|c| s.holds.iter().any(|(h, _)| *h == c));
+    // A connected session before one that only still holds the connection
+    // since it left (QA round 2: the pill said RaviBot, gone, while QaBot
+    // worked).
+    let attached: Vec<_> = named.iter().filter(|s| s.held_by.is_some()).collect();
     let pick = named
         .iter()
         .find(|s| holds(s) && s.held_by.is_some())
-        .or_else(|| named.iter().find(|s| holds(s)))
-        .or_else(|| {
-            let attached: Vec<_> = named.iter().filter(|s| s.held_by.is_some()).collect();
-            (attached.len() == 1).then(|| attached[0])
-        });
+        .or_else(|| (attached.len() == 1).then(|| attached[0]))
+        .or_else(|| named.iter().find(|s| holds(s)));
     pick.map(|s| s.label().to_string()).unwrap_or_else(|| program.to_string())
 }
 
@@ -1726,14 +1738,14 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
     // A write waiting for the user's OK says so, and where (phase 10).
     let waiting = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_ok()).map(|(id, agent, _)| {
         let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-        let agent = if agent.is_empty() { first.clone() } else { agent };
+        let agent = if agent.is_empty() { first.clone() } else { shown_name(Some(id), &agent, cx) };
         format!("{agent} is waiting for your OK on {conn}")
     });
     // 14a (canvas decision 3): an agent waits on the user's Commit.
     let waiting = waiting.or_else(|| {
         crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_commit()).map(|(id, agent)| {
             let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-            let agent = if agent.is_empty() { first.clone() } else { agent };
+            let agent = if agent.is_empty() { first.clone() } else { shown_name(Some(id), &agent, cx) };
             format!("{agent} is waiting for your Commit on {conn}")
         })
     });
@@ -1751,6 +1763,9 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
         (None, _, n) => format!("{n} agents connected").into(),
     };
     let dot = jnana_ui::agent_status::agent_dot(tone, 0.375, cx);
+    // 17g (entry points board): the agent's mark in the pill opens its
+    // AgentDetails, when the pill speaks of one agent.
+    let details = (names.len() == 1).then(|| jnana_ui::agent_details("agent-pill", &first, cx).trigger(jnana_ui::AgentTrigger::Mark));
     Some(
         h_flex()
             .id("agent-status")
@@ -1762,6 +1777,7 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
             .text_xs()
             .text_color(theme.foreground)
             .child(dot)
+            .children(details)
             .child(text.clone())
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
                 Hub::global(cx).update(cx, |h, cx| h.disconnect_all(cx));

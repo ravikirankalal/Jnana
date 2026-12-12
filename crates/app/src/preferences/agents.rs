@@ -77,9 +77,13 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                 .py_1p5()
                 .when(i > 0, |r| r.border_t_1().border_color(theme.border))
                 .child(
+                    // QA round 2: "No environment set  Was: Read only" pushed
+                    // the button out of its column; the note wraps instead.
                     h_flex()
                         .flex_1()
-                        .gap_2()
+                        .min_w_0()
+                        .flex_wrap()
+                        .gap_x_2()
                         .text_sm()
                         .child(crate::agents::environment_label(env, label, cx))
                         // Staging's and unset's default was Read only before
@@ -92,6 +96,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                     Button::new(SharedString::from(format!("agents-access-{i}")))
                         .outline()
                         .small()
+                        .flex_none()
                         .w(rems(10.))
                         .label(access.label())
                         .dropdown_menu(move |mut menu, _, _| {
@@ -246,7 +251,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
 /// A limit typed out of range: its message stays under the field until a
 /// value in range is typed (decision 27); nothing is saved meanwhile.
 #[derive(Default)]
-struct LimitErrors(std::collections::HashMap<CodeLimit, String>);
+struct LimitErrors(std::collections::HashMap<CodeLimit, (String, i64)>);
 impl gpui_kit::Global for LimitErrors {}
 
 /// Clear asks once (decision 5).
@@ -263,7 +268,10 @@ fn code_runs_section(limits: &CodeRunLimits, cx: &App) -> AnyElement {
     let errors = cx.try_global::<LimitErrors>().map(|e| e.0.clone()).unwrap_or_default();
     let rows = CodeLimit::ALL.into_iter().map(|limit| {
         let r = limit.range();
-        let mut setting = NumberSetting::new(SharedString::from(format!("agents-code-{}", limit.label().to_lowercase().replace(' ', "-"))), limit.label(), limits.get(limit) as i64, limit.unit())
+        // QA round 2: the field shows what was typed (500 with its error),
+        // never the last value saved on the way there (50).
+        let shown = errors.get(&limit).map_or(limits.get(limit) as i64, |(_, typed)| *typed);
+        let mut setting = NumberSetting::new(SharedString::from(format!("agents-code-{}", limit.label().to_lowercase().replace(' ', "-"))), limit.label(), shown, limit.unit())
             .range(*r.start() as i64, *r.end() as i64)
             .default_value(limit.default_value() as i64)
             .on_change(move |v, _, cx| {
@@ -277,7 +285,7 @@ fn code_runs_section(limits: &CodeRunLimits, cx: &App) -> AnyElement {
                     }
                     Err(msg) => {
                         let msg = if msg.is_empty() { limit.check(u32::MAX).err().unwrap_or_default() } else { msg };
-                        cx.default_global::<LimitErrors>().0.insert(limit, msg);
+                        cx.default_global::<LimitErrors>().0.insert(limit, (msg, v));
                     }
                 }
                 cx.refresh_windows();
@@ -285,7 +293,7 @@ fn code_runs_section(limits: &CodeRunLimits, cx: &App) -> AnyElement {
         if live {
             setting = setting.note("Applies to the next run.");
         }
-        if let Some(e) = errors.get(&limit) {
+        if let Some((e, _)) = errors.get(&limit) {
             setting = setting.error(e.clone());
         }
         setting.into_any_element()

@@ -293,9 +293,41 @@ pub struct RunFacts {
     /// What it waits for now ("approval", "ask_to_run", "commit").
     pub waiting: Option<&'static str>,
     pub live: bool,
-    /// When the user stopped it, for "You stopped code run c4" (60 s,
-    /// decision 18).
-    pub stopped_by_you: Option<DateTime<Local>>,
+    /// When it ended and the header's line for it ("Code run c4 completed
+    /// at 15:02 · 7 steps", "You stopped code run c4 at 15:02 · 7 steps",
+    /// "QaBot stopped code run c4 …"): shown while the agent is Active, 60 s
+    /// (decision 18).
+    pub ended: Option<(DateTime<Local>, String)>,
+}
+
+/// Who ended a run, for its header line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunEndBy {
+    Completed,
+    Error,
+    You,
+    /// The agent (its registered name).
+    Agent(String),
+    Limit,
+    Jnana,
+    Released,
+}
+
+/// The header's line for an ended run: who ended it, by name, when, and its
+/// steps (canvas Header board, completed and stopped).
+pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
+    let steps = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
+    let at = clock(at);
+    let what = match by {
+        RunEndBy::Completed => format!("Code run {id} completed at {at}"),
+        RunEndBy::Error => format!("Code run {id} ended with an error at {at}"),
+        RunEndBy::You => format!("You stopped code run {id} at {at}"),
+        RunEndBy::Agent(name) => format!("{name} stopped code run {id} at {at}"),
+        RunEndBy::Limit => format!("Code run {id} stopped at a limit at {at}"),
+        RunEndBy::Jnana => format!("Jnana stopped code run {id} at {at}"),
+        RunEndBy::Released => format!("Code run {id} ended at {at}: you released the connection"),
+    };
+    format!("{what} · {steps}")
 }
 
 /// The agent's status with its code run on top (decision 6): Running code
@@ -318,21 +350,24 @@ pub fn with_code_run(mut st: Status, run: &RunFacts, agent: &str, connection: &s
             }
             None => {
                 st.tone = Some(AgentTone::Working);
-                st.title = "Running code".into();
-                st.detail = format!("Running code: {}", run.reason);
+                st.title = format!("{agent} is running code");
+                st.detail = if run.reason.trim().is_empty() { format!("Step {}", run.steps) } else { format!("Step {} · {}", run.steps, run.reason) };
                 st.chip = chip(AgentTone::Working, format!("Running code · {steps}"));
                 st.pill = format!("{agent} · running code on {connection} · {steps}");
                 st.show_it = false;
             }
         }
-    } else if let Some(at) = run.stopped_by_you
-        && now.signed_duration_since(at).num_seconds() < 60
+    } else if let Some((at, line)) = &run.ended
+        && now.signed_duration_since(*at).num_seconds() < ACTIVE_SECS
         && !matches!(st.tone, Some(AgentTone::Waiting | AgentTone::Working))
     {
         st.tone = Some(AgentTone::Active);
-        st.title = "Active".into();
-        st.detail = format!("You stopped code run {}", run.id);
-        st.chip = chip(AgentTone::Active, format!("You stopped code run {}", run.id));
+        st.title = format!("{agent} is active");
+        st.detail = line.clone();
+        // The chip keeps the short form ("You stopped code run c4").
+        let short = line.split(" at ").next().unwrap_or(line).to_string();
+        st.chip = chip(AgentTone::Active, short);
+        st.pill = format!("{agent} · active on {connection}");
     }
     st
 }
@@ -384,6 +419,24 @@ mod tests {
         assert_eq!(s.detail, "Last step 4 s ago · Ran statement 2 of retest.sql");
         assert_eq!(s.chip.unwrap().text.as_ref(), "Active · 4 s ago");
         assert_eq!(s.pill, "Claude Code · active on Local Postgres");
+    }
+
+    /// QA round 2 (canvas Header): the header names the agent while it runs
+    /// code and after, and says who ended the run, by name.
+    #[test]
+    fn a_code_run_header_names_the_agent_and_who_ended_it() {
+        let base = status(&facts(AgentState::Idle, &[at(15, 0, 0)]), &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 1));
+        let mut run = RunFacts { id: "c4".into(), reason: "Check sizes".into(), steps: 3, waiting: None, live: true, ended: None };
+        let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 0, 1));
+        assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is running code", "Step 3 · Check sizes"));
+        run.live = false;
+        run.ended = Some((at(15, 2, 0), run_end_line("c4", &RunEndBy::Completed, at(15, 2, 0), 3)));
+        let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 2, 10));
+        assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is active", "Code run c4 completed at 15:02 · 3 steps"));
+        assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step");
+        assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 2), "QaBot stopped code run c12 at 15:02 · 2 steps");
+        // A minute on, the run no longer leads the header.
+        assert_ne!(with_code_run(base, &run, "RaviBot", "Shop", at(15, 3, 30)).detail, run.ended.as_ref().unwrap().1);
     }
 
     #[test]
