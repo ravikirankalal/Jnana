@@ -56,14 +56,16 @@
     search: async function (query) { return answer(search(String(query === undefined ? '' : query))); },
     describe: async function (path) { return answer(describe(String(path === undefined ? '' : path))); },
     // Saved code (each is a step, like any jnana.* call).
+    // Names go as given: Jnana refuses one that isn't a string (never
+    // "[object Object]").
     save: function (name, a) {
-      return call('codemode.save', { name: String(name), description: a && a.description !== undefined ? String(a.description) : '' });
+      return call('codemode.save', { name: name, description: a && a.description !== undefined ? String(a.description) : '' });
     },
     list: function () { return call('codemode.list', {}); },
-    get: function (name) { return call('codemode.get', { name: String(name) }); },
-    remove: function (name) { return call('codemode.remove', { name: String(name) }); },
+    get: function (name) { return call('codemode.get', { name: name }); },
+    remove: function (name) { return call('codemode.remove', { name: name }); },
     run: async function (name, input) {
-      const got = await call('codemode.run', { name: String(name) });
+      const got = await call('codemode.run', { name: name });
       let fn;
       try {
         fn = indirectEval('(' + got.code + ')');

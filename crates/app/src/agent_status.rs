@@ -315,8 +315,15 @@ pub enum RunEndBy {
 
 /// The header's line for an ended run: who ended it, by name, when, and its
 /// steps (canvas Header board, completed and stopped).
+/// `steps` counts the steps that ran (QA pass 2: a stopped run's cancelled
+/// step isn't one): "7 steps" once it completed, "14 steps ran" otherwise.
 pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
-    let steps = if steps == 1 { "1 step".to_string() } else { format!("{steps} steps") };
+    let steps = match (by, steps) {
+        (RunEndBy::Completed, 1) => "1 step".to_string(),
+        (RunEndBy::Completed, n) => format!("{n} steps"),
+        (_, 1) => "1 step ran".to_string(),
+        (_, n) => format!("{n} steps ran"),
+    };
     let at = clock(at);
     let what = match by {
         RunEndBy::Completed => format!("Code run {id} completed at {at}"),
@@ -433,8 +440,8 @@ mod tests {
         run.ended = Some((at(15, 2, 0), run_end_line("c4", &RunEndBy::Completed, at(15, 2, 0), 3)));
         let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 2, 10));
         assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is active", "Code run c4 completed at 15:02 · 3 steps"));
-        assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step");
-        assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 2), "QaBot stopped code run c12 at 15:02 · 2 steps");
+        assert_eq!(run_end_line("c12", &RunEndBy::You, at(15, 2, 0), 1), "You stopped code run c12 at 15:02 · 1 step ran");
+        assert_eq!(run_end_line("c12", &RunEndBy::Agent("QaBot".into()), at(15, 2, 0), 14), "QaBot stopped code run c12 at 15:02 · 14 steps ran");
         // A minute on, the run no longer leads the header.
         assert_ne!(with_code_run(base, &run, "RaviBot", "Shop", at(15, 3, 30)).detail, run.ended.as_ref().unwrap().1);
     }

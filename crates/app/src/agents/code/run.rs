@@ -26,9 +26,12 @@ pub enum StepEnd {
     Declined,
     Failed,
     /// The step's answer said it waits for the user (`needs_user`,
-    /// `pending`): not done, counted with `declined` (QA round 2: an
-    /// open_terminal waiting for agent mode was counted done).
+    /// `pending`): its own `waiting` count, never done or declined (QA: an
+    /// open_terminal waiting for agent mode).
     Waiting,
+    /// Nothing of it happened and nobody said no: a Stop took it back, its
+    /// card went unanswered, it was cancelled. Counted `not_run`.
+    Cancelled,
 }
 
 impl StepEnd {
@@ -39,7 +42,26 @@ impl StepEnd {
             StepEnd::Declined => "declined",
             StepEnd::Failed => "failed",
             StepEnd::Waiting => "waiting_for_user",
+            StepEnd::Cancelled => "not_run",
         }
+    }
+}
+
+/// A run's steps by how they ended (the answer's `steps`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub done: u32,
+    pub refused: u32,
+    pub declined: u32,
+    pub failed: u32,
+    pub waiting: u32,
+    pub not_run: u32,
+}
+
+impl Tally {
+    /// Steps that ran (done or failed: a statement was sent).
+    pub fn ran(&self) -> u32 {
+        self.done + self.failed
     }
 }
 
@@ -133,14 +155,16 @@ impl Run {
     }
 
     /// Steps by how they ended.
-    pub fn counts(&self) -> (u32, u32, u32, u32) {
-        let mut c = (0, 0, 0, 0);
+    pub fn counts(&self) -> Tally {
+        let mut c = Tally::default();
         for s in &self.steps {
             match s.end {
-                Some(StepEnd::Done) => c.0 += 1,
-                Some(StepEnd::Refused) => c.1 += 1,
-                Some(StepEnd::Declined | StepEnd::Waiting) => c.2 += 1,
-                Some(StepEnd::Failed) => c.3 += 1,
+                Some(StepEnd::Done) => c.done += 1,
+                Some(StepEnd::Refused) => c.refused += 1,
+                Some(StepEnd::Declined) => c.declined += 1,
+                Some(StepEnd::Failed) => c.failed += 1,
+                Some(StepEnd::Waiting) => c.waiting += 1,
+                Some(StepEnd::Cancelled) => c.not_run += 1,
                 None => {}
             }
         }
@@ -175,7 +199,7 @@ impl Run {
     /// `steps` in an answer: counts, and every step that did not end done
     /// (never silent about a step).
     pub fn steps_json(&self) -> Value {
-        let (done, refused, declined, failed) = self.counts();
+        let c = self.counts();
         let not_done: Vec<Value> = self
             .steps
             .iter()
@@ -191,7 +215,7 @@ impl Run {
                 v
             })
             .collect();
-        let mut out = json!({ "done": done, "refused": refused, "declined": declined, "failed": failed });
+        let mut out = json!({ "done": c.done, "refused": c.refused, "declined": c.declined, "failed": c.failed, "waiting": c.waiting, "not_run": c.not_run });
         if !not_done.is_empty() {
             out["not_done"] = Value::Array(not_done);
         }
@@ -261,7 +285,7 @@ mod tests {
     fn steps_count_and_list_what_did_not_end_done() {
         let mut run = test_run(3);
         run.steps = vec![test_step(1, "run", Some(StepEnd::Done)), test_step(2, "run", Some(StepEnd::Refused)), test_step(3, "ask_to_run", Some(StepEnd::Declined)), test_step(4, "run", None)];
-        assert_eq!(run.counts(), (1, 1, 1, 0));
+        assert_eq!(run.counts(), Tally { done: 1, refused: 1, declined: 1, ..Default::default() });
         let s = run.steps_json();
         assert_eq!((s["done"].as_u64(), s["refused"].as_u64(), s["declined"].as_u64(), s["failed"].as_u64()), (Some(1), Some(1), Some(1), Some(0)));
         let not_done: Vec<u64> = s["not_done"].as_array().unwrap().iter().map(|v| v["step"].as_u64().unwrap()).collect();

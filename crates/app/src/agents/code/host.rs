@@ -141,25 +141,23 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     // The step ends.
     // A step of which nothing happened never counts as done (QA: a
     // delete_file whose card the stop took back, `no_answer`, was "done").
+    let stopping = cx.update(|cx| CodeRuns::global(cx).read(cx).get(id).is_some_and(|r| r.stopping.is_some()));
     let (end, error, block) = match &result {
         Ok(v) => {
-            let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
-            let failed = matches!(status, "failed" | "error" | "dry_run_failed");
-            let declined = not_done_status(status);
-            let waiting = waits_for_user(v);
-            let end = if waiting {
-                StepEnd::Waiting
-            } else if declined {
-                StepEnd::Declined
-            } else if failed {
-                StepEnd::Failed
-            } else {
-                StepEnd::Done
+            let end = step_end_of(v, stopping);
+            // QA pass 2: a card the Stop took back says so, never
+            // "no_answer" (the user didn't fail to answer: they stopped it).
+            let error = match end {
+                StepEnd::Done => None,
+                StepEnd::Cancelled if stopping => Some(json!({ "status": "cancelled", "message": "The code run was stopped before this step finished; nothing of it happened unless its block says so." })),
+                _ => Some(v.clone()),
             };
-            (end, (end != StepEnd::Done).then(|| v.clone()), v.get("block").and_then(Value::as_u64))
+            (end, error, v.get("block").and_then(Value::as_u64))
         }
         Err(e) => {
-            let end = if e.code == Code::Declined {
+            let end = if stopping && !REFUSED.contains(&e.code) {
+                StepEnd::Cancelled
+            } else if e.code == Code::Declined {
                 StepEnd::Declined
             } else if REFUSED.contains(&e.code) {
                 StepEnd::Refused
@@ -321,11 +319,32 @@ fn host_error(e: AgentError) -> HostError {
     h
 }
 
+/// The saved code's name in `args` (QA pass 2: an object saved as
+/// "[object Object]"): a non-empty string, else `bad_args`; `list` takes none.
+pub(crate) fn saved_name(tool: &str, args: &Value) -> Result<String, AgentError> {
+    if tool == "codemode.list" {
+        return Ok(String::new());
+    }
+    match args.get("name") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.trim().to_string()),
+        Some(Value::String(_)) | None | Some(Value::Null) => Err(super::super::errors::bad_args("name", "name is required: a string, such as \"Table sizes\"")),
+        Some(other) => {
+            let kind = match other {
+                Value::Bool(_) => "a boolean",
+                Value::Number(_) => "a number",
+                Value::Array(_) => "an array",
+                _ => "an object",
+            };
+            Err(super::super::errors::bad_args("name", format!("name must be a string, not {kind}")).hint("codemode.save(\"Table sizes\", { description: \"…\" })"))
+        }
+    }
+}
+
 /// `codemode.save`, `.list`, `.get`, `.remove` and `.run` (saved code,
 /// decision 4): never shown in the UI.
 fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mut gpui_kit::App) -> Result<Value, AgentError> {
     let store = super::store(cx).ok_or_else(|| super::super::errors::err(Code::Internal, "Jnana could not open its store of agents' code"))?;
-    let name = super::super::tools::str_arg(args, "name").unwrap_or("").trim().to_string();
+    let name = saved_name(tool, args)?;
     let not_found = |name: &str| {
         super::super::errors::err(Code::NoFile, format!("No saved code is called {name:?}")).hint("codemode.list() gives the names saved")
     };
@@ -365,6 +384,27 @@ fn saved_code(client: ClientId, id: CodeRunId, tool: &str, args: &Value, cx: &mu
             Ok(json!({ "name": s.name, "code": s.code, "sha": sha }))
         }
         _ => Err(super::super::errors::err(Code::BadArgs, format!("codemode has no {tool}"))),
+    }
+}
+
+/// How a step whose tool answered `v` ended (QA pass 2): waiting for the
+/// user; declined only when the user said no; cancelled (not run) when it
+/// was stopped or never answered; failed on any statement error ("No
+/// terminator", an `error` in the answer or one of its blocks); else done.
+pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
+    let status = v.get("status").and_then(Value::as_str).unwrap_or_default();
+    let has_error = |x: &Value| x.get("error").is_some_and(|e| !e.is_null()) || matches!(x.get("status").and_then(Value::as_str), Some("failed" | "error" | "dry_run_failed" | "incomplete"));
+    let block_failed = v.get("blocks").and_then(Value::as_array).is_some_and(|bs| bs.iter().any(has_error));
+    if waits_for_user(v) && !stopping {
+        StepEnd::Waiting
+    } else if matches!(status, "declined" | "not now") && !stopping {
+        StepEnd::Declined
+    } else if not_done_status(status) || (stopping && waits_for_user(v)) {
+        StepEnd::Cancelled
+    } else if has_error(v) || block_failed {
+        StepEnd::Failed
+    } else {
+        StepEnd::Done
     }
 }
 

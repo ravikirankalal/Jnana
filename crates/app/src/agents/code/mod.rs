@@ -409,8 +409,8 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
     let asking = terminals.iter().find(|t| t.read(cx).ask().is_some()).map(|t| t.read(cx).title().to_string());
     let carding = terminals.iter().find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming() || waiting.contains(&t.read(cx).connection())).map(|t| t.read(cx).title().to_string());
     let home = home.map(|t| t.read(cx).title().to_string());
-    CodeRuns::global(cx).update(cx, |r, cx| {
-        let Some(run) = r.get_mut(id) else { return };
+    let changed = CodeRuns::global(cx).update(cx, |r, cx| {
+        let Some(run) = r.get_mut(id) else { return None };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
         let waits_for = run.steps.last().filter(|s| s.ended.is_none()).and_then(|s| match s.tool.as_str() {
             "ask_to_run" => Some("ask_to_run"),
@@ -443,8 +443,17 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             }
             cx.emit(RunsEvent::Step(id));
             cx.notify();
+            return Some(now);
         }
+        None
     });
+    // QA pass 2: every tab the run shows in says it waits for the user, not
+    // "Running code", while it does (one state on the chip, pill and strips).
+    if let Some(now) = changed {
+        for f in &files {
+            f.update(cx, |f, cx| f.set_code_run_waiting(now, cx));
+        }
+    }
 }
 
 /// Stops run `id` (`by`): the sandbox stops at once; in its terminals the
@@ -785,10 +794,19 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
                 Some(StoppedBy::Jnana) => RunEndBy::Jnana,
                 Some(StoppedBy::Released) => RunEndBy::Released,
             };
-            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, run.steps.len()))
+            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, run.counts().ran() as usize))
         }),
     };
     Some((facts, run.band()))
+}
+
+/// The run the status shows on `connection` and the newest of its steps on
+/// the Agent page (the header's "Code run c14: …" link opens it there).
+pub fn run_page_step(connection: Uuid, cx: &App) -> Option<(CodeRunId, Option<u32>)> {
+    let runs = CodeRuns::try_global(cx)?;
+    let r = runs.read(cx);
+    let run = r.latest_on(connection)?;
+    Some((run.id, run.steps.iter().rev().find_map(|s| s.page_step)))
 }
 
 /// A run's head in Agent activity (17c): its id, reason, tone, whether it
@@ -821,10 +839,10 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
             _ => Tone::Success,
         },
     };
-    let (done, refused, declined, failed) = run.counts();
+    let c = run.counts();
     let mut meta = format!("Code run {} · {}", run.id, run.chip());
-    if refused + declined + failed > 0 {
-        meta.push_str(&format!(" · {done} done"));
+    if c.refused + c.declined + c.failed + c.waiting + c.not_run > 0 {
+        meta.push_str(&format!(" · {} done", c.done));
     }
     Some(RunHeadFacts {
         id: run.id,
@@ -846,7 +864,7 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
     let summary = {
         let r = runs.read(cx);
         let Some(run) = r.get(id) else { return };
-        let (done, refused, declined, failed) = run.counts();
+        let c = run.counts();
         let waited: Duration = run
             .waits
             .iter()
@@ -873,7 +891,16 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
             outcome,
             waiting: run.waiting(),
             waited,
-            counts: Some(StepCounts { done, refused, declined, failed, not_run: not_run.iter().filter(|l| l.starts_with("Step ")).count() as u32 }),
+            // Steps that didn't happen (cancelled, still waiting) are not
+            // run here; Activity has no waiting count of its own.
+            counts: Some(StepCounts {
+                done: c.done,
+                refused: c.refused,
+                declined: c.declined,
+                failed: c.failed,
+                // A step the end cut short counts once, ended or not.
+                not_run: c.not_run + c.waiting + if run.is_live() { 0 } else { run.steps.iter().filter(|s| s.end.is_none()).count() as u32 },
+            }),
             not_run,
             told: run.ended.as_ref().map(|e| e.answer.clone()),
         }
@@ -1076,8 +1103,38 @@ mod tests {
         assert!(!host::waits_for_user(&json!({ "status": "ok", "terminal": "t1" })));
         let mut run = test_run(5);
         run.steps = vec![test_step(1, "open_terminal", Some(StepEnd::Waiting))];
-        assert_eq!(run.counts(), (0, 0, 1, 0));
+        assert_eq!(run.counts(), super::run::Tally { waiting: 1, ..Default::default() });
         assert_eq!(StepEnd::Waiting.word(), "waiting_for_user");
+    }
+
+    /// QA pass 2: codemode.save({..}) saved "[object Object]".
+    #[test]
+    fn a_saved_code_name_must_be_a_string() {
+        use serde_json::json;
+        assert_eq!(host::saved_name("codemode.save", &json!({ "name": " Table sizes " })).unwrap(), "Table sizes");
+        let e = host::saved_name("codemode.save", &json!({ "name": { "a": 1 } })).unwrap_err();
+        assert_eq!(e.code, super::super::errors::Code::BadArgs);
+        assert!(e.message.contains("not an object"), "{}", e.message);
+        assert!(host::saved_name("codemode.get", &json!({ "name": 3 })).is_err());
+        assert!(host::saved_name("codemode.run", &json!({})).is_err());
+        assert_eq!(host::saved_name("codemode.list", &json!({})).unwrap(), "");
+    }
+
+    /// QA pass 2: a Stop is never "declined"; an unanswered card is not
+    /// run; a statement error ("No terminator") is failed, never done.
+    #[test]
+    fn each_step_ends_as_what_happened() {
+        use serde_json::json;
+        let end = host::step_end_of;
+        assert_eq!(end(&json!({ "status": "no_answer" }), true), StepEnd::Cancelled);
+        assert_eq!(end(&json!({ "status": "no_answer" }), false), StepEnd::Cancelled);
+        assert_eq!(end(&json!({ "status": "declined" }), true), StepEnd::Cancelled, "stopped, not declined");
+        assert_eq!(end(&json!({ "status": "declined" }), false), StepEnd::Declined);
+        assert_eq!(end(&json!({ "status": "needs_user", "pending": true }), false), StepEnd::Waiting);
+        assert_eq!(end(&json!({ "status": "incomplete", "error": { "code": "incomplete", "message": "No terminator: …" } }), false), StepEnd::Failed);
+        assert_eq!(end(&json!({ "blocks": [{ "status": "ok" }, { "error": { "message": "No terminator" } }] }), false), StepEnd::Failed);
+        assert_eq!(end(&json!({ "status": "ok", "error": null, "rows": 3 }), false), StepEnd::Done);
+        assert_eq!(end(&json!({ "status": "deleted" }), false), StepEnd::Done);
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub(super) struct LogState {
     pub answers_open: HashSet<(Uuid, usize)>,
     /// Code runs over 10 steps the user unfolded ("Show N more").
     pub runs_unfolded: HashSet<jnana_db::CodeRunId>,
+    /// An entry to bring into view on the next draw (a link selected it).
+    pub scroll_to: std::cell::Cell<Option<usize>>,
 }
 
 impl Workspace {
@@ -198,6 +200,9 @@ impl Workspace {
         let steps = AgentSteps::global(cx);
         let entry = steps.read(cx).entries(connection).get(ix).cloned();
         self.agent_rail_pick = None;
+        // QA pass 2: the selected entry comes into view (a link to it did
+        // nothing visible when it was off screen).
+        self.agent_log.scroll_to.set(Some(ix));
         steps.update(cx, |s, cx| {
             s.selected = Some((connection, ix));
             cx.notify();
@@ -268,7 +273,13 @@ impl Workspace {
                     who,
                     step: e.step,
                     reason: e.reason.clone(),
-                    title: e.title.clone(),
+                    // "Claude Code connected" was recorded by program; the
+                    // line leads with the name (QA pass 2: "RaviBot claude
+                    // Code connected").
+                    title: match e.actor.as_deref().and_then(|p| e.title.strip_prefix(&format!("{p} "))) {
+                        Some(rest) => format!("{actor} {rest}"),
+                        None => e.title.clone(),
+                    },
                     name: e.name.clone(),
                     tag: e.tag.clone(),
                     outcome,
@@ -345,7 +356,10 @@ impl Workspace {
                 compact: false,
                 kind: Kind::Waiting,
             };
-            let who = if by.is_empty() { agent.to_string() } else { by };
+            // The agent by its name now (QA pass 2: after a rename to OpsBot
+            // the card's own "RaviBot" stayed); the card's name only when no
+            // agent is known here.
+            let who = if !agent.is_empty() && agent != "Agent" { agent.to_string() } else if by.is_empty() { "Agent".to_string() } else { crate::agents::shown_name(Some(connection), &by, cx) };
             Some((Line { ix, who: Who::Agent(who), step: None, reason: String::new(), at: chrono::Local::now(), presence: false, view }, file.clone()))
         })
     }
@@ -415,6 +429,10 @@ impl Workspace {
         if self.agent_scroll_to_pick.take()
             && let Some(row) = items.iter().position(|i| matches!(i, Item::Entry { ix, .. } if picked.contains(ix)))
         {
+            scroll.scroll_to_item(row);
+        }
+        let scroll_to = self.agent_log.scroll_to.take();
+        if let Some(row) = scroll_to.and_then(|want| items.iter().position(|i| matches!(i, Item::Entry { ix, .. } if *ix == want))) {
             scroll.scroll_to_item(row);
         }
         // 17c: a code run's steps are grouped under its head (its reason,

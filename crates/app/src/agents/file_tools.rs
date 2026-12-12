@@ -100,6 +100,14 @@ async fn open_table(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
     // `name` alone is the table in the session's current schema (QA:
     // `"".orders` opened a broken tab); never a guess between schemas.
     let (schema, name) = resolve_table(client, connection, &table, cx).await?;
+    // Never a tab on `"".name` (QA pass 2).
+    let schema = match schema.trim() {
+        "" => cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(default_schema)).unwrap_or_default(),
+        s => s.to_string(),
+    };
+    if schema.is_empty() {
+        return Err(bad_args("table", format!("Jnana can't tell which schema {name} is in")).hint("give schema.name"));
+    }
     let table = format!("{schema}.{name}");
     let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).ok_or_else(client_gone)?;
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
@@ -164,7 +172,7 @@ async fn resolve_table(client: ClientId, connection: Uuid, table: &str, cx: &mut
 
 /// The schema a name alone means when no session says (Postgres `public`,
 /// MariaDB the profile's database, Oracle the user).
-fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
+pub(crate) fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
     match p.engine {
         jnana_db::Engine::Postgres => "public".to_string(),
         jnana_db::Engine::Oracle => p.user.to_uppercase(),
@@ -2226,6 +2234,20 @@ mod tests {
         assert_eq!(none.code, Code::BadArgs);
         assert!(none.message.contains("No table or view refunds in public"), "{}", none.message);
         assert!(pick_table(&objects, "sales.orders", None).is_err());
+    }
+
+    /// QA pass 2: a name alone never becomes `"".orders`; with no session
+    /// it means the connection's default schema.
+    #[test]
+    fn the_default_schema_is_never_empty() {
+        use jnana_db::{ConnectionProfile, Engine};
+        assert_eq!(super::default_schema(&ConnectionProfile::new(Engine::Postgres)), "public");
+        let mut oracle = ConnectionProfile::new(Engine::Oracle);
+        oracle.user = "jnana".into();
+        assert_eq!(super::default_schema(&oracle), "JNANA");
+        let mut maria = ConnectionProfile::new(Engine::MySql);
+        maria.database = "shop".into();
+        assert_eq!(super::default_schema(&maria), "shop");
     }
 
     #[test]

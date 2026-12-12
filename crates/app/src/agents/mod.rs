@@ -1191,15 +1191,19 @@ pub fn hold_for_test(name: &str, connection: uuid::Uuid, cx: &mut App) {
     });
 }
 
-/// The registered name of session `token`, while Jnana still knows it.
-pub(crate) fn registered_name(token: &str, cx: &App) -> Option<String> {
-    Hub::try_global(cx)?.read(cx).sessions.get(token)?.identity.name.clone()
+/// The schema a table name alone means on a connection with no session
+/// (Postgres `public`, Oracle the user, MariaDB the database).
+pub(crate) fn default_schema(p: &jnana_db::ConnectionProfile) -> String {
+    file_tools::default_schema(p)
 }
 
-/// "RaviBot · Terminal 2" from a terminal's title (its old agent prefix
-/// replaced).
-pub(crate) fn agent_title(name: &str, title: &str) -> String {
-    resume::agent_title(name, title)
+/// The name of the session `token` whose own terminal `terminal` is (it
+/// opened it), while Jnana still knows the session: a restored terminal
+/// keeps "RaviBot · Terminal" until the agent takes it back (QA pass 2).
+pub(crate) fn owner_name(token: &str, terminal: uuid::Uuid, cx: &App) -> Option<String> {
+    let hub = Hub::try_global(cx)?;
+    let rec = hub.read(cx).sessions.get(token)?;
+    rec.terminals.contains(&terminal).then(|| rec.label().to_string())
 }
 
 /// 17g (QA): how the user knows the agent whose program is `program` (the
@@ -1325,6 +1329,27 @@ pub fn rename_agent(token: &str, name: &str, cx: &mut App) -> Result<(), String>
     let Some(hub) = Hub::try_global(cx) else { return Err("Agents are off".into()) };
     hub.update(cx, |h, cx| h.rename_session(token, name, cx))?;
     details::push_identity(token, cx);
+    // QA pass 2: the session's code runs say the new name from now on (their
+    // header, strips, notes); rows already made keep theirs (decision 33).
+    let shown = hub.read(cx).sessions.get(token).map(|s| s.label().to_string());
+    if let (Some(runs), Some(shown)) = (code::run::CodeRuns::try_global(cx), shown.as_ref()) {
+        runs.update(cx, |r, cx| {
+            for run in r.runs.iter_mut().filter(|run| run.session == token) {
+                run.agent = shown.clone();
+            }
+            cx.notify();
+        });
+    }
+    // Every tab of this session that carries its strip says the new name.
+    if let Some(shown) = shown {
+        let files: Vec<Entity<jnana_query::QueryTab>> =
+            hub.read(cx).live.get(token).map(|l| l.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default();
+        for f in files {
+            f.update(cx, |f, cx| f.rename_agent_strip(&shown, cx));
+        }
+    }
+    // Its terminals' titles follow (number_terminals reads the name).
+    cx.refresh_windows();
     Ok(())
 }
 

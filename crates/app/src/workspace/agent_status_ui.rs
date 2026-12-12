@@ -376,9 +376,20 @@ impl Workspace {
         }
         // Waiting: the line is a link doing what Show it did (the step
         // selected, its terminal forward with its prompt).
+        // QA pass 2: a code run's "Code run c14: …" opens that run on the
+        // page (unfolded, its newest step selected and in view).
+        let run_step = view.run.as_ref().filter(|(r, _)| r.live).and_then(|_| crate::agents::code::run_page_step(connection, cx));
         let last_step = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).last_step.map(|(n, _, _)| n));
-        header = match last_step.filter(|_| st.show_it) {
-            Some(step) => header.sub_link(LinkButton::new("agent-waits-in", AppIcon::Terminal, st.detail.clone()).on_click(cx.listener(move |this, _, window, cx| {
+        let target = match run_step {
+            Some((run, step)) => step.or(last_step).map(|s| (Some(run), s)),
+            None => last_step.map(|s| (None, s)),
+        };
+        header = match target.filter(|_| st.show_it) {
+            Some((run, step)) => header.sub_link(LinkButton::new("agent-waits-in", AppIcon::Terminal, st.detail.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(run) = run {
+                    this.agent_log.runs_unfolded.insert(run);
+                }
+                this.agent_log.filter = crate::agent_log::Filter::All;
                 this.show_agent_step(connection, step, window, cx);
             }))),
             None => header.sub(st.detail.clone()),

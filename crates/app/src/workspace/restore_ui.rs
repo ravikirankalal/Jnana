@@ -188,17 +188,9 @@ impl Workspace {
                     let terminal = *terminal;
                     let tab = cx.new(|cx| jnana_terminal::TerminalTab::new(terminal, id, true, window, cx));
                     let (last_agent, open_writes) = (last_agent.clone(), *open_writes);
-                    // QA round 2: its title names the agent as registered
-                    // ("RaviBot · Terminal"), not the program it saved with.
-                    let shown = last_agent.as_ref().and_then(|a| a.session.as_deref()).and_then(|token| crate::agents::registered_name(token, cx));
+                    // Its title ("RaviBot · Terminal") comes from
+                    // number_terminals, by the session that owns it.
                     tab.update(cx, |t, cx| {
-                        // Only a tab titled for the agent ("Claude Code ·
-                        // Terminal"): a user's terminal it worked in keeps its own.
-                        let agents_tab = last_agent.as_ref().is_some_and(|a| t.title().starts_with(&format!("{} · ", a.name)));
-                        if let Some(name) = shown.as_ref().filter(|_| agents_tab) {
-                            let title = crate::agents::agent_title(name, &t.title());
-                            t.set_title(title.into(), cx);
-                        }
                         // 14j: who last worked in it, so that agent can take it back.
                         t.set_last_agent(last_agent, cx);
                         if let Some(writes) = open_writes {
@@ -216,7 +208,14 @@ impl Workspace {
                     self.histories_of(id).last().map(|t| Made::Other(t.entity_id().as_u64()))
                 }
                 SavedTab::Table { schema, name, state } => {
-                    let target = TableTarget::new(schema.clone(), name.clone());
+                    // QA pass 2: a tab kept with no schema (an open_table
+                    // before names resolved) comes back in the connection's
+                    // default schema, never as `"".orders`.
+                    let schema = match schema.trim() {
+                        "" => ConnectionRegistry::global(cx).read(cx).profile(id).map(crate::agents::default_schema).unwrap_or_default(),
+                        s => s.to_string(),
+                    };
+                    let target = TableTarget::new(schema, name.clone());
                     let query = cx.new(|cx| QueryTab::new_table(id, target, window, cx));
                     let query = self.restore_query(id, query, window, cx);
                     // Its filters, sort, limit and view (14l); no second run.

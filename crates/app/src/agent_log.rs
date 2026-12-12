@@ -12,14 +12,15 @@ use jnana_ui::{AppIcon, DiffLine, Tone};
 /// An edit's lines shown under its entry before "N more lines".
 pub const DIFF_LINES: usize = 8;
 
-/// An edit_file answer's lines as a diff: what it replaced (removed, no
-/// number), then what the file has there now (added, numbered from
+/// An edit_file answer's lines as a diff: what it replaced (removed, with
+/// its old numbers from `start_line`), then what the file has there now (added, numbered from
 /// `start_line`). `None` for any other answer.
 pub fn edit_diff(answer: &serde_json::Value) -> Option<(Vec<DiffLine>, usize)> {
     let start = answer.get("start_line")?.as_u64()? as u32;
     let written = answer.get("written")?.as_str()?;
     let replaced = answer.get("replaced").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let mut lines: Vec<DiffLine> = replaced.lines().map(|l| DiffLine::removed(l.to_string())).collect();
+    // Removed lines carry their old numbers (they began at `start` too).
+    let mut lines: Vec<DiffLine> = replaced.lines().enumerate().map(|(i, l)| DiffLine::removed_at(start + i as u32, l.to_string())).collect();
     lines.extend(written.lines().enumerate().map(|(i, l)| DiffLine::added(start + i as u32, l.to_string())));
     if lines.is_empty() {
         return None;
@@ -859,7 +860,7 @@ mod tests {
     fn an_edit_shows_its_lines() {
         let answer = serde_json::json!({ "start_line": 4, "replaced": "select 1;", "written": "select 2;\nselect 3;" });
         let (lines, more) = edit_diff(&answer).expect("a diff");
-        assert_eq!(lines, vec![DiffLine::removed("select 1;"), DiffLine::added(4, "select 2;"), DiffLine::added(5, "select 3;")]);
+        assert_eq!(lines, vec![DiffLine::removed_at(4, "select 1;"), DiffLine::added(4, "select 2;"), DiffLine::added(5, "select 3;")]);
         assert_eq!(more, 0);
         let long = serde_json::json!({ "start_line": 1, "written": (1..=12).map(|n| format!("l{n}")).collect::<Vec<_>>().join("\n") });
         let (lines, more) = edit_diff(&long).expect("a diff");

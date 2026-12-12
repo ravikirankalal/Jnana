@@ -136,12 +136,21 @@ impl Workspace {
     /// names their runs by.
     fn number_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
+            // A restored agent's terminal no agent holds yet keeps its
+            // agent's name (QA pass 2: it showed plain "Terminal").
+            let owner = {
+                let t = tab.read(cx);
+                t.agent().is_none().then(|| t.last_agent().and_then(|a| a.session).and_then(|token| crate::agents::owner_name(&token, t.id(), cx))).flatten()
+            };
             tab.update(cx, |t, cx| {
                 // An agent's terminal carries the agent's name ("Claude Code · Terminal 2").
                 // Its registered name once it has one (QA: not the program's).
                 let title = match t.agent() {
                     Some(a) => SharedString::from(format!("{} · {}", t.agent_identity().map(|i| i.name.to_string()).unwrap_or_else(|| a.name.to_string()), terminal_title(n))),
-                    None => terminal_title(n),
+                    None => match &owner {
+                        Some(name) => SharedString::from(format!("{name} · {}", terminal_title(n))),
+                        None => terminal_title(n),
+                    },
                 };
                 t.set_title(title, cx)
             });
