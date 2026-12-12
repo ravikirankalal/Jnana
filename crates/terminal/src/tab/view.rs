@@ -436,7 +436,7 @@ impl TerminalTab {
             LineKind::Muted => theme.muted_foreground,
             // QA pass 2 (board Errors): a cancelled block is neutral, never
             // an error.
-            LineKind::Error | LineKind::Refused if block.mark == Mark::Cancelled => theme.muted_foreground,
+            LineKind::Error | LineKind::Refused | LineKind::Note if block.mark == Mark::Cancelled => theme.muted_foreground,
             LineKind::Error => theme.danger,
             LineKind::Refused => theme.warning,
             // A labelled note: the label has the tone, the text reads plain.
@@ -447,7 +447,10 @@ impl TerminalTab {
         // Results keep their columns (one line each); a not-connected
         // "Not run · …" line is prose and wraps at the tab's edge (Phase 15
         // QA D4).
-        let wraps = l.kind == LineKind::Refused && l.text.starts_with(super::offline::NOT_CONNECTED);
+        // QA pass 3: so does a block whose output is only Jnana's own
+        // sentences (a refusal or Jnana's question, and its "Not run · …"
+        // line).
+        let wraps = (l.kind == LineKind::Refused && l.text.starts_with(super::offline::NOT_CONNECTED)) || prose_only(block.visible().0);
         let line = div()
             .map(|d| if wraps { d.w_full().min_w_0().whitespace_normal() } else { d.flex_none().whitespace_nowrap() })
             .text_color(color)
@@ -738,11 +741,13 @@ impl TerminalTab {
             // kit's scrollbar at rest, so it is built from the kit's own
             // parts as its Scrollable builds them, with the bar Always.
             let x = self.result_scroll(block_id);
+            // Prose wraps at the surface's edge, so its content is as wide as
+            // the surface, not as its longest line.
+            let prose = shaped.is_none() && prose_only(visible);
+            let wide = wide && !prose;
             let content = v_flex()
                 .id(("terminal-block-x-content", block_id as usize))
-                .flex_none()
-                .w_auto()
-                .min_w_full()
+                .map(|d| if prose { d.flex_1().min_w_0().w_full() } else { d.flex_none().w_auto().min_w_full() })
                 .items_start()
                 .px_3()
                 .py(rems(0.4))
@@ -939,14 +944,33 @@ impl TerminalTab {
         };
         // Phase 18 (8): the popover surface with the tone's hairline
         // (ochre: it waits on you; red: danger), no tinted fill.
-        let bar = |danger: bool, title: String, note: String| {
+        // QA pass 3: narrow, the text wraps and the buttons fold under it
+        // (as the agent's card does), right-aligned.
+        let narrow = self.narrow();
+        let bar = |danger: bool, title: String, note: String, buttons: Vec<AnyElement>| {
             let wait = if self.confirm.is_none() { waiting(danger) } else { None };
+            let top = wait.is_some();
             let (glyph, line) = if danger { (theme.danger, jnana_ui::Tone::Danger.line(cx)) } else { (theme.warning, jnana_ui::Tone::Warning.line(cx)) };
-            h_flex()
-                .when(wait.is_some(), |d| d.items_start())
-                .flex_none()
-                .max_w(rems(46.6667))
+            let text = h_flex()
+                .when(top || narrow, |d| d.items_start())
+                .when(narrow, |d| d.w_full())
+                .min_w_0()
                 .gap_3()
+                .child(Icon::new(AppIcon::Warning).small().text_color(glyph))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note))
+                        .children(wait),
+                );
+            let buttons = h_flex().flex_none().gap_3().when(narrow, |d| d.w_full().justify_end()).children(buttons);
+            let surface = if narrow { v_flex().gap_2().child(text).child(buttons) } else { h_flex().when(top, |d| d.items_start()).gap_3().child(text.flex_1()).child(buttons) };
+            surface
+                .flex_none()
+                .when(narrow, |d| d.w_full())
+                .max_w(rems(46.6667))
                 .mt(rems(0.5333))
                 .mb(rems(0.1333))
                 .px(rems(0.9333))
@@ -959,23 +983,20 @@ impl TerminalTab {
                 .text_size(rems(PROSE_SIZE))
                 .line_height(rems(PROSE_LEADING))
                 .whitespace_normal()
-                .child(Icon::new(AppIcon::Warning).small().text_color(glyph))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(note))
-                        .children(wait),
-                )
+                .into_any_element()
         };
         if let Some(c) = &self.confirm {
             return Some((
                 Some(c.block),
-                bar(false, "Jnana asks before running this.".into(), "Run anyway sends it as typed; Esc leaves it.".into())
-                    .child(Button::new("terminal-confirm-cancel").label(super::CONFIRM_CANCEL).small().outline().on_click(cx.listener(|this, e, _, cx| this.dismiss_confirm_by(super::ConfirmBy::of_click(e), cx))))
-                    .child(Button::new("terminal-confirm-run").label(super::CONFIRM_RUN).small().warning().on_click(cx.listener(|this, e, window, cx| this.confirm_run_by(super::ConfirmBy::of_click(e), window, cx))))
-                    .into_any_element(),
+                bar(
+                    false,
+                    "Jnana asks before running this.".into(),
+                    "Run anyway sends it as typed; Esc leaves it.".into(),
+                    vec![
+                        Button::new("terminal-confirm-cancel").label(super::CONFIRM_CANCEL).small().outline().on_click(cx.listener(|this, e, _, cx| this.dismiss_confirm_by(super::ConfirmBy::of_click(e), cx))).into_any_element(),
+                        Button::new("terminal-confirm-run").label(super::CONFIRM_RUN).small().warning().on_click(cx.listener(|this, e, window, cx| this.confirm_run_by(super::ConfirmBy::of_click(e), window, cx))).into_any_element(),
+                    ],
+                ),
             ));
         }
         // Live QA (12 Dec, the user's call): under the transaction's last
@@ -988,9 +1009,12 @@ impl TerminalTab {
             let what = txn.as_ref().map(|t| format!("its {} of {}", verb(t), rows_word(t.rows))).unwrap_or_else(|| "it".into());
             return Some((
                 under,
-                bar(true, format!("The transaction failed, so {what} can’t be committed."), "Roll back to continue, or type ROLLBACK;".into())
-                    .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
-                    .into_any_element(),
+                bar(
+                    true,
+                    format!("The transaction failed, so {what} can’t be committed."),
+                    "Roll back to continue, or type ROLLBACK;".into(),
+                    vec![Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()],
+                ),
             ));
         }
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
@@ -1006,28 +1030,25 @@ impl TerminalTab {
         // agent's or yours; both always ask, so neither is offered).
         let (agent, you) = self.txn_writers();
         let always = super::commit_always(agent, you);
-        Some((
-            under,
-            bar(false, prompt::commit_gate_text(&verb(&txn), txn.rows, txn.uncounted, &marked), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
-                .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
-                .when_some(always, |d, whose| {
-                    let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
-                    d.child(
-                        Button::new("terminal-commit-always")
-                            .label(label)
-                            .small()
-                            .outline()
-                            .disabled(production)
-                            .tooltip(tip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.emit(TerminalEvent::AlwaysAllowCommits { agent: whose.clone() });
-                                this.end_transaction(true, window, cx);
-                            })),
-                    )
-                })
-                .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
-                .into_any_element(),
-        ))
+        let mut buttons = vec![Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()];
+        if let Some(whose) = always {
+            let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
+            buttons.push(
+                Button::new("terminal-commit-always")
+                    .label(label)
+                    .small()
+                    .outline()
+                    .disabled(production)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.emit(TerminalEvent::AlwaysAllowCommits { agent: whose.clone() });
+                        this.end_transaction(true, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
+        Some((under, bar(false, prompt::commit_gate_text(&verb(&txn), txn.rows, txn.uncounted, &marked), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into(), buttons)))
     }
 
     /// Which of the input's display rows start a line (the others are a
@@ -1158,6 +1179,13 @@ impl TerminalTab {
 
 /// Below this many columns the header drops the host and session.
 const NARROW_COLUMNS: usize = 90;
+
+/// Whether a block's output is only Jnana's own sentences (a refusal, its
+/// muted "Not run · …" line), which wrap like prose; the engine's output
+/// keeps its columns.
+fn prose_only(lines: &[Line]) -> bool {
+    !lines.is_empty() && lines.iter().all(|l| matches!(l.kind, LineKind::Refused | LineKind::Muted | LineKind::Note) && l.look.is_plain() && l.link.is_none())
+}
 
 /// The colour of a table's rules and an ordinary block's gutter dot: the
 /// editor's line-number colour, fainter than muted text.

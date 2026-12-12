@@ -482,7 +482,9 @@ impl TerminalTab {
     pub(crate) fn sync_offline_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.connection_name(cx);
         let state = self.prompt_mode(cx);
-        let text = placeholder_for(&state);
+        // QA pass 3: under 90 columns the live prompt's hint is cut short
+        // rather than clipped mid-word.
+        let text = placeholder_for(&state).or_else(|| self.narrow().then_some(NARROW_PLACEHOLDER));
         if self.offline.placeholder == text {
             return;
         }
@@ -680,6 +682,9 @@ fn not_run_note(kind: Offline, name: &str) -> String {
         Offline::Other => "Not run: not connected. Try again, then ↵ runs it.".to_string(),
     }
 }
+
+/// The live prompt's placeholder in a narrow terminal.
+const NARROW_PLACEHOLDER: &str = "Type SQL";
 
 /// The placeholder for the prompt's state (None: the engine's usual one;
 /// Retrying names the connection, so its text is made by the caller).
