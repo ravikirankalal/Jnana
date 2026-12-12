@@ -688,6 +688,9 @@ pub struct QueryTab {
     /// and the once-a-second repaint while it shows.
     code_run_started: Option<std::time::Instant>,
     code_run_tick: Option<Task<()>>,
+    /// The run waits for the user somewhere (a card in another tab,
+    /// Review): the strip says "Waiting for your OK", not "Running code".
+    code_run_waiting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -884,6 +887,7 @@ impl QueryTab {
             delete_ended: None,
             code_run_started: None,
             code_run_tick: None,
+            code_run_waiting: false,
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);

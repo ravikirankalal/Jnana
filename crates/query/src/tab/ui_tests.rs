@@ -471,7 +471,14 @@ fn the_strip_names_a_code_runs_step(cx: &mut TestAppContext) {
     tab.update(cx, |t, cx| t.set_code_run_step(Some(step.clone()), cx));
     cx.run_until_parked();
     assert_eq!(tab.read_with(cx, |t, _| t.code_run_step().cloned()), Some(step));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Running code"));
+    // The run asks in another tab: this one says so too.
+    tab.update(cx, |t, cx| t.set_code_run_waiting(true, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Waiting for your OK"));
+    tab.update(cx, |t, cx| t.set_code_run_waiting(false, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), Some("Running code"));
     tab.update(cx, |t, cx| t.set_code_run_step(None, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.code_run_state()), None);
     assert!(tab.read_with(cx, |t, _| t.code_run_step().is_none()));
 }
 
@@ -512,7 +519,12 @@ fn the_delete_card_asks_and_esc_is_dont_delete(cx: &mut TestAppContext) {
     // The strip no longer asks: it says what happened.
     let strip = tab.read_with(cx, |t, _| t.agent_strip_text()).unwrap_or_default();
     assert!(strip.starts_with("Not deleted: ") && !strip.contains("Delete or"), "{strip}");
+    // A rename swaps the name only.
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.agent_strip_text()), Some(strip.clone()), "the text stays");
     tab.update(cx, |t, cx| t.set_agent_strip(None, cx));
+    tab.update(cx, |t, cx| t.rename_agent_strip("OpsBot", cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.agent_strip_text()), None, "no strip, nothing shown");
     // Unsaved changes: refused, nothing asked.
     focus_editor(&tab, cx);
     cx.simulate_input("x");

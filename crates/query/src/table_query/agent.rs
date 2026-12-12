@@ -240,6 +240,14 @@ impl ResultsControls {
         self.last_review().cloned()
     }
 
+    /// The agent `old` was renamed `new`: its note under the grid says so.
+    pub fn rename_agent_note(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        if let Some((by, _)) = self.agent_note.as_mut().filter(|(by, _)| by == old) {
+            *by = new.to_string();
+            cx.notify();
+        }
+    }
+
     /// Marks shown rows (0-based) and puts a note under the grid; empty
     /// rows and no note clear them.
     pub fn agent_mark(&mut self, rows: &[usize], note: Option<(String, String)>, cx: &mut Context<Self>) -> Result<(), String> {

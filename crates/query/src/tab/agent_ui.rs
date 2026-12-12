@@ -77,6 +77,19 @@ impl QueryTab {
         }
     }
 
+    /// The agent was renamed: the strip shown now (and a table tab's note
+    /// under its grid) take its new name, keeping the step and text.
+    /// Nothing without a strip.
+    pub fn rename_agent_strip(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(strip) = self.agent_strip.as_mut() else { return };
+        if strip.agent == name {
+            return;
+        }
+        let old = std::mem::replace(&mut strip.agent, name.to_string());
+        self.results_ui.update(cx, |c, cx| c.rename_agent_note(&old, name, cx));
+        cx.notify();
+    }
+
     /// The words the agent's strip shows after the agent's name, as shown:
     /// during a code run's step "Code run c20, step 3: …"; a delete card
     /// that closed while the strip still asks says what happened instead
@@ -171,10 +184,11 @@ impl QueryTab {
             editor.set_cursor_position(lsp_types::Position::new(line, character), window, cx);
             editor.set_selected_range_with_direction(range.clone(), true, cx);
         });
-        // The agent's tint (17l), with or without the editor's focus; the
-        // user's next edit or a save clears it. (Its 2 px Agent bar in the
-        // gutter comes with LineDiff, batch B.)
-        let color = jnana_ui::Tone::Agent.tint(cx);
+        // The agent's lines (17l), with or without the editor's focus; the
+        // user's next edit or a save clears them. The decoration only keeps
+        // the range as the text moves: the tint across the whole line and
+        // the 2 px Agent bar are painted by `render_agent_bars`.
+        let color = gpui_kit::Hsla::transparent_black();
         self.agent_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
         cx.notify();
     }
@@ -309,7 +323,9 @@ impl QueryTab {
         // "Running code: <reason>" (or "Waiting for your OK"), "4 steps ·
         // 56 s", then Stop code run.
         let reason = self.agent_note.as_ref().and_then(|n| n.reason.as_deref()).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
-        let state = if self.delete_ask.is_some() { "Waiting for your OK" } else { "Running code" };
+        let state = self.code_run_state().unwrap_or("Running code");
+        // Waiting for the user is a warning, as on the Agent page.
+        let run_tone = if state == "Running code" { jnana_ui::Tone::Agent } else { jnana_ui::Tone::Warning };
         let run_label = match reason {
             Some(r) => format!("{state}: {r}"),
             None => state.to_string(),
@@ -327,7 +343,7 @@ impl QueryTab {
                 .pb_1()
                 .gap_2()
                 .items_center()
-                .child(super::agent_work::run_chip(run_label, cx))
+                .child(super::agent_work::run_chip(run_label, run_tone, cx))
                 .child(div().flex_1())
                 .children(chip_text.map(|t| {
                     div()
@@ -345,14 +361,16 @@ impl QueryTab {
         let theme = cx.theme();
         let first = h_flex()
                 .w_full()
-                .h(rems(2.2667))
+                .min_h(rems(2.2667))
+                .py_1()
                 .gap_2()
                 .items_center()
                 // The agent's mark opens its AgentDetails, as in Activity.
                 .child(jnana_ui::agent_details("query-agent-details", &strip.agent, cx).trigger(jnana_ui::AgentTrigger::Mark))
                 .child(div().flex_none().text_color(agent_fg).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
-                .child(div().id("query-agent-strip-text").test_support().min_w_0().truncate().child(SharedString::from(text)))
-                .child(div().flex_1())
+                // The whole sentence: it wraps rather than cutting off what
+                // the user should know ("Its edits are undone with ⌘Z").
+                .child(div().id("query-agent-strip-text").test_support().flex_1().min_w_0().whitespace_normal().child(SharedString::from(text)))
                 .children(state_chip)
                 .children(your_chip)
                 .children(agent_chip)

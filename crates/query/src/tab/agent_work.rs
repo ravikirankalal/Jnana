@@ -61,7 +61,7 @@ pub(crate) fn code_run_text(run: &CodeRunStep, text: &str) -> String {
 
 /// The run's chip on the strip's second row: its live RunMark, then "3
 /// steps · 6 s" (canvas F5, T2).
-pub(crate) fn run_chip(text: String, cx: &App) -> AnyElement {
+pub(crate) fn run_chip(text: String, tone: Tone, cx: &App) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .id("query-agent-run-chip")
@@ -72,7 +72,7 @@ pub(crate) fn run_chip(text: String, cx: &App) -> AnyElement {
         .text_size(rems(0.8))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted_foreground)
-        .child(jnana_ui::RunMark::new("query-agent-run-mark", Tone::Agent))
+        .child(jnana_ui::RunMark::new("query-agent-run-mark", tone))
         .child(div().min_w_0().truncate().child(SharedString::from(text)))
         .into_any_element()
 }
@@ -267,11 +267,29 @@ impl QueryTab {
         if step.as_ref().map(|s| &s.run) != self.code_run.as_ref().map(|s| &s.run) {
             self.code_run_started = None;
             self.code_run_tick = None;
+            self.code_run_waiting = false;
         }
         if self.code_run != step {
             self.code_run = step;
             cx.notify();
         }
+    }
+
+    /// Whether the code run on the strip waits for the user now, wherever
+    /// it asks (a delete card in another tab, Review): its second row then
+    /// reads "Waiting for your OK: <reason>" in every tab of the run. A
+    /// delete card in this tab counts without it. Cleared with the run.
+    pub fn set_code_run_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if self.code_run.is_some() && self.code_run_waiting != waiting {
+            self.code_run_waiting = waiting;
+            cx.notify();
+        }
+    }
+
+    /// The words before the run's reason on the strip's second row.
+    pub fn code_run_state(&self) -> Option<&'static str> {
+        self.code_run.as_ref()?;
+        Some(if self.code_run_waiting || self.delete_ask.is_some() { "Waiting for your OK" } else { "Running code" })
     }
 
     /// When the code run on the strip began, so its second row reads "4
@@ -337,11 +355,16 @@ impl QueryTab {
         }
         let editor = self.editor.clone();
         let color = Tone::Agent.fg(cx);
+        // The changed lines' tint spans the whole line (the editor's own
+        // range fill covers the text only), at tint strength so it reads
+        // in light too.
+        let tint = Tone::Agent.tint(cx);
         Some(
             gpui_kit::canvas(
-                move |_, _, cx| {
+                move |bounds, _, cx| {
                     let state = editor.read(cx);
                     let x = state.input_bounds().origin.x;
+                    let right = bounds.origin.x + bounds.size.width;
                     ranges
                         .iter()
                         .filter_map(|r| {
@@ -350,16 +373,17 @@ impl QueryTab {
                             // the range's final line break.
                             let last = r.end.saturating_sub(1).max(r.start);
                             let bottom = state.range_to_bounds(&(last..last))?;
-                            Some(gpui_kit::Bounds::from_corners(
-                                gpui_kit::point(x, top.origin.y),
-                                gpui_kit::point(x + gpui_kit::px(2.), bottom.origin.y + bottom.size.height),
-                            ))
+                            let (y0, y1) = (top.origin.y, bottom.origin.y + bottom.size.height);
+                            let bar = gpui_kit::Bounds::from_corners(gpui_kit::point(x, y0), gpui_kit::point(x + gpui_kit::px(2.), y1));
+                            let row = gpui_kit::Bounds::from_corners(gpui_kit::point(x + gpui_kit::px(2.), y0), gpui_kit::point(right, y1));
+                            Some((bar, row))
                         })
                         .collect::<Vec<_>>()
                 },
                 move |bounds, bars, window, _| {
                     window.with_content_mask(Some(gpui_kit::ContentMask { bounds }), |window| {
-                        for bar in bars {
+                        for (bar, row) in bars {
+                            window.paint_quad(gpui_kit::fill(row, tint));
                             window.paint_quad(gpui_kit::fill(bar, color));
                         }
                     });
