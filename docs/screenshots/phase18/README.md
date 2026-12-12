@@ -69,3 +69,26 @@ Re-run on the 15:17 binary (typing takes 2 s, painted every frame):
 | Waiting counts clear after answer | 64/67/69-v3-dark | FAIL: card keeps "(0 done, 1 waiting)" |
 | Step label "cN · step N" | 64/66-v3-dark | FAIL: reads "step 4" |
 | Header chip after MariaDB/Oracle run (84/85); N2, N5, N6, N7 | none | not re-checked this pass |
+
+## Pass 4 (build 16:01, head c3f9f93, 2x, Postgres shop-dev)
+
+| Case | Shot (docs/screenshots/phase18/) | Verdict |
+|---|---|---|
+| A04 Don't run: card without "waiting" | A04-pg-dark-v4 | PASS |
+| A05 Allow: card without "waiting", label "cN · step 1" | A05-pg-dark-v4 | PASS |
+| A06 Cancel: card without "waiting" | A06-pg-dark-v4 | PASS (agent result wording still "The user chose Cancel on Jnana's question", query-owner) |
+| A07 Esc: card "1 not run", not failed | A07-pg-dark-v4 | PASS |
+| A09 late Allow: "cN · step 1" | A09-pg-dark-v4 | PASS (card shows no "1 done" count; minor) |
+| I08 at 550 px: bar wraps, buttons fold, prompt "Type SQL" | I08-pg-dark-v4 | PARTIAL: wrap, fold and prompt PASS; tab strip still collapsed to "T" (active tab name missing), agent bar still clipped ("Read ar", name chip hidden) |
+| T01 | T01-pg-dark-v4, T01-pg-light-v4 | PASS |
+| T04 | T04-pg-dark-v4, T04-pg-light-v4 | PASS |
+| T10 | T10-pg-dark-v4, T10-pg-light-v4 | FAIL: `"id"` drawn in a colour (dark teal-green, light olive) while `"Customer Id"` and `"customers"` are ink |
+| T13 | T13-pg-dark-v4, T13-pg-light-v4 | PASS |
+| T15 | T15-pg-dark-v4, T15-pg-light-v4 | FAIL: raw command tags "INSERT 0 3", "UPDATE 1", "DELETE 1", "DROP TABLE" instead of "Inserted 3 rows", "Updated 1 row", "Deleted 1 row" |
+| T16 | T16-pg-dark-v4, T16-pg-light-v4 | PASS (shows "DO", no "Changed 0 rows") |
+| T17a | T17a-pg-dark-v4, T17a-pg-light-v4 | PASS |
+| N2 echoed long statement clipped without ellipsis | T04-pg-dark-v4, T10-pg-dark-v4 | FAIL (still clipped at the right edge) |
+| N5 failed-transaction bar | N5-pg-light-v4 | FAIL: copy garbled "The transaction failed, so its The transaction of 0 rows can't be committed."; bar still narrower than the result block |
+| N6 bytea muted | N6N7-pg-light-v4 | FAIL: `\xdeadbeef` in ink, not muted |
+| N7 0-row header rule | N6N7-pg-light-v4 | PASS |
+| Strip chip on MariaDB and Oracle | none | not re-checked (the agent daemon was connected to the Postgres app only) |

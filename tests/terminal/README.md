@@ -57,7 +57,7 @@ where division by zero is a warning rather than an error (MariaDB's T13 shows th
 
 | Case | Query | Expect |
 |---|---|---|
-| T15 | DDL, INSERT, UPDATE, DELETE on `jnana_tt` | "Inserted 3 rows", "Updated 1 row", "Deleted 1 row" |
+| T15 | DDL, INSERT, UPDATE, DELETE on `jnana_tt` | The client's native tags: `INSERT 0 3`, `UPDATE 1`, `DELETE 1` on psql; `Query OK, 3 rows affected` on MariaDB; `3 rows created.` on Oracle |
 | T16 | DO block, `BEGIN NOT ATOMIC`, PL/SQL block | Runs with no row count, never "Changed 0 rows" |
 | T17a–d | Syntax error, missing table, runtime error, constraint violation | Error tone and the server's message. A syntax error's position points into the typed text |
 
