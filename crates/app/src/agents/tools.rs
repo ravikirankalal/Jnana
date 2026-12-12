@@ -1380,6 +1380,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 if let Some(ended) = commit_after(&sql, cx) {
                     sql = ended;
                     ended_by_jnana = true;
+                    mark.added.push("COMMIT;".into());
                 }
             }
             // The user's Always allow: the block says so, and so does the
@@ -1392,6 +1393,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 if let Some(ended) = commit_after(&sql, cx) {
                     sql = ended;
                     ended_by_jnana = true;
+                    mark.added.push("COMMIT;".into());
                 }
             }
             super::approval::Approval::Approved { how, commit, question_shown, kind, dry, always_since } => {
@@ -1409,6 +1411,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     // COMMIT is a statement of its own.
                     sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
                     ended_by_jnana = true;
+                    // Shown in the write's block as "added by Jnana".
+                    mark.added.push("COMMIT;".into());
                 }
             }
             super::approval::Approval::Stopped(mut reply) => {

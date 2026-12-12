@@ -101,6 +101,15 @@ No syntax colour may repeat a state or kind colour: Rolled back rose, Schema vio
 - **Dotted underline.** The canvas draws the agent's name with a dotted underline. GPUI's underline is solid or wavy, so it is solid, in the faint rule colour.
 - **Preferences.** Preferences › Agents › Always allow drops the agents' Commits column. Your own Commits allowance stays.
 
+## Live QA (13 Dec), decided and fixed
+- **No outcome lines under a result** (the user). "Changed 1 row in …", "Saved · committed … by …", "Ran in … and committed." and "Rolled back. Nothing changed in …" are gone from the terminal and the canvas. The margin's state says it, and the result shows the count. The agent's answer still carries `transaction_end`.
+- **One copy control per result** (the user). The selected block's bar is Open in grid and ⋯. Its Copy ▾ is gone, because the result's ⎘ ▾ copies. ⋯ keeps Copy statement and Copy both.
+- **Allow looked disabled.** The kit's custom button rests at a 20 % tint. Allow, and the failed bar's Roll back, are now solid at rest. A held Allow keeps the kit's disabled look.
+- **Jnana's COMMIT is Jnana's.** The COMMIT appended on Allow stays in the write's block, marked "added by Jnana", instead of becoming a block of the agent's. The transaction's end credits "Jnana, on your Allow for {agent}".
+- **The agent's shown name.** "By" lines use the agent's registered name (Qa19Bot), not its client (Claude Code).
+- **Committed, not Autocommitted, when your Commit saved it.** An agent write in your transaction (before option 3) said Autocommitted. Now Autocommitted means only a write committed on Allow.
+- **Not checked live:** the hover reveal and the ▾ format menu (background control sends no hover and can't open kit popups), and option 3.
+
 ## Supersedes
 - `PHASE18.md` item 15 (palette) is replaced by A.
 - `PHASE18.md` item 6's ochre wash for marked rows is replaced by F.

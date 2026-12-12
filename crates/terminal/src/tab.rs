@@ -874,9 +874,16 @@ impl TerminalTab {
                 None
             } else {
                 // Jnana's automatic COMMIT for the agent credits Jnana.
+                // Phase 19 (live QA, 13 Dec): the COMMIT Jnana added after
+                // an allowed write credits Jnana and your Allow, and an agent
+                // is named as the margin names it (Qa19Bot, not its client).
+                let added_commit = |b: &Block| b.agent.as_ref().is_some_and(|a| a.added.iter().any(|s| collab::sql_key(s) == collab::sql_key("COMMIT;")));
                 self.blocks.last().map(|b| match b.run_by {
                     _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
-                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into()),
+                    block::RunBy::Agent if committed && added_commit(b) => {
+                        format!("Jnana, on your Allow for {}", b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into()))
+                    }
+                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into()),
                     block::RunBy::Jnana => "Jnana".into(),
                     block::RunBy::You | block::RunBy::Assisted => "you".into(),
                 })

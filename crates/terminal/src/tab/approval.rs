@@ -749,7 +749,10 @@ impl TerminalTab {
                 } else {
                     // The canvas: dark ink on the kind in dark, white in light.
                     let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
-                    b.custom(ButtonCustomVariant::new(cx).color(color).foreground(ink).hover(color.opacity(0.9)).active(color.opacity(0.8)))
+                    // The custom variant rests at a 20 % tint, which read as
+                    // disabled (live QA, 13 Dec): filled solid at rest; a held
+                    // Allow keeps the kit's disabled look.
+                    b.custom(ButtonCustomVariant::new(cx).color(color).foreground(ink).hover(color.opacity(0.9)).active(color.opacity(0.8))).when(ok, |b| b.bg(color))
                 };
                 b.on_click(cx.listener(|this, _, _, cx| this.answer_approval(true, cx)))
             });

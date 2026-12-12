@@ -897,7 +897,10 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
                 let ends = b.statements.iter().any(|s| is_txn_end(s));
                 ends.then_some(if end.committed { TxnState::Committed } else { TxnState::RolledBack })
             }
-            Some(end) if end.committed && b.run_by == RunBy::Agent => Some(TxnState::Autocommitted),
+            // An agent's write committed on Allow (Jnana's COMMIT or its own)
+            // is Autocommitted; one your Commit saved says Committed (live
+            // QA, 13 Dec: an older agent write in your transaction).
+            Some(end) if end.committed && b.run_by == RunBy::Agent && end.by.as_deref() != Some("you") => Some(TxnState::Autocommitted),
             Some(end) if end.committed => Some(TxnState::Committed),
             Some(_) => Some(TxnState::RolledBack),
             None => match after {
@@ -1507,7 +1510,10 @@ mod tests {
         assert_eq!(txn_state(&ended(&update, false), true, TxnShown::Idle), (Some(RolledBack), Some(WriteBar::RolledBack)));
         let mut agent = ended(&update, true);
         agent.run_by = RunBy::Agent;
-        assert_eq!(txn_state(&agent, true, TxnShown::Idle).0, Some(Autocommitted));
+        // Live QA (13 Dec): saved by your Commit, it says Committed.
+        assert_eq!(txn_state(&agent, true, TxnShown::Idle).0, Some(Committed));
+        agent.txn_end.as_mut().unwrap().by = Some("Jnana".into());
+        assert_eq!(txn_state(&agent, true, TxnShown::Idle).0, Some(Autocommitted), "committed on Allow");
         // A read's In transaction line goes; COMMIT and ROLLBACK say how it ended.
         assert_eq!(txn_state(&ended(&select, true), false, TxnShown::Idle), (None, None));
         assert_eq!(txn_state(&ended(&mk("commit", Mark::Ok), true), false, TxnShown::Idle).0, Some(Committed));

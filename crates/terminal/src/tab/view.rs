@@ -524,7 +524,6 @@ impl TerminalTab {
         let selected = self.selected == Some(ix);
         let by = block.by();
         let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
-        let approved = block.agent.as_ref().and_then(|a| a.approved.clone());
         let narrow = self.narrow();
         let margin = self.block_margin(ix, block, by, kinds, cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
@@ -643,44 +642,19 @@ impl TerminalTab {
                 }))
                 .child(div().min_w_0().child(n.clone()))
         });
-        // What the dry run or the approved run came to, in words.
-        let outcome_line = match (dry_run, &approved, block.mark) {
-            (true, _, Mark::Ok) => Some((format!("↺ Rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
-            (true, _, Mark::Error) => Some((format!("↺ It failed and was rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
-            (false, Some(how), Mark::Ok) => {
-                let committed = block.input.trim_end().to_uppercase().ends_with("COMMIT;");
-                let without = how.starts_with("without asking");
-                let conn = self.connection_name(cx);
-                // "Changed 3 rows in shop-pg and committed." (phase 10);
-                // without a row count, where it ran.
-                let text = crate::write_report::changed_line(block, &conn, committed, without).unwrap_or_else(|| {
-                    let words = if committed {
-                        "and committed"
-                    } else if without {
-                        "without asking"
-                    } else {
-                        "after your OK"
-                    };
-                    format!("Ran in {conn} {words}.")
-                });
-                Some((format!("● {text}"), theme.success))
-            }
-            _ => None,
-        }
-        .map(|(text, color)| prose_text(div().pt(rems(0.2667)), theme).text_color(color).child(text));
-        // A write's transaction ended: saved, or rolled back (never on a
-        // dry run, whose own line says it).
-        let txn_line = block.txn_end.as_ref().filter(|_| !dry_run && block.mark == Mark::Ok && block.writes(self.engine)).map(|end| {
-            let (mark, color) = if end.committed { ("●", theme.success) } else { ("↺", jnana_ui::Accent::RolledBack.color(cx)) };
-            prose_text(div().pt(rems(0.2667)), theme).text_color(color).child(format!("{mark} {}", end.line()))
-        });
+        // Phase 19 (the user, live QA 13 Dec): no outcome lines under the
+        // result ("Changed 1 row …", "Saved · committed … by …", "Ran in …
+        // and committed.", "Rolled back. Nothing changed …"): the margin's
+        // status says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_tab = cx.weak_entity();
-        // The selected block's bar (phase 7 board 7.2): Open in grid, Copy ▾
-        // and ⋯, the block's menu.
+        // The selected block's bar (phase 7 board 7.2): Open in grid and ⋯,
+        // the block's menu. Phase 19 (the user, live QA 13 Dec): its Copy ▾
+        // is gone; the result's own ⎘ ▾ copies, and ⋯ keeps Copy statement
+        // and Copy both.
         let bar = selected.then(|| {
-            let (grid_tab, copy_tab, more_tab) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+            let (grid_tab, more_tab) = (cx.weak_entity(), cx.weak_entity());
             h_flex()
                 .absolute()
                 .top(rems(0.4))
@@ -702,14 +676,6 @@ impl TerminalTab {
                         .on_click(move |_, _, cx| {
                             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
                         }),
-                )
-                .child(
-                    Button::new(("terminal-block-copy", block_id as usize))
-                        .ghost()
-                        .xsmall()
-                        .label("Copy")
-                        .dropdown_caret(true)
-                        .dropdown_menu(move |menu, window, cx| copy_items(menu, copy_tab.clone(), ix, format, has_table, window, cx)),
                 )
                 .child(
                     Button::new(("terminal-block-more", block_id as usize))
@@ -847,8 +813,6 @@ impl TerminalTab {
             .children(running)
             .children(surface)
             .children(note)
-            .children(outcome_line)
-            .children(txn_line)
             // The commit gate, under the block that opened the transaction
             // (board 6.2).
             .children(gate);
@@ -992,7 +956,8 @@ impl TerminalTab {
             let b = Button::new("terminal-rollback").label("Roll back").small();
             let b = if filled {
                 let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
-                b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8)))
+                // Solid at rest (the custom variant rests at a 20 % tint).
+                b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8))).bg(rose)
             } else {
                 b.outline().text_color(rose).border_color(rose.opacity(0.6))
             };

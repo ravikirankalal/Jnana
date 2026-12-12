@@ -84,7 +84,11 @@ pub fn plan(input: &str, sql: &[Option<&str>], engine: Engine, who: &Who, split:
         nameable += 1;
         names.push(name_one(input, start, text, engine, who, i));
     }
-    let pieces = (split && sql_steps >= 2 && sql_steps == sql.len() && ranges.len() == sql_steps).then(|| pieces(input, &ranges, engine));
+    // Statements Jnana added (Phase 19: the COMMIT after an allowed write)
+    // stay in the block of the statement they serve; only the sender's own
+    // statements split it.
+    let own = sql.iter().flatten().filter(|t| !who.added.iter().any(|a| sql_key(a) == sql_key(t))).count();
+    let pieces = (split && own >= 2 && sql_steps == sql.len() && ranges.len() == sql_steps).then(|| pieces(input, &ranges, engine));
     Plan { names, pieces }
 }
 
