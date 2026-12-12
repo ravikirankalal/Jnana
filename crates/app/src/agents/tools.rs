@@ -1346,6 +1346,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         ..Default::default()
     };
     let mut sql = sql;
+    // Phase 19: Jnana ended the agent's allowed write with its own COMMIT,
+    // which stands in for a COMMIT the agent sent (held above).
+    let mut ended_by_jnana = false;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
         // Jnana's own question about it (no WHERE, DROP, a commit by
         // itself), shown on the card: its Run anyway answers it, and the
@@ -1356,6 +1359,16 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             description,
             ok: ok.to_string(),
         });
+        // Phase 19: an agent's write that runs without a card still runs in
+        // its own transaction and commits (never left for a Commit bar).
+        let commit_after = |sql: &str, cx: &mut AsyncApp| -> Option<String> {
+            let ends = cx.update(|cx| {
+                let tab = tab.read(cx);
+                let confirms = ConnectionRegistry::global(cx).read(cx).profile(tab.connection()).is_some_and(|p| p.confirms_commits());
+                super::approval::commits_on_allow(sql, tab.engine(), confirms)
+            });
+            ends.then(|| format!("{}\nCOMMIT;", super::object_tools::terminated(sql)))
+        };
         match super::approval::approve(client, args, &tab, &sql, &reason, question, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
             // Writes that run without a question still read as writes.
@@ -1364,6 +1377,10 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_said = dry;
                 mark.approved = Some(how);
                 read_write = true;
+                if let Some(ended) = commit_after(&sql, cx) {
+                    sql = ended;
+                    ended_by_jnana = true;
+                }
             }
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.
@@ -1372,6 +1389,10 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_said = dry;
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
+                if let Some(ended) = commit_after(&sql, cx) {
+                    sql = ended;
+                    ended_by_jnana = true;
+                }
             }
             super::approval::Approval::Approved { how, commit, question_shown, kind, dry, always_since } => {
                 approved = true;
@@ -1387,6 +1408,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     // Ended first (a PL/SQL block keeps its / line), so
                     // COMMIT is a statement of its own.
                     sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
+                    ended_by_jnana = true;
                 }
             }
             super::approval::Approval::Stopped(mut reply) => {
@@ -1696,7 +1718,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // The COMMIT that Confirm commits held: with the agent's commits always
     // allowed (and the run done, nothing asked), the tab commits by
     // itself; otherwise not run, and the transaction waits for the user.
-    if let Some(commit) = &held_commit {
+    if let Some(commit) = held_commit.as_ref().filter(|_| !ended_by_jnana) {
         let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running()) && out.get("confirmation").is_none();
         match &commit_allowed {
             Some((agent, since)) if settled => {
@@ -1750,6 +1772,20 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             ));
             out["transaction"]["next"] = json!("COMMIT");
         }
+    }
+    // Phase 19: an agent's write runs in its own transaction. When it failed
+    // before Jnana's COMMIT and left that transaction open (PostgreSQL
+    // aborts it), Jnana rolls it back, so it never becomes the user's to end.
+    if ended_by_jnana && !timed_out && out["transaction"]["open"] == json!(true) {
+        let sent = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_transaction(false, window, cx))).is_ok();
+        let begun = Instant::now();
+        while sent && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < Duration::from_secs(10) {
+            sleep(cx, Duration::from_millis(40)).await;
+        }
+        let still = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        out["transaction"] = still.unwrap_or_else(|| json!({ "open": false }));
+        out["transaction"]["ended"] = json!("rolled_back");
+        out["transaction"]["message"] = json!("Your write failed before it committed, so Jnana rolled back its transaction: nothing from it was saved.");
     }
     // What didn't run is always listed, as [] when everything ran (live
     // retest: a run with nothing left out had no not_run).
@@ -2628,7 +2664,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Run it, on every access level (read_write too). On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next) to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's Allow (up to 10 minutes): status \"approved\" (it ran and committed), \"declined\" or \"no_answer\" (nothing ran). Your writes run in their own transaction and Jnana commits each one when it is allowed (Allow, Always allow, or read and write access); a write that fails is rolled back. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Allow, on every access level (read_write too). On Production the user types the connection's name to allow it. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

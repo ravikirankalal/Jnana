@@ -40,6 +40,10 @@ const YOURS: [(YourAllow, &str); 4] = [
     (YourAllow::Drop, "DROP"),
 ];
 
+/// The kinds an agent's row shows (phase 19): an agent's writes commit when
+/// they are allowed, so it has no Commits of its own to allow.
+const AGENT_KINDS: [AllowKind; 3] = [AllowKind::Edits, AllowKind::Deletes, AllowKind::Schema];
+
 fn kind_head(kind: AllowKind) -> &'static str {
     match kind {
         AllowKind::Edits => "Edits · UPDATE, INSERT, MERGE",
@@ -188,7 +192,7 @@ pub fn render(cx: &App) -> AnyElement {
                             window.refresh();
                         }),
                 )
-                .children(AllowKind::ALL.into_iter().map(|kind| {
+                .children(AGENT_KINDS.into_iter().map(|kind| {
                     let agent = a.agent.clone();
                     cell(
                         SharedString::from(format!("allow-agent-{i}-{kind:?}")),
@@ -216,12 +220,12 @@ pub fn render(cx: &App) -> AnyElement {
         .collect();
     let agents_box = v_flex()
         .gap_2()
-        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection, each kind on its own. Edits and deletes still dry-run first.")))
+        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection, each kind on its own. Edits and deletes still dry-run first; each commits as it runs.")))
         .map(|d| {
             if agents.is_empty() {
                 d.child(note("Nothing yet. An agent’s card offers Always allow for the kind of write it asks about."))
             } else {
-                d.child(table().child(head_row("Agent, connection", AllowKind::ALL.into_iter().map(kind_head).collect(), cx)).children(agents))
+                d.child(table().child(head_row("Agent, connection", AGENT_KINDS.into_iter().map(kind_head).collect(), cx)).children(agents))
             }
         });
 

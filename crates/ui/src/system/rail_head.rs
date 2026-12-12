@@ -78,7 +78,7 @@ mod tests {
         let window = harness::mount(cx, |_, _| RailHead::new("head-1", "Claude Code").meta("steps 5–7 · 16:53").why("Why: “find the refunds that are late”").into_any_element());
         harness::look(cx, window, |window, _| {
             assert_eq!(window.find("head-1-mark").label(), Some("Claude Code"));
-            assert_eq!(harness::labels(window), ["Claude Code", "steps 5–7 · 16:53", "CC", "Why: “find the refunds that are late”"]);
+            assert_eq!(harness::labels(window), ["Claude Code", "steps 5–7 · 16:53", "Why: “find the refunds that are late”"]);
             assert!(harness::left_of(window, "head-1-mark", "Claude Code"), "the mark leads the line");
         });
     }
@@ -87,7 +87,7 @@ mod tests {
     fn without_a_reason_it_is_one_line(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| RailHead::new("head-1", "Codex").meta("").why("").into_any_element());
         harness::look(cx, window, |window, _| {
-            assert_eq!(harness::labels(window), ["Codex", "Co"]);
+            assert_eq!(harness::labels(window), ["Codex"]);
             assert!(harness::left_of(window, "head-1-mark", "Codex"));
         });
     }
@@ -104,7 +104,7 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, _| {
-            assert_eq!(harness::labels(window).iter().filter(|l| *l == "CC").count(), 2);
+            assert_eq!(window.find("head-1-mark").label(), Some("Claude Code"));
             assert_eq!(window.find("head-2-mark").label(), Some("Claude Code"));
         });
     }

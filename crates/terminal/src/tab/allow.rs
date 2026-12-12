@@ -81,13 +81,15 @@ pub(crate) fn always_offer(production: bool, dry_ask: bool, ask_writes: Option<b
 
 /// The card's Always allow label and tooltip.
 pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, production: bool) -> (String, String) {
-    let label = format!("Always allow {agent}'s {}", kind.word());
+    // Phase 19 (canvas permit card): "Always allow edits"; the agent is
+    // named on the card's line, and each one commits as it runs.
+    let label = format!("Always allow {}", kind.word());
     let tip = if production {
-        "Production asks every time. Always allow never covers it, for writes or commits.".to_string()
+        "Production asks every time. Always allow never covers it.".to_string()
     } else {
         let dry = if kind == AllowKind::Schema { "" } else { " Each one still dry-runs first." };
         format!(
-            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Other kinds and commits still ask.{dry} Revoke it from the strip or Preferences › Agents.",
+            "Allow this, and let {agent} make {} ({}) on {connection} without asking; each commits as it runs. Other kinds still ask.{dry} Revoke it from the strip or Preferences › Agents.",
             kind.word(),
             kind.verbs()
         )

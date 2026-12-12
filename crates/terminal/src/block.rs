@@ -239,6 +239,29 @@ impl Table {
             .collect()
     }
 
+    /// `text` (TSV or CSV) without its first line, the header.
+    pub fn without_header(text: String) -> String {
+        match text.split_once('\n') {
+            Some((_, rest)) => rest.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// One INSERT per row into `table`; NULL stays NULL, values are quoted
+    /// strings (the client's text is all a terminal has).
+    pub fn to_insert(&self, table: &str) -> String {
+        let ident = |c: &str| if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') && !c.is_empty() { c.to_string() } else { format!("\"{}\"", c.replace('"', "\"\"")) };
+        let cols = self.columns.iter().map(|c| ident(c)).collect::<Vec<_>>().join(", ");
+        self.rows
+            .iter()
+            .map(|row| {
+                let vals = row.iter().map(|v| v.as_deref().map_or_else(|| "NULL".to_string(), |v| format!("'{}'", v.replace('\'', "''")))).collect::<Vec<_>>().join(", ");
+                format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn to_markdown(&self) -> String {
         let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
         let mut out = format!("| {} |\n", self.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "));
@@ -253,27 +276,53 @@ impl Table {
     }
 }
 
-/// How Copy result writes a result.
+/// How Copy result writes a result (phase 19, the result's copy menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CopyFormat {
     /// The text as the block shows it.
-    #[default]
     Text,
+    /// Tab-separated: pastes into a sheet's cells. The default.
+    #[default]
     Tsv,
     Csv,
     Markdown,
+    /// An array of rows.
+    Json,
+    /// INSERT statements into the query's table.
+    SqlInsert,
 }
 
 impl CopyFormat {
-    pub const ALL: [CopyFormat; 4] = [CopyFormat::Text, CopyFormat::Tsv, CopyFormat::Csv, CopyFormat::Markdown];
+    /// In the menu's order.
+    pub const ALL: [CopyFormat; 6] = [CopyFormat::Tsv, CopyFormat::Csv, CopyFormat::Markdown, CopyFormat::Json, CopyFormat::SqlInsert, CopyFormat::Text];
 
     pub fn label(self) -> &'static str {
         match self {
-            CopyFormat::Text => "Text, as shown",
+            CopyFormat::Text => "Plain text",
             CopyFormat::Tsv => "TSV",
             CopyFormat::Csv => "CSV",
             CopyFormat::Markdown => "Markdown table",
+            CopyFormat::Json => "JSON",
+            CopyFormat::SqlInsert => "SQL INSERT",
         }
+    }
+
+    /// The menu's note beside the label.
+    pub fn note(self) -> &'static str {
+        match self {
+            CopyFormat::Text => "as shown",
+            CopyFormat::Tsv => "for sheets",
+            CopyFormat::Csv => "",
+            CopyFormat::Markdown => "",
+            CopyFormat::Json => "array of rows",
+            CopyFormat::SqlInsert => "into the query\u{2019}s table",
+        }
+    }
+
+    /// Whether Include header row changes it (Markdown, JSON and INSERT
+    /// always name their columns; plain text is as shown).
+    pub fn takes_header(self) -> bool {
+        matches!(self, CopyFormat::Tsv | CopyFormat::Csv)
     }
 }
 
@@ -765,6 +814,111 @@ pub fn rails(blocks: &[Block], now: TxnShown) -> Vec<(TxnShown, TxnShown)> {
         .collect()
 }
 
+/// The transaction state a finished block's margin says (phase 19, board
+/// "Query statuses"). Running, waiting, refused, cancelled and not run come
+/// from the block's [`Mark`] instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnState {
+    /// ○ A write inside the open transaction (ochre).
+    Uncommitted,
+    /// ✓ A write whose transaction committed.
+    Committed,
+    /// ✓ It committed by itself: outside a transaction, or an agent's write
+    /// on Allow (its own transaction).
+    Autocommitted,
+    /// ↺ Its transaction rolled back, or it was a dry run (rose).
+    RolledBack,
+    /// × It failed.
+    Failed,
+    /// × A write before the statement that failed its transaction
+    /// (PostgreSQL): it can't be committed now.
+    CantCommit,
+    /// ○ A read inside the open transaction: it sees the uncommitted writes.
+    InTransaction,
+}
+
+impl TxnState {
+    /// The margin's words.
+    pub fn words(self) -> &'static str {
+        match self {
+            TxnState::Uncommitted => "Uncommitted",
+            TxnState::Committed => "Committed",
+            TxnState::Autocommitted => "Autocommitted",
+            TxnState::RolledBack => "Rolled back",
+            TxnState::Failed => "Failed",
+            TxnState::CantCommit => "Can\u{2019}t commit",
+            TxnState::InTransaction => "In transaction",
+        }
+    }
+
+    /// Its glyph: ○, ✓, ↺ or ×.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            TxnState::Uncommitted | TxnState::InTransaction => "○",
+            TxnState::Committed | TxnState::Autocommitted => "✓",
+            TxnState::RolledBack => "↺",
+            TxnState::Failed | TxnState::CantCommit => "×",
+        }
+    }
+}
+
+/// The write's side bar at the margin's edge (phase 19): every write keeps
+/// one, for good; reads have none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteBar {
+    /// Ochre: it wrote (open, committed or autocommitted).
+    Wrote,
+    /// Rose: its transaction rolled back (the body is drawn at 0.6).
+    RolledBack,
+    /// Red: it failed and changed nothing, or can't be committed.
+    Failed,
+}
+
+/// What a finished block's margin says, and its side bar: `writes`, whether
+/// one of its statements writes; `after`, the transaction just after it
+/// ([`rails`]' second value). `None` for a state its [`Mark`] tells
+/// (running, refused…), a client command that sent nothing, and a read whose
+/// transaction has ended (its In transaction line goes).
+pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>, Option<WriteBar>) {
+    let bar = |s: TxnState| match s {
+        _ if !writes => None,
+        TxnState::RolledBack => Some(WriteBar::RolledBack),
+        TxnState::Failed | TxnState::CantCommit => Some(WriteBar::Failed),
+        _ => Some(WriteBar::Wrote),
+    };
+    let state = match b.mark {
+        Mark::Error => Some(TxnState::Failed),
+        Mark::Ok if b.agent.as_ref().is_some_and(|a| a.dry_run) => Some(TxnState::RolledBack),
+        Mark::Ok if b.statements.is_empty() => None,
+        Mark::Ok => match &b.txn_end {
+            Some(end) if !writes => {
+                // A read's line goes with its transaction; the statement
+                // that ended it says how.
+                let ends = b.statements.iter().any(|s| is_txn_end(s));
+                ends.then_some(if end.committed { TxnState::Committed } else { TxnState::RolledBack })
+            }
+            Some(end) if end.committed && b.run_by == RunBy::Agent => Some(TxnState::Autocommitted),
+            Some(end) if end.committed => Some(TxnState::Committed),
+            Some(_) => Some(TxnState::RolledBack),
+            None => match after {
+                TxnShown::Open { .. } if writes => Some(TxnState::Uncommitted),
+                TxnShown::Failed if writes => Some(TxnState::CantCommit),
+                TxnShown::Open { .. } | TxnShown::Failed => Some(TxnState::InTransaction),
+                TxnShown::Idle => Some(TxnState::Autocommitted),
+            },
+        },
+        Mark::Running | Mark::Refused | Mark::Cancelled => None,
+    };
+    (state, state.and_then(bar))
+}
+
+/// COMMIT, ROLLBACK, END or ABORT (not ROLLBACK TO a savepoint).
+fn is_txn_end(statement: &str) -> bool {
+    let s = statement.trim().trim_end_matches(';').trim().to_ascii_uppercase();
+    let first = s.split_whitespace().next().unwrap_or_default();
+    matches!(first, "COMMIT" | "END" | "ABORT") || (first == "ROLLBACK" && !s.contains(" TO "))
+}
+
 /// A part of an output line drawn fainter than the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Faint {
@@ -961,11 +1115,38 @@ impl Block {
 
     /// What Copy puts on the clipboard.
     pub fn copy(&self, part: CopyPart) -> String {
+        self.copy_with(part, true)
+    }
+
+    /// Whether it has a result to copy: a table, or output lines.
+    pub fn has_result(&self) -> bool {
+        self.table.is_some() || self.lines.iter().any(|l| !l.shown_only)
+    }
+
+    /// The table a result's INSERTs go into: the name after the last
+    /// statement's FROM, else "result".
+    pub fn insert_table(&self) -> String {
+        let sql = self.statements.last().map(String::as_str).unwrap_or(&self.input);
+        let words: Vec<&str> = sql.split_whitespace().collect();
+        words
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case("from"))
+            .and_then(|i| words.get(i + 1))
+            .map(|w| w.trim_end_matches([';', ',', ')']).to_string())
+            .filter(|w| !w.is_empty() && !w.starts_with('('))
+            .unwrap_or_else(|| "result".into())
+    }
+
+    /// Copy, with or without TSV's and CSV's header line.
+    pub fn copy_with(&self, part: CopyPart, header: bool) -> String {
+        let trim = |text: String, f: CopyFormat| if header || !f.takes_header() { text } else { Table::without_header(text) };
         let result = |format: CopyFormat| match (format, &self.table) {
             (CopyFormat::Text, _) | (_, None) => self.output_text(),
-            (CopyFormat::Tsv, Some(t)) => t.to_tsv(),
-            (CopyFormat::Csv, Some(t)) => t.to_csv(),
+            (CopyFormat::Tsv, Some(t)) => trim(t.to_tsv(), format),
+            (CopyFormat::Csv, Some(t)) => trim(t.to_csv(), format),
             (CopyFormat::Markdown, Some(t)) => t.to_markdown(),
+            (CopyFormat::Json, Some(t)) => t.to_json(),
+            (CopyFormat::SqlInsert, Some(t)) => t.to_insert(&self.insert_table()),
         };
         match part {
             CopyPart::Statement => self.input.trim().to_string(),
@@ -1290,6 +1471,79 @@ mod tests {
         // The last block takes the terminal's transaction now; old blocks have none.
         let old = Block::new(6, String::new(), String::new());
         assert_eq!(rails(&[old], open), [(TxnShown::Idle, open)]);
+    }
+
+    #[test]
+    fn statuses_follow_the_write_and_its_transaction() {
+        // Phase 19, board "Query statuses".
+        let open = TxnShown::Open { writes: 1, uncounted: false };
+        let mk = |sql: &str, mark: Mark| {
+            let mut b = Block::new(1, String::new(), sql.into());
+            b.statements = vec![sql.into()];
+            b.mark = mark;
+            b
+        };
+        let update = mk("update t set a = 1", Mark::Ok);
+        let select = mk("select 1", Mark::Ok);
+        use TxnState::*;
+        // Outside a transaction both autocommit; only the write has a bar.
+        assert_eq!(txn_state(&update, true, TxnShown::Idle), (Some(Autocommitted), Some(WriteBar::Wrote)));
+        assert_eq!(txn_state(&select, false, TxnShown::Idle), (Some(Autocommitted), None));
+        // Inside your open transaction.
+        assert_eq!(txn_state(&update, true, open), (Some(Uncommitted), Some(WriteBar::Wrote)));
+        assert_eq!(txn_state(&select, false, open), (Some(InTransaction), None));
+        // PostgreSQL aborted it: earlier writes can't commit.
+        assert_eq!(txn_state(&update, true, TxnShown::Failed), (Some(CantCommit), Some(WriteBar::Failed)));
+        // Failed: a write keeps its bar, red.
+        assert_eq!(txn_state(&mk("update t set a = 1", Mark::Error), true, open), (Some(Failed), Some(WriteBar::Failed)));
+        assert_eq!(txn_state(&mk("select x", Mark::Error), false, TxnShown::Idle), (Some(Failed), None));
+        // Ended: committed by you, rolled back, an agent's own commit.
+        let ended = |b: &Block, committed: bool| {
+            let mut b = b.clone();
+            b.txn_end = Some(TxnEnd { committed, at: "17:43".into(), by: Some("you".into()) });
+            b
+        };
+        assert_eq!(txn_state(&ended(&update, true), true, TxnShown::Idle), (Some(Committed), Some(WriteBar::Wrote)));
+        assert_eq!(txn_state(&ended(&update, false), true, TxnShown::Idle), (Some(RolledBack), Some(WriteBar::RolledBack)));
+        let mut agent = ended(&update, true);
+        agent.run_by = RunBy::Agent;
+        assert_eq!(txn_state(&agent, true, TxnShown::Idle).0, Some(Autocommitted));
+        // A read's In transaction line goes; COMMIT and ROLLBACK say how it ended.
+        assert_eq!(txn_state(&ended(&select, true), false, TxnShown::Idle), (None, None));
+        assert_eq!(txn_state(&ended(&mk("commit", Mark::Ok), true), false, TxnShown::Idle).0, Some(Committed));
+        assert_eq!(txn_state(&ended(&mk("rollback;", Mark::Ok), false), false, TxnShown::Idle).0, Some(RolledBack));
+        // States the mark tells, and a client command that sent nothing.
+        assert_eq!(txn_state(&mk("select 1", Mark::Running), false, open), (None, None));
+        assert_eq!(txn_state(&Block::new(2, String::new(), "\\dt".into()), false, TxnShown::Idle), (None, None));
+    }
+
+    #[test]
+    fn the_copy_formats_and_the_header_toggle() {
+        // Phase 19: the result's copy split button.
+        let mut b = Block::new(1, String::new(), "select id, note from orders where id < 3;".into());
+        b.statements = vec![b.input.clone()];
+        b.table = Some(Table { columns: vec!["id".into(), "note".into()], rows: vec![vec![Some("1".into()), Some("it's".into())], vec![Some("2".into()), None]] });
+        let r = |f| CopyPart::Result(f);
+        assert_eq!(CopyFormat::default(), CopyFormat::Tsv, "TSV is the default");
+        assert_eq!(b.copy_with(r(CopyFormat::Tsv), true), "id\tnote\n1\tit's\n2\t");
+        assert_eq!(b.copy_with(r(CopyFormat::Tsv), false), "1\tit's\n2\t", "without the header row");
+        assert_eq!(b.copy_with(r(CopyFormat::Csv), false), "1,it's\n2,");
+        assert_eq!(
+            b.copy_with(r(CopyFormat::SqlInsert), true),
+            "INSERT INTO orders (id, note) VALUES ('1', 'it''s');\nINSERT INTO orders (id, note) VALUES ('2', NULL);"
+        );
+        assert!(b.copy_with(r(CopyFormat::Json), false).contains("\"note\": null"), "JSON names its columns either way");
+        assert!(b.copy_with(r(CopyFormat::Markdown), false).starts_with("| id | note |"), "a Markdown table keeps its header");
+        assert_eq!(CopyFormat::ALL.len(), 6);
+    }
+
+    #[test]
+    fn only_a_whole_rollback_ends_a_transaction() {
+        assert!(is_txn_end("COMMIT"));
+        assert!(is_txn_end(" rollback ; "));
+        assert!(is_txn_end("end"));
+        assert!(!is_txn_end("rollback to savepoint a"));
+        assert!(!is_txn_end("begin"));
     }
 
     #[test]

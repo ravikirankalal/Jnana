@@ -18,6 +18,28 @@ This is not the debug test driver (docs/AUTOMATION.md), which can click and type
    - Allow it or not. Allowed clients are listed in Preferences, where they can be removed.
    - The dialog also offers **Always allow** that client. See below.
 
+### One prompt, one transaction (Phase 19)
+
+Phase 19 (`docs/PHASE19.md`) replaces "Allow, then Commit" with one decision. Where an older bullet below says otherwise, this section wins.
+
+- **One prompt per kind.** An agent's write waits on one card. The card says who, what kind and where ("RaviBot wants to edit rows in shop-dev"), in the kind's colour with its word:
+  - Edit is ochre.
+  - Delete is red.
+  - Schema change is violet.
+  - Code block is cyan.
+  - Production is red, and needs the connection's name typed.
+
+  The statement, its name and its step are on the agent's line above the card. The dry run's outcome is in the agent's own block.
+- **Allow commits.** Allow runs the write in the agent's own transaction and commits it. So do Always allow (edits, deletes or schema changes) and Read and write access. Jnana ends the write with `COMMIT` where the session would otherwise leave it open: under Confirm commits, and on Oracle. An agent never gets a Commit bar. If the write fails before its COMMIT, Jnana rolls its transaction back. A transaction the agent opens itself (BEGIN) is its own to end.
+- **Your transaction holds the agent's writes (option 3).** One connection holds one transaction. While yours is open in the tab:
+  - The agent's write waits on its card with Allow off.
+  - Your Commit bar says "{agent} is waiting for your Commit or Roll back · {the write's name}", whether or not Confirm commits is on.
+  - Once you commit or roll back, Allow runs it.
+  - The agent's reads still run, and say In transaction.
+  - Its dry run still runs first, inside a savepoint (14e), and is rolled back.
+- **Confirm commits** is now about your own transactions only. The Commit bar is a standing summary ("Open transaction · 2 writes · 3 rows · uncommitted"): keep running reads and writes, and one Commit commits them all. A failed PostgreSQL transaction offers Roll back only.
+- **Preferences › Agents › Always allow** lists Edits, Deletes and Schema changes per agent. The agents' Commits column is gone. Your own commits stay under Yours.
+
 ### Always allow an agent
 
 Agent mode is per connection, and by default Jnana asks the user to turn it on the first time an agent wants a connection. Always allow skips that question for one client.
@@ -58,11 +80,11 @@ What each level means:
 - **Allow and Always allow (14q; not on Production):** the real-run card off Production offers Allow (this write) and Always allow. Always allow covers one kind of this agent's writes on this connection: edits (UPDATE, INSERT, MERGE), deletes (DELETE, TRUNCATE), schema (CREATE, ALTER, DROP, RENAME) or its own commits. It does not change the connection's access level. The user's own commits are a separate choice, set on the Commit bar. Preferences › Agents › Always allow lists each choice (with when it was turned on), with a Revoke button per row. It never covers PL/SQL and DO blocks, procedure calls, GRANT and REVOKE, users, roles, session or system settings, or transaction control: those ask every time.
 - **Jnana's own questions:** each has a switch in Preferences (off by default; never on a card): an every-row UPDATE or MERGE (needs edits), an every-row DELETE or TRUNCATE (needs deletes), DROP (needs schema). A statement that commits by itself is covered by its kind. When Jnana asks, the card shows its question, once.
 - **Told and shown:** the block says "Always allowed", Activity says "You chose Always allow Claude Code's edits on …" (and when it is taken back), and the answer says `by: "always_allow"` with `always_allowed`; the next answer after a change carries `always_allow_changed`.
-- **The agent's COMMIT under Confirm commits:** unless its commits are always allowed, a COMMIT at the end of its input is not sent (`not_run`, `commit {status, message}`) and the transaction waits for the user's Commit bar (call `wait_transaction`); a COMMIT in the middle refuses the run. With commits allowed the tab commits itself after the run ("Committed automatically · Always allow for …", `commit.by: "always_allow"`).
+- **The agent's COMMIT under Confirm commits** (before Phase 19; an allowed write now commits on Allow, and Jnana's COMMIT stands in for one the agent sent at its end): unless its commits are always allowed, a COMMIT at the end of its input is not sent (`not_run`, `commit {status, message}`) and the transaction waits for the user's Commit bar (call `wait_transaction`); a COMMIT in the middle refuses the run. With commits allowed the tab commits itself after the run ("Committed automatically · Always allow for …", `commit.by: "always_allow"`).
 - **Automatic rollbacks:** a transaction that Jnana or the server rolled back while open shows "Rolled back automatically · …" where the Commit bar was and in Activity, and the agent's next answer says `transaction_lost` (`ended_by: jnana`).
 - **What the user sees before a write (phase 10):** for single-table UPDATE and DELETE the dry run also runs a preview SELECT (up to 50 rows, faint, "added by Jnana") on a hatched block, and the card says "Would update N rows in T: ids…", with Show the rows, Changes ("status paid → on_hold"), Runs as and Commits. Outcome lines give counts ("Changed 4 rows in shop-pg and committed."). The tool results carry `rows_changed`. While a write waits, the Agent page lists it with Don't run / Run it (or Dry run, or "Type its name in the terminal" on Production), the status bar says "{agent} is waiting for your OK on {connection}", and Jnana asks for attention with a system notification. Edit connection has an Agents field to set one connection's level (not on Production); see `docs/PHASE10.md`.
 - **Read and write:** writes pass the same gate as the user's own. Production commit confirmations come to the user, never to the agent.
-- **Writes that wait for Commit:** off Production, an approved or allowed write on a connection with Confirm commits on stays in an open transaction for the user's Commit bar. `run` and `run_file` then answer with `transaction` (`open`, `writes`, `rows_changed`, `waits_for_user`, and a message), so the agent knows it isn't saved yet and waits rather than sending COMMIT itself. Without Confirm commits, the message tells it to COMMIT or ROLLBACK. When a run ends the transaction (COMMIT or ROLLBACK), `transaction` is `{open: false, ended: "committed" | "rolled_back"}`. With the transaction open, the answer also carries `next: "wait_transaction"` (see Waiting for the user). If the write's count is not known, `writes` is null and `uncounted` is true ("writes not counted").
+- **Writes that wait for Commit** (before Phase 19; now only a transaction the agent opened itself with BEGIN): off Production, an approved or allowed write on a connection with Confirm commits on stayed in an open transaction for the user's Commit bar. `run` and `run_file` then answer with `transaction` (`open`, `writes`, `rows_changed`, `waits_for_user`, and a message), so the agent knows it isn't saved yet and waits rather than sending COMMIT itself. Without Confirm commits, the message tells it to COMMIT or ROLLBACK. When a run ends the transaction (COMMIT or ROLLBACK), `transaction` is `{open: false, ended: "committed" | "rolled_back"}`. With the transaction open, the answer also carries `next: "wait_transaction"` (see Waiting for the user). If the write's count is not known, `writes` is null and `uncounted` is true ("writes not counted").
 - **Dry runs inside a transaction (14e):** when a transaction is already open, a dry run uses a savepoint instead of a second transaction. The terminal shows faint `SAVEPOINT jnana_dry` and `ROLLBACK TO SAVEPOINT jnana_dry` lines ("added by Jnana"), then `RELEASE SAVEPOINT jnana_dry`. Jnana always sends the undo, even if the statement fails or is stopped with Esc. The session takes its write counts back at the rollback, so a dry run never counts as a write. PostgreSQL and MySQL only; Oracle has no savepoint dry run. Statements that commit by themselves (DDL on Oracle and MySQL, `LOCK TABLES`, `ANALYZE`, `VACUUM` and so on) or end the transaction cannot be dry-run inside one: the `dry_run` tool refuses them with `transaction_open`, and the approval card runs them without a dry run and says why.
 
 ### What the user sees

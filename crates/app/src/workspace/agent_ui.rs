@@ -315,7 +315,7 @@ impl Workspace {
             let subject = named.unwrap_or_else(|| first_words(&w.sql));
             let text = if dry { format!("asks to dry-run “{subject}”") } else { format!("wants to run “{subject}”") };
             let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
-            let pointer = if w.needs_name && !dry { format!("Type its name in {title}") } else { format!("Allow or Don’t run in {title}") };
+            let pointer = if w.needs_name && !dry { format!("Type its name in {title}") } else { format!("Allow or Don’t allow in {title}") };
             let view = View {
                 icon: AppIcon::Lasts,
                 tone: Tone::Warning,

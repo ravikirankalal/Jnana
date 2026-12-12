@@ -16,10 +16,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{TestSupportExt as _, TestTextExt as _};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarMode};
@@ -527,7 +526,10 @@ impl TerminalTab {
         let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
         let approved = block.agent.as_ref().and_then(|a| a.approved.clone());
         let narrow = self.narrow();
-        let margin = self.block_margin(block, by, kinds, cx);
+        let margin = self.block_margin(ix, block, by, kinds, cx);
+        // Phase 19: every write keeps a side bar at the margin's edge.
+        let (_, write_bar) = self.block_txn(ix, block, cx);
+        let rolled_back = write_bar == Some(block::WriteBar::RolledBack);
         // The query: mono 14/22 in the SQL palette, a faint ❯ before its
         // first line, further lines indented two characters.
         let (query_size, query_h) = query_type(theme);
@@ -594,7 +596,19 @@ impl TerminalTab {
             .map(|(hl, l)| {
                 let drawn = self.render_line(block, l, result_h, &tab, &faint, cx);
                 if hl {
-                    div().flex_none().min_w_full().bg(theme.warning.opacity(0.14)).text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child(drawn).into_any_element()
+                    // Phase 19: the agent's blue: a wash (20 % dark, 12 %
+                    // light), a 3 px edge on the left, semibold ink.
+                    let wash = theme.primary.opacity(if theme.is_dark() { 0.2 } else { 0.12 });
+                    div()
+                        .relative()
+                        .flex_none()
+                        .min_w_full()
+                        .bg(wash)
+                        .text_color(theme.foreground)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(theme.primary))
+                        .child(drawn)
+                        .into_any_element()
                 } else {
                     drawn
                 }
@@ -657,7 +671,7 @@ impl TerminalTab {
         // A write's transaction ended: saved, or rolled back (never on a
         // dry run, whose own line says it).
         let txn_line = block.txn_end.as_ref().filter(|_| !dry_run && block.mark == Mark::Ok && block.writes(self.engine)).map(|end| {
-            let (mark, color) = if end.committed { ("●", theme.success) } else { ("↺", theme.muted_foreground) };
+            let (mark, color) = if end.committed { ("●", theme.success) } else { ("↺", jnana_ui::Accent::RolledBack.color(cx)) };
             prose_text(div().pt(rems(0.2667)), theme).text_color(color).child(format!("{mark} {}", end.line()))
         });
         let block_id = block.id;
@@ -763,7 +777,10 @@ impl TerminalTab {
                     None => d.children(lines),
                 })
                 .children(show_more);
+            let group: SharedString = format!("terminal-result-{block_id}").into();
+            let copy = self.result_copy(ix, block, selected, group.clone(), cx);
             div()
+                .group(group)
                 .relative()
                 .flex()
                 .flex_row()
@@ -775,6 +792,7 @@ impl TerminalTab {
                 .when(dashed, |d| d.border_dashed())
                 .bg(bg)
                 .overflow_hidden()
+                .children(copy)
                 .child(
                     div()
                         .id(("terminal-block-x", block_id as usize))
@@ -808,9 +826,21 @@ impl TerminalTab {
         });
         // Under 90 columns the margin's lines become one meta line.
         let (margin, folded) = if narrow { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
+        // The write's side bar: ochre, rose once rolled back, red when it
+        // failed or can't commit; 3 px, the block's full height.
+        let side_bar = write_bar.map(|b| {
+            let color = match b {
+                block::WriteBar::Wrote => theme.warning,
+                block::WriteBar::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
+                block::WriteBar::Failed => theme.danger,
+            };
+            div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(color)
+        });
         let body = v_flex()
             .flex_1()
             .min_w_0()
+            // Rolled back: the statement and its result greyed.
+            .when(rolled_back, |d| d.opacity(0.6))
             .children(folded.flatten())
             .children(self.title_line(block, by, cx))
             .child(input_rows)
@@ -834,6 +864,7 @@ impl TerminalTab {
             .border_color(theme.border)
             .when(selected, |d| d.bg(theme.muted))
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .children(side_bar)
             .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
             .children(bar)
@@ -934,17 +965,38 @@ impl TerminalTab {
         let name = self.connection_name(cx);
         // 14a (canvas CommitWait): the agent waiting on this transaction, a
         // third line in the primary colour with the agent's icon.
+        // Phase 19 (option 3): an agent's write held by your transaction
+        // says which agent waits, and for what.
+        let held = self.held_write_title(cx).zip(self.agent_display_name());
         let waiting = |failed: bool| {
-            self.commit_waiter.as_ref().map(|agent| {
+            let text = match (&held, &self.commit_waiter) {
+                (Some((title, agent)), _) => Some((agent.to_string(), prompt::held_write_text(agent, title, failed))),
+                (None, Some(agent)) => Some((agent.to_string(), prompt::commit_wait_text(agent, failed))),
+                (None, None) => None,
+            };
+            text.map(|(agent, text)| {
                 h_flex()
                     .mt_1()
                     .gap(rems(0.4))
                     .items_center()
                     .text_size(rems(META_SIZE))
                     .text_color(theme.foreground)
-                    .child(jnana_ui::AgentMark::new("terminal-commit-wait-mark", agent.clone()))
-                    .child(prompt::commit_wait_text(agent, failed))
+                    .child(jnana_ui::AgentMark::new("terminal-commit-wait-mark", agent))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(text))
             })
+        };
+        // Roll back is rose (phase 19): an outline on the open bar, filled
+        // on the failed one, where it is the only way on.
+        let rose = jnana_ui::Accent::RolledBack.color(cx);
+        let roll_back = |filled: bool| {
+            let b = Button::new("terminal-rollback").label("Roll back").small();
+            let b = if filled {
+                let ink = if theme.is_dark() { theme.background } else { theme.primary_foreground };
+                b.custom(ButtonCustomVariant::new(cx).color(rose).foreground(ink).hover(rose.opacity(0.9)).active(rose.opacity(0.8)))
+            } else {
+                b.outline().text_color(rose).border_color(rose.opacity(0.6))
+            };
+            b.on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()
         };
         // Phase 18 (8): the popover surface with the tone's hairline
         // (ochre: it waits on you; red: danger), no tinted fill.
@@ -1007,19 +1059,19 @@ impl TerminalTab {
         // row, not the BEGIN that opened it, so none of it sits below the bar
         // (as the auto rollback's line already does).
         let under = txn_last_block(self.txn_block, &self.blocks);
-        let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
             // QA pass 4 N5: "its UPDATE of 3 rows" only when a write is
             // known; otherwise "it" (never "its The transaction of 0 rows").
             let what = failed_txn_what(txn.as_ref().and_then(|t| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).map(|v| (v, t.rows))));
+            // Phase 19: only Roll back is left (Commit would roll back too).
             return Some((
                 under,
                 bar(
                     true,
-                    format!("The transaction failed, so {what} can’t be committed."),
-                    "Roll back to continue, or type ROLLBACK;".into(),
-                    vec![Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()],
+                    format!("Transaction failed, so {what} can’t be committed."),
+                    format!("{} stopped it at the error. Roll back undoes it, then carry on, or type ROLLBACK;", self.engine.label()),
+                    vec![roll_back(true)],
                 ),
             ));
         }
@@ -1029,14 +1081,15 @@ impl TerminalTab {
         // wait_transaction told it the user was asked, but no bar showed and
         // the user had no Commit or Roll back. An agent waiting always gets
         // the bar (AGENTS.md: it shows whether Confirm commits is on or off).
-        let txn = self.txn(cx).filter(|t| (confirms && (t.writes > 0 || t.uncounted)) || self.commit_waiter.is_some())?;
+        // A held agent write always gets the bar: Commit or Roll back is
+        // what frees it, Confirm commits on or off.
+        let txn = self.txn(cx).filter(|t| (confirms && (t.writes > 0 || t.uncounted)) || self.commit_waiter.is_some() || held.is_some())?;
         let production = self.is_production(cx);
-        let marked = if production { format!("{name} (Production)") } else { name.clone() };
         // Always allow, named by whose writes the transaction holds (the
         // agent's or yours; both always ask, so neither is offered).
         let (agent, you) = self.txn_writers();
         let always = super::commit_always(agent, you);
-        let mut buttons = vec![Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))).into_any_element()];
+        let mut buttons = vec![roll_back(false)];
         if let Some(whose) = always {
             let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
             buttons.push(
@@ -1054,7 +1107,16 @@ impl TerminalTab {
             );
         }
         buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
-        Some((under, bar(false, prompt::commit_gate_text(&verb(&txn), txn.rows, txn.uncounted, &marked), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into(), buttons)))
+        // Phase 19: a standing summary. You keep running reads and writes
+        // in it; one Commit commits them all.
+        let where_ = if production { format!(" in {name} (Production)") } else { format!(" in {name}") };
+        let title = format!("{}{where_}", prompt::open_txn_text(txn.writes, txn.uncounted, txn.rows));
+        let note = if held.is_some() {
+            "Its write can run once this transaction ends.".to_string()
+        } else {
+            "Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;".to_string()
+        };
+        Some((under, bar(false, title, note, buttons)))
     }
 
     /// Which of the input's display rows start a line (the others are a
@@ -1334,94 +1396,183 @@ impl TerminalTab {
         self.columns != 0 && self.columns < NARROW_COLUMNS
     }
 
-    /// Phase 18 (3, 7): a block's margin, one 18 px line each. Who ran it
-    /// (once an agent worked here; Jnana's own always), the step as a quiet
-    /// button that shows it on the Agent page (ShowStep), the tags (Dry run,
-    /// Ran after your OK, Always allowed), the clock, then the status glyph
-    /// with the duration.
-    fn block_margin(&self, block: &Block, by: RunBy, kinds: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// The result's copy split button (phase 19), top right of the result
+    /// box: ⎘ copies at once in the chosen format; ▾, attached, picks the
+    /// format and Include header row. Shown while the result is hovered or
+    /// its block selected (⌘C copies the same way), and while it says
+    /// "Copied as TSV". The block's ⋯ menu keeps every copy too.
+    fn result_copy(&self, ix: usize, block: &Block, selected: bool, group: SharedString, cx: &Context<Self>) -> Option<AnyElement> {
+        if !block.has_result() || block.is_running() {
+            return None;
+        }
+        let theme = cx.theme();
+        let id = block.id as usize;
+        let format = self.copy_format;
+        let header = self.copy_header;
+        let has_table = block.table.is_some();
+        let copied = self.just_copied(block.id);
+        let main = match copied {
+            Some(f) => Button::new(("terminal-result-copy", id))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(AppIcon::Copied).text_color(theme.success))
+                .child(div().text_color(theme.success).child(format!("Copied as {}", f.label())))
+                .accessibility_label(format!("Copied as {}", f.label())),
+            None => Button::new(("terminal-result-copy", id))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(AppIcon::Copy))
+                .accessibility_label(format!("Copy result as {}", format.label()))
+                .tooltip(format!("Copy as {} · {}", format.label(), key("⌘C", "Ctrl+C"))),
+        }
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.copy_result(ix, cx);
+        }));
+        let menu_tab = cx.weak_entity();
+        let caret = Button::new(("terminal-result-copy-format", id))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(AppIcon::Expanded))
+            .accessibility_label("Copy format")
+            .dropdown_menu(move |mut menu, _, _| {
+                for f in CopyFormat::ALL {
+                    let tab = menu_tab.clone();
+                    let note = f.note();
+                    let label = if note.is_empty() { f.label().to_string() } else { format!("{} · {note}", f.label()) };
+                    menu = menu.item(PopupMenuItem::new(label).checked(f == format).disabled(f != CopyFormat::Text && !has_table).on_click(move |_, _, cx| {
+                        _ = tab.update(cx, |t, cx| {
+                            t.set_copy_format(f, cx);
+                            t.copy_result(ix, cx);
+                        });
+                    }));
+                }
+                let tab = menu_tab.clone();
+                menu.separator().item(PopupMenuItem::new("Include header row").checked(header).on_click(move |_, _, cx| {
+                    _ = tab.update(cx, |t, cx| t.toggle_copy_header(cx));
+                }))
+            });
+        let shown = selected || copied.is_some();
+        Some(
+            h_flex()
+                .absolute()
+                .top(rems(0.2667))
+                .right(rems(0.2667))
+                .rounded(theme.radius)
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .font_family(theme.font_family.clone())
+                .when(!shown, |d| d.invisible().group_hover(group, |s| s.visible()))
+                .child(main)
+                // The split's hairline (a documented 1 px hairline).
+                .child(div().w(gpui_kit::px(1.)).h(rems(1.0667)).bg(theme.border))
+                .child(caret)
+                .into_any_element(),
+        )
+    }
+
+    /// The block's transaction state and write bar (phase 19): `ix` is its
+    /// index in `self.blocks`; the transaction after it is the next block's
+    /// at its prompt, or the terminal's now for the last one.
+    pub(super) fn block_txn(&self, ix: usize, block: &Block, cx: &App) -> (Option<block::TxnState>, Option<block::WriteBar>) {
+        let after = match self.blocks.get(ix + 1) {
+            Some(next) => next.at.as_ref().map_or(TxnShown::Idle, |a| a.txn),
+            None => self.txn_shown(cx),
+        };
+        block::txn_state(block, block.writes(self.engine), after)
+    }
+
+    /// Phase 19 (board "Query statuses"): a block's margin holds only who,
+    /// when and state, one 18 px line each.
+    /// - Who, once an agent worked here (Jnana's own always): the You badge,
+    ///   or the agent's bot badge (it opens AgentDetails) and its name, which
+    ///   shows its step on the Agent page (ShowStep, dotted underline).
+    /// - When: the clock, then ◷ and the run time in steel blue, which never
+    ///   carries a status.
+    /// - State: the glyph and words ([`Self::block_status`]).
+    ///
+    /// The step line and the Dry run, Ran after your OK and Always allowed
+    /// tags are gone: the line under the result says them.
+    fn block_margin(&self, ix: usize, block: &Block, by: RunBy, kinds: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let mut out: Vec<AnyElement> = Vec::new();
         // 17i: the registered name the block was made under ("RaviBot").
         let name = block.agent.as_ref().map(|a| a.shown_name().to_string()).or_else(|| self.agent_display_name()).unwrap_or_else(|| "Agent".into());
-        let details_id = format!("terminal-agent-{}", block.id);
         let ink = |t: &'static str| div().flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(t);
+        let you = || margin_line(theme).child(jnana_ui::YouMark::new(format!("terminal-you-{}", block.id))).child(ink("You"));
         if kinds || by == RunBy::Jnana {
             match by {
-                RunBy::You => out.push(margin_line(theme).child(ink("You")).into_any_element()),
-                // The agent's mark (the only blue) and its name; both open
-                // AgentDetails.
-                RunBy::Agent => out.push(margin_line(theme).child(self.agent_details(details_id, &name, AgentTrigger::MarkAndName, cx)).into_any_element()),
+                RunBy::You => out.push(you().into_any_element()),
+                RunBy::Agent => out.push(margin_line(theme).child(self.agent_who(block, &name, cx)).into_any_element()),
                 RunBy::Assisted => {
-                    out.push(margin_line(theme).child(ink("You")).into_any_element());
-                    out.push(margin_line(theme).child("with").child(self.agent_details(details_id, &name, AgentTrigger::MarkAndName, cx)).into_any_element());
+                    out.push(you().into_any_element());
+                    out.push(margin_line(theme).child("with").child(self.agent_who(block, &name, cx)).into_any_element());
                 }
                 RunBy::Jnana => out.push(margin_line(theme).child(div().font_weight(FontWeight::MEDIUM).child("Jnana")).into_any_element()),
             }
         }
-        let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        // The step: "c4 · step 6" in a code run, else "step 6"; its
-        // accessible label says it in full ("code run c4, step 6").
-        if let Some(a) = agent {
-            match a.step {
-                Some(step) => {
-                    let label = CodeRunStep::step_label(a.code_run.as_ref(), Some(step)).unwrap_or_default();
-                    let short = a.code_run.as_ref().map(CodeRunStep::margin_label).unwrap_or_else(|| format!("step {step}"));
-                    out.push(
-                        margin_line(theme)
-                            .child(
-                                Button::new(("terminal-step", block.id as usize))
-                                    .text()
-                                    .xsmall()
-                                    .accessibility_label(label)
-                                    .child(meta_text(div(), theme).text_color(theme.muted_foreground).underline().text_decoration_color(rule_color(theme)).child(short))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(TerminalEvent::ShowStep(step));
-                                    })),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                // A run's step with no page step: its numbers, as words.
-                None => {
-                    if let Some(run) = a.code_run.as_ref() {
-                        out.push(margin_line(theme).child(Label::new(run.margin_label()).text_color(theme.muted_foreground)).into_any_element());
-                    }
-                }
-            }
+        // When: the clock, and the run time beside it.
+        let ran = (block.mark != Mark::Running && !block.statements.is_empty()).then(|| {
+            h_flex()
+                .flex_none()
+                .gap(rems(0.2667))
+                .text_color(jnana_ui::Accent::RunTime.color(cx))
+                .child(div().flex_none().child("◷"))
+                .child(div().flex_none().child(prompt::duration(block.elapsed)))
+        });
+        if block.finished.is_some() || ran.is_some() {
+            out.push(
+                margin_line(theme)
+                    .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
+                    .children(ran)
+                    .into_any_element(),
+            );
         }
-        if let Some(a) = block.agent.as_ref() {
-            if a.dry_run {
-                out.push(margin_line(theme).child(tag("Dry run", theme.muted_foreground, None, true, theme)).into_any_element());
-            } else if let Some(how) = a.approved.as_ref().filter(|_| block.mark == Mark::Ok && a.always_allowed.is_none()) {
-                // Phase 18 QA N8: the board's two words fit the margin; the
-                // details stay in the outcome line under the result.
-                let ran = if how.starts_with("without asking") { "Ran without asking" } else { "Ran after your OK" };
-                out.push(margin_line(theme).child(tag(ran, theme.success, Some(jnana_ui::Tone::Success.tint(cx)), false, theme)).into_any_element());
-            }
-            if a.always_allowed.is_some() {
-                out.push(margin_line(theme).child(tag("Always allowed", theme.muted_foreground, None, false, theme)).into_any_element());
-            }
-        }
-        if let Some(at) = block.finished {
-            out.push(margin_line(theme).child(at.format("%H:%M:%S").to_string()).into_any_element());
-        }
-        if let Some(status) = self.block_status(block, cx) {
+        if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
         }
         out
     }
 
-    /// The status glyph and its words (7): ✓ green, × red, the spinner in
-    /// ink, the ochre ring while it waits on you, ⊘ when cancelled or not
-    /// run, ⊘ ochre when refused; a dry run's ↺ and "rolled back".
-    fn block_status(&self, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The agent in a margin: its bot badge opens AgentDetails; its name
+    /// shows its step on the Agent page (ShowStep), underlined dotted, with
+    /// the step in its accessible label ("code run c4, step 6"). A block
+    /// with no page step names the agent the same way, without the link.
+    fn agent_who(&self, block: &Block, name: &str, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let mark = self.agent_details(format!("terminal-agent-{}", block.id), name, AgentTrigger::Mark, cx);
+        let words = |d: gpui_kit::Div| d.flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(name.to_string());
+        let step = block.agent.as_ref().and_then(|a| a.step.map(|s| (s, CodeRunStep::step_label(a.code_run.as_ref(), Some(s)).unwrap_or_default())));
+        let name_el = match step {
+            Some((step, label)) => Button::new(("terminal-step", block.id as usize))
+                .text()
+                .xsmall()
+                .accessibility_label(format!("{name}, {label}"))
+                // The canvas draws it dotted; GPUI's underline is solid or
+                // wavy, so it is solid in the faint rule colour.
+                .child(words(meta_text(div(), theme)).underline().text_decoration_color(rule_color(theme)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(TerminalEvent::ShowStep(step));
+                }))
+                .into_any_element(),
+            None => words(div()).into_any_element(),
+        };
+        h_flex().flex_none().gap(rems(0.4)).items_center().child(mark).child(name_el).into_any_element()
+    }
+
+    /// The state line (phase 19): the spinner and time while it runs, the
+    /// ochre ring while it waits on you, ⊘ when refused, cancelled or not
+    /// run; otherwise its transaction state ([`block::txn_state`]):
+    /// ○ Uncommitted ochre, ✓ Committed or Autocommitted green, ↺ Rolled
+    /// back rose, × Failed and × Can't commit red, ○ In transaction with an
+    /// ochre ring and muted words.
+    fn block_status(&self, ix: usize, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
+        use block::TxnState;
         let theme = cx.theme();
         let glyph = |g: &'static str, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(g);
         let words = |t: String, c: Hsla| div().flex_none().text_color(c).child(t);
-        let time = prompt::duration(block.elapsed);
-        let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
         let waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
         let line = margin_line(theme);
         let line = match block.mark {
@@ -1430,15 +1581,28 @@ impl TerminalTab {
                 let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
                 line.child(Spinner::new().xsmall().color(theme.foreground)).child(words(prompt::duration(elapsed), theme.foreground))
             }
-            Mark::Ok if dry_run => line.child(glyph("↺", theme.muted_foreground)).child(words(format!("{time} · rolled back"), theme.muted_foreground)),
-            // A client command that sent nothing has no duration.
-            Mark::Ok if block.statements.is_empty() => return None,
-            Mark::Ok => line.child(glyph("✓", theme.success)).child(words(time, theme.muted_foreground)),
-            Mark::Error => line.child(glyph("×", theme.danger)).child(words(time, theme.muted_foreground)),
             Mark::Refused => line.child(glyph("⊘", theme.warning)).child(words("Refused".into(), theme.warning)),
             Mark::Cancelled => {
                 let not_run = block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
                 line.child(glyph("⊘", theme.muted_foreground)).child(words(if not_run { "Not run" } else { "Cancelled" }.into(), theme.muted_foreground))
+            }
+            Mark::Ok | Mark::Error => {
+                let state = self.block_txn(ix, block, cx).0?;
+                let (g, w) = match state {
+                    TxnState::Uncommitted => (theme.warning, theme.warning),
+                    TxnState::Committed | TxnState::Autocommitted => (theme.success, theme.success),
+                    TxnState::RolledBack => {
+                        let rose = jnana_ui::Accent::RolledBack.color(cx);
+                        (rose, rose)
+                    }
+                    TxnState::Failed | TxnState::CantCommit => (theme.danger, theme.danger),
+                    TxnState::InTransaction => (theme.warning, theme.muted_foreground),
+                };
+                let line = match state {
+                    TxnState::Uncommitted | TxnState::InTransaction => line.child(waiting_ring(theme)),
+                    _ => line.child(glyph(state.glyph(), g)),
+                };
+                line.child(words(state.words().into(), w))
             }
         };
         Some(line.into_any_element())
@@ -1474,15 +1638,10 @@ impl TerminalTab {
             );
         }
         let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
-        // Phase 18 QA N4 (board "you alone"): your unnamed queries go
-        // straight to the ❯; only a name you gave shows, with Rename (the
-        // block's ⋯ menu still renames any of them).
-        let title = block
-            .name
-            .as_ref()
-            .filter(|n| !(by == RunBy::You && n.by == block::NameBy::Jnana))
-            .map(|n| n.text.clone())
-            .filter(|_| agent.is_some() || !block.is_running());
+        // Phase 19: your statements show their name too, Jnana's generated
+        // one unless you gave one; BEGIN, COMMIT and ROLLBACK are never named.
+        let control = !block.statements.is_empty() && block.statements.iter().all(|s| crate::names::is_command(s));
+        let title = block.name.as_ref().filter(|_| !control).map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running());
         // The reason, unless it says the same as the name (board
         // TerminalRules); ran without asking, whose allowance it was.
         let mut reason = agent.map(|a| a.reason.clone()).filter(|r| !r.is_empty());
@@ -1540,10 +1699,10 @@ impl TerminalTab {
 
     /// An agent's note in the transcript (a saved-code step, canvas Code
     /// runs): the margin of an agent block, and "✓ {text}" in prose.
-    fn render_agent_note(&self, block: &Block, cx: &Context<Self>) -> AnyElement {
+    fn render_agent_note(&self, ix: usize, block: &Block, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let text = block.agent.as_ref().map(|a| a.reason.clone()).unwrap_or_default();
-        let margin = self.block_margin(block, RunBy::Agent, true, cx);
+        let margin = self.block_margin(ix, block, RunBy::Agent, true, cx);
         let (margin, folded) = if self.narrow() { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
         h_flex()
             .id(("terminal-note", block.id as usize))
@@ -1944,7 +2103,7 @@ impl Render for TerminalTab {
             if b.agent_note {
                 // The agent's note (a saved-code step): its margin, and
                 // "✓ Saved code …" in prose (one item, as every block).
-                transcript.push(self.render_agent_note(b, cx));
+                transcript.push(self.render_agent_note(ix, b, cx));
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }

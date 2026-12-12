@@ -1508,7 +1508,8 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
-        assert!(labels.iter().filter(|l| *l == "CC").count() >= 2, "a mark on each head of Claude Code: {labels:?}");
+        let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
+        assert!(marks >= 2, "a mark on each head of Claude Code: {labels:?}");
         assert!(labels.iter().filter(|l| l.starts_with("You allowed it")).count() >= 2, "the same stamp on two steps: {labels:?}");
         // Drawn, whether or not scrolled into view (the log follows its end).
         for ix in 0..6 {
@@ -1562,7 +1563,8 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| {
         let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
-        assert!(labels.iter().filter(|l| *l == "CC").count() >= 3, "a head per thread of Claude Code: {labels:?}");
+        let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
+        assert!(marks >= 3, "a head per thread of Claude Code: {labels:?}");
         assert!(labels.iter().any(|l| l == "asks you to run “Touch three”"), "the waiting hand-over: {labels:?}");
         for ix in 0..9 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");

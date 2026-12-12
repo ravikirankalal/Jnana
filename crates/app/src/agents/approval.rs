@@ -206,6 +206,18 @@ pub(super) fn transaction_control(stmt: &str, engine: jnana_db::Engine) -> bool 
     }
 }
 
+/// Phase 19: whether Jnana ends the agent's allowed write with COMMIT. An
+/// agent's statements manage their own transactions: each write runs in its
+/// own and commits when it is allowed, so the agent never gets a Commit
+/// bar. Not when the agent's own SQL ends or opens one (BEGIN, COMMIT,
+/// ROLLBACK…): that is its to end. Only where a write stays open: under
+/// Confirm commits, and on Oracle, which never autocommits; elsewhere the
+/// session already commits each statement by itself.
+pub(super) fn commits_on_allow(sql: &str, engine: jnana_db::Engine, confirms_commits: bool) -> bool {
+    let own = jnana_db::sql::split_statements(sql, engine).iter().any(|s| transaction_control(s, engine));
+    !own && (confirms_commits || engine == jnana_db::Engine::Oracle)
+}
+
 /// What the agent asked for, for a card that ended without running it:
 /// the write, its kind, and its dry run when there was one.
 struct Asked<'a> {
@@ -229,7 +241,7 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
                 "status": "declined",
                 "by": "user_on_card",
                 "card": what,
-                "message": format!("You were asked on the card{after}; the user chose Don't run at the {what}. Nothing was written."),
+                "message": format!("You were asked on the card{after}; the user chose Don't allow at the {what}. Nothing was written."),
             })
         }
         None => {
@@ -332,8 +344,14 @@ pub(super) async fn approve(
         let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, &profile, kind)?.to_string();
         Some((agent, kind, since))
     });
+    // Phase 19 (option 3): one connection holds one transaction. While the
+    // user's is open in the tab, the agent's write can't run in its own: no
+    // shortcut (Always allow, Read and write) runs it; it waits on the card,
+    // whose Allow stays off until the user commits or rolls back.
+    let held = txn_open;
     if let Some((agent, kind, since)) = always
         && procedural_reason(sql, engine).is_none()
+        && !held
     {
         let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
         let file = args.get("_no_dry_run").is_some();
@@ -357,7 +375,7 @@ pub(super) async fn approve(
     }
     // Read and write: no question, but every write still dry-runs first;
     // a dry run that fails stops it.
-    if access == Some(AgentAccess::ReadWrite) && procedural.is_none() {
+    if access == Some(AgentAccess::ReadWrite) && procedural.is_none() && !held {
         if let Some(why) = &no_dry_run {
             // Said plainly (live MariaDB retest: a DROP ran with nothing
             // said about why no dry run or question came first).
@@ -412,11 +430,19 @@ pub(super) async fn approve(
         },
     };
     cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(Some(dry.clone()))));
-    // The real run. On Production it commits in the same step, unless a
-    // transaction was already open (that one stays the user's to end).
-    let commits = production && !txn_open;
+    // The real run (phase 19): Allow runs it in its own transaction and
+    // commits it, on every connection; while the user's transaction is open
+    // the card holds it (Allow off) until it ends.
+    let commits = commits_on_allow(sql, engine, confirms_commits);
+    let is_code = procedural.is_some();
     cx.update_window(t.window, |_, window, cx| {
-        tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx))
+        tab.update(cx, |tab, cx| {
+            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx)?;
+            if is_code {
+                tab.set_approval_code_block(cx);
+            }
+            Ok::<(), String>(())
+        })
     })
     .map_err(window_gone)?
     .map_err(tab_refusal)?;
@@ -428,13 +454,13 @@ pub(super) async fn approve(
             && cx.update(|cx| tab.read(cx).approval_summary().is_some_and(|s| s.question.is_some())),
         None => false,
     };
-    let wanted = wants(&dry, &title);
+    let wanted = if held { format!("It waits for your Commit or Roll back in {title}") } else { wants(&dry, &title) };
     set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     match answer(tab, args, cx).await {
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
             how: if production { format!("you typed {name}") } else { "approved by you".into() },
-            commit: commits && confirms_commits,
+            commit: commits,
             question_shown,
             kind: write_kind,
             dry: dry_said,
@@ -455,7 +481,7 @@ pub(super) async fn approve(
             });
             Ok(Approval::Approved {
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
-                commit: false,
+                commit: commits,
                 question_shown,
                 kind: Some(kind),
                 dry: dry_said,

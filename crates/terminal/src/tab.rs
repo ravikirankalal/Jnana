@@ -13,7 +13,6 @@
 
 mod allow;
 mod approval;
-mod write_rows;
 mod code_run;
 mod collab;
 mod dry_undo;
@@ -149,6 +148,8 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 const RUN_TICK: Duration = Duration::from_millis(100);
 /// How often the open transaction's age repaints.
 const TXN_TICK: Duration = Duration::from_secs(1);
+/// How long the result's copy button says "Copied as TSV" (phase 19).
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// How long the terminal's own connection may take to open (or its
 /// connection to connect first) before it fails with the reason; a wait
 /// for the keychain doesn't count. Under the agent tools' 30 s so an
@@ -343,6 +344,11 @@ pub struct TerminalTab {
     /// psql: text typed before a meta-command goes back to the prompt.
     put_back: Option<String>,
     copy_format: CopyFormat,
+    /// Phase 19: TSV and CSV copy with their header row (the menu's toggle).
+    copy_header: bool,
+    /// The result just copied with its button or ⌘C: its block, when, and
+    /// the format, for "Copied as TSV" (1.5 s).
+    copied: Option<(u64, std::time::Instant, CopyFormat)>,
     copy_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     search: Option<(Entity<HistorySearch>, Subscription)>,
     /// The last finished run: mark, time, when.
@@ -498,6 +504,8 @@ impl TerminalTab {
             last_confirm: None,
             put_back: None,
             copy_format: CopyFormat::default(),
+            copy_header: true,
+            copied: None,
             copy_menu: None,
             search: None,
             last_run: None,
@@ -1468,6 +1476,9 @@ impl TerminalTab {
     fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
         let has_text_selection = !self.editor.read(cx).selected_text().to_string().is_empty();
         match self.selected {
+            // Phase 19: a block with a result copies it at once in the
+            // chosen format, as the result's ⎘ does.
+            Some(ix) if !has_text_selection && self.blocks.get(ix).is_some_and(Block::has_result) => self.copy_result(ix, cx),
             Some(ix) if !has_text_selection => self.open_copy_menu(ix, None, window, cx),
             _ => cx.propagate(),
         }
@@ -1479,9 +1490,48 @@ impl TerminalTab {
         if let CopyPart::Result(f) | CopyPart::Both(f) = part {
             self.copy_format = f;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(block.copy(part)));
+        cx.write_to_clipboard(ClipboardItem::new_string(block.copy_with(part, self.copy_header)));
         self.copy_menu = None;
         cx.notify();
+    }
+
+    /// The result's ⎘ (phase 19): copies block `ix`'s result in the chosen
+    /// format; the button says "Copied as TSV" for 1.5 s.
+    pub fn copy_result(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let format = self.copy_format;
+        self.copy(ix, CopyPart::Result(format), cx);
+        let Some(id) = self.blocks.get(ix).map(|b| b.id) else { return };
+        self.copied = Some((id, std::time::Instant::now(), format));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |t, cx| {
+                if t.copied.is_some_and(|(b, at, _)| b == id && at.elapsed() >= COPIED_FOR) {
+                    t.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The format the result's ⎘ copies in; Include header row.
+    pub fn set_copy_format(&mut self, format: CopyFormat, cx: &mut Context<Self>) {
+        self.copy_format = format;
+        cx.notify();
+    }
+
+    pub fn copy_header(&self) -> bool {
+        self.copy_header
+    }
+
+    pub fn toggle_copy_header(&mut self, cx: &mut Context<Self>) {
+        self.copy_header = !self.copy_header;
+        cx.notify();
+    }
+
+    /// Block `id`'s result was just copied: in which format.
+    pub fn just_copied(&self, id: u64) -> Option<CopyFormat> {
+        self.copied.filter(|(b, at, _)| *b == id && at.elapsed() < COPIED_FOR).map(|(.., f)| f)
     }
 
     pub fn copy_format(&self) -> CopyFormat {

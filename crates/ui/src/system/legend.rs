@@ -60,7 +60,8 @@ mod tests {
         harness::look(cx, window, |window, _| {
             let mut labels = harness::labels(window);
             labels.sort();
-            assert_eq!(labels, ["CC", "Claude Code", "Co", "Codex", "Jnana, for the agent", "Your answer"]);
+            // The marks are bot faces now (phase 19): only the words are labels.
+            assert_eq!(labels, ["Claude Code", "Codex", "Jnana, for the agent", "Your answer"]);
         });
     }
 }
