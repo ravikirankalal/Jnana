@@ -1816,16 +1816,19 @@ impl TerminalTab {
                 .font_family(theme.font_family.clone())
                 .text_size(rems(META_SIZE))
                 .when(copy.gone, |d| d.child(waiting_ring(theme).border_color(theme.muted_foreground)))
-                .children(mark)
+                .children(mark.map(|m| div().flex_none().child(m)))
                 .child(div().flex_1().min_w_0().truncate().child(StyledText::new(text).with_highlights(highlights)))
                 // The agent's state ("Working · step 21", "Code run c4
                 // completed", "stopped by you"), pushed by the app; while a
                 // run lives here, its own state in words.
                 .children(run_state)
-                .children(self.agent_chip.as_ref().filter(|_| connected && self.collab.code_run.is_none()).map(|c| jnana_ui::agent_status::agent_chip(c, cx)))
+                // QA pass 4 (I08): the state, chips and buttons keep their
+                // width and the sentence gives way first; narrow, the
+                // access words go (the Agent page still says them).
+                .children(self.agent_chip.as_ref().filter(|_| connected && self.collab.code_run.is_none()).map(|c| div().flex_none().child(jnana_ui::agent_status::agent_chip(c, cx))))
                 // What you always allow here: the agent's chip, then yours.
-                .children(if connected { self.render_allow_chips(cx) } else { Vec::new() })
-                .children(access.map(|a| div().flex_none().text_color(theme.muted_foreground).child(a)))
+                .children(if connected { self.render_allow_chips(cx).into_iter().map(|c| div().flex_none().child(c)).collect() } else { Vec::new() })
+                .children(access.filter(|_| !self.narrow()).map(|a| div().flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(a)))
                 // 17c (decision 22): while a code run lives here, its Stop
                 // (one click, as today) in place of Stop statement; the app
                 // stops the run, which cancels its statement here.
