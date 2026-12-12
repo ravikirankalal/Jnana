@@ -905,6 +905,8 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             {
                 line.push_str(&format!(" ({words})"));
             }
+            // QA pass 5 (A09): after a late answer, when its step ran.
+            line.push_str(&last_ran_words(run).unwrap_or_default());
             (e.at, line)
         }),
     };
@@ -953,7 +955,7 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
         // N9 (Phase 18 QA): never a plain "Completed · 1 done" when steps
         // failed: every count that isn't zero, as the agent was told.
         false => match run_tally_words(run) {
-            Some(words) => format!("{} · {words}", e.outcome),
+            Some(words) => format!("{} · {words}{}", e.outcome, last_ran_words(run).unwrap_or_default()),
             None => e.outcome.clone(),
         },
     });
@@ -969,6 +971,15 @@ fn run_tally_words(run: &Run) -> Option<String> {
         true => Some(count_words(&c)),
         false => tally_words(&c),
     }
+}
+
+/// ", last ran 17:12": when a step was answered after the run ended, the
+/// time it ran, so the run's (true) end time doesn't read as wrong next to
+/// a later step (QA pass 5, A09). `None` in every other case.
+pub(crate) fn last_ran_words(run: &Run) -> Option<String> {
+    let ended = run.ended.as_ref()?.at;
+    let last = run.steps.iter().filter_map(|s| s.ended).max()?;
+    (run.answered_late && last > ended).then(|| format!(", last ran {}", crate::agent_status::clock(last)))
 }
 
 /// "1 done, 2 failed": the counts that aren't zero, when some step did not
@@ -1078,6 +1089,9 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
             }),
             not_run,
             told: run.ended.as_ref().map(|e| e.answer.clone()),
+            // Fields added later (query-owner's last_ran, QA pass 5) are
+            // filled in when they land.
+            ..Default::default()
         }
     };
     ActivityRuns::set(cx, id, summary);
@@ -1147,12 +1161,22 @@ pub(crate) fn agent_mode_answered(name: &str, program: &str, yes: bool, cx: &mut
     }
 }
 
+/// A step answered after its run ended ends now: the time it ran (a late
+/// Allow) or was declined, for "last ran 17:12" (QA pass 5, A09).
+fn stamp_late(s: &mut Step, late: bool) {
+    if late {
+        s.ended = Some(Local::now());
+    }
+}
+
 fn mark_agent_mode_answered(r: &mut CodeRuns, name: &str, program: &str, end: StepEnd) -> Vec<CodeRunId> {
     let mut ids = Vec::new();
     for run in r.runs.iter_mut().filter(|run| run.agent == name || run.client_name == program) {
         let mut hit = false;
+        let late = run.ended.is_some();
         for s in run.steps.iter_mut().filter(|s| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("needs")).and_then(Value::as_str) == Some("agent_mode")) {
             s.end = Some(end);
+            stamp_late(s, late);
             if end == StepEnd::Done {
                 s.error = None;
             }
@@ -1173,8 +1197,10 @@ fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: O
     let mut ids = Vec::new();
     for run in r.runs.iter_mut() {
         let paused_on = |s: &Step| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("request")).and_then(Value::as_str) == Some(request);
+        let late = run.ended.is_some();
         if let Some(s) = run.steps.iter_mut().find(|s| paused_on(s)) {
             s.end = Some(end);
+            stamp_late(s, late);
             s.error = error.clone();
             if s.page_step.is_none() {
                 s.page_step = page;
@@ -1189,8 +1215,10 @@ fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: O
 fn mark_answered(r: &mut CodeRuns, connection: Uuid, page: u32, end: StepEnd) -> Vec<CodeRunId> {
     let mut ids = Vec::new();
     for run in r.runs.iter_mut().filter(|run| run.connections.contains(&connection)) {
+        let late = run.ended.is_some();
         if let Some(s) = run.steps.iter_mut().find(|s| s.page_step == Some(page) && s.end == Some(StepEnd::Waiting)) {
             s.end = Some(end);
+            stamp_late(s, late);
             run.answered_late |= run.ended.is_some();
             ids.push(run.id);
         }
@@ -1342,7 +1370,13 @@ mod tests {
         let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 5 })));
         assert_eq!(mark_request_answered(&mut runs, "r9", end, error, page), vec![CodeRunId(49)]);
         assert_eq!(run_tally_words(&runs.runs[0]).as_deref(), Some("1 done"));
-        assert_eq!(run_head_words(&runs.runs[0]).1.as_deref(), Some("Completed · 1 done"));
+        // QA pass 5: the time it ran, after the run's (true) end.
+        let ended = runs.runs[0].ended.as_ref().unwrap().at;
+        let ran = ended + chrono::Duration::minutes(1);
+        runs.runs[0].steps[0].ended = Some(ran);
+        let last = format!(", last ran {}", crate::agent_status::clock(ran));
+        assert_eq!(last_ran_words(&runs.runs[0]).as_deref(), Some(last.as_str()));
+        assert_eq!(run_head_words(&runs.runs[0]).1, Some(format!("Completed · 1 done{last}")));
         // A run whose steps all ended done in time keeps its plain outcome.
         let mut plain = test_run(50);
         plain.steps = vec![test_step(1, "run", Some(StepEnd::Done))];

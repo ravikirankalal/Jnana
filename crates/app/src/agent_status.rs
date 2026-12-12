@@ -58,7 +58,7 @@ pub struct Status {
     pub rail_aria: String,
 }
 
-fn clock(at: DateTime<Local>) -> String {
+pub(crate) fn clock(at: DateTime<Local>) -> String {
     at.format("%H:%M").to_string()
 }
 
