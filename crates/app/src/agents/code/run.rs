@@ -210,7 +210,14 @@ impl Run {
                     v["block"] = json!(b);
                 }
                 if let Some(e) = &s.error {
-                    v["error"] = e.clone();
+                    // One numbering in an answer, the run's (QA pass 4): a
+                    // tool's answer carries the Agent page's step, which
+                    // the run's `step` would contradict.
+                    let mut e = e.clone();
+                    if let Some(o) = e.as_object_mut() {
+                        o.remove("step");
+                    }
+                    v["error"] = e;
                 }
                 v
             })

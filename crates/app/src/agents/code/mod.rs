@@ -999,6 +999,19 @@ mod tests {
         assert!(a["not_run"][0].as_str().unwrap().starts_with("Step 2 (run) was cancelled"));
     }
 
+    /// QA pass 4 (c21): an answer numbers steps the run's way only; the
+    /// Agent page's step in a tool's answer is not repeated in `not_done`.
+    #[test]
+    fn not_done_uses_the_runs_numbering() {
+        let mut run = test_run(21);
+        let mut declined = test_step(6, "delete_file", Some(StepEnd::Declined));
+        declined.error = Some(json!({ "status": "declined", "step": 7, "path": "tmp2.sql" }));
+        run.steps = vec![declined];
+        let s = run.steps_json();
+        assert_eq!(s["not_done"][0]["step"], json!(6));
+        assert_eq!(s["not_done"][0]["error"], json!({ "status": "declined", "path": "tmp2.sql" }));
+    }
+
     /// QA pass 3: one count. Completed: every step, a declined one too;
     /// stopped: the steps that ran, and the approved outcome copy.
     #[test]
