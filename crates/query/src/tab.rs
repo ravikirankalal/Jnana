@@ -49,7 +49,7 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql};
+use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql, quoted_ident_ranges};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -1965,17 +1965,30 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Colours multi-word clauses the grammar does not know, for the tab's engine.
+    /// Colours multi-word clauses the grammar does not know, for the tab's
+    /// engine, and puts double-quoted identifiers back in ink: the grammar
+    /// (tree-sitter-sequel) parses `"Quoted"` as a literal, so the theme
+    /// gives it the string colour. Single-quoted strings keep it, and so do
+    /// MySQL's double-quoted strings (the tokenizer reads them as strings).
     fn mark_extra_keywords(&self, cx: &mut Context<Self>) {
         const MAX_BYTES: usize = 256 * 1024;
         let engine = self.engine(cx);
         let text = self.editor.read(cx).value();
         let Some(style) = cx.theme().highlight_theme.style("keyword") else { return };
-        let marks = match engine {
-            Some(engine) if text.len() <= MAX_BYTES => extra_keyword_ranges(&text, engine),
-            _ => Vec::new(),
+        let ink = gpui_kit::HighlightStyle { color: Some(cx.theme().foreground), ..Default::default() };
+        let (marks, quoted) = if text.len() <= MAX_BYTES {
+            let marks = engine.map(|e| extra_keyword_ranges(&text, e)).unwrap_or_default();
+            // Without a connection, SQL's standard: "x" is an identifier.
+            (marks, quoted_ident_ranges(&text, engine.unwrap_or(Engine::Postgres)))
+        } else {
+            (Vec::new(), Vec::new())
         };
-        self.keyword_marks.set(marks.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
+        let decorations = marks
+            .into_iter()
+            .map(|r| TextDecoration::new(r, style))
+            .chain(quoted.into_iter().map(|r| TextDecoration::new(r, ink)))
+            .collect();
+        self.keyword_marks.set(decorations, cx);
     }
 
     /// The editor lost focus: its completion overlay and the suggestions go.
