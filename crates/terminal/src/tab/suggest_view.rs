@@ -48,7 +48,8 @@ impl TerminalTab {
                 .flex_none()
                 .items_center()
                 .font_family(theme.mono_font_family.clone())
-                .text_size(theme.mono_font_size)
+                // The prompt's type (phase 18: the query's mono 14).
+                .text_size(super::view::query_type(theme).0)
                 .whitespace_nowrap();
             let mut from = 0;
             let strong = model.is_strong();

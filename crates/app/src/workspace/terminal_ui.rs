@@ -324,11 +324,6 @@ impl Workspace {
                 let connection = tab.read(cx).connection();
                 self.show_agent_step(connection, *step, window, cx);
             }
-            // A block's agent label: the step selected, its exact answer open.
-            TerminalEvent::ShowStepAnswer(step) => {
-                let connection = tab.read(cx).connection();
-                self.show_agent_step_answer(connection, *step, window, cx);
-            }
             TerminalEvent::SetAgentMode(on) => {
                 let connection = tab.read(cx).connection();
                 self.set_agent_mode(connection, *on, cx);
@@ -431,6 +426,9 @@ impl Workspace {
                 });
                 Tab::new()
                     .group(group.clone())
+                    // Never squeezed to "T" in a narrow window (QA pass 3,
+                    // 42): it keeps its icon and name, and the strip scrolls.
+                    .flex_none()
                     // 12px, as a child: the kit's own label is always text_sm.
                     .child(jnana_ui::tab_label(title.clone()))
                     .aria_label(title)

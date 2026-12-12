@@ -199,6 +199,18 @@ pub fn extra_keyword_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<std::ops
     engine.dialect().extra_keyword_ranges(sql)
 }
 
+/// Byte ranges of double-quoted identifiers (`"Quoted"`), which the
+/// editor's grammar colours as strings: they stay in ink. Backticks and
+/// MySQL's double-quoted strings are left alone (the grammar already reads
+/// backticks as names; MySQL's `"x"` is a string).
+pub fn quoted_ident_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<std::ops::Range<usize>> {
+    jnana_db::sql::tokenize(sql, engine)
+        .into_iter()
+        .filter(|t| t.kind == jnana_db::sql::TokenKind::QuotedIdent && sql[t.start..].starts_with('"'))
+        .map(|t| t.start..t.end)
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Sorting
 // ---------------------------------------------------------------------------
@@ -455,6 +467,15 @@ impl RunTally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_quoted_identifiers_stay_in_ink_strings_do_not() {
+        use jnana_db::Engine;
+        let sql = "select \"Quoted\", 'text', `tick` from t";
+        let q = quoted_ident_ranges(sql, Engine::Postgres);
+        assert_eq!(q.iter().map(|r| &sql[r.clone()]).collect::<Vec<_>>(), ["\"Quoted\""], "not the single-quoted string");
+        assert!(quoted_ident_ranges("select \"text\"", Engine::MySql).is_empty(), "MySQL's \"x\" is a string");
+    }
 
     #[test]
     fn table_queries_quote_and_limit_per_engine() {

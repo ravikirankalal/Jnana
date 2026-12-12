@@ -4,6 +4,7 @@
 //! agents' tools call these methods.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Context, Window};
 use jnana_db::{HistoryEntry, Runner};
@@ -33,6 +34,13 @@ pub(crate) struct Collab {
     /// The user's answers, each drawn as one line after block `.0`
     /// (`None`: before the first block).
     pub answers: Vec<(Option<u64>, super::approval::AnswerLine)>,
+    /// An answer that lets the agent's next statement run, until its block
+    /// starts and it goes under that block.
+    pub pending_answer: Option<super::approval::AnswerLine>,
+    /// The code-run step an approved statement was asked in, with its step
+    /// number: its run keeps the "cN · step M" tag even when the code run
+    /// ended while the card waited (QA pass 2).
+    pub approved_code_run: Option<(Option<u32>, CodeRunStep)>,
     /// The last dry run's outcome, for the real run's card.
     pub last_dry: Option<super::approval::DryRun>,
     /// The real run's card shows the rows its dry run read.
@@ -55,9 +63,79 @@ pub(crate) struct Collab {
 /// The agent's input line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLine {
+    /// The whole statement, final from the start: typing only reveals it.
     pub text: String,
     /// Recalled from history (⌃R): the line says so, with whose it was.
     pub from_history: Option<RunBy>,
+    /// How much of `text` shows (bytes, on a char boundary): all of it once
+    /// typed (phase 18, 14).
+    pub shown: usize,
+    /// When it began typing in, while it still types.
+    pub typing_since: Option<Instant>,
+    /// Its title and reason, shown whole from the first frame.
+    pub title: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// One frame (phase 18, 14).
+pub(crate) const TYPING_FRAME: Duration = Duration::from_millis(16);
+
+/// How long every agent statement takes to type in, whatever its length
+/// (the user's decision: "two seconds for every query"), its characters
+/// spread evenly over it.
+pub(crate) const TYPING_TIME: Duration = Duration::from_secs(2);
+
+impl AgentLine {
+    /// A line shown whole at once.
+    pub fn new(text: String, from_history: Option<RunBy>) -> Self {
+        let shown = text.len();
+        Self { text, from_history, shown, typing_since: None, title: None, reason: None }
+    }
+
+    /// A line that types in from nothing, from `now`.
+    pub(crate) fn typing(text: String, from_history: Option<RunBy>, now: Instant) -> Self {
+        if text.is_empty() {
+            return Self::new(text, from_history);
+        }
+        Self { shown: 0, typing_since: Some(now), ..Self::new(text, from_history) }
+    }
+
+    /// Whether all of it shows.
+    pub fn is_typed(&self) -> bool {
+        self.shown >= self.text.len()
+    }
+
+    /// The part that shows now.
+    pub fn shown_text(&self) -> &str {
+        &self.text[..self.shown.min(self.text.len())]
+    }
+
+    /// Shows what the clock says is typed by `now` (QA: by the time since
+    /// it began, not by ticks, so a slow frame never holds the text back
+    /// from the run that follows on the same clock). True while it still
+    /// types.
+    pub(crate) fn catch_up(&mut self, now: Instant) -> bool {
+        let Some(since) = self.typing_since else {
+            return false;
+        };
+        let chars = self.text.chars().count() as u128;
+        let elapsed = now.saturating_duration_since(since).as_millis();
+        let typed = (chars * elapsed / TYPING_TIME.as_millis()) as usize;
+        self.shown = self.text.char_indices().nth(typed).map_or(self.text.len(), |(i, _)| i);
+        if self.is_typed() {
+            self.typing_since = None;
+        }
+        !self.is_typed()
+    }
+
+    /// The typing time left at `now`.
+    pub fn typing_left(&self, now: Instant) -> Duration {
+        match self.typing_since {
+            // One frame more, so the whole statement paints before it runs.
+            Some(since) if !self.is_typed() => (TYPING_TIME + TYPING_FRAME).saturating_sub(now.saturating_duration_since(since)),
+            _ => Duration::ZERO,
+        }
+    }
 }
 
 /// A pending ask to run.
@@ -152,7 +230,7 @@ impl TerminalTab {
     pub fn reveal_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         self.select_block(ix, cx);
         if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix + super::view::FIRST_BLOCK_ITEM);
+            self.aim_at_block(ix);
         }
     }
 
@@ -180,13 +258,49 @@ impl TerminalTab {
     }
 
     /// Shows the agent's next input on its own line (the user's prompt is
-    /// left alone).
+    /// left alone). It types in (phase 18, 14, the user's decision): every
+    /// statement over 2 s, its characters spread evenly, the text final
+    /// from the start; at once only under reduced motion.
+    /// [`Self::agent_line_typing_left`] says how long to wait before
+    /// running it; [`Self::describe_agent_line`] adds its title and reason.
     pub fn show_agent_line(&mut self, text: &str, from_history: Option<RunBy>, cx: &mut Context<Self>) {
-        if self.agent.is_some() {
-            self.collab.line = Some(AgentLine { text: text.to_string(), from_history });
-            self.scroll.scroll_to_bottom();
+        if self.agent.is_none() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.collab.line = Some(if cx.reduce_motion() {
+            AgentLine::new(text.to_string(), from_history)
+        } else {
+            // Drawn frame by frame from the clock ([`Self::type_agent_line`]).
+            AgentLine::typing(text.to_string(), from_history, now)
+        });
+        self.follow(cx);
+        cx.notify();
+    }
+
+    /// The agent line's title and reason, shown whole at once above the
+    /// statement as it types (the step's name and the agent's reason).
+    pub fn describe_agent_line(&mut self, title: Option<&str>, reason: Option<&str>, cx: &mut Context<Self>) {
+        let clean = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let Some(line) = self.collab.line.as_mut() {
+            line.title = clean(title);
+            line.reason = clean(reason);
             cx.notify();
         }
+    }
+
+    /// Before each frame: the agent's line shows what is typed by now; true
+    /// while it still types (the view asks for the next frame).
+    pub(super) fn type_agent_line(&mut self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.collab.line.as_mut().is_some_and(|l| l.catch_up(now))
+    }
+
+    /// How long the agent's line still types (zero when it shows whole):
+    /// the agent's run waits for it, so a statement runs only once typed.
+    pub fn agent_line_typing_left(&self) -> Duration {
+        let now = self.clock.now();
+        self.collab.line.as_ref().map_or(Duration::ZERO, |l| l.typing_left(now))
     }
 
     /// Marks the agent's next run: a dry run, or a write the user approved.
@@ -215,7 +329,9 @@ impl TerminalTab {
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         let mark = std::mem::take(&mut self.collab.mark);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run: self.collab.code_run.clone() });
+        let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);
+        let code_run = self.collab.code_run.clone().or(approved_run);
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -281,7 +397,7 @@ impl TerminalTab {
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
         self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone() });
         self.set_input(&text, window, cx);
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
         Ok(())
     }
@@ -318,6 +434,12 @@ impl TerminalTab {
             let text = self.input(cx);
             self.submit(&text, window, cx);
         } else {
+            // QA pass 2: the decline leaves a trace in the transcript, what
+            // was not run and that the user chose so.
+            if let Some(ask) = self.collab.ask.as_ref() {
+                let text = declined_ask_line(&ask.name, &ask.asked, &super::approval::now());
+                self.add_answer(super::approval::AnswerLine { text, declined: true });
+            }
             self.end_ask(AskOutcome::Declined);
             self.set_input("", window, cx);
             cx.notify();
@@ -354,6 +476,9 @@ impl TerminalTab {
             None => RunBy::You,
         };
         block.run_by = by;
+        if by == RunBy::Agent {
+            self.place_pending_answer(block.id);
+        }
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
         // the app gave for it.
@@ -501,9 +626,30 @@ pub(crate) fn sql_key(sql: &str) -> String {
     one_line(sql).trim_end_matches(|c: char| c == ';' || c.is_whitespace()).to_string()
 }
 
+/// The transcript's line for an ask the user declined: what was not run
+/// (its name, else its statement on one line, shortened) and when.
+fn declined_ask_line(name: &str, asked: &str, time: &str) -> String {
+    const MAX: usize = 60;
+    let what = if name.is_empty() {
+        let sql = sql_key(asked);
+        if sql.chars().count() > MAX { format!("{}…", sql.chars().take(MAX).collect::<String>()) } else { sql }
+    } else {
+        format!("\u{201c}{name}\u{201d}")
+    };
+    format!("Not run. You chose Don't run · {what} · {time}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Ask, AskOutcome, Collab, one_line};
+
+    #[test]
+    fn a_declined_ask_says_what_was_not_run() {
+        assert_eq!(super::declined_ask_line("Count", "SELECT 1;", "15:00"), "Not run. You chose Don't run · \u{201c}Count\u{201d} · 15:00");
+        assert_eq!(super::declined_ask_line("", "SELECT 1\n  FROM t;", "15:00"), "Not run. You chose Don't run · SELECT 1 FROM t · 15:00");
+        let long = format!("SELECT {}", "x".repeat(100));
+        assert!(super::declined_ask_line("", &long, "15:00").contains("…"));
+    }
 
     #[test]
     fn inputs_match_whatever_their_spacing() {
@@ -531,6 +677,60 @@ mod tests {
         assert_eq!(c.ask_open_for("SELECT 1"), Some(Some(2)));
         assert_eq!(c.take_ask_outcome(), Some(AskOutcome::Declined));
         assert_eq!(c.ask_open_for("SELECT 1"), None, "taken: the same statement asks anew");
+    }
+
+    #[test]
+    fn every_statement_types_in_over_two_seconds_whatever_its_length() {
+        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
+        use std::time::Duration;
+        let start = std::time::Instant::now();
+        for len in [1usize, 26, 400, 5_000] {
+            let text = "x".repeat(len);
+            let mut line = AgentLine::typing(text.clone(), None, start);
+            assert_eq!(line.typing_left(start), TYPING_TIME + TYPING_FRAME, "{len}: 2 s, and one frame to paint all of it");
+            line.catch_up(start + Duration::from_secs(1));
+            assert_eq!(line.shown, len / 2, "{len}: half of it at 1 s, spread evenly");
+            assert!(line.catch_up(start + TYPING_TIME - Duration::from_millis(1)), "{len}: still typing just before 2 s");
+            assert!(!line.catch_up(start + TYPING_TIME), "{len}: all of it at 2 s");
+            assert_eq!(line.shown_text(), text);
+        }
+    }
+
+    #[test]
+    fn typing_reveals_the_final_text_on_char_boundaries() {
+        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
+        let text = "SELECT 'café' FROM ünïcode_tab WHERE x = 1;".to_string();
+        let start = std::time::Instant::now();
+        let mut line = AgentLine::typing(text.clone(), None, start);
+        assert!(line.catch_up(start), "still typing at 0 ms");
+        assert_eq!(line.shown_text(), "", "0 ms: the line opens, caret only");
+        let mut frames = 0;
+        let mut last = 0;
+        let mut at = start;
+        loop {
+            at += TYPING_FRAME;
+            let more = line.catch_up(at);
+            frames += 1;
+            assert!(line.shown >= last, "it never goes back");
+            assert!(text.starts_with(line.shown_text()), "the text is never altered");
+            last = line.shown;
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(line.shown_text(), text);
+        assert!(line.is_typed());
+        assert_eq!(line.typing_left(at), std::time::Duration::ZERO);
+        assert_eq!(frames, TYPING_TIME.as_millis().div_ceil(TYPING_FRAME.as_millis()) as usize, "over 2 s of frames");
+        // A slow frame (a debug build, a busy machine) jumps to what the
+        // clock says, never behind the run.
+        let mut slow = AgentLine::typing(text.clone(), None, start);
+        slow.catch_up(start + std::time::Duration::from_millis(1_000));
+        assert!(slow.shown_text().chars().count() >= 20, "1 s: about half");
+        assert!(!slow.catch_up(start + std::time::Duration::from_millis(2_500)), "past its time: all of it");
+        assert_eq!(slow.shown_text(), text);
+        let whole = AgentLine::new(text.clone(), None);
+        assert!(whole.is_typed(), "shown whole at once (reduced motion, a card)");
     }
 
     #[test]

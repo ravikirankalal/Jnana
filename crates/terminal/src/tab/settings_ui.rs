@@ -221,15 +221,18 @@ impl TerminalTab {
         let theme = cx.theme();
         let (short, _) = settings::changed_words(self.changed_settings());
         let tip_title: SharedString = format!("Terminal settings for {}", self.title).into();
+        // QA pass 2: narrow, the icon alone (its tooltip names it).
+        let narrow = self.narrow();
         div()
             .id("terminal-settings-tip")
             .flex()
+            .flex_none()
             .child(
                 Button::new("terminal-settings")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(AppIcon::Settings))
-                    .label("Settings")
+                    .when(!narrow, |b| b.label("Settings"))
                     .selected(self.sheet.is_some())
                     .accessibility_label(tip_title.clone())
                     .when(!short.is_empty(), |b| b.child(div().text_xs().text_color(theme.warning).child(short)))

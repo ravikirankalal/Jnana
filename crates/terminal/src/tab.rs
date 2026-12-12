@@ -85,9 +85,6 @@ pub enum TerminalEvent {
     OpenTerminalPreferences,
     /// A block's Step chip: show that step of the agent (phase 9).
     ShowStep(u32),
-    /// The agent's label on a block of step N: the Agent page with that
-    /// step selected and its exact answer open (canvas agent activity).
-    ShowStepAnswer(u32),
     /// The header's Agent mode switch was flipped (phase 9).
     SetAgentMode(bool),
     /// The user released the agent on the strip (14i, 14l): the terminal
@@ -321,6 +318,13 @@ pub struct TerminalTab {
     offline: offline::OfflineState,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
+    scroll_aimed: bool,
+    /// The app's clock (the executor's: tests drive it), for the agent's
+    /// typing.
+    clock: gpui_kit::BackgroundExecutor,
+    /// Each result surface's sideways scroll, by block id.
+    result_scrolls: RefCell<HashMap<u64, ScrollHandle>>,
     link: Link,
     /// When the current connect began (reset while the keychain waits),
     /// and the watch that fails it past [`CONNECT_TIMEOUT`].
@@ -454,7 +458,7 @@ impl TerminalTab {
                 if matches!(e, InputEvent::Change) {
                     this.ask_input_changed(cx);
                     this.suggest_typed(cx);
-                    this.scroll.scroll_to_bottom();
+                    this.reveal_foot();
                     cx.notify();
                 }
             }),
@@ -480,6 +484,9 @@ impl TerminalTab {
             offline: Default::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            scroll_aimed: false,
+            clock: cx.background_executor().clone(),
+            result_scrolls: RefCell::default(),
             link: Link::Closed,
             connect_since: None,
             connect_watch: None,
@@ -522,7 +529,9 @@ impl TerminalTab {
             auto_commit: None,
             _subscriptions: subscriptions,
         };
-        this.scroll.scroll_to_bottom();
+        // A new terminal starts at the top (nothing to scroll); a restored
+        // one opens at its foot, the prompt in view.
+        this.follow(cx);
         if !restored {
             this.ensure_open(cx);
         }
@@ -1410,10 +1419,41 @@ impl TerminalTab {
 
     pub fn step_block(&mut self, up: bool, cx: &mut Context<Self>) {
         self.selected = block::step_selection(self.selected, self.blocks.len(), up);
-        if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
+        match self.selected {
+            // ⌘↓ onto the last block also brings the prompt under it into
+            // view (phase 18, 13).
+            Some(ix) if !up && ix + 1 == self.blocks.len() => self.reveal_foot(),
+            Some(ix) => self.aim_at_block(ix),
+            None => {}
         }
         cx.notify();
+    }
+
+    /// Block `id`'s result surface's sideways scroll (kept across frames).
+    pub(crate) fn result_scroll(&self, id: u64) -> ScrollHandle {
+        self.result_scrolls.borrow_mut().entry(id).or_default().clone()
+    }
+
+    /// Scrolls block `ix` into view; this frame doesn't pull the view back
+    /// to the foot (see [`Self::keep_at_foot`]).
+    pub(crate) fn aim_at_block(&mut self, ix: usize) {
+        self.scroll_aimed = true;
+        self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
+    }
+
+    /// Phase 18 QA D1, D2: a view that ended the last frame at the foot
+    /// stays there while what is below grows, whenever it grows (a card,
+    /// the aborted bar, a code run's output that lands a frame later). The
+    /// test uses the last frame's position, before anything was appended,
+    /// and the scroll itself happens in this frame's prepaint, after
+    /// layout. A block scrolled to on purpose wins for its frame.
+    pub(crate) fn keep_at_foot(&mut self, rem: Pixels) {
+        if std::mem::take(&mut self.scroll_aimed) {
+            return;
+        }
+        if follows(self.scroll.offset().y, self.scroll.max_offset().y, gpui_kit::rems(0.1333).to_pixels(rem)) {
+            self.scroll.scroll_to_bottom();
+        }
     }
 
     pub fn select_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
@@ -1530,6 +1570,12 @@ impl TerminalTab {
             if let Some(b) = self.block_mut(c.block) {
                 b.lines.retain(|l| !(l.kind == LineKind::Muted && l.text == RUN_ANYWAY_HINT));
                 b.lines.push(Line::muted(by.line(ConfirmAnswer::Esc)));
+                // QA pass 2: the question was answered by cancelling it, so
+                // the block says Cancelled, not Refused (Jnana refused
+                // nothing; it asked).
+                if b.mark == Mark::Refused {
+                    b.mark = Mark::Cancelled;
+                }
                 self.save(cx);
             }
         }
@@ -1546,6 +1592,12 @@ impl TerminalTab {
             _ => String::new(),
         };
         Some((c.block, statement, c.not_run.clone()))
+    }
+
+    /// The open question's buttons in the screen's words ("Run anyway or
+    /// Cancel"), for an agent told what waits; `None` when none is open.
+    pub fn confirm_buttons(&self) -> Option<String> {
+        self.confirm.as_ref().map(|_| format!("{CONFIRM_RUN} or {CONFIRM_CANCEL}"))
     }
 
     /// How the question on block `block` was answered, once it was.
@@ -1641,7 +1693,12 @@ impl TerminalTab {
             _awake: awake,
         });
         self.ensure_ticking(cx);
-        self.scroll.scroll_to_bottom();
+        // The user's own ↵ (typed, or an ask they ran) always shows its
+        // block; anything else follows only from the foot.
+        match self.blocks.iter().find(|b| b.id == block).map(|b| b.run_by) {
+            Some(block::RunBy::You | block::RunBy::Assisted) => self.reveal_foot(),
+            _ => self.follow(cx),
+        }
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
     }
@@ -1863,6 +1920,22 @@ impl TerminalTab {
         self.blocks.iter_mut().find(|b| b.id == id)
     }
 
+    /// Phase 18 (13): keeps the transcript's foot in view only when the
+    /// user was already there, within one line of it, as a terminal does.
+    /// Scrolled up to read, the view stays put while output arrives. The
+    /// user's own ↵, typing and ⌘↓ scroll regardless ([`Self::reveal_foot`]).
+    pub(crate) fn follow(&self, cx: &App) {
+        if follows(self.scroll.offset().y, self.scroll.max_offset().y, view::line_height(cx)) {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    /// Brings the transcript's foot (the prompt) into view: the user's own
+    /// ↵, typing and ⌘↓.
+    pub(crate) fn reveal_foot(&self) {
+        self.scroll.scroll_to_bottom();
+    }
+
     fn push_lines(&mut self, id: u64, lines: Vec<Line>, outcome: Mark, cx: &mut Context<Self>) {
         if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
             r.outcome = worse(r.outcome, outcome);
@@ -1870,7 +1943,7 @@ impl TerminalTab {
         if let Some(b) = self.block_mut(id) {
             b.lines.extend(lines);
         }
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
     }
 
@@ -2627,6 +2700,9 @@ async fn run_sql(
 
 /// The gate question's last line while it waits; it goes once answered.
 const RUN_ANYWAY_HINT: &str = "Run anyway, or Esc to leave it.";
+/// The question's buttons, as drawn (view.rs) and named to agents.
+pub(crate) const CONFIRM_RUN: &str = "Run anyway";
+pub(crate) const CONFIRM_CANCEL: &str = "Cancel";
 
 /// The muted line of a run that went past Jnana's question because the
 /// user answered it on the agent's card.
@@ -2691,6 +2767,13 @@ fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db:
         }
     }
     (agent, you)
+}
+
+/// Phase 18 (13): whether the view at `offset` (scrolled `-offset` from the
+/// top, at most `max`) was within one `line` of the transcript's foot. A
+/// transcript shorter than the view (`max` 0) is at its foot.
+fn follows(offset: Pixels, max: Pixels, line: Pixels) -> bool {
+    max + offset <= line
 }
 
 /// Whether `answered` (the reasons the card showed) is exactly the gate's
@@ -3062,6 +3145,22 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 18 (13): output follows only a view at its foot.
+    #[test]
+    fn the_transcript_follows_only_from_its_foot() {
+        let line = gpui_kit::px(21.);
+        assert!(follows(gpui_kit::px(0.), gpui_kit::px(0.), line), "shorter than the view: a new terminal");
+        assert!(follows(gpui_kit::px(-400.), gpui_kit::px(400.), line), "at the foot");
+        assert!(follows(gpui_kit::px(-380.), gpui_kit::px(400.), line), "within one line of it");
+        assert!(!follows(gpui_kit::px(-300.), gpui_kit::px(400.), line), "scrolled up to read: stays put");
+        assert!(!follows(gpui_kit::px(0.), gpui_kit::px(400.), line), "at the top of a long transcript");
+        // D1, D2: kept at the foot frame to frame (2 px), from where the
+        // last frame ended, whatever grew since.
+        let pin = gpui_kit::px(2.);
+        assert!(follows(gpui_kit::px(-400.), gpui_kit::px(400.), pin), "ended the last frame at the foot");
+        assert!(!follows(gpui_kit::px(-390.), gpui_kit::px(400.), pin), "a small scroll up is the user's");
+    }
 
     #[test]
     fn the_commit_bar_offers_always_allow_to_the_only_writer() {

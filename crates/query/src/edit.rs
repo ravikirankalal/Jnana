@@ -170,6 +170,34 @@ impl EditSession {
     }
 }
 
+/// SQL shown as text outside the editor (Review's SQL, a table tab's bar),
+/// in the theme's syntax palette, as the editor colours it: keyword (and a
+/// type after `::`), function, string, number, comment, operator. Quoted
+/// identifiers and names stay in ink. No colour of its own: all from
+/// `highlight.syntax`.
+pub(crate) fn sql_highlights(sql: &str, engine: Engine, cx: &App) -> Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> {
+    use jnana_db::sql::TokenKind;
+    let syntax = &cx.theme().highlight_theme;
+    let style = |name: &str| syntax.style(name).unwrap_or_default();
+    let (keyword, function, string, number, comment, operator) =
+        (style("keyword"), style("function"), style("string"), style("number"), style("comment"), style("operator"));
+    jnana_db::sql::tokenize(sql, engine)
+        .into_iter()
+        .filter_map(|t| {
+            let s = match t.kind {
+                TokenKind::Keyword | TokenKind::Type => keyword,
+                TokenKind::Function => function,
+                TokenKind::String => string,
+                TokenKind::Number => number,
+                TokenKind::Comment => comment,
+                TokenKind::Operator => operator,
+                _ => return None,
+            };
+            Some((t.start..t.end, s))
+        })
+        .collect()
+}
+
 /// "1 change", "3 changes".
 pub fn changes_label(n: usize) -> String {
     if n == 1 { "1 change".to_string() } else { format!("{} changes", jnana_db::fmt::count(n as u64)) }
@@ -340,24 +368,8 @@ impl ReviewPanel {
     /// One line of the SQL box: SQL highlighted, a values comment muted.
     /// Either wraps to the box with a hanging indent (ReviewBinds).
     fn line(&self, line: &str, window: &Window, cx: &App) -> gpui_kit::AnyElement {
-        let theme = cx.theme();
-        let highlights: Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> = if line.starts_with("--") {
-            let muted = gpui_kit::HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() };
-            vec![(0..line.len(), muted)]
-        } else {
-            let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-            let number = theme.highlight_theme.style("number").unwrap_or_default();
-            let string = theme.highlight_theme.style("string").unwrap_or_default();
-            jnana_db::sql::tokenize(line, self.engine)
-                .into_iter()
-                .filter_map(|t| match t.kind {
-                    jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
-                    jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
-                    jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
-                    _ => None,
-                })
-                .collect()
-        };
+        // The values comment is SQL's comment too: the palette's comment.
+        let highlights = sql_highlights(line, self.engine, cx);
         let rows = self.wrap_rows(line, window, cx);
         v_flex()
             .w_full()

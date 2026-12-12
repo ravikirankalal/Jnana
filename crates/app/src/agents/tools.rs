@@ -1448,20 +1448,44 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let shown_sql = str_arg(args, "_sql").unwrap_or(&sql).to_string();
     super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), tag, cx);
     show_tab(&tab, t, cx)?;
-    cx.update(|cx| tab.update(cx, |tab, cx| tab.show_agent_line(&sql, from_history, cx)));
+    // Its title · reason from the first frame (Phase 18 item 14).
+    let line_title = step_name(&names).or_else(|| str_arg(args, "_title").map(str::to_string));
+    cx.update(|cx| {
+        tab.update(cx, |tab, cx| {
+            tab.show_agent_line(&sql, from_history, cx);
+            tab.describe_agent_line(line_title.as_deref(), Some(&reason), cx);
+        })
+    });
     // The transaction open before the run, to say when the run ends it.
     let txn_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| ConnectionRegistry::global(cx).read(cx).txn(k).map(|t| (k, t.id))));
     // And the last one that ended, to tell one the run both began and
     // ended (INSERT …; COMMIT;) from an older one.
     let ended_before = cx.update(|cx| tab.read(cx).session_key().and_then(|k| super::wait_tools::last_ended_of(k, cx)).map(|(id, _)| id));
-    if !preview.is_zero() {
-        sleep(cx, preview).await;
+    // Phase 18 item 14: it runs only once its line is typed in (none under
+    // reduced motion, or behind a queued statement).
+    let typing = cx.update(|cx| tab.read(cx).agent_line_typing_left());
+    let shown_for = preview.max(typing);
+    if !shown_for.is_zero() {
+        sleep(cx, shown_for).await;
     }
+    // A code run's step whose card was answered after the run ended: its
+    // block still says "c4 · step 1", never a bare page step (QA pass 3, 64).
+    let late_step = args
+        .get("_code_step")
+        .and_then(|c| Some(jnana_terminal::CodeRunStep::new(c.get("run")?.as_str()?.to_string(), c.get("n")?.as_u64()? as u32)))
+        .filter(|_| cx.update(|cx| tab.read(cx).code_run_step().is_none()));
     let started = cx
         .update_window(t.window, |_, window, cx| {
             tab.update(cx, |tab, cx| {
+                if late_step.is_some() {
+                    tab.set_code_run_step(late_step.clone());
+                }
                 tab.mark_next_run(mark.clone());
-                tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)
+                let started = tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx);
+                if late_step.is_some() {
+                    tab.set_code_run_step(None);
+                }
+                started
             })
         })
         .map_err(window_gone)?;

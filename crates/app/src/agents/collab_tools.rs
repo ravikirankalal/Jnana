@@ -658,7 +658,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                         ix,
                         |e| {
                             e.outcome = Some("declined".into());
-                            e.tag = None;
+                            // Asked, and not run: never "ran" (QA pass 2, 62).
+                            e.tag = Some(crate::agent_log::ASKED.into());
                         },
                         cx,
                     );
@@ -679,7 +680,10 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                         },
                         cx,
                     )
-                })
+                });
+                // Ran: no outcome word, so the code run that ended on this
+                // ask hears it here (its entry's outcome says the rest).
+                super::code::step_answered(connection, step, super::code::run::StepEnd::Done, cx);
             });
             // The user's run ends as any run does.
             while cx.update(|cx| tab.read(cx).is_running()) && started.elapsed() <= wait {

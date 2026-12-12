@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Block anatomy</title>
+<script src="./support.js"></script>
+<script src="./lib/jn.js"></script>
+<script src="./lib/term.js"></script>
+<script src="./lib/scenes.js"></script>
+<script src="./lib/boards.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<div style="width: 3280px; height: 1720px; overflow: hidden; display: flex; gap: 80px; align-items: flex-start">
+  <dc-import name="Board" board="anatomy" theme="dark" hint-size="1600px,1720px"></dc-import>
+  <dc-import name="Board" board="anatomy" theme="light" hint-size="1600px,1720px"></dc-import>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":3280,"height":1720}}'>
+class Component extends DCLogic { renderVals() { return {}; } }
+</script>
+</body>
+</html>

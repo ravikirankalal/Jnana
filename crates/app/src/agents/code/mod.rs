@@ -11,7 +11,7 @@ pub mod run;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::{App, AppContext as _, AsyncApp};
 use jnana_codemode::{Api, Engine, Finished, LimitKind, Limits, RunOutcome as Outcome, StopBy, ToolSpec};
 use jnana_db::agents::code_runs::{CodeStore, NewRun, RunOutcome, StoppedBy};
@@ -274,6 +274,7 @@ async fn codemode(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             steps: Vec::new(),
             waits: Vec::new(),
             ended: None,
+            answered_late: false,
             stopping: None,
             connections,
             home: home.as_ref().map(|h| h.downgrade()),
@@ -358,6 +359,10 @@ pub(crate) fn paused(run: &Run) -> Value {
 pub(crate) enum WaitPlace {
     Terminal(String),
     File(String),
+    /// Jnana's own question on the statement (no WHERE…) in a terminal or
+    /// a file tab (`file`), with the buttons it shows ("Run anyway or
+    /// Cancel"): never the approval card's Allow or Don't run (QA pass 2, 66).
+    Question { place: String, file: bool, buttons: String },
 }
 
 /// A paused answer's `request` for step `s` that waits for the user: what
@@ -365,13 +370,18 @@ pub(crate) enum WaitPlace {
 /// statement or file, in the agent's own words where it gave them.
 pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
     let at = match place {
-        Some(WaitPlace::Terminal(t)) | Some(WaitPlace::File(t)) => format!(" in {t}"),
+        Some(WaitPlace::Terminal(t)) | Some(WaitPlace::File(t)) | Some(WaitPlace::Question { place: t, .. }) => format!(" in {t}"),
         None => " in Jnana".to_string(),
+    };
+    let question = match place {
+        Some(WaitPlace::Question { buttons, .. }) => Some(buttons.as_str()),
+        _ => None,
     };
     let (card, message) = match (s.waits_for, s.tool.as_str()) {
         // A dialog in front of the user (agent mode, allowing the client),
         // in Jnana's own words for it.
         _ if s.asks_user.is_some() => ("dialog", s.asks_user.clone().unwrap_or_default()),
+        _ if question.is_some() => ("confirmation", format!("Jnana asks the user about the statement{at} ({}); it has not run.", question.unwrap_or_default())),
         (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
         (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
@@ -381,6 +391,7 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
     match place {
         Some(WaitPlace::Terminal(t)) => out["terminal"] = json!(t),
         Some(WaitPlace::File(f)) => out["file"] = json!(f),
+        Some(WaitPlace::Question { place, file, .. }) => out[if *file { "file" } else { "terminal" }] = json!(place),
         None => {}
     }
     if let Some(sql) = &s.sql {
@@ -422,6 +433,23 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         let f = f.read(cx);
         f.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.title().to_string())
     });
+    // Jnana's own question (no WHERE…) in a file tab or a terminal, with
+    // the buttons it shows (QA pass 2, 66: the agent was told "Allow or
+    // Don't run" while the user saw Run anyway and Cancel).
+    let question = files
+        .iter()
+        .find_map(|f| {
+            let f = f.read(cx);
+            let buttons = jnana_query::confirmation_buttons(&f.confirming()?.reasons)?;
+            let place = f.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.title().to_string());
+            Some(WaitPlace::Question { place, file: true, buttons })
+        })
+        .or_else(|| {
+            terminals.iter().find_map(|t| {
+                let t = t.read(cx);
+                Some(WaitPlace::Question { buttons: t.confirm_buttons()?, place: t.title().to_string(), file: false })
+            })
+        });
     let asking = terminals.iter().find(|t| t.read(cx).ask().is_some()).map(|t| t.read(cx).title().to_string());
     let carding = terminals.iter().find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming() || waiting.contains(&t.read(cx).connection())).map(|t| t.read(cx).title().to_string());
     let home = home.map(|t| t.read(cx).title().to_string());
@@ -433,7 +461,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
             "delete_file" if deleting.is_some() => Some("approval"),
-            _ if on_card => Some("approval"),
+            _ if on_card || question.is_some() => Some("approval"),
             _ => None,
         });
         let was = run.waiting();
@@ -444,7 +472,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
                 (_, "delete_file") => deleting.clone().map(WaitPlace::File),
                 (Some("ask_to_run"), _) => asking.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),
                 (Some("commit"), _) => home.clone().map(WaitPlace::Terminal),
-                _ => carding.clone().or_else(|| home.clone()).map(WaitPlace::Terminal),
+                _ => question.clone().or_else(|| carding.clone().or_else(|| home.clone()).map(WaitPlace::Terminal)),
             };
             s.request = waits_for.map(|_| request_json(s, place.as_ref()));
         }
@@ -656,7 +684,13 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
             answer.insert("status".into(), json!("error"));
             answer.insert("error".into(), serde_json::to_value(error).unwrap_or(Value::Null));
             answer.insert("not_run".into(), json!([after(last)]));
-            (None, "Error".to_string(), RunOutcome::Error { message: Some(error.message.clone()) }, true)
+            // The user's Cancel or Esc ended it (its step threw): said as
+            // theirs, never "Error" (QA pass 2, c14).
+            let words = match user_ended(run, &error.code) {
+                Some(tail) => format!("Ended: {tail}"),
+                None => "Error".to_string(),
+            };
+            (None, words, RunOutcome::Error { message: Some(error.message.clone()) }, true)
         }
         Outcome::Stopped { by, message, hint, during, .. } => {
             let app_by = run.stopping.unwrap_or(match by {
@@ -697,6 +731,23 @@ fn ended(run: &Run, f: &Finished, connected: bool) -> (Value, Option<StoppedBy>,
     }
     answer.insert("steps".into(), run.steps_json());
     (Value::Object(answer), by, outcome, record, cancel)
+}
+
+/// A run that ended `error` because its last step threw what the user
+/// chose (Cancel, Esc, Don't run) or what didn't run: that, in words ("you
+/// declined step 1"), for its header and head. `None` for the code's own
+/// errors (`code_error`, a syntax error, …) and a step that failed.
+pub(crate) fn user_ended(run: &Run, code: &str) -> Option<String> {
+    const CODE_ERRORS: [&str; 5] = ["code_error", "syntax_error", "bad_code", "bad_result", "never_settles"];
+    if CODE_ERRORS.contains(&code) {
+        return None;
+    }
+    let s = run.steps.last()?;
+    match s.end? {
+        StepEnd::Declined => Some(format!("you declined step {}", s.n)),
+        StepEnd::Cancelled => Some(format!("step {} did not run", s.n)),
+        _ => None,
+    }
 }
 
 /// The agent's client left: its run stops at once (decision 11).
@@ -831,7 +882,12 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
         ended: run.ended.as_ref().map(|e| {
             use crate::agent_status::RunEndBy;
             let by = match e.stopped_by {
-                None if e.answer.get("status").and_then(Value::as_str) == Some("error") => RunEndBy::Error,
+                None if e.answer.get("status").and_then(Value::as_str) == Some("error") => {
+                    match user_ended(run, e.answer.pointer("/error/code").and_then(Value::as_str).unwrap_or_default()) {
+                        Some(tail) => RunEndBy::User(tail),
+                        None => RunEndBy::Error,
+                    }
+                }
                 None => RunEndBy::Completed,
                 Some(StoppedBy::User) => RunEndBy::You,
                 Some(StoppedBy::Agent) => RunEndBy::Agent(run.agent.clone()),
@@ -841,8 +897,17 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             };
             // One count everywhere (QA pass 3): "N steps" is every step
             // (a declined one too); a stopped run says "N steps ran".
-            let steps = if matches!(by, RunEndBy::Completed | RunEndBy::Error) { run.steps.len() } else { run.counts().ran() as usize };
-            (e.at, crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps))
+            let steps = if matches!(by, RunEndBy::Completed | RunEndBy::Error | RunEndBy::User(_)) { run.steps.len() } else { run.counts().ran() as usize };
+            let mut line = crate::agent_status::run_end_line(&run.id.to_string(), &by, e.at, steps);
+            // N9: a completed run says what didn't end done.
+            if matches!(by, RunEndBy::Completed)
+                && let Some(words) = run_tally_words(run)
+            {
+                line.push_str(&format!(" ({words})"));
+            }
+            // QA pass 5 (A09): after a late answer, when its step ran.
+            line.push_str(&last_ran_words(run).unwrap_or_default());
+            (e.at, line)
         }),
     };
     Some((facts, run.band()))
@@ -885,13 +950,66 @@ pub(crate) fn run_head_words(run: &Run) -> (String, Option<String>) {
         (true, n) => format!("{n} steps ran"),
     };
     let meta = format!("Code run {} · {steps} · {}", run.id, run::short_duration(run.elapsed()));
-    let not_all_done = c.refused + c.declined + c.failed + c.waiting + c.not_run > 0;
-    let outcome = run.ended.as_ref().map(|e| match (stopped, not_all_done) {
-        (true, _) => format!("{} · {} done, the rest not run", e.outcome, c.done),
-        (false, true) => format!("{} · {} done", e.outcome, c.done),
-        (false, false) => e.outcome.clone(),
+    let outcome = run.ended.as_ref().map(|e| match stopped {
+        true => format!("{} · {} done, the rest not run", e.outcome, c.done),
+        // N9 (Phase 18 QA): never a plain "Completed · 1 done" when steps
+        // failed: every count that isn't zero, as the agent was told.
+        false => match run_tally_words(run) {
+            Some(words) => format!("{} · {words}{}", e.outcome, last_ran_words(run).unwrap_or_default()),
+            None => e.outcome.clone(),
+        },
     });
     (meta, outcome)
+}
+
+/// "1 done, 2 failed": the run's counts that aren't zero, when some step
+/// did not end done or one was answered after the run ended (a late
+/// Allow: "1 waiting" becomes "1 done", QA pass 4, A09); `None` otherwise.
+fn run_tally_words(run: &Run) -> Option<String> {
+    let c = run.counts();
+    match run.answered_late && c.done > 0 {
+        true => Some(count_words(&c)),
+        false => tally_words(&c),
+    }
+}
+
+/// ", last ran 17:12": when a step was answered after the run ended, the
+/// time it ran, so the run's (true) end time doesn't read as wrong next to
+/// a later step (QA pass 5, A09). `None` in every other case.
+pub(crate) fn last_ran_words(run: &Run) -> Option<String> {
+    last_ran(run).map(|last| format!(", last ran {}", crate::agent_status::clock(last)))
+}
+
+/// When the run's last step ran, if a step was answered after the run
+/// ended and so ran later than its end; `None` otherwise.
+fn last_ran(run: &Run) -> Option<DateTime<Local>> {
+    let ended = run.ended.as_ref()?.at;
+    let last = run.steps.iter().filter_map(|s| s.ended).max()?;
+    (run.answered_late && last > ended).then_some(last)
+}
+
+/// "1 done, 2 failed": the counts that aren't zero, when some step did not
+/// end done; `None` when every step did.
+fn tally_words(c: &run::Tally) -> Option<String> {
+    if c.refused + c.declined + c.failed + c.waiting + c.not_run == 0 {
+        return None;
+    }
+    Some(count_words(c))
+}
+
+fn count_words(c: &run::Tally) -> String {
+    let parts: Vec<String> = [(c.done, "done"), (c.failed, "failed"), (c.refused, "refused"), (c.declined, "declined"), (c.waiting, "waiting"), (c.not_run, "not run")]
+        .into_iter()
+        .filter(|(n, word)| *n > 0 || *word == "done")
+        .map(|(n, word)| format!("{n} {word}"))
+        .collect();
+    parts.join(", ")
+}
+
+/// A finished run whose steps failed or were refused is never Success.
+fn run_had_trouble(run: &Run) -> bool {
+    let c = run.counts();
+    c.failed + c.refused > 0
 }
 
 /// The run that made the Agent page's step `page_step` on `connection`,
@@ -907,7 +1025,10 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
         Some(e) => match (e.stopped_by, e.answer.get("status").and_then(Value::as_str)) {
             (Some(StoppedBy::Limit), _) => Tone::Warning,
             (Some(_), _) => Tone::Muted,
+            // The user's own Cancel or Esc ended it: theirs, not a failure.
+            (None, Some("error")) if user_ended(run, e.answer.pointer("/error/code").and_then(Value::as_str).unwrap_or_default()).is_some() => Tone::Muted,
             (None, Some("error")) => Tone::Danger,
+            _ if run_had_trouble(run) => Tone::Warning,
             _ => Tone::Success,
         },
     };
@@ -974,9 +1095,142 @@ pub(super) fn push_summary(id: CodeRunId, cx: &mut App) {
             }),
             not_run,
             told: run.ended.as_ref().map(|e| e.answer.clone()),
+            // QA pass 5 (A09): after a late answer, when its step ran.
+            last_ran: last_ran(run),
+            // A field added later starts empty rather than breaking this.
+            ..Default::default()
         }
     };
     ActivityRuns::set(cx, id, summary);
+}
+
+/// The user answered what a run's step left waiting (the Agent page's step
+/// `page` on `connection`): the step ends as answered and the run's counts
+/// follow, live or ended (QA pass 2: c11 to c13 still said "1 waiting"
+/// after Don't run). What the agent was told stays as it was told.
+pub(crate) fn step_answered(connection: Uuid, page: u32, end: StepEnd, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let changed = runs.update(cx, |r, cx| {
+        let ids = mark_answered(r, connection, page, end);
+        for id in &ids {
+            cx.emit(RunsEvent::Step(*id));
+        }
+        if !ids.is_empty() {
+            cx.notify();
+        }
+        ids
+    });
+    for id in changed {
+        push_summary(id, cx);
+    }
+}
+
+/// Request `request` got its answer (the user chose on its card or
+/// question): a run step that paused on it and ended `waiting` ends as
+/// the answer says, and its run recounts (QA pass 3: c-runs kept "1
+/// waiting" after Don't run, Allow, Cancel or Esc).
+pub(crate) fn request_answered(request: &str, answer: &Result<Value, AgentError>, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let (end, error, page) = host::request_end(answer);
+    let changed = runs.update(cx, |r, cx| {
+        let ids = mark_request_answered(r, request, end, error, page);
+        for id in &ids {
+            cx.emit(RunsEvent::Step(*id));
+        }
+        if !ids.is_empty() {
+            cx.notify();
+        }
+        ids
+    });
+    for id in changed {
+        push_summary(id, cx);
+    }
+}
+
+/// The user answered "turn on agent mode" for agent `name` (program
+/// `program`): a run step of that agent that ended waiting on it ends done
+/// (turned on) or declined (Not now), and its run recounts.
+pub(crate) fn agent_mode_answered(name: &str, program: &str, yes: bool, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let end = if yes { StepEnd::Done } else { StepEnd::Declined };
+    let changed = runs.update(cx, |r, cx| {
+        let ids = mark_agent_mode_answered(r, name, program, end);
+        for id in &ids {
+            cx.emit(RunsEvent::Step(*id));
+        }
+        if !ids.is_empty() {
+            cx.notify();
+        }
+        ids
+    });
+    for id in changed {
+        push_summary(id, cx);
+    }
+}
+
+/// A step answered after its run ended ends now: the time it ran (a late
+/// Allow) or was declined, for "last ran 17:12" (QA pass 5, A09).
+fn stamp_late(s: &mut Step, late: bool) {
+    if late {
+        s.ended = Some(Local::now());
+    }
+}
+
+fn mark_agent_mode_answered(r: &mut CodeRuns, name: &str, program: &str, end: StepEnd) -> Vec<CodeRunId> {
+    let mut ids = Vec::new();
+    for run in r.runs.iter_mut().filter(|run| run.agent == name || run.client_name == program) {
+        let mut hit = false;
+        let late = run.ended.is_some();
+        for s in run.steps.iter_mut().filter(|s| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("needs")).and_then(Value::as_str) == Some("agent_mode")) {
+            s.end = Some(end);
+            stamp_late(s, late);
+            if end == StepEnd::Done {
+                s.error = None;
+            }
+            hit = true;
+        }
+        if hit {
+            run.answered_late |= run.ended.is_some();
+            ids.push(run.id);
+        }
+    }
+    ids
+}
+
+fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: Option<Value>, page: Option<u32>) -> Vec<CodeRunId> {
+    if end == StepEnd::Waiting {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for run in r.runs.iter_mut() {
+        let paused_on = |s: &Step| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("request")).and_then(Value::as_str) == Some(request);
+        let late = run.ended.is_some();
+        if let Some(s) = run.steps.iter_mut().find(|s| paused_on(s)) {
+            s.end = Some(end);
+            stamp_late(s, late);
+            s.error = error.clone();
+            if s.page_step.is_none() {
+                s.page_step = page;
+            }
+            run.answered_late |= run.ended.is_some();
+            ids.push(run.id);
+        }
+    }
+    ids
+}
+
+fn mark_answered(r: &mut CodeRuns, connection: Uuid, page: u32, end: StepEnd) -> Vec<CodeRunId> {
+    let mut ids = Vec::new();
+    for run in r.runs.iter_mut().filter(|run| run.connections.contains(&connection)) {
+        let late = run.ended.is_some();
+        if let Some(s) = run.steps.iter_mut().find(|s| s.page_step == Some(page) && s.end == Some(StepEnd::Waiting)) {
+            s.end = Some(end);
+            stamp_late(s, late);
+            run.answered_late |= run.ended.is_some();
+            ids.push(run.id);
+        }
+    }
+    ids
 }
 
 #[cfg(test)]
@@ -1052,12 +1306,108 @@ mod tests {
         run.ended = Some(Ended { at, answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() });
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 3 steps · "), "{meta}");
-        assert_eq!(outcome.as_deref(), Some("Completed · 2 done"));
+        assert_eq!(outcome.as_deref(), Some("Completed · 2 done, 1 declined"));
+        // N9: failed steps are said, never a plain Completed.
+        run.steps[1].end = Some(StepEnd::Failed);
+        run.steps[2].end = Some(StepEnd::Failed);
+        assert_eq!(run_head_words(&run).1.as_deref(), Some("Completed · 1 done, 2 failed"));
+        assert!(run_had_trouble(&run));
+        run.steps[1].end = Some(StepEnd::Done);
+        run.steps[2].end = Some(StepEnd::Declined);
         run.steps[2].end = Some(StepEnd::Cancelled);
         run.ended = Some(Ended { at, answer: json!({ "status": "stopped" }), stopped_by: Some(StoppedBy::User), outcome: "Stopped by you".into() });
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 2 steps ran · "), "{meta}");
         assert_eq!(outcome.as_deref(), Some("Stopped by you · 2 done, the rest not run"));
+    }
+
+    /// QA pass 2 (c11 to c13): a step that ended waiting and was answered
+    /// since counts as answered, never "1 waiting" after Don't run.
+    #[test]
+    fn an_answered_wait_recounts() {
+        let on = Uuid::new_v4();
+        let mut run = test_run(11);
+        run.connections = vec![on];
+        run.steps = vec![test_step(1, "ask_to_run", Some(StepEnd::Waiting))];
+        run.steps[0].page_step = Some(40);
+        let mut runs = CodeRuns { runs: vec![run] };
+        assert!(mark_answered(&mut runs, Uuid::new_v4(), 40, StepEnd::Declined).is_empty(), "another connection's step 40");
+        assert!(mark_answered(&mut runs, on, 41, StepEnd::Declined).is_empty());
+        assert_eq!(mark_answered(&mut runs, on, 40, StepEnd::Declined), vec![CodeRunId(11)]);
+        let c = runs.runs[0].counts();
+        assert_eq!((c.waiting, c.declined), (0, 1));
+        assert!(mark_answered(&mut runs, on, 40, StepEnd::Done).is_empty(), "answered once");
+    }
+
+    /// QA pass 3 (c30, c32): a step that paused on a card or on "turn on
+    /// agent mode" ends as answered, never "waiting".
+    #[test]
+    fn a_paused_step_ends_when_its_card_is_answered() {
+        let mut run = test_run(32);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting)), test_step(2, "open_terminal", Some(StepEnd::Waiting))];
+        run.steps[0].error = Some(json!({ "request": "r7", "status": "needs_user", "pending": true }));
+        run.steps[1].error = Some(json!({ "status": "needs_user", "needs": "agent_mode" }));
+        let mut runs = CodeRuns { runs: vec![run] };
+        // Allowed, and it ran.
+        let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 4, "blocks": [{ "block": 1, "status": "ok" }] })));
+        assert_eq!((end, error.is_none(), page), (StepEnd::Done, true, Some(4)));
+        assert!(mark_request_answered(&mut runs, "r8", end, error.clone(), page).is_empty(), "another request");
+        assert_eq!(mark_request_answered(&mut runs, "r7", end, error, page), vec![CodeRunId(32)]);
+        assert_eq!(runs.runs[0].steps[0].page_step, Some(4));
+        // Don't run, Cancel or Esc: declined, never failed.
+        assert_eq!(host::request_end(&Ok(json!({ "status": "declined" }))).0, StepEnd::Declined);
+        // Still running: nothing to say yet.
+        assert_eq!(host::request_end(&Ok(json!({ "status": "running", "timed_out": true }))).0, StepEnd::Waiting);
+        // Agent mode turned on: done.
+        assert_eq!(mark_agent_mode_answered(&mut runs, "RaviBot", "Claude Code", StepEnd::Done), vec![CodeRunId(32)]);
+        let c = runs.runs[0].counts();
+        assert_eq!((c.done, c.waiting), (2, 0));
+    }
+
+    /// QA pass 4 (A09, c49): a late Allow after the run ended recounts,
+    /// and the count shows ("1 done"), not a bare "1 step".
+    #[test]
+    fn a_late_allow_shows_its_count() {
+        let mut run = test_run(49);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting))];
+        run.steps[0].error = Some(json!({ "request": "r9", "status": "needs_user" }));
+        run.ended = Some(Ended { at: Local::now(), answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() });
+        assert_eq!(run_tally_words(&run).as_deref(), Some("0 done, 1 waiting"));
+        let mut runs = CodeRuns { runs: vec![run] };
+        let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 5 })));
+        assert_eq!(mark_request_answered(&mut runs, "r9", end, error, page), vec![CodeRunId(49)]);
+        assert_eq!(run_tally_words(&runs.runs[0]).as_deref(), Some("1 done"));
+        // QA pass 5: the time it ran, after the run's (true) end.
+        let ended = runs.runs[0].ended.as_ref().unwrap().at;
+        let ran = ended + chrono::Duration::minutes(1);
+        runs.runs[0].steps[0].ended = Some(ran);
+        let last = format!(", last ran {}", crate::agent_status::clock(ran));
+        assert_eq!(last_ran_words(&runs.runs[0]).as_deref(), Some(last.as_str()));
+        assert_eq!(last_ran(&runs.runs[0]), Some(ran), "Activity's summary gets it too");
+        assert_eq!(run_head_words(&runs.runs[0]).1, Some(format!("Completed · 1 done{last}")));
+        // A run whose steps all ended done in time keeps its plain outcome.
+        let mut plain = test_run(50);
+        plain.steps = vec![test_step(1, "run", Some(StepEnd::Done))];
+        plain.ended = runs.runs[0].ended.clone();
+        assert_eq!(run_tally_words(&plain), None);
+    }
+
+    /// QA pass 2 (c14, c15): the user's Cancel or Esc is theirs, never an
+    /// error or a failure.
+    #[test]
+    fn a_users_cancel_is_never_an_error() {
+        let mut run = test_run(14);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Declined))];
+        assert_eq!(user_ended(&run, "declined").as_deref(), Some("you declined step 1"));
+        assert_eq!(user_ended(&run, "code_error"), None, "the code's own throw");
+        run.steps[0].end = Some(StepEnd::Failed);
+        assert_eq!(user_ended(&run, "db_error"), None);
+        let at = run.started;
+        let line = crate::agent_status::run_end_line("c14", &crate::agent_status::RunEndBy::User("you declined step 1".into()), at, 1);
+        assert!(line.starts_with("Code run c14 ended at ") && line.ends_with(": you declined step 1 · 1 step"), "{line}");
+        // A statement the user cancelled while it ran: not run, not failed.
+        let cancelled = json!({ "status": "ok", "blocks": [{ "block": 4, "status": "cancelled", "error": { "code": "cancelled", "message": "ERROR:  canceling statement due to user request", "cancelled_by": "user" } }] });
+        assert_eq!(host::step_end_of(&cancelled, false), StepEnd::Cancelled);
     }
 
     #[test]
@@ -1137,6 +1487,13 @@ mod tests {
         d.name = Some("old.sql".into());
         let r = request_json(&d, Some(&WaitPlace::File("old.sql".into())));
         assert_eq!((r["card"].as_str(), r["file"].as_str(), r["path"].as_str()), (Some("delete_card"), Some("old.sql"), Some("old.sql")));
+        // QA pass 2 (66): Jnana's own question names its own buttons.
+        let mut q = test_step(5, "run", None);
+        q.waits_for = Some("approval");
+        let r = request_json(&q, Some(&WaitPlace::Question { place: "Terminal 2".into(), file: false, buttons: "Run anyway or Cancel".into() }));
+        assert_eq!((r["card"].as_str(), r["terminal"].as_str()), (Some("confirmation"), Some("Terminal 2")));
+        let message = r["message"].as_str().unwrap();
+        assert!(message.contains("(Run anyway or Cancel)") && !message.contains("Allow"), "{message}");
     }
 
     #[test]

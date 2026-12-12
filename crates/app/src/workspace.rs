@@ -228,6 +228,16 @@ pub struct Workspace {
     /// Scrolls the query-tab strip so the tab in front is never hidden
     /// under the toolbar when tabs overflow.
     query_tabs_scroll: gpui_kit::ScrollHandle,
+    /// The strip's tab in front when it last scrolled to it (connection,
+    /// index, strip width): a tab brought to front, or a narrowed window,
+    /// scrolls it into view once; the user's own scrolling is left alone.
+    query_tabs_shown: std::cell::Cell<Option<(Uuid, usize, Pixels)>>,
+    /// The status bar's left side, tracked for its width and its segments'
+    /// (last frame): the engine segment shortens in steps to fit.
+    status_left: gpui_kit::ScrollHandle,
+    /// The engine segment's form drawn last, checked again once the frame
+    /// is laid out (a resize).
+    status_engine_fit: std::cell::Cell<EngineFit>,
     /// The Agent page's Activity list, and what it last showed (its
     /// connection and row count): new rows scroll into view while the
     /// user is at the bottom; scrolled up, their place is kept.
@@ -572,6 +582,9 @@ impl Workspace {
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
+            query_tabs_shown: std::cell::Cell::new(None),
+            status_left: gpui_kit::ScrollHandle::new(),
+            status_engine_fit: std::cell::Cell::new(EngineFit::Full),
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
@@ -2378,6 +2391,39 @@ impl Workspace {
         let n_terminals = terminals.len();
         let terminal_tabs = self.render_terminal_tabs(conn_id, line, cx);
         let history_tabs = self.render_history_tabs(conn_id, line, cx);
+        // + and New terminal sit right after the last tab; when the tabs
+        // overflow (a narrow window, QA pass 2, 42) they scrolled out of
+        // view, so they stay in sight before the commands instead.
+        let overflows = self.query_tabs_scroll.max_offset().x > px(0.);
+        // The tab in front is in view (QA pass 4, I08: at 550 px the agent's
+        // terminal in front was scrolled out, the strip showing a lone "T").
+        // Again when the strip's width changes (the window narrowed).
+        let strip_width = self.query_tabs_scroll.bounds().size.width;
+        if let Some(ix) = selected
+            && self.query_tabs_shown.get() != Some((conn_id, ix, strip_width))
+        {
+            self.query_tabs_shown.set(Some((conn_id, ix, strip_width)));
+            self.query_tabs_scroll.scroll_to_item(ix);
+        }
+        let new_buttons = h_flex()
+            .px_1()
+            .child(
+                Button::new("new-tab")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Add)
+                    .accessibility_label("New query tab")
+                    .tooltip_with_action("New query tab", &NewTab, None)
+                    .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+            )
+            // Terminal discovery, A: a terminal is a tab too. Its icon is the
+            // terminal tab's, and it stays beside + after the last tab.
+            .child(self.new_terminal_button(cx));
+        let (after_tabs, commands) = if overflows {
+            (None, h_flex().flex_none().child(new_buttons).child(commands).into_any_element())
+        } else {
+            (Some(new_buttons), commands)
+        };
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             .track_scroll(&self.query_tabs_scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))
@@ -2396,20 +2442,7 @@ impl Workspace {
             .children(terminal_tabs)
             .children(history_tabs)
             // Right after the last tab, where a new one appears.
-            .last_empty_space(
-                h_flex().px_1().child(
-                    Button::new("new-tab")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Add)
-                        .accessibility_label("New query tab")
-                        .tooltip_with_action("New query tab", &NewTab, None)
-                        .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                )
-                // Terminal discovery, A: a terminal is a tab too. Its icon is the
-                // terminal tab's, and it stays beside + after the last tab.
-                .child(self.new_terminal_button(cx)),
-            )
+            .when_some(after_tabs, |bar, buttons| bar.last_empty_space(buttons))
             .suffix(commands)
             .into_any_element()
     }
@@ -2999,7 +3032,45 @@ impl Workspace {
         )
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The status bar engine segment's form (QA pass 5, I08): the longest
+    /// that fits the room the left side had after the `ix` segments before
+    /// it, as laid out last frame. Checked again after this frame's layout
+    /// (a resize lays out after render): a different answer draws again.
+    fn fit_engine(&self, ix: usize, full: &str, name: &str, me: gpui_kit::WeakEntity<Self>, window: &Window) -> EngineFit {
+        let rem = window.rem_size();
+        let size = rems(0.75).to_pixels(rem);
+        let run = window.text_style().to_run(0);
+        let measure = |text: &str| {
+            let run = gpui_kit::TextRun { len: text.len(), ..run.clone() };
+            window.text_system().shape_line(SharedString::from(text.to_string()), size, &[run], None).width
+        };
+        // Padding (px_2 each side), the mark and its gap, and a little slack
+        // for the font the bar is drawn in.
+        let chrome = rems(2.5).to_pixels(rem);
+        let (full_w, name_w) = (measure(full), measure(name));
+        let gap = rems(0.5).to_pixels(rem);
+        let handle = self.status_left.clone();
+        let room = move || {
+            // Not laid out yet (the first frame): room for all of it.
+            if handle.bounds().size.width <= px(0.) {
+                return Pixels::MAX;
+            }
+            let before: Pixels = (0..ix).filter_map(|i| handle.bounds_for_item(i)).map(|b| b.size.width + gap).fold(px(0.), |a, b| a + b);
+            handle.bounds().size.width - before
+        };
+        let fit = EngineFit::choose(room(), chrome, full_w, name_w);
+        self.status_engine_fit.set(fit);
+        window.on_next_frame(move |_, cx| {
+            _ = me.update(cx, |this, cx| {
+                if EngineFit::choose(room(), chrome, full_w, name_w) != this.status_engine_fit.get() {
+                    cx.notify();
+                }
+            });
+        });
+        fit
+    }
+
+    fn render_status_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity().downgrade();
         // Reconnect beside a lost session's state, whichever branch shows it.
         let status_reconnect = |id: Uuid| {
@@ -3011,15 +3082,27 @@ impl Workspace {
         };
         let foreground = cx.theme().foreground;
         // Canvas terminal-offline (f1): an agent reconnecting leads the bar.
+        // An agent's state never leaves the bar (transparent agency): short
+        // of room it ends in "…", the whole line in its tooltip.
         let reconnecting = crate::agents::reconnect::status_line(cx).map(|line| {
-            div().id("status-agent-reconnect").test_support().aria_label(SharedString::from(line.clone())).px_2().text_xs().text_color(cx.theme().warning).truncate().child(line)
+            let tip = SharedString::from(line.clone());
+            div()
+                .id("status-agent-reconnect")
+                .test_support()
+                .aria_label(tip.clone())
+                .px_2()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .truncate()
+                .child(line)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         });
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let dark = cx.theme().is_dark();
-        let mut bar = StatusBar::new();
+        let mut bar = FitBar { track: Some(self.status_left.clone()), ..FitBar::default() };
         if let Some(segment) = reconnecting {
-            bar = bar.left(segment);
+            bar = bar.lead(segment);
         }
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
@@ -3081,11 +3164,27 @@ impl Workspace {
                 // A detail not known yet (server info still loading) takes no
                 // room: an empty segment would leave a gap in the row.
                 let known = |text: &str| (!text.trim().is_empty()).then(|| SharedString::from(text.to_string()));
+                // QA pass 5 (I08): never cut mid-word. Short of room the
+                // engine drops its version, then shows its mark alone (the
+                // full version in its tooltip, as always).
+                let engine_text = (!info.version.trim().is_empty()).then(|| {
+                    let full = short_version(&info.version);
+                    let name = product_name(&full, engine);
+                    let fit = self.fit_engine(bar.left.len(), &full, &name, me.clone(), window);
+                    match fit {
+                        EngineFit::Full => Some(full),
+                        EngineFit::Name => Some(name),
+                        EngineFit::Mark => None,
+                    }
+                });
                 bar = bar
-                    .when(!info.version.trim().is_empty(), |bar| {
+                    .when_some(engine_text, |bar, text| {
                         bar.left(
                             h_flex()
                                 .id("server-version")
+                                .test_support()
+                                .aria_label(full_version.clone())
+                                .flex_none()
                                 .px_2()
                                 .gap_1()
                                 .items_center()
@@ -3093,7 +3192,7 @@ impl Workspace {
                                 .text_color(foreground)
                                 // The database's mark before its version (phase 11f).
                                 .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(jnana_ui::engine_color(mark, dark)))
-                                .child(short_version(&info.version))
+                                .children(text)
                                 .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                         )
                     })
@@ -3248,6 +3347,113 @@ impl Workspace {
     }
 }
 
+
+/// The status bar's segments, built as on the kit's `StatusBar`, laid out
+/// so it fits a narrow window (QA pass 2, 42: at ~550 px the bar ran out of
+/// the window and lost Limit): the right side (the agent's pill, Limit)
+/// keeps its width, and the left side takes what is left and clips at its
+/// end. The kit's left region doesn't shrink below its content.
+///
+/// Never cut mid-word (QA pass 5, I08): the left side is one row whose
+/// segments wrap, and the wrapped row is out of sight, so a segment that
+/// doesn't fit goes whole (with the ones after it). Its width and each
+/// segment's are tracked (`track`) so the engine segment can shorten first.
+///
+/// An agent's state is the exception (`lead`): it comes first, stays, and
+/// ends in "…" when short of room; the plain segments after it give way.
+#[derive(Default)]
+struct FitBar {
+    /// Each left segment, and whether it shrinks (an agent's state) rather
+    /// than going whole.
+    left: Vec<(AnyElement, bool)>,
+    right: Vec<AnyElement>,
+    border: Option<gpui_kit::Hsla>,
+    track: Option<gpui_kit::ScrollHandle>,
+}
+
+/// The status bar's engine segment, longest first: "PostgreSQL 16.15",
+/// "PostgreSQL", the mark alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EngineFit {
+    Full,
+    Name,
+    Mark,
+}
+
+impl EngineFit {
+    /// The longest form that fits `room`, given the widths of the full and
+    /// short words and of the mark with its padding (`chrome`).
+    fn choose(room: Pixels, chrome: Pixels, full: Pixels, name: Pixels) -> Self {
+        if chrome + full <= room {
+            EngineFit::Full
+        } else if chrome + name <= room {
+            EngineFit::Name
+        } else {
+            EngineFit::Mark
+        }
+    }
+}
+
+/// The product's name in a short version string, without its version:
+/// "PostgreSQL 16.15" → "PostgreSQL", "MariaDB 11.4.2" → "MariaDB"; the
+/// engine's label when none is left.
+fn product_name(short: &str, engine: jnana_db::Engine) -> String {
+    let words: Vec<&str> = short.split_whitespace().take_while(|w| !w.starts_with(|c: char| c.is_ascii_digit())).collect();
+    if words.is_empty() { engine.label().to_string() } else { words.join(" ") }
+}
+
+impl gpui_kit::prelude::FluentBuilder for FitBar {}
+
+impl FitBar {
+    fn left(mut self, item: impl IntoElement) -> Self {
+        self.left.push((item.into_any_element(), false));
+        self
+    }
+
+    /// An agent's state: never hidden, truncated with "…" instead.
+    fn lead(mut self, item: impl IntoElement) -> Self {
+        self.left.push((item.into_any_element(), true));
+        self
+    }
+
+    fn right(mut self, item: impl IntoElement) -> Self {
+        self.right.push(item.into_any_element());
+        self
+    }
+
+    fn border_color(mut self, color: gpui_kit::Hsla) -> Self {
+        self.border = Some(color);
+        self
+    }
+
+    fn into_any_element(self) -> AnyElement {
+        // One row tall (an xsmall control's height): a wrapped segment is
+        // below it, out of sight.
+        let left = h_flex()
+            .id("status-left")
+            .w_full()
+            .min_w_0()
+            .h_5()
+            .flex_wrap()
+            .content_start()
+            .overflow_hidden()
+            .items_center()
+            .gap_x_2()
+            .gap_y_2()
+            .when_some(self.track, |left, handle| left.track_scroll(&handle))
+            .children(self.left.into_iter().map(|(l, shrinks)| match shrinks {
+                // First on the row, it shrinks to the row's width and keeps
+                // its line; the others wrap out of sight.
+                true => div().flex_shrink(1.).min_w_0().overflow_hidden().child(l),
+                false => div().flex_none().child(l),
+            }));
+        StatusBar::new()
+            .when_some(self.border, |bar, color| bar.border_color(color))
+            .child(left)
+            .children(self.right.into_iter().map(|r| div().flex_none().child(r)))
+            .into_any_element()
+    }
+}
 
 /// The width each connection tab may take, and whether the strip overflows:
 /// tabs share the room up to `max`, and below `min` they stop shrinking and
@@ -3486,7 +3692,7 @@ impl Render for Workspace {
 
         let title_bar = self.render_title_bar(window, cx);
         let documents = self.render_documents(window, cx);
-        let status_bar = self.render_status_bar(cx);
+        let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
         let sidebar = self.render_sidebar(cx);
 
@@ -3675,6 +3881,19 @@ mod tests {
             jnana_connections::pool_ui::ConnState::InTransaction(None).text(),
             format!("In transaction, {}", jnana_terminal::prompt::writes_text(0, true))
         );
+    }
+
+    /// QA pass 5 (I08): the engine shortens in steps, never mid-word.
+    #[test]
+    fn the_engine_shortens_in_steps() {
+        assert_eq!(product_name("PostgreSQL 16.15", jnana_db::Engine::Postgres), "PostgreSQL");
+        assert_eq!(product_name("MariaDB 11.4.2", jnana_db::Engine::MySql), "MariaDB");
+        assert_eq!(product_name("16.15", jnana_db::Engine::Postgres), "PostgreSQL");
+        let (chrome, full, name) = (px(40.), px(110.), px(70.));
+        assert_eq!(EngineFit::choose(px(-30.), chrome, full, name), EngineFit::Mark, "an agent's line took the row");
+        assert_eq!(EngineFit::choose(px(200.), chrome, full, name), EngineFit::Full);
+        assert_eq!(EngineFit::choose(px(120.), chrome, full, name), EngineFit::Name, "the version goes first");
+        assert_eq!(EngineFit::choose(px(60.), chrome, full, name), EngineFit::Mark, "then the name");
     }
 
     #[test]

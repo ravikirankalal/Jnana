@@ -184,19 +184,33 @@ impl Workspace {
         (st.title, st.tone, ring, st.chip.map(|c| c.text.to_string()))
     }
 
-    /// Redraws, and pushes the strips' chips, only where a status changed.
+    /// Redraws only where a status changed; keeps the strips' chips on the
+    /// status every tick.
     fn tick_agent_status(&mut self, cx: &mut Context<Self>) {
         let Some(steps) = AgentSteps::try_global(cx) else { return };
-        let connections = steps.read(cx).connections();
+        // Every connection with an agent's record or an agent's terminal: a
+        // terminal the agent opened mid-run kept "Running code · 2 steps"
+        // after its run completed (QA, phase 18, the first MariaDB and
+        // Oracle runs).
+        let mut connections = steps.read(cx).connections();
+        for tab in self.terminal_tabs() {
+            let t = tab.read(cx);
+            if t.agent().is_some() && !connections.contains(&t.connection()) {
+                connections.push(t.connection());
+            }
+        }
         let mut changed = false;
         for connection in connections {
             let view = self.agent_view(connection, cx);
             let now = (view.status.clone(), view.rail);
             if self.agent_tick.0.get(&connection) != Some(&now) {
                 self.agent_tick.0.insert(connection, now);
-                self.push_agent_chips(connection, &view.status, cx);
                 changed = true;
             }
+            // The chips follow the status every tick, not only when it
+            // changed: a strip that missed a change (its terminal came
+            // later) catches up. A chip already right is left alone.
+            self.push_agent_chips(connection, &view.status, cx);
         }
         if changed {
             cx.notify();

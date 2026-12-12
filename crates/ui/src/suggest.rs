@@ -445,7 +445,10 @@ pub(crate) fn suggestion_grid(
         .px(ROW_INSET)
         .py(rems(if query { 0.4 } else { 0.2667 }))
         .when(query, |d| d.items_start())
-        .when(selected, |d| d.bg(crate::tokens::primary_tint(cx)))
+        // Phase 18 item 12: a neutral selection, never blue (blue is the
+        // agent's in the transcript), a step past the hover grey in both
+        // themes. Only here: the theme's list selection stays for lists.
+        .when(selected, |d| d.bg(theme.secondary_active))
         .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
         .when_some(on_click, |d, f| d.on_click(f))
 }

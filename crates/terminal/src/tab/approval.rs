@@ -291,10 +291,11 @@ impl TerminalTab {
             // The name goes here, not into the prompt.
             typed.update(cx, |s, cx| s.focus(window, cx));
         }
-        self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
+        // Shown whole: the card asks about it now.
+        self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
         self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
         Ok(())
     }
@@ -399,8 +400,31 @@ impl TerminalTab {
     }
 
     pub(super) fn add_answer(&mut self, line: AnswerLine) {
+        // An earlier answer whose run never came stays where it was given.
         let after = self.blocks.last().map(|b| b.id);
+        if let Some(waiting) = self.collab.pending_answer.take() {
+            self.collab.answers.push((after, waiting));
+        }
         self.collab.answers.push((after, line));
+    }
+
+    /// An answer that lets the agent's statement run (QA pass 2): drawn
+    /// under the block it answers, once that block exists
+    /// ([`Self::place_pending_answer`]).
+    fn add_answer_for_run(&mut self, line: AnswerLine) {
+        if let Some(waiting) = self.collab.pending_answer.take() {
+            let after = self.blocks.last().map(|b| b.id);
+            self.collab.answers.push((after, waiting));
+        }
+        self.collab.pending_answer = Some(line);
+    }
+
+    /// The agent's block `id` starts: the answer that let it run goes
+    /// under it.
+    pub(super) fn place_pending_answer(&mut self, id: u64) {
+        if let Some(line) = self.collab.pending_answer.take() {
+            self.collab.answers.push((Some(id), line));
+        }
     }
 
     /// Dry run / Run it / Run and commit, or Don't run (Esc). The real run
@@ -424,6 +448,7 @@ impl TerminalTab {
             _ => None,
         };
         let Some(a) = self.collab.approval.take() else { return };
+        self.collab.approved_code_run = a.code_run.clone().filter(|_| run).map(|r| (a.step, r));
         self.collab.approval_answer = Some(match (run, always) {
             (false, _) => ApprovalAnswer::DontRun,
             (true, Some(kind)) => ApprovalAnswer::RunAlways(kind),
@@ -432,7 +457,7 @@ impl TerminalTab {
         if let Some(kind) = always {
             let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
+            self.add_answer_for_run(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
@@ -440,7 +465,11 @@ impl TerminalTab {
         let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
         let text = answer_text(run, a.kind, a.confirm_name.as_deref(), a.question.as_ref());
         let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        self.add_answer(AnswerLine { text, declined: !run });
+        if run {
+            self.add_answer_for_run(AnswerLine { text, declined: false });
+        } else {
+            self.add_answer(AnswerLine { text, declined: true });
+        }
         // The agent's line goes; its run (dry or real) draws the block.
         self.collab.line = None;
         cx.notify();
@@ -463,21 +492,18 @@ impl TerminalTab {
             .iter()
             .filter(|(a, _)| *a == after)
             .map(|(_, l)| {
+                let _ = line_h;
+                // Phase 18: a quiet meta line in the body's column.
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .px_4()
-                    .py_1()
-                    .child(super::view::gutter_cell(line_h))
+                    .pb_2()
+                    .when(!self.narrow(), |d| d.child(super::view::margin_column(theme)))
                     .child(
                         h_flex()
                             .gap_2()
-                            .px(rems(0.625))
-                            .py(rems(0.25))
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
                             .font_family(theme.font_family.clone())
-                            .text_size(theme.font_size * 0.92)
+                            .text_size(rems(0.8))
                             .text_color(theme.muted_foreground)
                             .child(div().text_color(if l.declined { theme.muted_foreground } else { theme.success }).child(if l.declined { "⊘" } else { "✓" }))
                             .child(div().text_color(theme.foreground).when(l.declined, |d| d.line_through()).child(l.text.clone())),
@@ -495,42 +521,47 @@ impl TerminalTab {
         self.collab.dry_named.get(&key).map(|n| n.text.clone()).or_else(|| self.collab.mark.names.first().map(|n| crate::names::clean(n))).filter(|n| !n.is_empty())
     }
 
-    pub(super) fn render_approval(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_approval(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let a = self.collab.approval.as_ref()?;
         let name = self.agent_display_name()?;
         let theme = cx.theme();
         let connection = a.confirm_name.clone().unwrap_or_else(|| self.connection_name(cx));
         let mono = theme.mono_font_family.clone();
-        let label = |text: &'static str| div().w(rems(6.)).flex_none().text_color(theme.muted_foreground).child(text);
-        let row = |l: &'static str, v: AnyElement| h_flex().gap_2().items_start().child(label(l)).child(div().min_w_0().child(v)).into_any_element();
+        // Phase 18 (8): labels in a 92 px hanging column, Inter 12 muted.
+        let label = |text: &'static str| div().w(rems(6.1333)).flex_none().text_size(rems(0.8)).text_color(theme.muted_foreground).child(text);
+        let row = |l: &'static str, v: AnyElement| h_flex().items_start().child(label(l)).child(div().flex_1().min_w_0().child(v)).into_any_element();
         let production = a.confirm_name.is_some();
         let dry_ask = matches!(a.kind, ApprovalKind::DryRun);
-        // Grey and dashed: a dry run. Red (Production) or amber, solid:
-        // the real run.
-        let tone = if dry_ask { theme.muted_foreground } else if production { theme.danger } else { theme.warning };
-        let tag = |text: &'static str| {
-            let t = div().flex_none().px(rems(0.4375)).rounded(theme.radius).text_size(theme.font_size * 0.85).font_weight(FontWeight::SEMIBOLD).child(text);
-            if dry_ask {
-                t.border_1().border_dashed().border_color(theme.muted_foreground).text_color(theme.muted_foreground)
-            } else {
-                t.bg(tone).text_color(theme.background)
-            }
+        // Grey and dashed: a dry run. Red (Production) or ochre, solid:
+        // the real run. The card is the popover surface with the tone's
+        // hairline (no tinted fill).
+        let (tone, ui_tone) = if dry_ask {
+            (theme.muted_foreground, jnana_ui::Tone::Muted)
+        } else if production {
+            (theme.danger, jnana_ui::Tone::Danger)
+        } else {
+            (theme.warning, jnana_ui::Tone::Warning)
         };
+        let line = if dry_ask { theme.border } else { ui_tone.line(cx) };
         let (title, button) = title_and_button(a.kind, production, a.question.as_ref());
         let header = h_flex()
             .gap_2()
             .items_center()
-            .px(rems(0.875))
-            .pt(rems(0.625))
-            .pb(rems(0.5))
-            .child(tag(if dry_ask { "Dry run" } else { "Real run" }))
-            .child(div().text_size(theme.font_size * 1.08).font_weight(FontWeight::SEMIBOLD).child(title))
+            .px(rems(0.9333))
+            .pt(rems(0.6667))
+            .pb(rems(0.4))
+            .child(if dry_ask {
+                super::view::tag("Dry run", tone, None, true, theme)
+            } else {
+                super::view::tag("Real run", tone, Some(ui_tone.tint(cx)), false, theme)
+            })
+            .child(div().text_size(rems(0.8667)).font_weight(FontWeight::SEMIBOLD).child(title))
             // The card says the query's name once, beside its question
             // (board TerminalAsk), so you know which write you answer for.
             .children(self.approval_name(&a.sql).map(|n| div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(n)))
-            // 17i: the agent's mark opens AgentDetails.
-            .child(self.agent_details("terminal-card-agent", &name, jnana_ui::AgentTrigger::Mark, cx))
-            .child(div().text_color(theme.muted_foreground).text_size(theme.font_size * 0.92).child(format!("{name} asks before it writes on {connection}")));
+            // The agent's mark is in the margin (it opens AgentDetails).
+            .child(div().flex_1())
+            .child(div().flex_none().text_color(theme.muted_foreground).text_size(rems(0.8)).child(format!("{name} asks before it writes on {connection}")));
         let mut rows: Vec<AnyElement> = vec![row("Why", div().child(a.reason.clone()).into_any_element())];
         // The gate's question: what the run does that the user is asked
         // about ("The statement has no WHERE clause…").
@@ -570,7 +601,7 @@ impl TerminalTab {
         if let Some(typed) = a.typed.clone() {
             rows.push(row("Type", div().w(rems(16.)).child(Input::new(&typed).small()).into_any_element()));
         }
-        let body = v_flex().gap(rems(0.375)).px(rems(0.875)).pb(rems(0.625)).children(rows);
+        let body = v_flex().gap(rems(0.2667)).px(rems(0.9333)).pb(rems(0.5333)).children(rows);
         let ok = self.can_run_approved(cx);
         let offer = self.always_offer_for(a);
         let always_kind = match offer {
@@ -578,15 +609,17 @@ impl TerminalTab {
             super::allow::AlwaysOffer::Disabled(k) => Some((k, true)),
             super::allow::AlwaysOffer::Hidden => None,
         };
+        // A hairline above the footer buttons.
         let footer = h_flex()
             .gap_2()
             .items_center()
-            .px(rems(0.875))
-            .py(rems(0.5))
+            .mx(rems(0.9333))
+            .pt(rems(0.5333))
+            .pb(rems(0.6667))
             .border_t_1()
-            .border_color(tone.opacity(0.3))
+            .border_color(line)
             .when(dry_ask, |d| d.border_dashed())
-            .text_size(theme.font_size * 0.92)
+            .text_size(rems(0.8))
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().child(match offer {
                 super::allow::AlwaysOffer::Disabled(_) => "Production asks every time, so Always allow is off here. Esc is Don't run.".to_string(),
@@ -634,22 +667,25 @@ impl TerminalTab {
                 // focuses the prompt).
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .items_start()
-                .gap_2()
+                .gap_3()
                 .px_4()
-                .pt_1()
-                .child(super::view::gutter_cell(line_h))
+                .pb_3()
+                // The margin: the agent, and that it waits on you.
+                .child(self.card_margin("terminal-card-agent", &name, true, cx))
                 .child(
                     v_flex()
-                        .max_w(rems(48.))
+                        .mt(rems(0.5333))
+                        .max_w(rems(50.6667))
                         .flex_1()
                         .min_w_0()
                         .font_family(theme.font_family.clone())
-                        .text_size(theme.font_size)
-                        .rounded(theme.radius_lg)
+                        .text_size(rems(0.8667))
+                        .line_height(rems(1.3333))
+                        .rounded(rems(0.5333))
                         .border_1()
-                        .border_color(tone.opacity(0.55))
+                        .border_color(line)
                         .when(dry_ask, |d| d.border_dashed())
-                        .bg(tone.opacity(0.06))
+                        .bg(theme.popover)
                         .overflow_hidden()
                         .child(header)
                         .child(body)
@@ -688,7 +724,7 @@ impl TerminalTab {
                     .into_any_element()
             }
             DryRun::Failed(m) => div().text_color(theme.danger).child(format!("It failed: {m}. Running it would likely fail too.")).into_any_element(),
-            DryRun::NotPossible(why) => div().child(format!("None: {why}. Read it before you run it.")).into_any_element(),
+            DryRun::NotPossible(why) => div().child(format!("Not possible: {why}. Read it before you run it.")).into_any_element(),
         }
     }
 

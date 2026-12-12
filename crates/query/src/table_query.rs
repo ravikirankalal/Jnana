@@ -1546,18 +1546,7 @@ impl ResultsControls {
         let theme = cx.theme().clone();
         let Some(table) = &self.table else { return div().into_any_element() };
         let sql = self.table_sql().unwrap_or_default();
-        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-        let number = theme.highlight_theme.style("number").unwrap_or_default();
-        let string = theme.highlight_theme.style("string").unwrap_or_default();
-        let highlights: Vec<_> = jnana_db::sql::tokenize(&sql, table.engine)
-            .into_iter()
-            .filter_map(|t| match t.kind {
-                jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
-                jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
-                jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
-                _ => None,
-            })
-            .collect();
+        let highlights = crate::edit::sql_highlights(&sql, table.engine, cx);
         let copy = sql.clone();
         let tip = SharedString::from(sql.clone());
         h_flex()

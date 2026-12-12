@@ -304,8 +304,16 @@ impl Workspace {
             let w = tab.read(cx).approval_summary()?;
             let title = agent_log::tab_label(tab.read(cx).title().as_ref(), agent);
             let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
-            let verb = jnana_db::sql::first_keyword(&w.sql).to_lowercase();
-            let text = if dry { format!("asks to dry-run {verb}") } else { format!("wants to {verb}") };
+            // What it wants to run, by name (its step's), else its first
+            // words: never a bare verb ("wants to do", QA pass 2, 63).
+            let named = w.step.and_then(|step| {
+                let steps = AgentSteps::try_global(cx)?;
+                let s = steps.read(cx);
+                let ix = s.step_entry(connection, step)?;
+                s.entries(connection).get(ix)?.name.clone()
+            });
+            let subject = named.unwrap_or_else(|| first_words(&w.sql));
+            let text = if dry { format!("asks to dry-run “{subject}”") } else { format!("wants to run “{subject}”") };
             let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
             let pointer = if w.needs_name && !dry { format!("Type its name in {title}") } else { format!("Allow or Don’t run in {title}") };
             let view = View {
@@ -707,6 +715,17 @@ impl Workspace {
 }
 
 /// A file tab as the log names it: its file, else its title.
+/// A statement's first words on one line, cut at 40 characters with "…"
+/// (a waiting write with no name: "wants to run “do $$ begin update…”").
+fn first_words(sql: &str) -> String {
+    let line = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim_end_matches(';');
+    match line.char_indices().nth(40) {
+        Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
+        None => line.to_string(),
+    }
+}
+
 fn file_label(file: &Entity<jnana_query::QueryTab>, cx: &App) -> String {
     let tab = file.read(cx);
     tab.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title().to_string())
@@ -748,5 +767,11 @@ mod tests {
         assert!(follows_new_rows(Some((a, 3)), a, 4, px(0.), px(0.)), "nothing to scroll yet: follows");
         assert!(!follows_new_rows(Some((a, 3)), a, 4, px(-40.), px(200.)), "scrolled up: the place is kept");
         assert!(!follows_new_rows(Some((a, 4)), a, 4, px(-200.), px(200.)), "no new rows: nothing moves");
+    }
+
+    #[test]
+    fn a_waiting_write_names_its_first_words() {
+        assert_eq!(first_words("delete from orders\n  where id = 4;"), "delete from orders where id = 4");
+        assert_eq!(first_words("do $$ begin update orders set status='paid' where id=3; end $$;"), "do $$ begin update orders set status='pa…");
     }
 }
