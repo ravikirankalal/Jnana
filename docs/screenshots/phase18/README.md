@@ -52,3 +52,20 @@ Re-run on the 15:17 binary (typing takes 2 s, painted every frame):
 | 83-commit-rolledback-dark | Roll back | pass ("Rolled back ... by you") |
 | 84-mariadb-dark | MariaDB | pass (mysql-style table); header chip said "Running code" after completion |
 | 85/86-oracle-*-dark | Oracle | pass (error surface and SQL*Plus-style result) |
+
+## Final verdict, pass 3 (build 16824d8, dark, Postgres shop-dev)
+
+| Item | Shot | Verdict |
+|---|---|---|
+| Declined statement leaves "Not run. You chose Don't run" (61) | 61-v3-dark | pass |
+| Activity "asked you to run" after decline (62) | 61-v3-dark | pass |
+| Approval card Dry run row has no "None:" (63) | 63-v3-dark | pass ("Not possible: A DO block can't be dry-run...") |
+| Activity row "wants to run ..." (63) | 63-v3-dark | pass |
+| "You chose Allow" under the block; no "Changed 0 rows" on DO (64) | 64-v3-dark | pass |
+| Cancel of Run anyway says Cancelled (67); agent told "chose Cancel ... didn't run" | 67-v3-dark | pass (wording is "Cancel on Jnana's question", not "Run anyway or Cancel") |
+| Cancelled block muted, Esc counted as Stopped not failed (69) | 69-v3-dark | pass |
+| Agent panel finished line is one line (80) | all v3 shots | pass |
+| Narrow 550 px: status on meta line, header icons kept, status bar fits (42) | 42-v3-dark | partial: see defects |
+| Waiting counts clear after answer | 64/67/69-v3-dark | FAIL: card keeps "(0 done, 1 waiting)" |
+| Step label "cN · step N" | 64/66-v3-dark | FAIL: reads "step 4" |
+| Header chip after MariaDB/Oracle run (84/85); N2, N5, N6, N7 | none | not re-checked this pass |
