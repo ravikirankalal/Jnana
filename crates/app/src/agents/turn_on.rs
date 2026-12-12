@@ -413,6 +413,9 @@ fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &
             cx,
         )
     });
+    // A code run step that ended waiting on this question ends as answered
+    // (QA pass 3, c30: "1 waiting" after agent mode was turned on).
+    super::code::agent_mode_answered(name, program, yes, cx);
 }
 
 /// Brings Jnana to the front and puts the question up; its buttons (and

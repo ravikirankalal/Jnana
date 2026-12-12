@@ -728,6 +728,9 @@ pub(super) fn start_request(client: ClientId, tool: &str, args: &Value, t: &Targ
         let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &args, &t2, cx));
         let answer = call.await;
         cx.update(|cx| {
+            // A code run's step that paused on it ends as answered now,
+            // whether or not the agent ever collects it (QA pass 3).
+            super::code::request_answered(&rid, &answer, cx);
             if let Some(hub) = Hub::try_global(cx) {
                 hub.update(cx, |h, _| h.requests.finish(&rid, answer));
             }

@@ -426,6 +426,9 @@ impl Workspace {
                 });
                 Tab::new()
                     .group(group.clone())
+                    // Never squeezed to "T" in a narrow window (QA pass 3,
+                    // 42): it keeps its icon and name, and the strip scrolls.
+                    .flex_none()
                     // 12px, as a child: the kit's own label is always text_sm.
                     .child(jnana_ui::tab_label(title.clone()))
                     .aria_label(title)

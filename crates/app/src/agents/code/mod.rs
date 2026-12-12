@@ -1088,6 +1088,86 @@ pub(crate) fn step_answered(connection: Uuid, page: u32, end: StepEnd, cx: &mut 
     }
 }
 
+/// Request `request` got its answer (the user chose on its card or
+/// question): a run step that paused on it and ended `waiting` ends as
+/// the answer says, and its run recounts (QA pass 3: c-runs kept "1
+/// waiting" after Don't run, Allow, Cancel or Esc).
+pub(crate) fn request_answered(request: &str, answer: &Result<Value, AgentError>, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let (end, error, page) = host::request_end(answer);
+    let changed = runs.update(cx, |r, cx| {
+        let ids = mark_request_answered(r, request, end, error, page);
+        for id in &ids {
+            cx.emit(RunsEvent::Step(*id));
+        }
+        if !ids.is_empty() {
+            cx.notify();
+        }
+        ids
+    });
+    for id in changed {
+        push_summary(id, cx);
+    }
+}
+
+/// The user answered "turn on agent mode" for agent `name` (program
+/// `program`): a run step of that agent that ended waiting on it ends done
+/// (turned on) or declined (Not now), and its run recounts.
+pub(crate) fn agent_mode_answered(name: &str, program: &str, yes: bool, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    let end = if yes { StepEnd::Done } else { StepEnd::Declined };
+    let changed = runs.update(cx, |r, cx| {
+        let ids = mark_agent_mode_answered(r, name, program, end);
+        for id in &ids {
+            cx.emit(RunsEvent::Step(*id));
+        }
+        if !ids.is_empty() {
+            cx.notify();
+        }
+        ids
+    });
+    for id in changed {
+        push_summary(id, cx);
+    }
+}
+
+fn mark_agent_mode_answered(r: &mut CodeRuns, name: &str, program: &str, end: StepEnd) -> Vec<CodeRunId> {
+    let mut ids = Vec::new();
+    for run in r.runs.iter_mut().filter(|run| run.agent == name || run.client_name == program) {
+        let mut hit = false;
+        for s in run.steps.iter_mut().filter(|s| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("needs")).and_then(Value::as_str) == Some("agent_mode")) {
+            s.end = Some(end);
+            if end == StepEnd::Done {
+                s.error = None;
+            }
+            hit = true;
+        }
+        if hit {
+            ids.push(run.id);
+        }
+    }
+    ids
+}
+
+fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: Option<Value>, page: Option<u32>) -> Vec<CodeRunId> {
+    if end == StepEnd::Waiting {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for run in r.runs.iter_mut() {
+        let paused_on = |s: &Step| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("request")).and_then(Value::as_str) == Some(request);
+        if let Some(s) = run.steps.iter_mut().find(|s| paused_on(s)) {
+            s.end = Some(end);
+            s.error = error.clone();
+            if s.page_step.is_none() {
+                s.page_step = page;
+            }
+            ids.push(run.id);
+        }
+    }
+    ids
+}
+
 fn mark_answered(r: &mut CodeRuns, connection: Uuid, page: u32, end: StepEnd) -> Vec<CodeRunId> {
     let mut ids = Vec::new();
     for run in r.runs.iter_mut().filter(|run| run.connections.contains(&connection)) {
@@ -1203,6 +1283,31 @@ mod tests {
         let c = runs.runs[0].counts();
         assert_eq!((c.waiting, c.declined), (0, 1));
         assert!(mark_answered(&mut runs, on, 40, StepEnd::Done).is_empty(), "answered once");
+    }
+
+    /// QA pass 3 (c30, c32): a step that paused on a card or on "turn on
+    /// agent mode" ends as answered, never "waiting".
+    #[test]
+    fn a_paused_step_ends_when_its_card_is_answered() {
+        let mut run = test_run(32);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting)), test_step(2, "open_terminal", Some(StepEnd::Waiting))];
+        run.steps[0].error = Some(json!({ "request": "r7", "status": "needs_user", "pending": true }));
+        run.steps[1].error = Some(json!({ "status": "needs_user", "needs": "agent_mode" }));
+        let mut runs = CodeRuns { runs: vec![run] };
+        // Allowed, and it ran.
+        let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 4, "blocks": [{ "block": 1, "status": "ok" }] })));
+        assert_eq!((end, error.is_none(), page), (StepEnd::Done, true, Some(4)));
+        assert!(mark_request_answered(&mut runs, "r8", end, error.clone(), page).is_empty(), "another request");
+        assert_eq!(mark_request_answered(&mut runs, "r7", end, error, page), vec![CodeRunId(32)]);
+        assert_eq!(runs.runs[0].steps[0].page_step, Some(4));
+        // Don't run, Cancel or Esc: declined, never failed.
+        assert_eq!(host::request_end(&Ok(json!({ "status": "declined" }))).0, StepEnd::Declined);
+        // Still running: nothing to say yet.
+        assert_eq!(host::request_end(&Ok(json!({ "status": "running", "timed_out": true }))).0, StepEnd::Waiting);
+        // Agent mode turned on: done.
+        assert_eq!(mark_agent_mode_answered(&mut runs, "RaviBot", "Claude Code", StepEnd::Done), vec![CodeRunId(32)]);
+        let c = runs.runs[0].counts();
+        assert_eq!((c.done, c.waiting), (2, 0));
     }
 
     /// QA pass 2 (c14, c15): the user's Cancel or Esc is theirs, never an

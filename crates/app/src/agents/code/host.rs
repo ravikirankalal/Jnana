@@ -95,6 +95,9 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
     if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
         args["wait_ms"] = json!(whole_run.as_millis() as u64);
     }
+    // Its run and step go with the call: a statement its card lets run
+    // after the run ended still carries them (QA pass 3, 64).
+    args["_code_step"] = json!({ "run": id.to_string(), "n": n });
     // The step begins: in the run, and tagged in the session's tabs.
     cx.update(|cx| {
         let step = Step {
@@ -526,6 +529,36 @@ pub(crate) fn failure_of(v: &Value) -> Value {
         return e;
     }
     json!({ "status": v.get("status"), "message": v.get("message") })
+}
+
+/// How a request's run ended once the user answered it (Allow, Don't run,
+/// Run anyway, Cancel, Esc): the end, the step's error, its page step. A
+/// run step that paused on it (`needs_user` with the request) ends so
+/// (QA pass 3: "1 waiting" stayed after the answer).
+pub(crate) fn request_end(answer: &Result<Value, AgentError>) -> (StepEnd, Option<Value>, Option<u32>) {
+    match answer {
+        // Its statement still runs: not ended yet, nothing to say.
+        Ok(v) if v.get("timed_out") == Some(&json!(true)) || v.get("status").and_then(Value::as_str) == Some("running") => (StepEnd::Waiting, None, None),
+        Ok(v) => {
+            let end = step_end_of(v, false);
+            let error = match end {
+                StepEnd::Done => None,
+                StepEnd::Failed | StepEnd::Refused => Some(failure_of(v)),
+                _ => Some(v.clone()),
+            };
+            (end, error, v.get("step").and_then(Value::as_u64).map(|s| s as u32))
+        }
+        Err(e) => {
+            let end = if e.code == Code::Declined {
+                StepEnd::Declined
+            } else if REFUSED.contains(&e.code) {
+                StepEnd::Refused
+            } else {
+                StepEnd::Failed
+            };
+            (end, Some(e.to_json()), e.extra.as_ref().and_then(|x| x.get("step")).and_then(Value::as_u64).map(|s| s as u32))
+        }
+    }
 }
 
 /// How a step whose tool answered `v` ended (QA pass 2): waiting for the

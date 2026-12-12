@@ -1468,11 +1468,24 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !shown_for.is_zero() {
         sleep(cx, shown_for).await;
     }
+    // A code run's step whose card was answered after the run ended: its
+    // block still says "c4 · step 1", never a bare page step (QA pass 3, 64).
+    let late_step = args
+        .get("_code_step")
+        .and_then(|c| Some(jnana_terminal::CodeRunStep::new(c.get("run")?.as_str()?.to_string(), c.get("n")?.as_u64()? as u32)))
+        .filter(|_| cx.update(|cx| tab.read(cx).code_run_step().is_none()));
     let started = cx
         .update_window(t.window, |_, window, cx| {
             tab.update(cx, |tab, cx| {
+                if late_step.is_some() {
+                    tab.set_code_run_step(late_step.clone());
+                }
                 tab.mark_next_run(mark.clone());
-                tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)
+                let started = tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx);
+                if late_step.is_some() {
+                    tab.set_code_run_step(None);
+                }
+                started
             })
         })
         .map_err(window_gone)?;
