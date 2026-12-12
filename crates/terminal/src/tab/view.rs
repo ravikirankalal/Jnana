@@ -33,7 +33,7 @@ use jnana_db::Engine;
 use jnana_ui::{AgentTrigger, AppIcon};
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
+use crate::block::{self, Block, CodeRunStep, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
 use crate::highlight;
 use crate::prompt::{self, Pill, PillKind, Tone, TxnShown};
 
@@ -1280,20 +1280,24 @@ impl TerminalTab {
                 parts.push(div().flex_none().text_color(theme.muted_foreground).child(format!("· {rest}")).into_any_element());
             }
         }
+        // A step of a code run (17d) says only its run's numbers: the Step
+        // chip reads "code run c4, step 6" (one number pair, not two) and
+        // still selects the step on the Agent page.
         if let Some(step) = agent.and_then(|a| a.step) {
+            let label = CodeRunStep::step_label(agent.and_then(|a| a.code_run.as_ref()), Some(step)).unwrap_or_default();
             parts.push(
                 Button::new(("terminal-step", block.id as usize))
                     .outline()
                     .xsmall()
-                    .label(format!("Step {step}"))
+                    .label(label.clone())
+                    .accessibility_label(label)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step))))
                     .into_any_element(),
             );
         }
-        // A step of a code run (17d): the line ends "· code run c4, step 6",
-        // muted like the rest of the agent line (the run's state shows on
-        // the strip and the Agent page; this only says which run it was).
-        if let Some(run) = agent.and_then(|a| a.code_run.as_ref()) {
+        // Without a page step, the run's tag alone ends the line, muted
+        // like the rest of the agent line.
+        if let Some(run) = agent.filter(|a| a.step.is_none()).and_then(|a| a.code_run.as_ref()) {
             parts.push(div().flex_none().child(Label::new(format!("· {}", run.label())).text_color(theme.muted_foreground)).into_any_element());
         }
         let header = h_flex()
@@ -1691,6 +1695,15 @@ impl Render for TerminalTab {
         transcript.extend(self.render_answers(None, line_h, cx));
         for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
+            if b.agent_note {
+                // The agent's note line: its head alone, in the blocks'
+                // indent (one item, as every block).
+                transcript.push(
+                    h_flex().gap_2().px_4().py_0p5().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(self.run_header(b, RunBy::Agent, cx))).into_any_element(),
+                );
+                transcript.extend(self.render_answers(Some(b.id), line_h, cx));
+                continue;
+            }
             transcript.push(with_note(self.render_block(ix, b, rail, level, line_h, here, kinds, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
@@ -1808,7 +1821,7 @@ mod ui_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, ElementId, TestAppContext, WindowBounds, WindowOptions, px, size};
     use uuid::Uuid;
 
@@ -1913,9 +1926,9 @@ mod ui_tests {
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            let labels: Vec<String> = window.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
-            assert!(labels.iter().any(|l| l == "· code run c4, step 6"), "{labels:?}");
-            assert!(!labels.iter().any(|l| l.contains("code run c4, step 7")), "{labels:?}");
+            // One number pair: the chip says the run's step, not "Step 263".
+            assert_eq!(window.find(("terminal-step", 3usize)).label(), Some("code run c4, step 6"));
+            assert_eq!(window.find(("terminal-step", 1usize)).label(), Some("Step 6"), "outside a run, the page's step");
         })
         .expect("the test window is open");
 
@@ -1982,6 +1995,20 @@ mod ui_tests {
             assert_eq!(window.find(("terminal-step-answer", 5usize)).label(), Some("Show step 300 on the Agent page"));
             // The strip's mark too.
             assert_eq!(window.find(jnana_ui::AgentDetails::part("terminal-strip-agent", "trigger")).label(), Some("About RaviBot"));
+        })
+        .expect("the test window is open");
+
+        // A note line of the agent's (a saved-code step), kept with the blocks.
+        let note = tab.update(cx, |t, cx| t.push_agent_note("Saved code 'Table sizes' for reuse", None, Some(CodeRunStep::new("c4", 9)), cx)).expect("an agent's terminal");
+        tab.update(cx, |t, _| {
+            let b = t.blocks.iter().find(|b| b.id == note).unwrap();
+            assert!(b.agent_note && b.input.is_empty() && b.statements.is_empty(), "a note, nothing sent");
+            assert_eq!(b.agent.as_ref().map(|a| (a.shown_name(), a.reason.as_str())), Some(("RaviBot", "Saved code 'Table sizes' for reuse")));
+        });
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(jnana_ui::AgentDetails::part(&format!("terminal-agent-{note}"), "trigger")).label(), Some("About RaviBot"));
         })
         .expect("the test window is open");
 

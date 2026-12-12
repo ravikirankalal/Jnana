@@ -93,6 +93,47 @@ impl TerminalTab {
         self.collab.code_run.as_ref()
     }
 
+    /// A note line of the agent's in this terminal, not a run (e.g. a
+    /// saved-code step: "Saved code 'Table sizes' for reuse"): drawn as the
+    /// agent line, with its name, the page's `step` (or the run's tag) and
+    /// `text`, and saved with the blocks. `None` when this is not an
+    /// agent's terminal; else the note's block id.
+    pub fn push_agent_note(&mut self, text: &str, step: Option<u32>, code_run: Option<CodeRunStep>, cx: &mut Context<Self>) -> Option<u64> {
+        let agent = self.agent.as_ref()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let name = agent.name.to_string();
+        let display = self.agent_display_name().filter(|d| *d != name);
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut b = crate::Block::new(id, String::new(), String::new());
+        b.agent_note = true;
+        b.mark = Mark::Ok;
+        b.run_by = crate::RunBy::Agent;
+        b.finished = Some(chrono::Local::now());
+        b.agent = Some(crate::BlockAgent {
+            name,
+            reason: text.to_string(),
+            step,
+            from_history: false,
+            dry_run: false,
+            approved: None,
+            added: Vec::new(),
+            always_allowed: None,
+            sent_by: None,
+            confirmed: None,
+            code_run,
+            display,
+        });
+        self.blocks.push(b);
+        self.scroll.scroll_to_bottom();
+        self.save(cx);
+        cx.notify();
+        Some(id)
+    }
+
     /// The code-run step block `id` was, when it was one.
     pub fn block_code_run(&self, id: u64) -> Option<&CodeRunStep> {
         self.blocks.iter().find(|b| b.id == id)?.agent.as_ref()?.code_run.as_ref()

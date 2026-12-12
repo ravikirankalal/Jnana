@@ -373,6 +373,11 @@ pub struct Block {
     /// the outcome's tone, and a write block says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub txn_end: Option<TxnEnd>,
+    /// A note line of the agent's, not a run (17, saved-code steps such as
+    /// "Saved code 'Table sizes' for reuse"): no input, nothing sent. Its
+    /// text is the agent's reason; drawn as the agent line alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_note: bool,
 }
 
 /// A block's query name and who gave it.
@@ -621,12 +626,14 @@ impl CodeRunStep {
         format!("code run {}, step {}", self.run, self.step)
     }
 
-    /// "Step 263 · code run c4, step 6": a step with both numbers, as the
-    /// Agent page shows it (decision 16); the run's alone without one.
-    pub fn with_step(&self, step: Option<u32>) -> String {
-        match step {
-            Some(n) => format!("Step {n} · {}", self.label()),
-            None => self.label(),
+    /// A step's label: inside a code run only the run's numbers ("code run
+    /// c4, step 6"), never the page's step beside them (one number pair);
+    /// "Step 263" for a step outside a run.
+    pub fn step_label(run: Option<&Self>, step: Option<u32>) -> Option<String> {
+        match (run, step) {
+            (Some(run), _) => Some(run.label()),
+            (None, Some(n)) => Some(format!("Step {n}")),
+            (None, None) => None,
         }
     }
 }
@@ -802,6 +809,7 @@ impl Block {
             ran_as: Vec::new(),
             allowed_past: None,
             txn_end: None,
+            agent_note: false,
         }
     }
 
@@ -1138,11 +1146,12 @@ mod tests {
     }
 
     #[test]
-    fn a_code_run_step_says_both_numbers_and_is_kept_with_its_block() {
+    fn a_code_run_step_says_its_run_s_numbers_and_is_kept_with_its_block() {
         let tag = super::CodeRunStep::new("c4", 6);
         assert_eq!(tag.label(), "code run c4, step 6");
-        assert_eq!(tag.with_step(Some(263)), "Step 263 · code run c4, step 6");
-        assert_eq!(tag.with_step(None), "code run c4, step 6");
+        assert_eq!(super::CodeRunStep::step_label(Some(&tag), Some(263)).as_deref(), Some("code run c4, step 6"), "one number pair");
+        assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
+        assert_eq!(super::CodeRunStep::step_label(None, None), None);
         let mut b = Block::new(3, "p".into(), "select 1;".into());
         b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()), display: None });
         let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
