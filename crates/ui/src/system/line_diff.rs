@@ -1,8 +1,9 @@
 //! LineDiff: the lines an agent changed in a file (canvas component
 //! LineDiff, phase 17), in mono. Added lines are the agent's: on its tint,
 //! with its 2 px bar and a "+" (as the file's tab shows them). Removed
-//! lines are muted and struck through, with no number. Context is plain.
-//! Line numbers are the file's after the edit. Folded, it ends "N more
+//! lines are muted and struck through, with their old number. Context is
+//! plain. Other line numbers are the file's after the edit. Long lines
+//! wrap. Folded, it ends "N more
 //! lines"; a click opens the file at those lines. It only shows: ⌘Z in the
 //! tab undoes the edit.
 
@@ -25,8 +26,8 @@ pub enum DiffSign {
     Context,
 }
 
-/// One line of a diff. `n` is its number in the file after the edit (none
-/// for a removed line).
+/// One line of a diff. `n` is its number in the file after the edit; for a
+/// removed line, its number before the edit (QA 17-42), when known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub n: Option<u32>,
@@ -39,8 +40,14 @@ impl DiffLine {
         Self { n: Some(n), sign: DiffSign::Added, text: text.into() }
     }
 
+    /// A removed line whose old number isn't known.
     pub fn removed(text: impl Into<SharedString>) -> Self {
         Self { n: None, sign: DiffSign::Removed, text: text.into() }
+    }
+
+    /// A removed line, with its number in the file before the edit.
+    pub fn removed_at(old: u32, text: impl Into<SharedString>) -> Self {
+        Self { n: Some(old), sign: DiffSign::Removed, text: text.into() }
     }
 
     pub fn context(n: u32, text: impl Into<SharedString>) -> Self {
@@ -118,10 +125,10 @@ impl RenderOnce for LineDiff {
                 .child(
                     words(line.text)
                         .id(part("text", i))
+                        // A long line wraps within the text column (QA 17-42:
+                        // it was cut with "…").
                         .flex_1()
                         .min_w_0()
-                        .whitespace_nowrap()
-                        .truncate()
                         .map(|w| if removed { w.text_color(theme.muted_foreground).line_through().text_decoration_color(theme.muted_foreground) } else { w.text_color(theme.foreground) }),
                 )
         });
@@ -165,7 +172,7 @@ mod tests {
     fn lines() -> Vec<DiffLine> {
         vec![
             DiffLine::context(4, "select date_trunc('month', placed_at) as month,"),
-            DiffLine::removed("       sum(total) as revenue"),
+            DiffLine::removed_at(5, "       sum(total) as revenue"),
             DiffLine::added(5, "       sum(total) filter (where status <> 'cancelled') as revenue,"),
             DiffLine::added(6, "       count(*) as orders"),
         ]
@@ -178,7 +185,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn removed_lines_have_no_number_and_a_click_opens_the_file(cx: &mut TestAppContext) {
+    fn removed_lines_keep_their_old_number_and_a_click_opens_the_file(cx: &mut TestAppContext) {
         let opened = Rc::new(Cell::new(0));
         let seen = opened.clone();
         let window = harness::mount(cx, move |_, _| {
@@ -192,6 +199,7 @@ mod tests {
                 [
                     "4",
                     "select date_trunc('month', placed_at) as month,",
+                    "5",
                     "−",
                     "       sum(total) as revenue",
                     "5",
@@ -202,11 +210,26 @@ mod tests {
                     "       count(*) as orders",
                     "12 more lines",
                 ],
-                "a removed line has no number"
+                "a removed line keeps its old number"
             );
             assert_eq!(window.find("edit-9").label(), Some("Changed 2 lines, replacing 1"));
         });
         harness::act(cx, window, |window, cx| window.click("edit-9", cx));
         assert_eq!(opened.get(), 1);
+        assert_eq!(DiffLine::removed("x").n, None, "an unknown old number draws none");
+    }
+
+    /// QA 17-42: a long line wraps, whole, instead of being cut with "…".
+    #[gpui_kit::test]
+    fn a_long_line_wraps_whole(cx: &mut TestAppContext) {
+        let long = "select id, customer_id, total, status from orders where placed_at < now() - interval '30 days' and status = 'pending' order by placed_at";
+        let window = harness::mount(cx, move |_, _| {
+            LineDiff::new("edit-10", vec![DiffLine::added(3, "short"), DiffLine::added(4, long)]).into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (short, long_line) = (window.find("edit-10-text-0").bounds(), window.find("edit-10-text-1").bounds());
+            assert!(long_line.size.height > short.size.height * 1.5, "wraps onto more lines: {long_line:?} vs {short:?}");
+            assert!(harness::labels(window).iter().any(|l| l == long), "the whole line is there");
+        });
     }
 }
