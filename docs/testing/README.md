@@ -14,6 +14,11 @@ Agents in this repo never run cargo themselves (see `CLAUDE.md`): request a
 build or test run through `.build/queue/<owner>` and read `.build/done/<owner>`.
 The commands below are what that service and CI run.
 
+For the terminal there is also a standard query set, `tests/terminal/`
+(see its README): the same numbered cases on Postgres, MariaDB and Oracle,
+plus agent cases, each with what the terminal should show. QA uses it for
+every terminal change and names screenshots by case.
+
 ## Pure unit and headless UI
 
 ```sh
