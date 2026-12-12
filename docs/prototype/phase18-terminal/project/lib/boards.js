@@ -215,7 +215,7 @@
       ['Failed', [S('× ', c(t.red, 'font-weight: 600;')), S('1 ms', c(t.mutedFg))], 'danger'],
       ['Running', [X.spinner(t), S('12.4 s', c(t.fg))], 'foreground'],
       ['Waits on you', [X.dot(t.ochre, true), S('Waiting for your OK', c(t.ochre))], 'warning']
-    ])).concat([heading(K, t, 'SQL palette (proposed, both themes; was = today)')]).concat(sheetRows(K, t, [
+    ])).concat([heading(K, t, 'SQL palette (approved for the terminal and the SQL editor, both themes; was = today)')]).concat(sheetRows(K, t, [
       syn('kw', 'Keyword', 'SELECT'), syn('fn', 'Function', 'date_trunc'), syn('str', 'String', "'paid'"), syn('num', 'Number', '250.00'), syn('com', 'Comment', '-- newest first'), syn('op', 'Operator', '>= ::'), syn('ty', 'Type after ::', 'numeric'), syn('v', 'Variable', ':since')
     ])) });
     return { kicker: 'Type, spacing and colour', title: 'Five text roles in two families; blue for the agent alone; a real SQL palette', sub: 'Values for the theme JSON (crates/ui/src/themes/jnana.json highlight.syntax); the terminal reads them through theme.highlight_theme, as today.', w: 1600, h: 1140, frames: [type, colour] };
@@ -225,8 +225,8 @@
   MAKE.behaviour = function (t) {
     var K = kits(t);
     var small = function (sql, v, at, first) { return K.a.block({ by: 'you', sql: sql, at: at, ms: '2 ms', status: 'ok', result: { table: { cols: ['count'], rows: [[v]] }, foot: '(1 row)' } }, { first: first }); };
-    var f1 = X.frame(t, { w: W2, h: 440, cap: '1 · A new terminal: the prompt is at the top', items: [K.a.welcome(), K.a.prompt({})], note: 'The client\'s opening lines, then the prompt as the next line. Nothing is anchored to the foot.' });
-    var f2 = X.frame(t, { w: W2, h: 440, cap: '2 · Content grows; the prompt follows the last block', items: [K.a.welcome(), small('select count(*) from orders;', '200412', '09:12:01'), small('select count(*) from refunds;', '4120', '09:12:07'), K.a.prompt({ text: 'select count(*) from cust' })], note: 'Like iTerm or Terminal.app: the prompt sits right under the newest output, with empty space below it.' });
+    var f1 = X.frame(t, { w: W2, h: 520, cap: '1 · A new terminal: the prompt is at the top', items: [K.a.welcome(), K.a.prompt({})], note: 'The client\'s opening lines, then the prompt as the next line. Nothing is anchored to the foot.' });
+    var f2 = X.frame(t, { w: W2, h: 520, cap: '2 · Content grows; the prompt follows the last block', items: [K.a.welcome(), small('select count(*) from orders;', '200412', '09:12:01'), small('select count(*) from refunds;', '4120', '09:12:07'), K.a.prompt({ text: 'select count(*) from cust' })], note: 'Like iTerm or Terminal.app: the prompt sits right under the newest output, with empty space below it.' });
     var many = []; for (var i = 0; i < 6; i++) many.push(small('select count(*) from orders where status = \'s' + i + '\';', String(1000 + i * 37), '09:1' + i + ':00', false));
     var f3 = X.frame(t, { w: W2, h: 440, align: 'end', cap: '3 · Taller than the window: it follows while you are at the bottom', items: many.concat([K.a.prompt({})]), ov: [scrollbar(t, 0.62, 0.38)], note: 'New output and every keystroke keep the prompt in view, because you were already at the bottom.' });
     var f4 = X.frame(t, { w: W2, h: 440, cap: '4 · Scrolled up to read: it stays where you are', items: many.slice(0, 4), ov: [scrollbar(t, 0.12, 0.38), callout(t, 'RaviBot\'s block arrives below. The view does not move; the scrollbar grows. ⌘↓ or typing at the prompt brings you back down.', 380, 300, 320)], note: 'Rule: follow only when the view was within one line of the bottom before the change. Your own ↵ and typing always scroll to the prompt.' });
@@ -252,7 +252,7 @@
       mk('Then the result', [b({ status: 'ok', ms: '6 ms', result: res }), K.a.prompt({})], ''),
       mk('Reduced motion, or a burst', [b({ status: 'ok', ms: '6 ms', result: { table: res.table, foot: '(5 rows)' } }), b({ title: 'Refunds by reason', reason: '', sql: 'SELECT reason, count(*) FROM refunds GROUP BY reason;', status: 'run', ms: '0.1 s', running: true }), K.a.prompt({})], 'No typing when the system asks for reduced motion, or when the next statement is already queued (the agent sent another before this one finished typing): each appears whole at once.'),
       mk('You are typing too', [agentLine(K, t, { text: sql, partial: 70, label: 'typing' }), K.a.prompt({ text: 'select * from refunds where order_id = 8810' })], 'RaviBot types on its own line; your prompt, its text and caret never move. Its block is inserted above your prompt when it runs.'),
-      mk('ask_to_run while you type', [cardItem(K, t, K.a.card({ tone: 'agent', head: [S('For you to run  ', c(t.fg)), S('Hold the three late orders', c(t.fg, 'font-weight: 500;'))], lines: [[S('RaviBot\'s statement goes into your prompt when it is empty. Run or clear what you are typing first; ↑ brings it back.', c(t.mutedFg))]], buttons: [X.btn(t, "Don't run")] }), [K.a.mline([X.mark(t, A, 14), S(A, c(t.fg, 'font-weight: 500;'))])]), K.a.prompt({ text: 'select * from refunds where order_id = 8810', waiting: true })], 'Never typed into your prompt while you are typing in it (proposed rule; today the ask replaces your input).')
+      mk('ask_to_run while you type', [cardItem(K, t, K.a.card({ tone: 'agent', head: [S('For you to run  ', c(t.fg)), S('Hold the three late orders', c(t.fg, 'font-weight: 500;'))], lines: [[S('RaviBot put it in your prompt below, name and all. Edit either; ↑ brings back what you had typed.', c(t.mutedFg))]], buttons: [X.btn(t, "Don't run"), X.btn(t, 'Run ↵', 'primary')] }), [K.a.mline([X.mark(t, A, 14), S(A, c(t.fg, 'font-weight: 500;'))])]), K.a.prompt({ text: "UPDATE orders SET status = 'on_hold' WHERE id IN (88102, 88140, 88177);", waiting: true })], 'As today: the ask replaces what you were typing (select * from refunds where order_id = 8810); ↑ brings it back. Nothing runs until you press Run.')
     ];
     return { kicker: 'Motion · the agent types', title: 'Fast enough to follow, never slower than the work', sub: 'Timing: 3 ms a character, at most 280 ms for the whole statement (characters per 16 ms frame = max(5, length ÷ 17)). Syntax colours fill in as each chunk lands. The statement runs when typing ends; the text shown is the final text, never changed or hidden. Your own typing is never animated.', w: 1600, h: 1960, frames: frames };
   };
@@ -282,7 +282,7 @@
     var ch = X.sheet(t, { w: 732, h: 800, noTab: true, cap: 'Interactions that change', items: sheetRows(K, t, [
       ['Scroll follow', 'Follows only when you were at the bottom; your own input still scrolls.', 'behaviour'],
       ['Agent typing', 'Its statements type in (≤ 280 ms) on its own line, then run. Instant under reduced motion or in a burst.', 'motion, asked for'],
-      ['ask_to_run', 'Doesn\'t replace text you are typing; it waits for an empty prompt.', 'proposed, needs your OK'],
+      ['ask_to_run', 'As today: it replaces the prompt; ↑ brings your text back. Only restyled.', 'unchanged (decided 12 Dec)'],
       ['Step link', 'The agent\'s name no longer links to the step; c14 · step N in the margin does (same ShowStep).', 'moved'],
       ['Selected block', 'Neutral muted wash instead of the blue selection.', 'look'],
       ['Narrow', 'Under 90 columns the margin folds into one meta line.', 'layout']
@@ -414,8 +414,8 @@
     b2.rows = b2.rows.slice(0, 2).concat([X.row(X.tableLine(X.table(['count'], [['200412']]), t, -1, null, { headColor: t.mutedFg }), [], f.res + 'border-bottom: 1px solid ' + t.border + '; margin-top: 8px;'), X.row(X.tableLine(X.table(['count'], [['200412']]), t, 0, P), [], f.res), X.row([S('(1 row)', c(t.mutedFg))], [], f.meta)]);
     c2.rows = c2.rows.slice(0, 2).concat([X.row(X.tableLine(X.table(['count'], [['200412']]), t, -1, null), [], f.res + 'background: ' + t.muted + '; margin-top: 8px; font-weight: 600;'), X.row(X.tableLine(X.table(['count'], [['200412']]), t, 0, P), [], f.res + 'border-bottom: 1px solid ' + t.border + ';'), X.row([S('1 row', c(t.mutedFg))], [], f.meta)]);
     var fr = function (cap, items, note) { return X.frame(t, { w: W3, h: 560, cap: cap, items: items.concat([K.a.prompt({ narrow: true })]), note: note }); };
-    return { kicker: 'Results · three options on the same data', title: 'How a result sits under its query', sub: 'Header, separators, alignment, padding, density, the row count and the gap to the query. The client\'s text is the same in all three (copy gives psql\'s characters); only the drawing differs.', w: 1600, h: 900, frames: [
-      fr('A · psql rules on a surface (recommended)', [a, next()], 'Surface on theme.title_bar with a hairline; │ in the line-number grey; header semibold with a hairline under the headings only; numbers right, tabular; 20 px rows; "(6 rows)" inside, Inter 12 muted. The surface alone separates result from query. Reads like psql, so it keeps the console\'s promise.'),
+    return { kicker: 'Results · three options on the same data', title: 'How a result sits under its query: A is chosen', sub: 'Chosen 12 Dec: A, psql rules on a surface. B and C stay here for the record. Header, separators, alignment, padding, density, the row count and the gap to the query. The client\'s text is the same in all three (copy gives psql\'s characters); only the drawing differs.', w: 1600, h: 900, frames: [
+      fr('A · psql rules on a surface (chosen)', [a, next()], 'Surface on theme.title_bar with a hairline; │ in the line-number grey; header semibold with a hairline under the headings only; numbers right, tabular; 20 px rows; "(6 rows)" inside, Inter 12 muted. The surface alone separates result from query. Reads like psql, so it keeps the console\'s promise.'),
       fr('B · quiet zebra, no column rules', [b, b2], 'No surface: rows alternate background and chrome; │ drawn in the row colour; header muted semibold over one hairline. Lighter, but long rows lose their columns without rules and the zebra competes with the selected block.'),
       fr('C · header band, row hairlines', [cc, c2], 'A muted band for the header, a hairline under every row, no surface. Looks like a grid, which invites editing it can\'t do; densest feel; the band repeats on every tiny result.')
     ] };
@@ -649,6 +649,6 @@
   };
 
   /* Board heights, measured from the rendered content (+ 40 px foot), so each board's frame matches its canvas size. */
-  var H = { plan: 1200, agentHeavy: 1680, solo: 1680, mixed: 1560, anatomy: 1720, tokens: 1260, behaviour: 1320, motion: 2000, entry: 1080, syntax: 1540, complete: 1400, suggest: 1160, results: 940, types: 1640, shapes: 1600, commands: 1660, blocks: 1220, txn: 1300, errors: 1200, agent: 1100, writes: 1640, coderun: 1340 };
+  var H = { plan: 1200, agentHeavy: 1680, solo: 1680, mixed: 1560, anatomy: 1720, tokens: 1260, behaviour: 1400, motion: 2000, entry: 1080, syntax: 1540, complete: 1400, suggest: 1160, results: 940, types: 1640, shapes: 1600, commands: 1660, blocks: 1220, txn: 1300, errors: 1200, agent: 1100, writes: 1640, coderun: 1340 };
   window.BOARDS = { make: function (name, t) { var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name); var b = fn(t); if (H[name]) b.h = H[name]; return b; }, names: Object.keys(MAKE), heights: H };
 })();
