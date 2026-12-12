@@ -294,7 +294,7 @@ impl TerminalTab {
         self.collab.line = Some(AgentLine { text: text.trim_end().to_string(), from_history: None });
         self.collab.approval = Some(Approval { reason: reason.trim().to_string(), sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, production: self.is_production(cx), code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
         Ok(())
     }

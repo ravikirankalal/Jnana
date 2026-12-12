@@ -184,7 +184,7 @@ impl TerminalTab {
     pub fn show_agent_line(&mut self, text: &str, from_history: Option<RunBy>, cx: &mut Context<Self>) {
         if self.agent.is_some() {
             self.collab.line = Some(AgentLine { text: text.to_string(), from_history });
-            self.scroll.scroll_to_bottom();
+            self.follow(cx);
             cx.notify();
         }
     }
@@ -281,7 +281,7 @@ impl TerminalTab {
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
         self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone() });
         self.set_input(&text, window, cx);
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
         Ok(())
     }

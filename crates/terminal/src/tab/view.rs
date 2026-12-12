@@ -48,6 +48,11 @@ const SHOW_HISTORY: bool = true;
 /// editor's own leading, so the input and the output line up).
 const LINE_HEIGHT: f32 = 1.5;
 
+/// One transcript line in pixels (the unit `follow()` measures in).
+pub(super) fn line_height(cx: &App) -> Pixels {
+    cx.theme().mono_font_size * LINE_HEIGHT
+}
+
 /// The width of one monospace character, as a share of the font size.
 const CHAR_WIDTH: f32 = 0.6;
 

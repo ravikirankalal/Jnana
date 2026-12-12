@@ -454,7 +454,7 @@ impl TerminalTab {
                 if matches!(e, InputEvent::Change) {
                     this.ask_input_changed(cx);
                     this.suggest_typed(cx);
-                    this.scroll.scroll_to_bottom();
+                    this.reveal_foot();
                     cx.notify();
                 }
             }),
@@ -522,7 +522,9 @@ impl TerminalTab {
             auto_commit: None,
             _subscriptions: subscriptions,
         };
-        this.scroll.scroll_to_bottom();
+        // A new terminal starts at the top (nothing to scroll); a restored
+        // one opens at its foot, the prompt in view.
+        this.follow(cx);
         if !restored {
             this.ensure_open(cx);
         }
@@ -1410,8 +1412,12 @@ impl TerminalTab {
 
     pub fn step_block(&mut self, up: bool, cx: &mut Context<Self>) {
         self.selected = block::step_selection(self.selected, self.blocks.len(), up);
-        if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
+        match self.selected {
+            // ⌘↓ onto the last block also brings the prompt under it into
+            // view (phase 18, 13).
+            Some(ix) if !up && ix + 1 == self.blocks.len() => self.reveal_foot(),
+            Some(ix) => self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM),
+            None => {}
         }
         cx.notify();
     }
@@ -1641,7 +1647,12 @@ impl TerminalTab {
             _awake: awake,
         });
         self.ensure_ticking(cx);
-        self.scroll.scroll_to_bottom();
+        // The user's own ↵ (typed, or an ask they ran) always shows its
+        // block; anything else follows only from the foot.
+        match self.blocks.iter().find(|b| b.id == block).map(|b| b.run_by) {
+            Some(block::RunBy::You | block::RunBy::Assisted) => self.reveal_foot(),
+            _ => self.follow(cx),
+        }
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
     }
@@ -1863,6 +1874,22 @@ impl TerminalTab {
         self.blocks.iter_mut().find(|b| b.id == id)
     }
 
+    /// Phase 18 (13): keeps the transcript's foot in view only when the
+    /// user was already there, within one line of it, as a terminal does.
+    /// Scrolled up to read, the view stays put while output arrives. The
+    /// user's own ↵, typing and ⌘↓ scroll regardless ([`Self::reveal_foot`]).
+    pub(crate) fn follow(&self, cx: &App) {
+        if follows(self.scroll.offset().y, self.scroll.max_offset().y, view::line_height(cx)) {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    /// Brings the transcript's foot (the prompt) into view: the user's own
+    /// ↵, typing and ⌘↓.
+    pub(crate) fn reveal_foot(&self) {
+        self.scroll.scroll_to_bottom();
+    }
+
     fn push_lines(&mut self, id: u64, lines: Vec<Line>, outcome: Mark, cx: &mut Context<Self>) {
         if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
             r.outcome = worse(r.outcome, outcome);
@@ -1870,7 +1897,7 @@ impl TerminalTab {
         if let Some(b) = self.block_mut(id) {
             b.lines.extend(lines);
         }
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         cx.notify();
     }
 
@@ -2693,6 +2720,13 @@ fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db:
     (agent, you)
 }
 
+/// Phase 18 (13): whether the view at `offset` (scrolled `-offset` from the
+/// top, at most `max`) was within one `line` of the transcript's foot. A
+/// transcript shorter than the view (`max` 0) is at its foot.
+fn follows(offset: Pixels, max: Pixels, line: Pixels) -> bool {
+    max + offset <= line
+}
+
 /// Whether `answered` (the reasons the card showed) is exactly the gate's
 /// question `asked`, in any order.
 fn same_reasons(answered: &[jnana_db::Reason], asked: &[jnana_db::Reason]) -> bool {
@@ -3062,6 +3096,17 @@ fn not_connected_text(name: &str, failed: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 18 (13): output follows only a view at its foot.
+    #[test]
+    fn the_transcript_follows_only_from_its_foot() {
+        let line = gpui_kit::px(21.);
+        assert!(follows(gpui_kit::px(0.), gpui_kit::px(0.), line), "shorter than the view: a new terminal");
+        assert!(follows(gpui_kit::px(-400.), gpui_kit::px(400.), line), "at the foot");
+        assert!(follows(gpui_kit::px(-380.), gpui_kit::px(400.), line), "within one line of it");
+        assert!(!follows(gpui_kit::px(-300.), gpui_kit::px(400.), line), "scrolled up to read: stays put");
+        assert!(!follows(gpui_kit::px(0.), gpui_kit::px(400.), line), "at the top of a long transcript");
+    }
 
     #[test]
     fn the_commit_bar_offers_always_allow_to_the_only_writer() {

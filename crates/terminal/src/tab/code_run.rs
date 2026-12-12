@@ -133,7 +133,7 @@ impl TerminalTab {
             display,
         });
         self.blocks.push(b);
-        self.scroll.scroll_to_bottom();
+        self.follow(cx);
         self.save(cx);
         cx.notify();
         Some(id)
