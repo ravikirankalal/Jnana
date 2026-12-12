@@ -28,7 +28,7 @@ Agent mode is per connection, and by default Jnana asks the user to turn it on t
   - an always-allowed client gets agent mode back silently, except on Production or where the user turned it off;
   - anyone else gets the dialog: the tool answers `needs_user` at once, or `declined` on a no, and the agent calls again.
 
-  These tools don't need agent mode, because they only read what is on screen or hand the action to the user: `read_terminal`, `read_file`, `table_read`, `list_tabs`, `ask_to_run`, `table_review` and `ask_user`. Catalog reads don't need it either: `describe`, `search_objects`, `relations` and `search_columns`. `resume` returns the session; its terminals show `agent_mode: false` until the gate passes.
+  These tools don't need agent mode, because they only read what is on screen or hand the action to the user: `read_terminal`, `read_file`, `table_read`, `list_tabs`, `ask_to_run` and `table_review`. Catalog reads don't need it either: `describe`, `search_objects`, `relations` and `search_columns`. `resume` returns the session; its terminals show `agent_mode: false` until the gate passes.
 - **Keys in the dialog:** Esc is Not now, and ↵ turns agent mode on (and always allows the client while the box is ticked). Either way the answer is recorded for the agent.
 - **Turning it on:** tick Always allow in the dialog and turn agent mode on; Jnana saves it. In **Preferences › Agents**, each allowed client has an **Always allow** switch. Turning it off does not end agent mode where it is already on. Remove deletes the client's entry altogether.
 - **The user can still say no.** If the user turns agent mode off on a connection with the terminal header's switch, it stays off there until Jnana quits. The agent gets the dialog there, and a yes clears the block. A turn-off by Jnana or by an agent does not count.
@@ -132,13 +132,18 @@ Every error is one shape, the JSON text of the MCP error result (`isError: true`
 | `disconnected` | The connection, the link or the agent's session is gone; the hint says what to do |
 | `jnana_gone` | Jnana's window or the app is gone |
 | `internal` | A Jnana fault |
-| `connection_busy` | Another agent holds the connection (see One agent per connection) |
+| `connection_busy` | Another agent holds the connection (see One agent per connection); the message names the holder by its registered name |
+| `needs_name` | The session has not registered a name; any tool but `register`, `resume` and the catalog resources answers it (see Agent names) |
+| `name_taken` | `register` with a name another live session has, or one that left and can still resume; `extra.suggestion` is a free one (such as `Orders2Bot`) |
 | `too_many_terminals` | The cap of terminals on that connection is reached (see Terminals) |
 | `no_session` | `resume` with a token that expired or belongs to another client |
 | `busy` | The agent's own terminal or file is still running |
 | `db_error` | The database refused a statement or a catalog read. The message is the database's own line (such as "ORA-03405: …"), not the client's wrapper ("ERROR at line N:"); a failed dry run's message is the same |
 | `no_file` | No file open, or the file handle is unknown |
 | `user_prompt_open` | One of Jnana's questions is open and waits for the user (see Blocking confirmations); the answer has `prompt`, `request` and `next` |
+| `unsaved_changes` | A file or table tab has changes the user hasn't saved (`delete_file`, `table_query`) |
+
+`bad_args` also covers a name that breaks the naming rule, and a second `register` with another name.
 
 Outcomes are not errors. A refused write is a block whose `error` has `code: "refused"` (or `"error"`), and each step of a `batch` that failed holds an error object in the same shape.
 
@@ -151,6 +156,8 @@ The service is in `crates/app/src/agents/mod.rs`. It is started with the window 
 
 ### Tools
 
+**Tools offered (Phase 17, code mode).** `tools/list` holds seven tools: `codemode`, `register`, `list_connections`, `describe`, `wait`, `stop` and `resume` (`agents/code/mod.rs`, `OFFERED`). Every other tool below is a function of `jnana` inside `codemode` code, with the same name, arguments and answer. There is no way back to the full list. `wait` and `stop` also take `run` (a code run, `c3`). The tables below describe the tools themselves; they are the `jnana.*` functions.
+
 The tools are in `agents/tools.rs`:
 
 | Tool | Does |
@@ -162,7 +169,7 @@ The tools are in `agents/tools.rs`:
 | `stop` | Cancels what the agent's terminal runs, and says what it stopped (see Run answers) |
 | `recent_runs` | The latest Result history runs on connections the agent may use |
 
-Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`). Phase 14 adds the tools below (contracts in `docs/PHASE14.md`):
+Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`). Phase 14 adds the tools below (contracts in `docs/PHASE14.md`):
 
 | Tool | Does |
 |---|---|
@@ -176,7 +183,9 @@ Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `histor
 
 `describe` takes `objects` (up to 20) as well as `object`, and the catalog tools are described under Catalog tools.
 
-When `ask_user` or `ask_to_run` stops waiting (`status: waiting`), the question or statement stays with the user. Calling the tool again with the same question or SQL waits on that one, or returns what the user did meanwhile, instead of being refused. A different question replaces the unanswered one.
+`ask_user` is gone (Phase 17, 17-0): agents ask their questions in their own client, not in Jnana. Every confirm of Jnana's stays as it was, for agents and the user alike (Allow, Always allow, Don't run, Run it with the typed name, Run anyway, Commit and Roll back, Review), and so do `ask_to_run` and `annotate`.
+
+When `ask_to_run` stops waiting (`status: waiting`), the statement stays with the user. Calling the tool again with the same SQL waits on that one, or returns what the user did meanwhile, instead of being refused. Different SQL replaces the unanswered one.
 
 The agent can only use terminals it opened, or adopted (see Terminals).
 
@@ -241,7 +250,7 @@ When something only the user can do blocks a call, the tool answers instead of h
 
 The agent tells the user, waits `retry_after_ms` and calls again. `open_terminal` takes `wait_ms` to block for that time instead (default 0).
 
-**Async requests.** The tools that can wait on the user (`ask_user`, `ask_to_run`, `run`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
+**Async requests.** The tools that can wait on the user (`ask_to_run`, `run`, `wait_transaction`) take `async: true`. They answer at once with `{request: "r7", status: "pending"}`, and the agent carries on:
 - `wait { request, wait_ms? }` waits for that request (default 30 s). A finished request is collected once. When it returns the request's final answer, it also carries `step` and `connection` (the connection id) of the step the request began, unless the tool's own answer already has them.
 - The immediate answer (`{request, status: "pending"}`) can't name the step, because the run hasn't begun one yet. The Agent page keeps both answers on the step, in order: the pending one first, then the one `wait` collected.
 - `requests {}` lists the open ones, with the tool and since when (IST).
@@ -266,7 +275,7 @@ Run anyway, the approval card's Run it and Production's typed name each block Jn
 - **The run stops there.** `run` and `run_file` stop at the statement Jnana asks about and answer `status: "needs_user"` with a `request`. `wait { request }` collects the answer.
 - **What comes back.** `confirmation {statement, answer, by}` (`answer`: `none`, `esc`, `run_anyway` or `not_asked`; `by`: who or what answered, for example `card` when the approval card's Run anyway answered Jnana's question, or `dialog`; a prompt that was left is never read as Run anyway), `not_run` (the statements after it, as typed, each with why it didn't run) and a `status`: `declined` (Esc), `no_answer`, or the statement's own outcome after Run anyway (`confirmed` or `failed`). `confirmation` and `not_run` carry the same fields on every path, `run_file` included (there each statement also has its step, `file_line` and `position`).
 - **The rest never runs on its own.** Neither answer runs the `not_run` statements. Call `run` again to run them. The user's own typed scripts stop the same way, with the muted line "N statements after it not run." (Run anyway on a dry-run block still runs its own ROLLBACK, so a dry run leaves nothing behind).
-- **`user_prompt_open`.** While a prompt is open, a tool that acts in the window is refused with `prompt {kind, where, statement, request}`, the `request` to collect and a `next` (`wait { "request": "r4" }`). The tools: `run`, `run_file`, `edit_file`, `open_file`, `save_file`, `release_file`, `table_read`, `table_query`, `table_edit`, `table_mark`, `table_review`, `export`, `explain`, `dry_run`, `open_terminal`, `close_terminal`, `ask_user`, `ask_to_run`, `annotate`, `bring_to_front`, `click`, `show_as` and `batch`. The request's own run is exempt. Reads that don't touch the window (`read_file`, `read_terminal`, `list_tabs`, `describe`, `wait`, `stop`, `requests`) still answer. A `batch` ends at a step that waits for the user.
+- **`user_prompt_open`.** While a prompt is open, a tool that acts in the window is refused with `prompt {kind, where, statement, request}`, the `request` to collect and a `next` (`wait { "request": "r4" }`). The tools: `run`, `run_file`, `edit_file`, `open_file`, `save_file`, `release_file`, `table_read`, `table_query`, `table_edit`, `table_mark`, `table_review`, `export`, `explain`, `dry_run`, `open_terminal`, `close_terminal`, `ask_to_run`, `annotate`, `bring_to_front`, `click`, `show_as` and `batch`. The request's own run is exempt. Reads that don't touch the window (`read_file`, `read_terminal`, `list_tabs`, `describe`, `wait`, `stop`, `requests`) still answer. A `batch` ends at a step that waits for the user.
 - **Pending approvals end with their terminal.** An approval is cancelled when its terminal closes or stops, agent mode ends or the agent disconnects, and the terminal says why.
 - **Calling the user, once.** On macOS Jnana bounces the dock icon once per pending request or approval and sends no system notification; on Linux it also sends a desktop notification (`notify-send`).
 
@@ -275,7 +284,10 @@ Run anyway, the approval card's Run it and Production's typed name each block Jn
 - **`run_file`** runs a file's statements one by one. `statements` lists each with its name, status, `rows` or `rows_changed`, message, `elapsed_ms`, the first 50 rows as TSV, and `error` (sqlstate and position when the database gave them), plus Messages, naming and `transaction`. It stops at the first statement Jnana asks about (see Blocking confirmations; the entry has `confirmation {statement, sql, answer}` and `not_run`). A file can't be dry-run, so a write asks for Run it on the approval card in the agent's terminal, even on read_write.
 - **What the file tab shows.** A file run that stops at a question adds a message "Stopped after statement N" (the statements after it weren't run), or "Statement N wasn't run" when the user cancelled the question. An answer the user gave to the same question earlier isn't asked twice. Messages and a statement's receipt carry what the server said while it ran: notices, warnings and, on Oracle, DBMS_OUTPUT lines. Oracle query and file tabs turn DBMS_OUTPUT on themselves when they open and on reconnect (`DBMS_OUTPUT.ENABLE(NULL)`, shown in Activity as Internal), unless the user turned it off with `DBMS_OUTPUT.DISABLE`; after each statement except a top-level SELECT or WITH, Activity also shows one Internal line, `-- read DBMS_OUTPUT`.
 - **Around it.** `check { file }` says what a file's statements need. `wait_transaction { file }` follows the file's transaction. `release_file` gives the tab back to the user. `list_tabs` says each tab's `kind`, and for a file its `transaction` (as `run_file` answers it; `{open: false}` when none).
-- **Reading and editing a file.** Every `read_file` answer has the text's `version`. `since_version` (default: since the agent's last read or edit) makes `changed_since` say whether the text moved, and `user_typing` is true while the user's cursor is in the editor and the text moved since the agent last saw it. `edit_file` takes `expect_version` and is refused (`bad_args`) if the text changed since, so the agent reads again. Its answer gives the new `version`, `written` (what is there now), `added` (its lines) and `name_lines_added` (the `-- jnana:` lines among them), and `names` has one result per name. The text is kept as sent: a statement that shares a line with the one before gets no name line. `edit_file` also refuses an insert under an unterminated statement.
+- **Reading and editing a file.** Every `read_file` answer has the text's `version`. `since_version` (default: since the agent's last read or edit) makes `changed_since` say whether the text moved, and `user_typing` is true while the user's cursor is in the editor and the text moved since the agent last saw it. `edit_file` takes `expect_version` and is refused (`bad_args`) if the text changed since, so the agent reads again. Its answer gives the new `version`, `written` (what is there now), `added` (its lines) and `name_lines_added` (the `-- jnana:` lines among them), and `names` has one result per name. The text is kept as sent: a statement that shares a line with the one before gets no name line. `edit_file` also refuses an insert under an unterminated statement. Since Phase 17 its answer also says `start_line` (where the new text begins) and `replaced` (the text of the lines it replaced, empty for an insert), so the Agent page can show the change as a diff.
+- **`open_file` with no path** (17l) opens a new untitled query tab on the agent's connection (`connection` if it has no terminal), as ⌘T does, held by the agent: "Query 3", never a file on disk. It needs only `reason`. No gate: nothing is read or written. The answer is `open_file`'s usual one with `path: null`, `title`, `lines: 0`, `created: false` and a `step`. `save_file` later needs a path.
+- **`open_table { table, connection?, reason }`** opens that table's tab (`schema.name`, or `name`), in front, as the sidebar does, held by the agent; an open one is reused. `table_query`, `table_read`, `table_mark` and `table_edit` then work in it. Needs access to the connection (No access refuses with `no_access`). Answer: `{step, handle, file, table, rows, truncated, columns}` (`rows` is how many are shown, `truncated` is true when there are more); if the rows haven't shown yet, `rows` is null with a `message`.
+- **`delete_file { file | path, reason, wait_ms? }`** asks the user to delete a file they keep. It asks like a write: a card in the file's tab (opened to ask when it isn't open) with Don't delete (focused; Esc) and Delete, and Always allow never covers it. Delete moves the file to the system Trash. The call (or the code run's step) waits as for a write (`wait_ms`, default 120,000). Answer `{step, status, path}`: `deleted`, `declined`, `no_answer` (nobody answered, or the card was taken back when the agent stopped, left or was released) or `failed` (with `error`: the move to the Trash failed and the file is where it was). It is refused, and nothing is asked, with `unsaved_changes` (the file has unsaved changes), `no_file` (it doesn't exist) or `busy` (the tab already has a question open).
 - **`explain` and `export` on a file statement.** Both take `file` + `statement` (1-based) instead of `sql`. `explain` plans it in the agent's terminal and notes that the file's open transaction isn't seen there. `export` is refused with `transaction_open` while the file's transaction is open, for the same reason. Its answer is `{status, exported_rows, path, bytes, block}`, where `status` is `done`, `empty` (0 rows, with a warning), `failed` or `running`.
 - **`check` on Oracle.** A statement with LIMIT gets a note: Jnana runs it as FETCH FIRST n ROWS ONLY (with OFFSET m ROWS when there is an offset), and the block says `ran_as`.
 - **`describe`.** A column's `default` is JSON `null` for a NULL default, and the key is left out when there is none.
@@ -310,9 +322,60 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
 
 **MCP resources.** The same catalog is offered as resources. `resources/list` gives `jnana://<connection>/schema` for each connected connection the agent may use, and `resources/templates/list` gives `jnana://{connection}/table/{object}`. `resources/read` returns JSON. A connection that is not connected is refused with `disconnected`; `open_terminal` connects it.
 
+### Agent names (17g)
+
+Several sessions of one program (two Claude Code windows) look the same to Jnana, so each agent session names itself, and Jnana shows that name and nothing else (the details are one click away, in AgentDetails).
+
+**`register { name, purpose? }`** answers `{status: "registered", name, session}`.
+- **The rule.** One word, a proper noun ending in "Bot": a capital letter, then letters and digits, at most 20 characters in all (`^[A-Z][A-Za-z0-9]{0,16}Bot$`), such as `RaviBot` or `OrdersBot`. Names are compared without case. `purpose` is one sentence (at most 300 characters), shown in the details.
+- **First.** Every tool except `register`, `resume` and the catalog resources answers `needs_name` until the session has registered, and runs nothing. A resumed session keeps its name, so `resume` and the resource calls work before `register`.
+- **Errors.** A name that breaks the rule is `bad_args`. A name another live session has, or one that left and can still resume (the grace, 14j), is `name_taken`, with `extra.suggestion` (a free name such as `Orders2Bot`) and a hint. `register` again with the same name answers `registered` again; with another name it is `bad_args` ("only the user can rename it").
+- **Through the hello.** When the agent's first call is `register`, the bridge adds the name to its hello, so the first-connection dialog can name the agent. Without it the dialog says "An agent" and the name comes on the first step.
+- **Renamed by the user.** The user can rename the session in AgentDetails (Rename…, under the same rule). The agent's next answer carries `renamed {from, to, by: "user", at}`, once. Rows made before keep the name they were made under (`agent_name` on Activity and history rows).
+- **What the user sees.** The name alone, wherever an agent shows: the status bar, the strip, a terminal block's agent label, Agent activity, the results' Activity, cards and dialogs. Its AgentMark and the name open AgentDetails on a click: the program Jnana checked and its path, the folder it runs in (read by Jnana from the process, never given by the agent), the purpose, when the session started, its session id and what it holds. Allowed clients in Preferences stay matched by program name and path; the name is per session, not an allowance.
+
+### Code mode (Phase 17)
+
+**`codemode { code, reason, terminal?, wait_s? }`** runs an agent's JavaScript in a sandbox inside Jnana and sends back only what the function returns. The design is Cloudflare's Code Mode, with Jnana's own runtime (QuickJS, crate `jnana-codemode`).
+- **`code`** is an async arrow function in plain JavaScript: `async () => { …; return value; }`. At most 64 KB. **`reason`** is required, as on `run`; it is shown on the strip, the Agent page and Activity, and every step of the run carries it. `terminal` is the run's home terminal (default: the agent's terminal in front). `wait_s` is how long the call waits before it answers `paused` (default 120, at most 3,600); the run goes on after that.
+- **Globals.** `jnana` has one function per tool (`jnana.run`, `jnana.search_objects`, `jnana.open_table`, …) with the tool's arguments and answer, except `codemode`, `wait`, `requests`, `resume`, `register` and `batch` (code is the batch). A refused or declined step throws a `JnanaError` with the usual `code`, `message` and `hint`; code can catch it or let it end the run. `console.log` comes back as `logs`. There is no network, file or timer API.
+- **Finding the API.** `codemode.search(words)` returns `{results: [{path, summary}]}`; `codemode.describe("jnana.run")` returns the function's TypeScript declaration (generated from the tool's JSON schema).
+- **Saved code.** `codemode.save(name, {description})` saves the code of the run that calls it; saving under an existing name replaces it. `codemode.run(name, input?)` runs saved code inside the current run, `codemode.list()` lists it, `codemode.get(name)` returns it and `codemode.remove(name)` deletes it. At most 64 KB each and 200 pieces; over that, `save` throws with a hint. Any agent can use any saved code (`saved_by` is the client's name). It passes the same gates as the run's own code. It is never shown in the app, except one line in Preferences › Agents to clear it. Each of these is a step.
+- **Every step is shown.** Each `jnana.*` call is a normal agent action: a block in the agent's terminal (its agent line ends "· code run c3, step 4"), a row in Activity, a step on the Agent page, all with the run's reason. The gates are unchanged: agent mode, access level, dry runs, Run it or Don't run, the typed name, Always allow, the Commit bar. The JavaScript itself is never shown.
+- **One run per session.** A second `codemode` call from a session whose run is alive answers `busy` ("wait for run c3, or stop it").
+
+**Answers**
+
+```
+{status: "completed", run: "c3", result, result_note?, logs?, steps}
+{status: "paused",    run: "c3", pending: [{step, tool, waits_for, request}], message, steps}
+{status: "error",     run: "c3", error {code, message, …}, logs?, steps, not_run}
+{status: "stopped",   run: "c3", by, message, hint?, logs?, steps, not_run}
+```
+
+- **`steps`** counts what happened: `{done, refused, declined, failed}`, and `not_done` lists each step that did not end `done` with its `step`, `tool`, `ended`, `block` and `error`. A step is never left out silently.
+- **`not_run`** says what didn't happen: the step that was waiting or running when the run ended, and that the code after it did not run. A run that is stopped or waiting for the user is never `completed`.
+- **`stopped`**, with `by`: `user` (the user's Stop code run, or the user releasing the connection, which the message says), `limit` (a limit of the next section; `message` names it with its value), `agent` (the agent stopped it, or left: "Code run c3 stopped: you left") or `jnana` (Jnana quit).
+- **`result`** is cut over 100 KB, and `result_note` says so. A transaction the run left open is in `transaction`, as on `run`; ending a run never commits or rolls back by itself.
+- **Paused runs.** A step that needs the user (Allow / Don't run, Run it with the typed name, Run anyway, a Commit, the table's Review, a statement handed over with `ask_to_run`) waits inside Jnana. If `wait_s` passes first the answer is `paused`; `pending` lists the steps that wait, each with `waits_for` (`approval`, `ask_to_run` or `commit`). The run stays alive. `wait { run: "c3", wait_s? }` (default 120) waits again and answers like `codemode`. `stop { run: "c3" }` ends it: the running statement is cancelled, a waiting card closes, and the answer is `stopped`, `by: "agent"`.
+- **The agent leaves.** When the agent's client disconnects, its run stops at once (`by: "agent"`); the connection's release ends it too; Jnana quitting ends it `by: "jnana"`, which the agent learns on `resume` or its next call. A run that was alive at a quit is marked stopped by Jnana at the next start.
+
+**Limits** (Preferences › Agents › Code runs; a run takes the values in force when it starts):
+
+| Limit | Default | Setting range |
+|---|---|---|
+| Code time: JavaScript running, not waits for the database or the user | 30 s | 1 to 600 s |
+| Whole run: while the agent is present, not counting waits for the user | 30 min | 1 to 480 min |
+| Memory: the run's JavaScript heap | 64 MB | 16 to 256 MB |
+| Steps: calls of `jnana.*` | 200 | 1 to 2,000 |
+
+Reaching a limit ends the run as `stopped`, `by: "limit"`.
+
+**The debug reference.** Every Activity and history row a code run made carries, unseen, `code_run`, `code_step` and `code_sha` (and `code_saved`, the name, for a step made inside saved code). The code is kept by hash in `<config dir>/agent-code/runs/<sha>.js`, with an index of runs in `runs.jsonl`, pruned with Activity's retention. Clearing saved code in Preferences never removes run records.
+
 ### One agent per connection (14i)
 
-- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message says who and since when, in IST), and Activity shows a "busy" line. When the holder has left, it also says when it frees ("frees HH:MM IST unless that agent resumes"): the error has `frees_at`, and the hint says to Release or wait until then. `list_connections` says it too.
+- An agent session holds a connection from its first `open_terminal` or `open_file` there. Another agent session gets `connection_busy` (the message names the holder by its registered name and says since when, in IST), and Activity shows a "busy" line. When the holder has left, it also says when it frees ("frees HH:MM IST unless that agent resumes"): the error has `frees_at`, and the hint says to Release or wait until then. `list_connections` says it too.
 - `list_connections` shows `busy_by {agent, since}` and `held_by_you`, and `always_allow` (what the user has always allowed this agent there).
 - `open_terminal` never hangs on a terminal the user took over: it says what it waits for, and `list_tabs` shows left terminals. It opens its session at once, waits the whole `wait_ms` for the macOS keychain, and answers `waited_ms` and `connection_status`; every call carries `agent_mode`. `run_file` says it is waiting for the keychain before any card appears. The agent's status reads Working while a terminal opens.
 - Files and `list_tabs` say `saving: true` while autosave's write is pending; a file back at its saved text is not unsaved.
@@ -320,15 +383,15 @@ They read the database's catalog, show as a step in Activity, and send no SQL to
   - the last terminal or file the session has there closes;
   - the user clicks **Release** (on the strip or on the Agent page);
   - the session expires;
-  - agents, or the preference, are turned off.
+  - agents are turned off.
 - Holds are saved with the session, so they outlast a dropped connection within the grace, and a Jnana restart.
-- **Preferences › Agents › One agent per connection** (on by default) turns the rule off.
+- The rule is always on. The Preferences switch "One agent per connection" is gone (17j), and Jnana no longer reads `one_per_connection` from an old preferences file (it loads and drops it). Several agents may be connected at once, each on its own connections.
 
 ### Sessions and resume (14j)
 
 - Jnana gives each client a session token (`as_…`) on its first call, bound to the client and its program. `open_terminal` returns it, and `list_tabs` shows it as `held_session`. The bridge keeps it and sends it again with its hello after a reconnect; the first answer then carries `resumed`.
 - Sessions are saved in `<config dir>/agents/sessions.json`. After a disconnect, a session stays for 15 minutes (the grace). Its terminals show "not connected".
-- **`resume { session }`** takes a session back: `{session, terminals, files, requests, notes}`. Each terminal has its handle, title, connection, blocks, the last block, whether it is running, its transaction, and `transaction_lost: {writes}` if the transaction did not survive. A wrong client or an expired token gives `no_session`.
+- **`resume { session }`** takes a session back: `{session, name, terminals, files, requests, notes}` (the session keeps its name; a session the user renamed resumes under the new one). Each terminal has its handle, title, connection, blocks, the last block, whether it is running, its transaction, and `transaction_lost: {writes}` if the transaction did not survive. A wrong client or an expired token gives `no_session`.
 - **`list_tabs { resumable: true }`** lists every disconnected session of the same client name and program within the grace, even while that session still holds a connection. So a second agent of the same client (a second Claude Code, say) can see and resume the first one's detached session. That is the current design: the client name and program are the identity, not the individual agent.
 - Jnana saves the sessions when it quits, including a quit from outside the app. A resume after a quit then reports `transaction_lost` and the note.
 - `notes` explain what changed, in IST: "Jnana restarted at 16:49 IST: the open transaction in t1 (2 writes) was rolled back", or that a connection was closed and reopened.

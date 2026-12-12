@@ -4,7 +4,7 @@ Today an agent works Jnana through 39 MCP tools, one round trip each, and every 
 
 The pattern is Cloudflare's Code Mode (https://developers.cloudflare.com/agents/tools/codemode/). Jnana keeps its contract, so an agent that knows it feels at home: one `codemode` tool taking `{ code }`, `codemode.search` and `codemode.describe` to find the API, and the answer `completed`, `paused` or `error`. The runtime is Jnana's own, because Cloudflare's runs only on Workers.
 
-Status: **design** (10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day; then one agent per connection always on (decision 29 corrected), answers as plain facts (AnswerFacts), agents' questions leaving Jnana (17-0, decisions 39 to 43) and agent work in query, table and file tabs (three tools there, approved on 11 Dec, decision 44). **Canvas approved by the project owner on 11 Dec** with the three tools; implementation started the same day on branch `phase17/codemode`, built from reusable modules (see Modules).
+Status: **implemented, QA pending** (built on branch `phase17/codemode`; the user's decisions of 12 Dec are decisions 46 to 48, and what was built differently is under "Built differently from the design"). Design history: 10 Dec 2026; renumbered from 16 on 11 Dec, after Phase 16 became agent activity and the design system). The decisions below are the project owner's. Canvas "Jnana phase 17: code mode" (https://claude.ai/artifact/53VCGdh5s7CyFd4tvFiXGA, source in `docs/prototype/phase17-codemode/project/`), redrawn on 11 Dec on the design system (`docs/PHASE16.md`, `crates/ui/src/system`) and on Agent activity's layout, with the system's additions below waiting for review; reviewed the same day for coverage (its "Every scenario" page maps every scenario of a run to a board, and draws the ones that were missing) and consistency; the owner's answers of 11 Dec (decisions 11 to 30) and agent names (decisions 31 to 38) applied the same day; then one agent per connection always on (decision 29 corrected), answers as plain facts (AnswerFacts), agents' questions leaving Jnana (17-0, decisions 39 to 43) and agent work in query, table and file tabs (three tools there, approved on 11 Dec, decision 44). **Canvas approved by the project owner on 11 Dec** with the three tools; implementation started the same day on branch `phase17/codemode`, built from reusable modules (see Modules).
 
 ## The rule this phase must keep
 
@@ -81,6 +81,14 @@ The owner (11 Dec): "Just get rid of agent prompts. Like an agent giving options
 | 43 | **`annotate` stays** (owner, 11 Dec). |
 | 44 | **The three new tools are added** (owner, 11 Dec): `open_file` with no path, `open_table` and `delete_file`, as "New tools" describes. |
 | 45 | **Built from reusable modules** (owner, 11 Dec): the sandbox as its own crate, the design system additions as components, the store, identity and run state as separate modules (see Modules). |
+
+The owner's decisions of 12 Dec, while the built phase was reviewed:
+
+| # | Decision |
+|---|---|
+| 46 | **The results' Activity shows a run's detail inline under its row.** There is no side pane in Phase 17. A side pane or table layout is a later Activity redesign. |
+| 47 | **On a terminal block from an agent's step,** the agent's name keeps linking to the step (Agent activity with that step selected), and the agent's mark opens AgentDetails. |
+| 48 | **An agent's pending table cells use the Agent tint with a 2 px bar;** the user's own pending cells stay Warning. |
 
 Owners: shell-owner removes the tool (`agents/collab_tools.rs`, the tool list, the code-mode API and `.d.ts`), the waiting status, the notification and Agent activity's question entries and pointer; terminal-owner removes the terminal's question block and its keys. Old Activity and history rows of `ask_user` stay readable as they were.
 
@@ -365,6 +373,20 @@ O1 (a way back to all the tools) was answered no, and O2 (limits) as settings (d
 
 - O3 (the three tools in tabs) was answered yes on 11 Dec (decision 44). No question is open.
 
+## Built differently from the design
+
+What the code does where it differs from the text above (the code is the reference):
+
+- **`told(agent, &Value)`, not `answer(lines)`.** AnswerFacts takes the agent's name and the answer's JSON and builds the plain facts itself (`AnswerText` in `crates/ui/src/system/answer_facts.rs`); RunHead and EventRow no longer take the answer as lines.
+- **AgentDetails opens on click only,** from the agent's name or AgentMark, not on hover after a delay.
+- **No `aria-invalid`.** NumberSetting and AgentDetails' rename field show the error in the field's accessible name (and the red message under it), because the kit's inputs have no such attribute.
+- **Fetch more logs under the agent's name only via `agent_fetch_more`.** An agent's fetch-more of a block's rows is its step; the user's own clicks on Fetch more stay the user's, under their own name.
+- **No UI entry point for the Activity export yet.** `agents/code/export.rs` writes the export (the verbatim answers and the code reference), but nothing in the app opens it. It needs a mockup first (CLAUDE.md: mockups before product).
+- **`by` has four words,** not five: `user`, `agent`, `limit`, `jnana`. A run ended because the user released the connection answers `by: "user"` with a message that says so; Activity names it "Ended: you released the connection".
+- **`wait` on a run takes `wait_s`** (default 120), like `codemode`; `wait` on an async request still takes `wait_ms`.
+- **Saved code has two more functions,** `codemode.get(name)` and `codemode.remove(name)`, besides save, run and list.
+
 ## Still open
 
-- **AGENTS.md.** When 17g is built: `register` in the tools, `needs_name` and `name_taken` in the error codes, `name` in the hello and in `resume`'s answer. When 17j is built: 14i's line about the "One agent per connection" preference goes (the rule is always on).
+- **AGENTS.md** is updated for 17-0, 17g, 17j and the three new tools (done with this status).
+- The QA phase (workspace suite, live databases, visual regression, app QA) has not run on Phase 17.
