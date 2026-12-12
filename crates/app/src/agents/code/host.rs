@@ -545,9 +545,10 @@ pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
         StepEnd::Cancelled
     } else if failed.is_empty() {
         StepEnd::Done
-    } else if stopping && failed.iter().all(|x| was_cancelled(x)) {
+    } else if failed.iter().all(|x| was_cancelled(x)) && (stopping || failed.iter().all(|x| cancelled_by_user(x))) {
         // Live QA, Phase 17: the statement a Stop cancelled counted
-        // `failed`, while the answer listed it as not run.
+        // `failed`, while the answer listed it as not run. Phase 18 QA
+        // pass 2 (c15): so did one the user cancelled with Cancel or Esc.
         StepEnd::Cancelled
     } else if failed.iter().all(|x| was_refused(x)) {
         // Live QA, Phase 17: a statement Jnana refused (`\c` in an agent's
@@ -571,6 +572,13 @@ fn was_refused(x: &Value) -> bool {
 /// An answer or block whose statement was cancelled.
 fn was_cancelled(x: &Value) -> bool {
     x.get("status").and_then(Value::as_str) == Some("cancelled") || error_code(x) == Some("cancelled") || x.get("error").and_then(|e| e.get("cancelled_by")).is_some()
+}
+
+/// A statement the user cancelled (Cancel, Esc): never the step failing.
+/// An answer that only repeats its block's cancel counts with it.
+fn cancelled_by_user(x: &Value) -> bool {
+    let by = |x: &Value| x.get("cancelled_by").or_else(|| x.get("error").and_then(|e| e.get("cancelled_by"))).and_then(Value::as_str).map(str::to_string);
+    by(x).is_some_and(|b| b == "user")
 }
 
 /// A `needs_user` answer for a dialog in front of the user (agent mode,

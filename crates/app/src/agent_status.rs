@@ -305,6 +305,9 @@ pub struct RunFacts {
 pub enum RunEndBy {
     Completed,
     Error,
+    /// Its step threw what the user chose ("you declined step 1"): their
+    /// Cancel or Esc, never an error (QA pass 2, c14).
+    User(String),
     You,
     /// The agent (its registered name).
     Agent(String),
@@ -319,8 +322,8 @@ pub enum RunEndBy {
 /// step isn't one): "7 steps" once it completed, "14 steps ran" otherwise.
 pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) -> String {
     let steps = match (by, steps) {
-        (RunEndBy::Completed | RunEndBy::Error, 1) => "1 step".to_string(),
-        (RunEndBy::Completed | RunEndBy::Error, n) => format!("{n} steps"),
+        (RunEndBy::Completed | RunEndBy::Error | RunEndBy::User(_), 1) => "1 step".to_string(),
+        (RunEndBy::Completed | RunEndBy::Error | RunEndBy::User(_), n) => format!("{n} steps"),
         (_, 1) => "1 step ran".to_string(),
         (_, n) => format!("{n} steps ran"),
     };
@@ -328,6 +331,7 @@ pub fn run_end_line(id: &str, by: &RunEndBy, at: DateTime<Local>, steps: usize) 
     let what = match by {
         RunEndBy::Completed => format!("Code run {id} completed at {at}"),
         RunEndBy::Error => format!("Code run {id} ended with an error at {at}"),
+        RunEndBy::User(tail) => format!("Code run {id} ended at {at}: {tail}"),
         RunEndBy::You => format!("You stopped code run {id} at {at}"),
         RunEndBy::Agent(name) => format!("{name} stopped code run {id} at {at}"),
         RunEndBy::Limit => format!("Code run {id} stopped at a limit at {at}"),

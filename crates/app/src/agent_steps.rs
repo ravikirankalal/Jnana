@@ -316,7 +316,14 @@ impl AgentSteps {
     /// Updates entry `ix` (an ask that was run gets its block).
     pub fn update(&mut self, connection: Uuid, ix: usize, f: impl FnOnce(&mut Entry), cx: &mut Context<Self>) {
         if let Some(e) = self.conn(connection).entries.get_mut(ix) {
+            let before = e.outcome.clone();
             f(e);
+            // The user answered what a code run's step left waiting: the
+            // run's counts follow (QA pass 2, c11 to c13 said "1 waiting").
+            // Deferred: the caller may hold the runs.
+            if let (Some(page), Some(end)) = (e.step, e.outcome.as_deref().filter(|o| before.as_deref() != Some(*o)).and_then(answered_end)) {
+                cx.defer(move |cx| crate::agents::code::step_answered(connection, page, end, cx));
+            }
             cx.notify();
         }
     }
@@ -465,6 +472,23 @@ fn step_title(e: &Entry) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
+/// How a step ended, by the outcome the user's answer gave its entry; `None`
+/// while it still waits or runs, or for words that say neither.
+fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
+    use crate::agents::code::run::StepEnd;
+    let o = outcome.trim().to_lowercase();
+    Some(match o.as_str() {
+        "running" | "still running" | "still open" | "waits for the user" | "waiting" | "timed out" => return None,
+        "declined" | "not now" | "cancelled at the confirmation" => StepEnd::Declined,
+        o if o.starts_with("not run: the user chose") => StepEnd::Declined,
+        o if o.starts_with("not run") || o.starts_with("cancelled") || o == "stopped" => StepEnd::Cancelled,
+        "error" | "failed" | "not sent" => StepEnd::Failed,
+        "refused" => StepEnd::Refused,
+        "done" | "ran" | "committed" | "committed automatically" | "approved" | "confirmed" | "rolled back" => StepEnd::Done,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,5 +560,20 @@ mod tests {
             assert_eq!(s.next_step(a), 2);
             assert_eq!(s.next_step(b), 1);
         });
+    }
+
+    /// QA pass 2: the answer's outcome ends a waiting step; a Cancel or an
+    /// Esc is declined or not run, never failed.
+    #[test]
+    fn an_answer_ends_a_waiting_step() {
+        use crate::agents::code::run::StepEnd;
+        assert_eq!(answered_end("declined"), Some(StepEnd::Declined));
+        assert_eq!(answered_end("not run: the user chose Don't run"), Some(StepEnd::Declined));
+        assert_eq!(answered_end("cancelled at the confirmation"), Some(StepEnd::Declined));
+        assert_eq!(answered_end("not run: no answer"), Some(StepEnd::Cancelled));
+        assert_eq!(answered_end("cancelled: you released the connection"), Some(StepEnd::Cancelled));
+        assert_eq!(answered_end("error"), Some(StepEnd::Failed));
+        assert_eq!(answered_end("waits for the user"), None);
+        assert_eq!(answered_end("still running"), None);
     }
 }

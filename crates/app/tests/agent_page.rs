@@ -245,7 +245,9 @@ fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: 
         assert!(has(w, "Not run: read only"), "its result is not run: {:?}", labels(w));
         assert!(!labels(w).iter().any(|l| l == "ran “Void order 4”"), "never a result");
         assert!(has(w, &format!("Type its name in {at}")), "the pointer to its name: {:?}", labels(w));
-        assert!(has(w, "wants to delete"), "the waiting write: {:?}", labels(w));
+        // QA pass 2: it names what it wants to run (its first words, with
+        // no name), never a bare verb.
+        assert!(has(w, "wants to run “delete from orders where id = 4”"), "the waiting write: {:?}", labels(w));
     });
 }
 

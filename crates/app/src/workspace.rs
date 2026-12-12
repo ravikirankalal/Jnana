@@ -2378,6 +2378,29 @@ impl Workspace {
         let n_terminals = terminals.len();
         let terminal_tabs = self.render_terminal_tabs(conn_id, line, cx);
         let history_tabs = self.render_history_tabs(conn_id, line, cx);
+        // + and New terminal sit right after the last tab; when the tabs
+        // overflow (a narrow window, QA pass 2, 42) they scrolled out of
+        // view, so they stay in sight before the commands instead.
+        let overflows = self.query_tabs_scroll.max_offset().x > px(0.);
+        let new_buttons = h_flex()
+            .px_1()
+            .child(
+                Button::new("new-tab")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Add)
+                    .accessibility_label("New query tab")
+                    .tooltip_with_action("New query tab", &NewTab, None)
+                    .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+            )
+            // Terminal discovery, A: a terminal is a tab too. Its icon is the
+            // terminal tab's, and it stays beside + after the last tab.
+            .child(self.new_terminal_button(cx));
+        let (after_tabs, commands) = if overflows {
+            (None, h_flex().flex_none().child(new_buttons).child(commands).into_any_element())
+        } else {
+            (Some(new_buttons), commands)
+        };
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             .track_scroll(&self.query_tabs_scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))
@@ -2396,20 +2419,7 @@ impl Workspace {
             .children(terminal_tabs)
             .children(history_tabs)
             // Right after the last tab, where a new one appears.
-            .last_empty_space(
-                h_flex().px_1().child(
-                    Button::new("new-tab")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Add)
-                        .accessibility_label("New query tab")
-                        .tooltip_with_action("New query tab", &NewTab, None)
-                        .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                )
-                // Terminal discovery, A: a terminal is a tab too. Its icon is the
-                // terminal tab's, and it stays beside + after the last tab.
-                .child(self.new_terminal_button(cx)),
-            )
+            .when_some(after_tabs, |bar, buttons| bar.last_empty_space(buttons))
             .suffix(commands)
             .into_any_element()
     }
@@ -3017,7 +3027,7 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let dark = cx.theme().is_dark();
-        let mut bar = StatusBar::new();
+        let mut bar = FitBar::default();
         if let Some(segment) = reconnecting {
             bar = bar.left(segment);
         }
@@ -3248,6 +3258,46 @@ impl Workspace {
     }
 }
 
+
+/// The status bar's segments, built as on the kit's `StatusBar`, laid out
+/// so it fits a narrow window (QA pass 2, 42: at ~550 px the bar ran out of
+/// the window and lost Limit): the right side (the agent's pill, Limit)
+/// keeps its width, and the left side takes what is left and clips at its
+/// end. The kit's left region doesn't shrink below its content.
+#[derive(Default)]
+struct FitBar {
+    left: Vec<AnyElement>,
+    right: Vec<AnyElement>,
+    border: Option<gpui_kit::Hsla>,
+}
+
+impl gpui_kit::prelude::FluentBuilder for FitBar {}
+
+impl FitBar {
+    fn left(mut self, item: impl IntoElement) -> Self {
+        self.left.push(item.into_any_element());
+        self
+    }
+
+    fn right(mut self, item: impl IntoElement) -> Self {
+        self.right.push(item.into_any_element());
+        self
+    }
+
+    fn border_color(mut self, color: gpui_kit::Hsla) -> Self {
+        self.border = Some(color);
+        self
+    }
+
+    fn into_any_element(self) -> AnyElement {
+        let left = h_flex().id("status-left").w_full().min_w_0().overflow_hidden().items_center().gap_2().children(self.left);
+        StatusBar::new()
+            .when_some(self.border, |bar, color| bar.border_color(color))
+            .child(left)
+            .children(self.right.into_iter().map(|r| div().flex_none().child(r)))
+            .into_any_element()
+    }
+}
 
 /// The width each connection tab may take, and whether the strip overflows:
 /// tabs share the room up to `max`, and below `min` they stop shrinking and

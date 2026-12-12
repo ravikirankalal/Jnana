@@ -226,7 +226,7 @@ pub fn view(f: &Facts) -> View {
     let failed = matches!(outcome.as_str(), "error" | "not sent") || f.told.as_ref().is_some_and(|t| t.2);
     let text = match &f.name {
         // Asked on the card, and it didn't run (QA D8).
-        Some(name) if asked => format!("asked you to run “{name}”"),
+        Some(name) if asked || outcome == "declined" => format!("asked you to run “{name}”"),
         Some(name) if not_run => format!("was refused “{name}”"),
         Some(name) => match tag {
             "dry run" => format!("dry-ran “{name}”"),
