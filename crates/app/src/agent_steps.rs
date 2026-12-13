@@ -67,6 +67,10 @@ pub struct Entry {
     /// A step on a file or tab keeps its action as header and lists the
     /// queries it touched: (name, or "Query N", and SQL).
     pub queries: Vec<(String, String)>,
+    /// The code run step that made a line with no step number of its own
+    /// (a read: "Read Terminal 5"): its run ("c135") and its number there,
+    /// so it sits under that run's head (QA build 5).
+    pub code_step: Option<(String, u32)>,
 }
 
 /// The tag of a presence line: agent mode on or off, an agent connected,
@@ -311,6 +315,17 @@ impl AgentSteps {
             ..Entry::default()
         };
         self.push(connection, entry, cx);
+    }
+
+    /// The last line (a read just made or folded into) came from code run
+    /// step `code` (QA build 5: a run of only reads had no head): it sits
+    /// under that run. A folded read keeps its first run's.
+    pub fn mark_code_step(&mut self, connection: Uuid, code: Option<(String, u32)>, cx: &mut Context<Self>) {
+        let Some(code) = code else { return };
+        if let Some(e) = self.conn(connection).entries.last_mut().filter(|e| e.code_step.is_none() && e.step.is_none()) {
+            e.code_step = Some(code);
+            cx.notify();
+        }
     }
 
     /// Updates entry `ix` (an ask that was run gets its block).

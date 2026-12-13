@@ -8,7 +8,6 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, ClickEvent, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems};
 
@@ -183,7 +182,8 @@ impl RenderOnce for StatusHeader {
         let id = |part: &str| SharedString::from(format!("{}-{part}", self.id));
         let mark = div().flex_none().w(rems(MARK_W)).h(rems(MARK_H)).flex().items_center().justify_center().map(|d| {
             if self.working {
-                d.child(Spinner::new().xsmall().color(Tone::Agent.fg(cx)))
+                // ST22: the one spinner, steel blue.
+                d.child(super::StateMark::new(super::MarkKind::Running).tight())
             } else if self.run {
                 d.child(RunMark::new(id("run-mark"), self.tone))
             } else {

@@ -266,3 +266,12 @@ fn a_short_select_list_shapes_the_name() {
     // Deterministic.
     assert_eq!(name("id, total"), name("id, total"));
 }
+
+/// QA build 5: "with a amount" read wrong; the article follows the word.
+#[test]
+fn is_not_null_takes_a_or_an() {
+    let an = g("select * from jnana_tt where amount is not null").unwrap_or_default();
+    assert!(an.contains("with an amount") && !an.contains("a amount"), "{an}");
+    let a = g("select * from jnana_tt where label is not null").unwrap_or_default();
+    assert!(a.contains("with a label"), "{a}");
+}

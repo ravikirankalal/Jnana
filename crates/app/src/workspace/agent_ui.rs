@@ -12,17 +12,18 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gpui_kit::AnimationExt as _;
 use gpui_kit::AppContext as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
+use jnana_terminal::block::TxnSeg;
 use jnana_terminal::{RunBy, TerminalTab};
-use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, Stamp, StatusDot, Tone, YouMark, divider};
+use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, MarkKind, Stamp, StateMark, YouMark, divider};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -48,7 +49,27 @@ pub(super) struct LogState {
     pub runs_unfolded: HashSet<u64>,
     /// An entry to bring into view on the next draw (it was selected).
     pub scroll_to: std::cell::Cell<Option<usize>>,
+    /// The icon under the pointer, shown with its word (a commit's ✓✓, a
+    /// strip icon): its key.
+    pub hover: Option<String>,
+    /// The icon the pointer just left: its word collapsing (120 ms).
+    pub leaving: Option<String>,
+    /// The row under the pointer (a statement running past 2 s offers Stop).
+    pub hover_row: Option<usize>,
+    /// The 100 ms tick while a statement runs, so the rows' clocks move.
+    pub ticking: bool,
 }
+
+/// Past this a running row offers Stop on hover (ST22).
+const STOP_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+/// How often the panel's running clocks tick.
+const RUN_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long an icon's word takes to open or close (canvas ST19).
+const EXPAND: std::time::Duration = std::time::Duration::from_millis(120);
+/// The who column: the mark (16 px) and its gap; a run's steps sit this far
+/// in, so a step's number lines up under its run head's title.
+const WHO: f32 = 1.25;
 
 /// The list as drawn, read once: its lines, its items, and each run's head.
 struct ListView {
@@ -58,6 +79,31 @@ struct ListView {
     /// The entries of the agent's waiting card and delete card (past the
     /// record's end).
     extra: usize,
+    /// Each run step's number in its run, by its line's entry.
+    run_n: HashMap<usize, u32>,
+    /// Each run's statements, in order: its head's step strip.
+    strips: HashMap<u64, Vec<StripStep>>,
+}
+
+/// A statement of a run, as its head's strip shows it.
+/// A strip icon's accessible label: "Step 3 · Failed"; a read or BEGIN,
+/// which has no state word, by its row's title ("Step 2 · Orders today").
+fn strip_label(s: &StripStep) -> String {
+    match &s.state {
+        Some(_) => format!("Step {} · {}", s.n, agent_log::strip_word(&s.state)),
+        None => format!("Step {} · {}", s.n, s.what),
+    }
+}
+
+struct StripStep {
+    /// Its line's entry (a click selects it).
+    ix: usize,
+    /// Its number in the run.
+    n: u32,
+    state: Option<State>,
+    /// Its row's title: a read's dot is heard by it ("Step 2 · Orders
+    /// today"), since it has no state word.
+    what: String,
 }
 
 impl Workspace {
@@ -333,7 +379,7 @@ impl Workspace {
     /// waiting card's and the delete card's rows, the layout under the
     /// filter, and the runs' heads.
     fn agent_list(&self, connection: Uuid, cx: &App) -> ListView {
-        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0 } };
+        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new() } };
         let (selected, entries) = {
             let record = steps.read(cx);
             (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
@@ -341,7 +387,8 @@ impl Workspace {
         let agent = super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "Agent".to_string());
         let mut lines = self.agent_lines(connection, &agent, &entries, cx);
         let mut extra = 0;
-        if let Some(line) = self.waiting_write_line(connection, &agent, entries.len(), &mut lines, cx) {
+        let mut waiting_run = None;
+        if let Some(line) = self.waiting_write_line(connection, &agent, entries.len(), &mut lines, &mut waiting_run, cx) {
             lines.push(line);
             extra += 1;
         }
@@ -349,33 +396,78 @@ impl Workspace {
             lines.push(line);
             extra += 1;
         }
-        // Each step's run, read once.
+        // Each step's run and its number there, read once; the write waiting
+        // on its card by the run's step that asked (QA P20-4).
         let mut heads: HashMap<u64, RunHeadFacts> = HashMap::new();
-        let mut run_of: HashMap<usize, u64> = HashMap::new();
-        for l in &lines {
-            if let Some(head) = l.step.and_then(|s| crate::agents::code::run_of_step(connection, s, cx)) {
-                run_of.insert(l.ix, head.id.0);
-                heads.entry(head.id.0).or_insert(head);
+        let waiting = waiting_run.and_then(|(ix, step): (usize, jnana_terminal::CodeRunStep)| {
+            let head = crate::agents::code::run_by_label(&step.run, cx)?;
+            let id = head.id.0;
+            heads.entry(id).or_insert(head);
+            Some((ix, id, step.step))
+        });
+        // A line with no page step that a code run's step made (a read):
+        // by that step (QA build 5: a run of only reads had no head).
+        let by_code: Vec<(usize, u64, u32)> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| {
+                let (run, n) = e.code_step.as_ref()?;
+                let head = crate::agents::code::run_by_label(run, cx)?;
+                let id = head.id.0;
+                heads.entry(id).or_insert(head);
+                Some((ix, id, *n))
+            })
+            .collect();
+        let placed = agent_log::place_in_runs(
+            &lines,
+            |page| {
+                let head = crate::agents::code::run_of_step(connection, page, cx)?;
+                let n = crate::agents::code::run_step_number(connection, page, cx).unwrap_or(page);
+                let id = head.id.0;
+                heads.entry(id).or_insert(head);
+                Some((id, n))
+            },
+            waiting.into_iter().chain(by_code),
+        );
+        let items = agent_log::layout(&lines, self.agent_log.filter, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
+        // Each run's statements in order, for its head's strip (ST21).
+        let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
+        for line in lines.iter().filter(|l| l.row.statement) {
+            if let Some((run, n)) = placed.get(&line.ix) {
+                strips.entry(*run).or_default().push(StripStep { ix: line.ix, n: *n, state: line.row.state.clone(), what: line.row.what.clone() });
             }
         }
-        let items = agent_log::layout(&lines, self.agent_log.filter, |l| run_of.get(&l.ix).copied(), &self.agent_log.runs_unfolded, selected);
-        ListView { lines, items, heads, extra }
+        for steps in strips.values_mut() {
+            steps.sort_by_key(|s| (s.n, s.ix));
+        }
+        let run_n = placed.into_iter().map(|(ix, (_, n))| (ix, n)).collect();
+        ListView { lines, items, heads, extra, run_n, strips }
     }
 
-    /// Each entry of the record, read once into what its row shows. The
-    /// user's own runs are left out: they are in the results' Activity and
-    /// the terminal itself.
+    /// Each entry of the record, read once into what its row shows; the
+    /// user's own runs in the agent's terminal included (QA P20-5).
     fn agent_lines(&self, connection: Uuid, agent: &str, entries: &[Entry], cx: &App) -> Vec<Line> {
         let record = AgentSteps::try_global(cx);
         let now = chrono::Local::now();
         let engine = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::DEFAULT);
+        // Each terminal's transaction line, read once (ST23).
+        let mut txn_lines: HashMap<gpui_kit::EntityId, jnana_terminal::block::TxnLines> = HashMap::new();
         entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| !(e.by == RunBy::You && e.block.is_some()))
+            // A BEGIN, COMMIT or ROLLBACK of yours that joined your write's
+            // block adds no row: the write's row reads that block, so its
+            // state changes in place (QA P20-6). An agent's is a step: kept.
+            .filter(|(_, e)| !(e.by == RunBy::You && e.block.is_some_and(|b| e.tab.as_ref().and_then(|t| t.upgrade()).is_some_and(|t| t.read(cx).block_joined(b)))))
             .map(|(ix, e)| {
                 let tab = e.tab.as_ref().and_then(|t| t.upgrade());
-                let block = tab.as_ref().and_then(|t| e.block.and_then(|id| t.read(cx).block_facts(id, cx)));
+                let block = tab.as_ref().and_then(|t| {
+                    let id = e.block?;
+                    let mut facts = t.read(cx).block_facts(id, cx)?;
+                    let lines = txn_lines.entry(t.entity_id()).or_insert_with(|| t.read(cx).txn_lines(cx));
+                    facts.txn = t.read(cx).txn_seg(id, lines);
+                    Some(facts)
+                });
                 let file = e.file.as_ref().and_then(|f| f.upgrade());
                 // The record keeps the program (the key); the panel says the
                 // registered name (QA).
@@ -427,22 +519,51 @@ impl Workspace {
     /// A write of the agent's waiting for the user's OK on its card: its
     /// own step's row turns into the waiting row ("Answer in Terminal 2");
     /// without a step, a row of its own (returned).
-    fn waiting_write_line(&self, connection: Uuid, agent: &str, ix: usize, lines: &mut [Line], cx: &App) -> Option<Line> {
+    /// `waiting_run`: its line and the code run's step that asked, if one did.
+    fn waiting_write_line(&self, connection: Uuid, agent: &str, ix: usize, lines: &mut [Line], waiting_run: &mut Option<(usize, jnana_terminal::CodeRunStep)>, cx: &App) -> Option<Line> {
         let engine = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::DEFAULT);
         self.terminals_of(connection).into_iter().find_map(|tab| {
-            let w = tab.read(cx).approval_summary()?;
             let place = agent_log::tab_label(tab.read(cx).title().as_ref(), agent);
+            // QA P20-5: a write held on the user's open transaction (no
+            // card yet) waits for the user too: its row, in its run.
+            let Some(w) = tab.read(cx).approval_summary() else {
+                let (sql, name, run) = tab.read(cx).held_write_summary()?;
+                let what = name.unwrap_or_else(|| agent_log::kind_words(&sql, engine));
+                let mut row = agent_log::waiting_row(what, None, &place, String::new(), true);
+                if let Some(last) = row.detail.prose.last_mut() {
+                    last.0 = format!("It waits for your Commit or Roll back in {place}.");
+                }
+                let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
+                *waiting_run = run.map(|s| (ix, s));
+                return Some(Line { ix, who: Who::Agent(agent.to_string()), step: None, reason: String::new(), at, row });
+            };
             let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
             let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
+            // On Production the card waits for the connection's name typed,
+            // not for Allow: the row says so (as the old page's pointer did).
+            let row = |what: String, reason: String| {
+                let mut row = agent_log::waiting_row(what, Some(sentence.clone()), &place, reason, !dry);
+                if w.needs_name
+                    && let Some(last) = row.detail.prose.last_mut()
+                {
+                    last.0 = format!("Type its name on its card in {place}.");
+                }
+                row
+            };
             let entry = w.step.and_then(|step| AgentSteps::try_global(cx)?.read(cx).step_entry(connection, step));
             if let Some(line) = entry.and_then(|e| lines.iter_mut().find(|l| l.ix == e)) {
-                line.row = agent_log::waiting_row(line.row.what.clone(), Some(sentence), &place, line.reason.clone(), !dry);
+                // The agent's name for it as the card has it (QA P20-2), else
+                // what the step's row said.
+                let what = w.name.clone().unwrap_or_else(|| line.row.what.clone());
+                line.row = row(what, line.reason.clone());
+                *waiting_run = w.code_run.clone().map(|s| (line.ix, s));
                 return None;
             }
-            let what = agent_log::kind_words(&w.sql, engine);
+            *waiting_run = w.code_run.clone().map(|s| (ix, s));
+            let what = w.name.clone().unwrap_or_else(|| agent_log::kind_words(&w.sql, engine));
             // When it began to wait (the card came), not now (QA D6).
             let at = AgentSteps::try_global(cx).and_then(|s| s.read(cx).facts(connection).waiting_since).unwrap_or_else(chrono::Local::now);
-            Some(Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at, row: agent_log::waiting_row(what, Some(sentence), &place, String::new(), !dry) })
+            Some(Line { ix, who: Who::Agent(agent.to_string()), step: w.step, reason: String::new(), at, row: row(what, String::new()) })
         })
     }
 
@@ -516,7 +637,7 @@ impl Workspace {
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
         let header = div().flex_none().child(self.render_agent_header(connection, &agent, cx));
-        let ListView { lines, items, heads, extra } = self.agent_list(connection, cx);
+        let ListView { lines, items, heads, extra, run_n, strips } = self.agent_list(connection, cx);
         let filter = self.agent_log.filter;
         let counts = agent_log::counts(&lines);
 
@@ -534,6 +655,7 @@ impl Workspace {
         }
 
         let filters = self.render_agent_filters(filter, counts, cx);
+        let pieces = txn_pieces(&items, &lines);
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut top = 0usize;
         for (at, item) in items.iter().enumerate() {
@@ -541,14 +663,16 @@ impl Workspace {
                 Item::Break(text) => rows.push(div().id(format!("agent-break-{at}")).aria_label(text.clone()).test_support().px_3().py_1().child(divider(text.clone())).into_any_element()),
                 Item::Head(run) => {
                     let Some(head) = heads.get(run) else { continue };
-                    rows.push(render_run_head(head, top > 0, cx));
+                    let strip = strips.get(run).map(Vec::as_slice).unwrap_or_default();
+                    rows.push(self.render_run_head(connection, head, strip, selected, top > 0, cx));
                     top += 1;
                 }
                 Item::Fold { run, n } => {
                     let (run, n) = (*run, *n);
                     rows.push(
                         div()
-                            .pl(rems(2.0))
+                            // Under the steps' titles: one indent in, as they are.
+                            .pl(rems(WHO + 0.75 + WHO))
                             .py_0p5()
                             .child(
                                 Button::new(format!("agent-run-more-{run}"))
@@ -565,7 +689,9 @@ impl Workspace {
                 }
                 Item::Entry { ix, in_run } => {
                     let Some(line) = lines.iter().find(|l| l.ix == *ix) else { continue };
-                    rows.push(self.render_row(connection, line, *in_run, top > 0 && !in_run, selected == Some(*ix), cx));
+                    // In a run: its number there (QA P20-1, P20-4).
+                    let run_step = in_run.then(|| run_n.get(ix).copied().or(line.step)).flatten();
+                    rows.push(self.render_row(connection, line, *in_run, run_step, top > 0 && !in_run, selected == Some(*ix), pieces.get(ix), cx));
                     if !in_run {
                         top += 1;
                     }
@@ -622,6 +748,9 @@ impl Workspace {
             .test_support()
             .flex_none()
             .w_full()
+            // At the panel's opening width (~247 px) the four don't fit on
+            // one line: they wrap, whole, rather than run past the edge.
+            .flex_wrap()
             .px_3()
             .py_1p5()
             .gap_1()
@@ -637,7 +766,11 @@ impl Workspace {
                 h_flex()
                     .id(format!("agent-filter-{}", f.label().to_lowercase().replace(' ', "-")))
                     .test_support()
-                    .aria_label(f.label())
+                    // "Problems, 1": the count is said too.
+                    .aria_label(match n {
+                        n if n > 0 || f == Filter::All => format!("{}, {n}", f.label()),
+                        _ => f.label().to_string(),
+                    })
                     .aria_selected(front)
                     .gap_1()
                     .px_2()
@@ -662,13 +795,16 @@ impl Workspace {
     /// and the state word), the write's bar, and when selected its detail.
     /// A click selects it (nothing else moves); a double-click shows it in
     /// its terminal.
-    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, hairline: bool, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&TxnSeg>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
         let row = &line.row;
         let who: AnyElement = match (&line.who, in_run) {
-            (_, true) => div().text_xs().text_color(theme.muted_foreground).child(line.step.map(|s| s.to_string()).unwrap_or_default()).into_any_element(),
+            // Numbered from its run, as the head counts (QA P20-1).
+            (_, true) => div().id(format!("{id}-n")).test_support().aria_label(run_step.map(|s| format!("Step {s}")).unwrap_or_default()).text_xs().text_color(theme.muted_foreground).child(run_step.map(|s| s.to_string()).unwrap_or_default()).into_any_element(),
             (Who::Agent(name), false) => AgentMark::new(format!("{id}-mark"), name.clone()).into_any_element(),
             (Who::You, false) => YouMark::new(format!("{id}-mark")).into_any_element(),
             (Who::Jnana, false) => Icon::new(AppIcon::Agent).xsmall().text_color(theme.muted_foreground).into_any_element(),
@@ -678,8 +814,9 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .items_center()
-            .gap_1p5()
-            .child(div().flex_none().w(rems(1.25)).flex().justify_center().child(who))
+            .gap_1()
+            // The mark's column; a step's number starts where the title does.
+            .child(div().flex_none().w(rems(1.0)).flex().when(!in_run, |d| d.justify_center()).child(who))
             .child(
                 div()
                     .id(format!("{id}-what"))
@@ -692,9 +829,16 @@ impl Workspace {
                     .when(!row.quiet, |d| d.font_weight(FontWeight::MEDIUM))
                     .child(row.what.clone()),
             )
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(line.at.format("%H:%M:%S").to_string()));
+            .child({
+                let clock = line.at.format("%H:%M:%S").to_string();
+                div().id(format!("{id}-at")).test_support().aria_label(clock.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(clock)
+            });
         let line2 = (row.ms.is_some() || row.state.is_some()).then(|| {
-            let mut l = h_flex().id(format!("{id}-state")).test_support().pl(rems(1.625)).items_center().gap_1().text_xs();
+            // Its words for assistive tech too ("3 ms · Failed · you chose
+            // Deny"; a commit's in full): the row's own label is only what
+            // happened.
+            let said: Vec<String> = row.ms.iter().cloned().chain(row.state_label.clone().or_else(|| row.state.as_ref().map(State::word))).chain(row.also.iter().cloned()).collect();
+            let mut l = h_flex().id(format!("{id}-state")).test_support().aria_label(said.join(" · ")).w_full().pl(rems(WHO)).items_center().gap_1().text_xs();
             if let Some(ms) = &row.ms {
                 l = l.child(div().text_color(Accent::RunTime.color(cx)).child(format!("◷ {ms}")));
             }
@@ -702,38 +846,68 @@ impl Workspace {
                 if row.ms.is_some() {
                     l = l.child(div().w_1());
                 }
-                l = l.child(state_icon(state, cx)).child(div().text_color(ink(state.inks().1, cx)).font_weight(FontWeight::MEDIUM).child(state.word()));
+                if state.icon_only() {
+                    // ✓✓ alone; hover, or the row's focus (it is selected),
+                    // opens its word in place (canvas ST17–ST20).
+                    l = l.child(self.expanding_icon(format!("{id}-commit"), state.icon(), state.word(), row.state_label.clone().unwrap_or_else(|| state.word()), selected, None, cx));
+                } else {
+                    // The shared map, with its word (the commits alone are
+                    // icon-only here, above).
+                    l = l.child(StateMark::new(state.icon()).with_word(state.word(), ink(state.inks().1, cx)));
+                }
             }
             if let Some(also) = &row.also {
                 l = l.child(div().text_color(theme.muted_foreground).child(format!("· {also}")));
             }
-            l
+            // ST22: past 2 s a hover (or the row's focus) offers Stop,
+            // which cancels this statement.
+            let stop = row.running_for.filter(|d| *d >= STOP_AFTER).filter(|_| selected || self.agent_log.hover_row == Some(ix)).map(|_| {
+                Button::new(format!("{id}-stop")).ghost().xsmall().label("Stop").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(Target::Terminal(tab, Some(block))) = this.agent_target(connection, ix, cx) {
+                        tab.update(cx, |t, cx| t.cancel_block(block, cx));
+                    }
+                }))
+            });
+            l.children(stop.map(|b| div().flex_1().flex().justify_end().child(b)))
         });
         let detail = selected.then(|| self.render_detail(connection, line, cx));
-        let bar = row.bar.map(|b| {
-            let color = match b {
-                agent_log::Bar::Write => theme.warning,
-                agent_log::Bar::Back => Accent::RolledBack.color(cx),
-                agent_log::Bar::Fail => theme.danger,
-            };
-            div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(color)
-        });
+        // ST23: the row's piece of its transaction's line, as the
+        // terminal's: the steps of one transaction share one line.
+        let place = jnana_terminal::txn_line::Place { first_mid: rems(if in_run { 0.9333 } else { 1.2 }), foot: rems(0.6) };
+        let bar = txn.map(|s| jnana_terminal::txn_line::piece(format!("{id}-txn"), s, place, cx));
+        // A run's steps sit one who column in: their write bar and their
+        // selection fill start at the indent; rows outside a run are flush.
+        let fill = div()
+            .id(format!("{id}-fill"))
+            .test_support()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .when(in_run, |d| d.py_1())
+            .when(!in_run, |d| d.py_2())
+            .when(selected, |d| d.bg(theme.muted))
+            .when(!selected, |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
+            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2).children(detail))
+            .children(bar);
         div()
             .id(id.clone())
             .test_support()
             .aria_label(row.what.clone())
             .aria_selected(selected)
-            .relative()
             .w_full()
-            .px_3()
-            .when(in_run, |d| d.py_1())
-            .when(!in_run, |d| d.py_2())
+            .when(in_run, |d| d.pl(rems(WHO)))
             .when(hairline, |d| d.border_t_1().border_color(theme.border))
-            .when(selected, |d| d.bg(theme.muted))
-            .when(!selected, |d| d.hover(|s| s.bg(theme.muted.opacity(0.5))))
             .cursor_pointer()
-            .child(v_flex().w_full().min_w_0().gap_0p5().child(line1).children(line2).children(detail))
-            .children(bar)
+            .child(fill)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = if *hovered { Some(ix) } else { this.agent_log.hover_row.filter(|r| *r != ix) };
+                if this.agent_log.hover_row != now {
+                    this.agent_log.hover_row = now;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.agent_list_focus.focus(window, cx);
                 if e.click_count() >= 2 {
@@ -775,17 +949,18 @@ impl Workspace {
         v_flex()
             .id(format!("{id}-detail"))
             .test_support()
-            .pl(rems(1.625))
+            .pl(rems(WHO))
             .pt_1()
             .gap_1()
             .text_xs()
-            .children(d.reason.clone().map(|r| div().id(format!("{id}-reason")).test_support().text_color(theme.muted_foreground).child(r)))
-            .children(d.prose.iter().enumerate().map(|(n, (text, i))| div().id(format!("{id}-prose-{n}")).test_support().text_color(ink(*i, cx)).child(text.clone())))
+            .children(d.reason.clone().map(|r| div().id(format!("{id}-reason")).test_support().aria_label(r.clone()).text_color(theme.muted_foreground).child(r)))
+            .children(d.prose.iter().enumerate().map(|(n, (text, i))| div().id(format!("{id}-prose-{n}")).test_support().aria_label(text.clone()).text_color(ink(*i, cx)).child(text.clone())))
             .children(d.stamp.clone().map(|s| Stamp::new(format!("{id}-stamp"), s)))
             .children(d.told.clone().map(|t| {
                 h_flex()
                     .id(format!("{id}-told"))
                     .test_support()
+                    .aria_label(format!("{agent} was told: {t}"))
                     .gap_1()
                     .text_color(theme.muted_foreground)
                     .child(div().font_weight(FontWeight::MEDIUM).child(format!("{agent} was told:")))
@@ -796,57 +971,278 @@ impl Workspace {
     }
 }
 
-/// A code run's quiet head (canvas): its reason and when it began; then
-/// "Run c85 · 2 steps" and its state.
-fn render_run_head(head: &RunHeadFacts, hairline: bool, cx: &App) -> AnyElement {
-    let theme = cx.theme().clone();
-    let id = format!("agent-run-{}", head.id);
-    let reason = if head.reason.trim().is_empty() { "Code run".to_string() } else { head.reason.trim().to_string() };
-    v_flex()
-        .id(id.clone())
-        .test_support()
-        .aria_label(reason.clone())
-        .w_full()
-        .px_3()
-        .pt_2()
-        .pb_0p5()
-        .gap_0p5()
-        .when(hairline, |d| d.border_t_1().border_color(theme.border))
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap_1p5()
-                .child(div().flex_none().w(rems(1.25)).flex().justify_center().child(AgentMark::new(format!("{id}-mark"), head.agent.clone())))
-                .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(reason))
-                .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string())),
-        )
-        .child(
-            h_flex()
-                .id(format!("{id}-state"))
+impl Workspace {
+    /// A code run's quiet head (canvas ST21): its reason and when it began;
+    /// then "Run c85" and its step strip, one icon per statement in order
+    /// (the rows' own), and a muted word when it ended early.
+    fn render_run_head(&self, connection: Uuid, head: &RunHeadFacts, strip: &[StripStep], selected: Option<usize>, hairline: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = format!("agent-run-{}", head.id);
+        let reason = if head.reason.trim().is_empty() { "Code run".to_string() } else { head.reason.trim().to_string() };
+        let states: Vec<Option<State>> = strip.iter().map(|s| s.state.clone()).collect();
+        let (from, more) = agent_log::strip(&states);
+        let end = agent_log::run_end_words(&head.state, head.also.as_deref(), &head.agent);
+        let icons: Vec<AnyElement> = strip[from..]
+            .iter()
+            .map(|s| {
+                let key = format!("{id}-step-{}", s.n);
+                // A read or BEGIN (no state): its dot, no word to open.
+                let word = if s.state.is_some() { agent_log::strip_word(&s.state) } else { String::new() };
+                let glyph = s.state.as_ref().map_or(MarkKind::Ran, State::icon);
+                let label = strip_label(s);
+                let ix = s.ix;
+                // A click selects the step's row (a selected step keeps a
+                // long run's fold open).
+                self.expanding_icon(key, glyph, word, label, selected == Some(ix), Some(Box::new(move |this: &mut Workspace, cx: &mut Context<Workspace>| this.select_agent_entry(connection, ix, cx))), cx)
+            })
+            .collect();
+        let said: Vec<String> = std::iter::once(format!("Run {}", head.id))
+            .chain(more.map(|(n, _)| format!("{n} earlier steps")))
+            .chain(strip[from..].iter().map(strip_label))
+            .chain(end.clone())
+            .collect();
+        v_flex()
+            .id(id.clone())
+            .test_support()
+            .aria_label(reason.clone())
+            .w_full()
+            .px_3()
+            .pt_2()
+            .pb_0p5()
+            .gap_0p5()
+            .when(hairline, |d| d.border_t_1().border_color(theme.border))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_none().w(rems(1.0)).flex().justify_center().child(AgentMark::new(format!("{id}-mark"), head.agent.clone())))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(reason))
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string())),
+            )
+            .child(
+                h_flex()
+                    .id(format!("{id}-state"))
+                    .test_support()
+                    .aria_label(said.join(" · "))
+                    .pl(rems(WHO))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap_0p5()
+                    .text_xs()
+                    .child(div().flex_none().mr_2().text_color(theme.muted_foreground).child(format!("Run {}", head.id)))
+                    .children(more.map(|(n, i)| {
+                        div()
+                            .id(format!("{id}-more"))
+                            .test_support()
+                            .aria_label(format!("{n} earlier steps"))
+                            .flex_none()
+                            .mr_1()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ink(i, cx))
+                            .child(format!("+{n}"))
+                    }))
+                    .children(icons)
+                    .children(end.map(|e| div().id(format!("{id}-end")).test_support().aria_label(e.clone()).flex_none().ml_2().text_color(theme.muted_foreground).child(e))),
+            )
+            .into_any_element()
+    }
+
+    /// An icon that opens its word in place on hover, or while `open` (its
+    /// row has the focus): the word in muted ink on the selection fill, in
+    /// the line's free space, never over the time. 120 ms ease each way;
+    /// at once under Reduce motion. No tooltip. `label`: what assistive
+    /// tech hears, always in full. `click`: what a click does (a strip
+    /// icon selects its step).
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn expanding_icon(
+        &self,
+        key: String,
+        glyph: MarkKind,
+        word: String,
+        label: String,
+        open: bool,
+        click: Option<Box<dyn Fn(&mut Workspace, &mut Context<Workspace>)>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let hovered = self.agent_log.hover.as_deref() == Some(key.as_str());
+        // A mark with no word (a read's dot) never opens: "Ran" said
+        // nothing (QA, build 5).
+        let open = (open || hovered) && !word.is_empty();
+        let leaving = !open && !word.is_empty() && self.agent_log.leaving.as_deref() == Some(key.as_str());
+        let still = cx.reduce_motion();
+        let shown = open || leaving;
+        let word_el = shown.then(|| {
+            let w = div()
+                .id(format!("{key}-word"))
                 .test_support()
-                .pl(rems(1.625))
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .child(div().text_color(theme.muted_foreground).child(format!("Run {} · {} ·", head.id, head.steps)))
-                .child(state_icon(&head.state, cx))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(ink(head.state.inks().1, cx)).child(head.state.word()))
-                .children(head.also.clone().map(|a| div().text_color(theme.muted_foreground).child(format!("· {a}")))),
-        )
-        .into_any_element()
+                .aria_label(word.clone())
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .pl_0p5()
+                .pr_1p5()
+                .text_color(theme.muted_foreground)
+                .font_weight(FontWeight::MEDIUM)
+                .child(word.clone());
+            if still {
+                w.into_any_element()
+            } else {
+                let grow = !leaving;
+                w.with_animation(gpui_kit::ElementId::Name(format!("{key}-{}", if grow { "open" } else { "close" }).into()), gpui_kit::Animation::new(EXPAND).with_easing(gpui_kit::ease_in_out), move |el, t| {
+                    let t = if grow { t } else { 1.0 - t };
+                    el.max_w(rems(8.0 * t)).opacity(t)
+                })
+                .into_any_element()
+            }
+        });
+        let hover_key = key.clone();
+        h_flex()
+            .id(key.clone())
+            .test_support()
+            .aria_label(label)
+            .flex_none()
+            .items_center()
+            .rounded(theme.radius)
+            .when(shown, |d| d.bg(theme.muted))
+            .child(glyph_icon(glyph, true))
+            .children(word_el)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover_icon(hover_key.clone(), *hovered, cx)))
+            .when_some(click, |d, click| {
+                d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.agent_list_focus.focus(window, cx);
+                    click(this, cx);
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// A statement started in a terminal: the panel's running clocks (and
+    /// the pill's) tick every 100 ms while any statement runs, then stop.
+    pub(super) fn ensure_agent_run_tick(&mut self, cx: &mut Context<Self>) {
+        if self.agent_log.ticking {
+            return;
+        }
+        self.agent_log.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(RUN_TICK).await;
+                let go_on = this
+                    .update(cx, |this, cx| {
+                        let running = this.terminal_tabs().iter().any(|t| t.read(cx).is_running());
+                        cx.notify();
+                        if !running {
+                            this.agent_log.ticking = false;
+                        }
+                        running
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The pointer entered or left icon `key`: its word opens, or closes
+    /// over 120 ms (at once under Reduce motion).
+    fn hover_icon(&mut self, key: String, on: bool, cx: &mut Context<Self>) {
+        if on {
+            self.agent_log.hover = Some(key);
+            self.agent_log.leaving = None;
+        } else if self.agent_log.hover.as_deref() == Some(key.as_str()) {
+            self.agent_log.hover = None;
+            if !cx.reduce_motion() {
+                self.agent_log.leaving = Some(key.clone());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(EXPAND).await;
+                    _ = this.update(cx, |this, cx| {
+                        if this.agent_log.leaving.as_deref() == Some(key.as_str()) {
+                            this.agent_log.leaving = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
 }
 
-/// The state's icon in the margin's icon column: the spinner, the ochre
-/// ring, or its glyph in its ink.
-fn state_icon(state: &State, cx: &App) -> AnyElement {
-    let cell = div().flex_none().w(rems(1.0)).flex().justify_center().items_center();
-    match state {
-        State::Running(_) => cell.child(Spinner::new().xsmall()).into_any_element(),
-        State::Waiting | State::Uncommitted | State::InTransaction => cell.child(StatusDot::new(Tone::Warning).ring()).into_any_element(),
-        s => cell.text_color(ink(s.inks().0, cx)).child(s.glyph().unwrap_or_default()).into_any_element(),
+/// A state's mark, from the one shared map (`StateMark`); `tight` in the
+/// run head's strip, else in the icon column.
+/// Each listed row's piece of its transaction's line (ST23): rows of one
+/// transaction (same terminal, same span) next to each other in one lane
+/// share one line, a row between them without a block of its own carrying
+/// it on, thin; a write with no transaction is dot, short line, dot. A
+/// row waiting for the user has only its two bars.
+fn txn_pieces(items: &[Item], lines: &[Line]) -> HashMap<usize, TxnSeg> {
+    use jnana_terminal::block::LineTone;
+    let mut out = HashMap::new();
+    // Runs of entries with nothing between them, in one lane.
+    let mut lane: Vec<(usize, &Line)> = Vec::new();
+    let mut lanes: Vec<Vec<(usize, &Line)>> = Vec::new();
+    let mut lane_in_run = None;
+    for item in items {
+        match item {
+            Item::Entry { ix, in_run } => {
+                let Some(line) = lines.iter().find(|l| l.ix == *ix) else { continue };
+                if lane_in_run.is_some_and(|r| r != *in_run) {
+                    lanes.push(std::mem::take(&mut lane));
+                }
+                lane_in_run = Some(*in_run);
+                lane.push((*ix, line));
+            }
+            _ => {
+                lanes.push(std::mem::take(&mut lane));
+                lane_in_run = None;
+            }
+        }
     }
+    lanes.push(lane);
+    for lane in lanes {
+        let key = |l: &Line| l.row.txn.as_ref().map(|(place, s)| (place.clone(), s.span));
+        for (k, (ix, line)) in lane.iter().enumerate() {
+            if let Some((_, s)) = &line.row.txn {
+                out.insert(*ix, s.clone());
+                continue;
+            }
+            if line.row.state == Some(State::Waiting) {
+                continue;
+            }
+            // Between two rows of one transaction: the line runs on, thin.
+            let before = lane[..k].iter().rev().find_map(|(_, l)| key(l).map(|key| (key, l)));
+            let after = lane[k + 1..].iter().find_map(|(_, l)| key(l));
+            if let (Some((kb, l)), Some(ka)) = (before, after)
+                && kb == ka
+                && let Some((_, s)) = &l.row.txn
+            {
+                let label = s.txn.map(|n| format!("In transaction {n}")).unwrap_or_default();
+                out.insert(*ix, TxnSeg { write: false, failed: false, start: false, end: false, label, ..s.clone() });
+                continue;
+            }
+            // A write with no block's piece: its own transaction.
+            if let Some(bar) = line.row.bar {
+                let (tone, label) = match bar {
+                    agent_log::Bar::Write => (LineTone::Saved, "Write, autocommitted"),
+                    agent_log::Bar::Back => (LineTone::RolledBack, "Write, rolled back"),
+                    agent_log::Bar::Fail => (LineTone::Failed, "Write, failed"),
+                };
+                out.insert(*ix, TxnSeg { tone, write: true, failed: false, start: true, end: true, open: false, txn: None, span: usize::MAX, label: label.into() });
+            }
+        }
+    }
+    out
+}
+
+fn glyph_icon(kind: MarkKind, tight: bool) -> AnyElement {
+    if tight { StateMark::new(kind).tight().into_any_element() } else { StateMark::new(kind).into_any_element() }
 }
 
 /// An ink as a theme colour (the terminal margin's).

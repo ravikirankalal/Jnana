@@ -10,7 +10,6 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
@@ -22,7 +21,7 @@ use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
 use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, rail, status, write_verbs};
-use crate::agent_steps::AgentSteps;
+use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::release::{Hold, Released};
 use crate::agents::wait_notify::{self, Wait};
 
@@ -129,6 +128,14 @@ impl Workspace {
             // The record keeps the program (the key); the header and the
             // pill say the registered name (QA).
             facts.agent = crate::agents::shown_name(Some(connection), &facts.agent, cx);
+        }
+        // QA P20-5: a write of the agent's held on the user's open
+        // transaction waits for the user whatever later calls set (an
+        // async run's call returns at once; a later read set it Active).
+        if !matches!(facts.state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_))
+            && let Some(held) = self.terminals_of(connection).into_iter().find(|t| t.read(cx).holds_write())
+        {
+            facts.state = AgentState::WaitingOk(format!("It waits for your Commit or Roll back in {}", held.read(cx).title()));
         }
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
@@ -489,9 +496,10 @@ impl Workspace {
             AgentMark::new("agent-status-mark", agent.to_string()).into_any_element()
         };
         let indicator: Option<AnyElement> = match st.tone {
-            Some(AgentTone::Working) => Some(Spinner::new().xsmall().into_any_element()),
+            // ST22: the one spinner (steel blue); waiting is two still bars.
+            Some(AgentTone::Working) => Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight().into_any_element()),
             Some(AgentTone::Active) => Some(StatusDot::new(Tone::Success).into_any_element()),
-            Some(AgentTone::Waiting) => Some(StatusDot::new(Tone::Warning).ring().into_any_element()),
+            Some(AgentTone::Waiting) => Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight().into_any_element()),
             Some(AgentTone::Idle | AgentTone::Left) => Some(StatusDot::new(Tone::Muted).ring().into_any_element()),
             None => None,
         };
@@ -523,6 +531,7 @@ impl Workspace {
                 h_flex()
                     .id("agent-status-word")
                     .test_support()
+                    .aria_label(word.clone())
                     .flex_1()
                     .min_w_0()
                     .gap_1()
@@ -539,8 +548,8 @@ impl Workspace {
         // or newest step (nothing else moves).
         let run_line = view.run.as_ref().filter(|(r, _)| r.live).map(|(r, _)| {
             let (indicator, text): (AnyElement, String) = match r.waiting {
-                Some(what) => (StatusDot::new(Tone::Warning).ring().into_any_element(), format!("{} · {}", run_wait_words(what), r.id)),
-                None => (Spinner::new().xsmall().into_any_element(), format!("Running code · {} · step {}", r.id, r.steps)),
+                Some(what) => (jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight().into_any_element(), format!("{} · {}", run_wait_words(what), r.id)),
+                None => (jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight().into_any_element(), format!("Running code · {} · step {}", r.id, r.steps)),
             };
             let ink = if r.waiting.is_some() { theme.warning } else { theme.foreground };
             h_flex()
@@ -740,6 +749,13 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
     let pick = front.filter(|c| connections.contains(c)).or_else(|| connections.iter().copied().find(|c| crate::agents::hold_of(*c, cx).is_some()))?;
     let view = ws.agent_view(pick, cx);
     let tone = view.status.tone?;
+    // ST22: while one of its statements runs, "RaviBot · running 3.2 s".
+    if tone == AgentTone::Working
+        && let Some(elapsed) = ws.terminal_tabs().iter().filter(|t| t.read(cx).connection() == pick && t.read(cx).agent().is_some()).find_map(|t| t.read(cx).running_elapsed())
+    {
+        let agent = connected_agent(pick, cx).unwrap_or_else(|| "Agent".to_string());
+        return Some((format!("{agent} · {}", jnana_terminal::prompt::running(elapsed)), tone));
+    }
     (!view.status.pill.is_empty()).then_some((view.status.pill, tone))
 }
 

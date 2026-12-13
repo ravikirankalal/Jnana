@@ -39,9 +39,19 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc signature: required for arm64 binaries to launch. This is NOT a
+# A signature is required for arm64 binaries to launch. None of these is a
 # Developer ID signature, so Gatekeeper still warns on first open (see README).
-codesign --force --deep --sign - "$APP"
+# - JNANA_SIGN_IDENTITY names a code-signing identity to use.
+# - Else a local self-signed "Jnana Local Dev" certificate is used when the
+#   keychain has one: every build then has the same identity, so the macOS
+#   keychain's Always Allow for saved passwords holds across builds.
+# - Else ad hoc (CI): each build is a new identity to the keychain.
+SIGN_ID=${JNANA_SIGN_IDENTITY:-}
+if [ -z "$SIGN_ID" ] && security find-identity -p codesigning 2>/dev/null | grep -q '"Jnana Local Dev"'; then
+  SIGN_ID="Jnana Local Dev"
+fi
+codesign --force --deep --sign "${SIGN_ID:--}" "$APP"
+echo "Signed with: ${SIGN_ID:-ad hoc}"
 
 ZIP="dist/Jnana-${VERSION}-macos-${ARCH}.zip"
 ditto -c -k --keepParent "$APP" "$ZIP"

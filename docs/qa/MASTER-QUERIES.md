@@ -165,6 +165,76 @@ Re-check of Run 3's four bugs (release build of the fixes on phase19/permissions
 | D7 | ✓ "Qa19Bot's “Bump row 3” not run: its code run ended · 20:13" (the first fix said "Claude Code's"; now the registered name) |
 | D10 | ✓ "⚠ Transaction open" in the status bar for your transaction in Qa19Bot's terminal; clicked from another tab, it brings that terminal forward |
 
+## Run 4: 13 Dec 2026, phase 19 regression on the phase 20 build (PR #127, release-local, zip sha 7ac978d1…, signed "Jnana Local Dev")
+
+Claude drove the app as Qa20Bot and answered the cards (local seeded data). Edits still always allowed for Claude Code, so C2 and D4 ran with no card. The table now holds rows 1–20.
+
+| # | Result |
+|---|---|
+| A1–A3 | ✓ (first run with Autocommit still unticked from Run 3, so it also showed B7: Can't commit, margin `aborted`, red "3 writes · can’t commit", no bar; B8's `rollback;` cleared it) |
+| B1–B6 | ✓ no banner; Uncommitted with `txn 1` / "1 write · 1 row", no bar; In transaction; `commit;` Committed across write, read and COMMIT; B5 one block `rollback;  -- typed by you · 21:05:45`; B6 rose line BEGIN to ROLLBACK |
+| B7–B8 | ✓ (above) |
+| B9 | ✓ rose "rolls back in 0:34" under the margin's counts; then `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 21:10:57` joined to the write, output `UPDATE 1` / `ROLLBACK`, Rolled back |
+| C1, C2 | ✓ C2: faded `COMMIT;  -- committed by Jnana · Autocommit · 21:06:08`, Autocommitted, strip "Autocommit" |
+| C3 | not run (no Edit card while edits are always allowed) |
+| C4 | ✓ red Delete card; Allow → Jnana's Autocommit COMMIT, "You chose Allow · 21:06" |
+| C5 | ✓ violet card; Deny → struck through, "Not run · you chose Deny"; agent heard `declined`, kind `schema changes` |
+| C6 | ✓ cyan Code block card, no Always allow, "Code blocks ask every time"; Allow ran it |
+| C7 | not run (Always allow is the user's click) |
+| C8–C11 | ✓ one block `begin; … commit;` sent by Qa20Bot, Committed; "Manual commit"; the agent's `commit;` joins and says **Committed**; `set_autocommit` refused `transaction_open` |
+| D1–D3 | ✓ no bar until the agent waits; bar "Qa20Bot is waiting for your Commit or Roll back · Bump row 3", "Roll back · 4:59", Commit; the agent's read In transaction |
+| D4/D6 | ✓ Commit → your write Committed (COMMIT its own block: the agent's read sat between, as B8); the held write ran at once (always allowed) and, with the agent's Autocommit off, opened its own transaction |
+| D7 | ✓ the bar went; "Qa20Bot's “Bump row 3” not run: its code run ended · 21:08" |
+| D8 | ✓ `ROLLBACK;  -- your Roll back · 21:08:32` joined; agent heard `rolled_back`, `ended_by: user` |
+| D9 | ✓ `COMMIT;  -- your Commit · 21:08:41` joined, Committed; agent heard `committed` |
+| D10 | ✓ "Transaction open" from Terminal 4 brought Terminal 2 (B9's open write) forward at its prompt |
+| E1–E2 | ✓ |
+| E3 | not run (the ▾ menu doesn't open under background control) |
+| E4 | not run (no Production connection) |
+
+Phase 20 panel, seen during this run (sent to the builder): your own runs in the agent's terminal never show in the panel (P20-5); a held write (D2) shows nowhere in the panel and the header says Active, not Waiting for you, until it runs (P20-5); while a run's step waits for a card it sits outside its run head (P20-4); a COMMIT step repeats the write's name (P20-6). `wait_transaction` does show as waiting (header, Needs you, status bar).
+
+Re-check of P20-4 to P20-6 (builds 3 and 4, zip sha f90aef23…, Claude drove the app):
+
+| # | Result |
+|---|---|
+| P20-5 | ✓ your typed read shows at once as yours, with a spinner while it runs; a held write gets a row under its run, "Waiting for you", counted in Needs you; header and status bar say waiting |
+| P20-4 | ✓ a card step sits in its run, numbered ("2 Delete nothing · Waiting for you" under run c125) |
+| P20-6 | ✓ (build 4) your typed `commit;` and the bar's Roll back add no row: the write's row turns Committed / Rolled back in place; the agent's `commit;` (given the write's name on purpose) and `rollback;` read "Commit" and "Roll back" |
+
+Build 5 (zip sha fa55b6f9…): the approved state redesign (phase 18 canvas 1797182027-5f6d, phase 20 canvas 1797181551-8822 and later).
+
+| Check | Result |
+|---|---|
+| Running | ✓ steel-blue spinner and ticking clock in the block margin, prompt ("running 3.6 s"), tab and status bar; "Still running · ⌃C or Esc cancels" after 1 s; the clock freezes at the end (15.0 s); Stop on the selected running row in the panel |
+| ✓✓ | ✓ terminal margin shows the pair plus its word (Autocommitted green ✓✓; your Commit green + blue); the panel shows the pair alone |
+| Step strip, indent | ✓ "Run c130 ✓✓ • ×"; steps indented under their run head, other rows flush |
+| Waiting | ✓ your held write reads "○ Uncommitted" then "Waiting for you"; the agent's held step and its strip show the two bars; header "Waiting for you"; a delete card's block margin "Waiting for you" |
+| P20-7 | ✗ the agent's `commit;` with no transaction open (Jnana's Autocommit had committed it) answered not_run "the transaction waits for the user's Commit or Roll back … wait_transaction": untrue |
+| P20-8 | ✗ a running step shows as a flush row with no run head until it ends; then it moves under "Run cNN" |
+| Nits | a selected read's strip dot expands to "Ran"; while running the status bar shows both the agent pill and "running 3.6 s" |
+
+Build 6 (zip sha 6c0fc7a2…): the fixes plus the transaction line (phase 18 canvas 1797186149-36ee, TL1–TL14).
+
+| Check | Result |
+|---|---|
+| P20-7 | ✓ the agent's `commit;` with nothing open: not_run, `nothing_to_commit`, "No transaction is open … nothing to wait for" |
+| P20-8 | ✓ a running step sits under "Run c139" while it runs |
+| P20-9 | ✓ the agent's `commit;` after two writes joins the last (Bump row 3); your same-entry `update … id = 4; commit;` joins "-- typed by you", both writes Committed |
+| Status bar | ✓ one "Qa20Bot · running 5.9 s" |
+| Transaction line | ✓ an autocommitted write is dot, line, dot; BEGIN → write → read → write+COMMIT is one line, thick on writes, thin on BEGIN and the read; your open write starts with a hollow ring; the panel draws the same inside the run's indent |
+| Open tail | ✗ with your transaction open, the line stops at the block's foot: no tail into the prompt beside "txn 1" |
+| Not-run step | ✗ the agent's `nothing_to_commit` commit shows as "9 Commit" with no state |
+| P20-10 | ✓ checked by the user on build 7 (14 Dec): a sideways swipe over a wide result (40 rows × 25 columns) scrolls only sideways |
+
+Build 7 (zip sha c03c6bf1…):
+
+| Check | Result |
+|---|---|
+| Not-run step | ✓ the agent's `commit;` with nothing open reads "⊘ Not run · nothing to commit", with ⊘ in the strip |
+| Transaction line | ✓ ring at BEGIN, thin through BEGIN, thick ochre on the uncommitted write |
+| Open tail | ✗ still none: the agent's open transaction (txn 1, 1 write) ends at the block's foot; the offscreen shot shows it but the live window doesn't |
+
 Seen on the way, not bugs:
 - C1's read says Autocommitted (as A1 does): a read outside a transaction under Autocommit.
 

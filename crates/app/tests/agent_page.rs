@@ -1,8 +1,8 @@
-//! The Agent page headless, as QA round 2 of the agent activity looks at
-//! it (canvas "Jnana: agent activity", phase 16): threads and their
-//! breaks, the header's Left and Released with Release itself, refusals
-//! and pointers, presence, Jnana's automatic COMMIT and rollback, an async
-//! question end to end, narrow panels and the light theme. The real
+//! The Agent page headless, as QA looks at it (canvas "Jnana phase 20:
+//! agent activity"): the flat list and its breaks, a row's detail, the
+//! header's Left and Released with Release itself, refusals and a waiting
+//! write, presence, Jnana's automatic COMMIT and rollback, the filters,
+//! narrow panels and the light theme. The real
 //! `Workspace` in a test window (see `common`): no app window, no
 //! database, the suite's own temporary settings.
 //!
@@ -12,16 +12,23 @@ use std::rc::Rc;
 
 use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{ElementId, Entity, Pixels, TestAppContext, Window, px};
+use gpui_kit::{Entity, Pixels, TestAppContext, Window, px};
 use jnana::agent_steps::{AgentSteps, Entry, Told};
 use jnana_terminal::{RunBy, TerminalTab};
 use jnana_ui::{AgentTone, PaneLayout, Tone};
 
 const AGENT: &str = "Claude Code";
 
-/// Every label's words in the last frame (drawn, scrolled into view or not).
+/// Every accessible name in the last frame (drawn, scrolled into view or
+/// not): labels' words, and the panel's rows, states and sentences.
 fn labels(w: &Window) -> Vec<String> {
-    w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect()
+    w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect()
+}
+
+/// The index of the test connection's first entry that `pick` takes.
+fn entry_where(cx: &mut TestAppContext, pick: impl Fn(&Entry) -> bool) -> usize {
+    let id = profile().id;
+    cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().position(|e| pick(e))).expect("the entry")
 }
 
 /// Whether the page says `words`: on their own, or led by who did it
@@ -95,12 +102,25 @@ fn status(ui: &Ui, cx: &mut TestAppContext) -> (String, Option<AgentTone>, bool,
     ui.workspace.read_with(cx, |ws, cx| ws.agent_status_for_test(id, cx))
 }
 
-/// 1. Threads: another agent's refusal ends Claude Code's thread and the
-/// next step starts a head of its own; a presence line stands alone
-/// between two threads; 10 quiet minutes put "12 min later" and a new
-/// head; a step with another reason than its thread's has its own Why.
+/// Selects entry `ix` of the test connection's list, as a click on its row
+/// does (nothing else moves); its detail opens.
+fn select(cx: &mut TestAppContext, ix: usize) {
+    let id = profile().id;
+    cx.update(|cx| {
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.selected = Some((id, ix));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// 1. The list is flat (phase 20: no threads, no heads): each row leads
+/// with who did it, so another agent's refusal has its own mark and says
+/// Refused; 10 quiet minutes put "12 min later" between two rows; a row's
+/// reason, and a presence line's why, are in its detail when selected.
 #[gpui_kit::test]
-fn threads_split_on_another_agent_presence_and_a_quiet_break(cx: &mut TestAppContext) {
+fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     agent_on(cx);
@@ -127,20 +147,25 @@ fn threads_split_on_another_agent_presence_and_a_quiet_break(cx: &mut TestAppCon
     cx.run_until_parked();
     ui.look(cx, |w, _| {
         let all = labels(w);
-        let heads = |prefix: &str| all.iter().filter(|l| l.starts_with(prefix)).count();
-        assert_eq!(heads("steps 1–2 · "), 1, "Claude Code's first thread: {all:?}");
-        assert_eq!(heads("steps 3–4 · "), 1, "after Codex's refusal, a new head: {all:?}");
-        assert_eq!(heads("step 5 · "), 1, "after the presence line, a new head: {all:?}");
-        assert_eq!(heads("step 6 · "), 1, "after the break, a new head: {all:?}");
-        assert!(w.try_find("agent-entry-2-mark").is_some(), "Codex's refusal stands alone with its own mark");
-        assert_eq!(w.find("agent-break-10").label(), Some("12 min later"), "the break between steps 5 and 6");
-        assert_eq!(count(w, "Why: “check which are paid”"), 1, "step 4's own reason, under its thread's: {all:?}");
-        assert_eq!(count(w, "Why: “mark the paid ones”"), 2, "each of the last two heads says why: {all:?}");
-        assert!(has(w, stamp), "the presence line says why it wasn't the user's doing: {all:?}");
+        assert!(!all.iter().any(|l| l.starts_with("steps ") || l.starts_with("step ") || l.starts_with("Why: ")), "no thread heads: {all:?}");
         for ix in 0..8 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }
+        assert_eq!(w.find("agent-entry-0").label(), Some("Count 1"), "a row says its query's name");
+        let codex = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Codex")).count();
+        assert!(w.try_find("agent-entry-2-mark").is_some() && codex >= 1, "Codex's refusal leads with its own mark");
+        assert!(has(w, "Refused"), "it says it was refused: {all:?}");
+        assert_eq!(w.find("agent-break-7").label(), Some("12 min later"), "the break between steps 5 and 6");
+        assert!(has(w, "Turned agent mode on"), "the presence line, one line: {all:?}");
+        assert_eq!(count(w, "check which are paid"), 0, "reasons stay in the detail until a row is selected");
     });
+    select(cx, 4);
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-4-detail"), "step 4's detail");
+        assert_eq!(count(w, "check which are paid"), 1, "step 4's own reason: {:?}", labels(w));
+    });
+    select(cx, 5);
+    ui.look(cx, |w, _| assert!(has(w, stamp), "the presence line says why it wasn't the user's doing: {:?}", labels(w)));
 }
 
 /// 2. The header: Left (its client went, it still holds the connection:
@@ -169,9 +194,12 @@ fn the_header_says_left_then_released_and_release_gives_the_terminal_back(cx: &m
     assert!(chip.as_deref().is_some_and(|c| c.starts_with("Left · frees at ")), "the strips' chip: {chip:?}");
     assert!(!terminal.read_with(cx, |t, _| t.agent_connected()), "its terminal says it left");
     ui.look(cx, |w, _| {
-        assert!(has(w, &title), "the header says it: {:?}", labels(w));
-        assert!(!shown(w, "agent-stop-all"), "no Stop: it isn't working");
-        assert!(has(w, "Its terminals wait for it; release them now if you want them"), "the hold line: {:?}", labels(w));
+        // Phase 20: the header says the strip's word ("Left · frees at
+        // 18:40"); the full sentence is the strips' and the pill's.
+        let status = w.find("agent-status").label().unwrap_or_default().to_string();
+        assert!(status.starts_with(&format!("{AGENT}, Left · frees at ")), "the header's word: {status:?}");
+        assert!(!shown(w, "agent-stop-code-run"), "no Stop: it isn't working");
+        assert!(labels(w).iter().any(|l| l.ends_with("Its terminals wait for it; release them now if you want them")), "the hold line: {:?}", labels(w));
         assert!(has(w, "left (its session ended)"), "the log says it left: {:?}", labels(w));
     });
 
@@ -190,27 +218,27 @@ fn the_header_says_left_then_released_and_release_gives_the_terminal_back(cx: &m
     assert_eq!(title, format!("No agent holds {name}"));
     assert_eq!((tone, ring, chip), (None, true, None), "Released: a ring, no chip");
     ui.look(cx, |w, _| {
-        assert!(has(w, &title), "the header says it: {:?}", labels(w));
-        assert!(!shown(w, "agent-stop-all") && !shown(w, "agent-release-button"), "no Stop, nothing to release");
+        assert!(labels(w).iter().any(|l| l.starts_with("Released at ")), "the header says Released: {:?}", labels(w));
+        assert!(!shown(w, "agent-stop-code-run") && !shown(w, "agent-release-button"), "no Stop, nothing to release");
         assert!(has(w, &format!("released {name} from {AGENT}")), "your line in the log: {:?}", labels(w));
     });
 
-    // A terminal of an agent whose session is gone: finished, and closed.
+    // A terminal of an agent whose session is gone: finished, and closed
+    // from the header's ⋯ (phase 20: no row of its own).
     let other = open_terminal(&ui, cx);
     let agent = jnana_db::AgentSession { name: AGENT.into(), read_only: false, ask_writes: false, environment: String::new() };
     ui.act(cx, |_, cx| other.update(cx, |t, cx| t.set_agent(agent, cx)));
-    ui.look(cx, |w, _| {
-        assert!(has(w, "1 agent terminal is finished"), "the finished row: {:?}", labels(w));
-        assert!(shown(w, "agent-close-finished"));
-    });
-    ui.click(cx, "agent-close-finished");
+    ui.click(cx, "agent-more");
+    ui.look(cx, |w, _| assert!(!w.find_all_by_label("Close finished agent terminals").is_empty(), "the ⋯ menu offers it: {:?}", labels(w)));
+    ui.click_label(cx, "Close finished agent terminals");
     assert!(!ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs()).contains(&other), "Close closed it");
     assert!(ui.workspace.read_with(cx, |ws, _| ws.terminal_tabs()).contains(&terminal), "the user's terminal stays");
 }
 
-/// 3. A write refused on a Read only connection is in the log as not run
-/// ("Not run: read only"), never a result; a Production write waiting for
-/// its typed name points there ("Type its name in Terminal").
+/// 3. A write refused on a Read only connection is in the log as Refused
+/// ("Refused: … Nothing was sent."), never a result; a Production write
+/// waiting for its typed name says so ("Type its name on its card in
+/// Terminal.") with Answer in Terminal.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: &mut TestAppContext) {
@@ -240,14 +268,26 @@ fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: 
             .expect("the card waits");
     });
     let at = tab_name(&terminal, cx);
+    let refused = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().position(|e| e.title == "Was refused")).expect("the refusal's entry");
+    let waiting = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).len());
     ui.look(cx, |w, _| {
-        assert!(has(w, "was refused “Void order 4”"), "it says it was refused: {:?}", labels(w));
-        assert!(has(w, "Not run: read only"), "its result is not run: {:?}", labels(w));
-        assert!(!labels(w).iter().any(|l| l == "ran “Void order 4”"), "never a result");
-        assert!(has(w, &format!("Type its name in {at}")), "the pointer to its name: {:?}", labels(w));
-        // QA pass 2: it names what it wants to run (its first words, with
-        // no name), never a bare verb.
-        assert!(has(w, "wants to run “delete from orders where id = 4”"), "the waiting write: {:?}", labels(w));
+        assert_eq!(w.find(format!("agent-entry-{refused}")).label(), Some("Void order 4"), "the refusal names what it was: {:?}", labels(w));
+        assert!(has(w, "Refused"), "its state is Refused: {:?}", labels(w));
+        assert!(!has(w, "Committed") && !has(w, "Autocommitted"), "never a result: {:?}", labels(w));
+        // Phase 20: no SQL in the panel; the waiting write is named by its
+        // kind or Jnana's name for it, waiting for the user.
+        let what = w.find(format!("agent-entry-{waiting}")).label().unwrap_or_default().to_string();
+        assert!(!what.is_empty() && !what.to_lowercase().contains("delete from"), "the waiting write, in words: {what:?}");
+        assert!(has(w, "Waiting for you"), "it waits: {:?}", labels(w));
+    });
+    select(cx, refused);
+    ui.look(cx, |w, _| {
+        assert!(labels(w).iter().any(|l| l.starts_with("Refused: ") && l.ends_with("Nothing was sent.")), "the detail says nothing was sent: {:?}", labels(w));
+    });
+    select(cx, waiting);
+    ui.look(cx, |w, _| {
+        assert!(has(w, &format!("Type its name on its card in {at}.")), "the pointer to its name: {:?}", labels(w));
+        assert_eq!(w.find(format!("agent-entry-{waiting}-go")).label(), Some(format!("Answer in {at}").as_str()), "the one button");
     });
 }
 
@@ -279,12 +319,12 @@ fn presence_says_mode_off_stopped_and_left(cx: &mut TestAppContext) {
 }
 
 /// 5. Jnana's automatic COMMIT (Always allow commits) and an automatic
-/// rollback are Jnana's lines on the agent's thread: the thread goes on
-/// across them (one head), each with its result and what the agent was
-/// told.
+/// rollback are Jnana's own rows among the agent's, each with its state,
+/// under Changes, and a detail that says who did it, why it didn't ask and
+/// what the agent was told.
 #[cfg(unix)]
 #[gpui_kit::test]
-fn jnanas_automatic_commit_and_rollback_stay_on_the_agents_thread(cx: &mut TestAppContext) {
+fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     let name = profile().display_name();
@@ -308,34 +348,54 @@ fn jnanas_automatic_commit_and_rollback_stay_on_the_agents_thread(cx: &mut TestA
         });
     });
     cx.run_until_parked();
+    let commit = entry_where(cx, |e| e.by == RunBy::Jnana && e.title.starts_with("Committed"));
+    let rollback = entry_where(cx, |e| e.by == RunBy::Jnana && e.title.starts_with("Rolled back"));
     ui.look(cx, |w, _| {
         let all = labels(w);
-        assert_eq!(all.iter().filter(|l| l.starts_with("steps 1–2 · ")).count(), 1, "one thread across Jnana's lines: {all:?}");
-        assert!(has(w, "committed “Mark paid”"), "Jnana's commit: {all:?}");
-        assert!(has(w, "Committed automatically"), "its result: {all:?}");
-        assert!(has(w, &format!("Committed at once, because you always allow {AGENT}’s commits on {name}.")), "why it didn't ask: {all:?}");
-        assert!(has(w, "rolled back the open transaction") && has(w, "Rolled back automatically"), "Jnana's rollback: {all:?}");
+        assert_eq!(w.find(format!("agent-entry-{commit}")).label(), Some("Committed “Mark paid”"), "Jnana's commit: {all:?}");
+        // ✓✓ alone; assistive tech hears it in full.
+        assert_eq!(w.find(format!("agent-entry-{commit}-commit")).label(), Some(format!("Autocommitted · Jnana committed it on {AGENT}’s Autocommit").as_str()), "its state: {all:?}");
+        assert_eq!(w.find(format!("agent-entry-{rollback}")).label(), Some("Rolled back the open transaction"), "Jnana's rollback: {all:?}");
+        assert!(has(w, "Rolled back"), "its state: {all:?}");
+    });
+    // Both are changes.
+    ui.click(cx, "agent-filter-changes");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Changes");
+    ui.look(cx, |w, _| {
+        assert!(w.try_find(format!("agent-entry-{commit}")).is_some() && w.try_find(format!("agent-entry-{rollback}")).is_some(), "Jnana's commit and rollback are changes: {:?}", labels(w));
+    });
+    ui.click(cx, "agent-filter-all");
+    // The detail says who committed and why it didn't ask, and what the
+    // agent was told.
+    select(cx, commit);
+    ui.look(cx, |w, _| {
+        assert!(has(w, "Jnana committed the open transaction."), "who committed: {:?}", labels(w));
+        assert!(has(w, &format!("Committed at once, because you always allow {AGENT}’s commits on {name}.")), "why it didn't ask: {:?}", labels(w));
+        assert!(shown(w, format!("agent-entry-{commit}-told")), "what the agent was told");
+    });
+    select(cx, rollback);
+    ui.look(cx, |w, _| {
+        assert!(labels(w).iter().any(|l| l.contains("the connection's session ended: 3 row changes undone")), "why it rolled back: {:?}", labels(w));
     });
 }
 
-/// The four tabs of the log, by their words, with their bounds.
-fn tab_bounds(w: &Window) -> Vec<(String, gpui_kit::Bounds<Pixels>)> {
-    let bar = ElementId::from("agent-filter");
-    ["All", "Needs you", "Changes", "Problems"]
+/// The four filters of the list (phase 20: segmented words), by their
+/// words, with their bounds.
+fn filter_bounds(w: &Window) -> Vec<(String, gpui_kit::Bounds<Pixels>)> {
+    ["all", "needs-you", "changes", "problems"]
         .iter()
-        .map(|label| {
-            let tab = w.find_all_by_label(label).into_iter().find(|e| e.path().contains(&bar)).unwrap_or_else(|| panic!("the {label} tab"));
-            (label.to_string(), tab.bounds())
+        .map(|key| {
+            let f = w.find(format!("agent-filter-{key}"));
+            (f.label().unwrap_or_default().to_string(), f.bounds())
         })
         .collect()
 }
 
 /// 7. Narrow panels (QA at ~247 pt, the page as the panel opens, and ~370
-/// pt, a window opened with a wider sidebar): the step rail's label is one
-/// line; no entry, place link or time runs past the panel's right edge;
-/// the tabs keep their whole labels (the same width in both) and, where
-/// they don't all fit, the bar scrolls to the one picked; at 370 all four
-/// show. A count shows above 0 only, and All always says its own.
+/// pt, a window opened with a wider sidebar): no entry or time runs past
+/// the panel's right edge; the four filters keep their whole words (the
+/// same width in both) and show whole in both; a click picks one. A count
+/// shows above 0 only, and All always says its own.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
@@ -359,68 +419,50 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // What QA looks at, at the page's width now; `all_fit`: all four tabs
-    // should show.
-    let measure = |ui: &Ui, cx: &mut TestAppContext, all_fit: bool| {
+    // What QA looks at, at the page's width now: the four filters show
+    // whole at both widths.
+    let measure = |ui: &Ui, cx: &mut TestAppContext| {
         ui.look(cx, |w, _| {
             let page = w.find("agent-page").bounds();
             let width = f32::from(page.size.width).round();
             let edge = page.right() + px(0.5);
             let all = labels(w);
-            // The rail's label ("5 steps in 10 min"): one line.
-            let rail = w.find_all_by_role(gpui_kit::Role::Label).into_iter().find(|e| e.value().is_some_and(|v| v.ends_with(" in 10 min"))).expect("the rail's label");
-            assert!(rail.bounds().size.height < px(24.), "at {width}: the rail's label is one line: {:?}", rail.bounds());
             for ix in 0..6 {
                 if let Some(e) = w.try_find(format!("agent-entry-{ix}")) {
                     assert!(e.bounds().right() <= edge, "at {width}: entry {ix} ends inside the panel: {:?} vs {page:?}", e.bounds());
                 }
-                if let Some(e) = w.try_find(format!("agent-entry-{ix}-where")) {
-                    assert!(e.bounds().right() <= edge, "at {width}: entry {ix}'s place link ends inside the panel: {:?} vs {page:?}", e.bounds());
+                if let Some(e) = w.try_find(format!("agent-entry-{ix}-what")) {
+                    assert!(e.bounds().right() <= edge, "at {width}: entry {ix}'s words end inside the panel: {:?} vs {page:?}", e.bounds());
                 }
             }
-            let times: Vec<_> = w.find_all_by_role(gpui_kit::Role::Label).into_iter().filter(|e| e.value().is_some_and(|v| v.len() == 8 && v.as_bytes()[2] == b':' && v.as_bytes()[5] == b':')).collect();
+            let times: Vec<_> = w.elements().into_iter().filter(|e| e.label().is_some_and(|v| v.len() == 8 && v.as_bytes()[2] == b':' && v.as_bytes()[5] == b':')).collect();
             assert!(!times.is_empty(), "the entries' times: {all:?}");
             for t in &times {
                 assert!(t.bounds().right() <= edge, "at {width}: a time ends inside the panel: {:?} vs {page:?}", t.bounds());
             }
-            // Counts: All's, and Problems' 1; none for the empty tabs.
-            let bar = ElementId::from("agent-filter");
-            let counts: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).into_iter().filter(|e| e.path().contains(&bar)).filter_map(|e| e.value().map(str::to_string)).filter(|v| v.chars().all(|c| c.is_ascii_digit())).collect();
-            assert_eq!(counts, ["6", "1"], "at {width}: All's count, then Problems'");
-            let tabs = tab_bounds(w);
-            if all_fit {
-                for (label, b) in &tabs {
-                    assert!(b.right() <= edge && b.left() >= page.left(), "at {width}: {label} shows whole: {b:?} vs {page:?}");
-                }
+            // Counts: All's, and Problems' 1; none for the empty filters.
+            let filters = filter_bounds(w);
+            let said: Vec<&str> = filters.iter().map(|(l, _)| l.as_str()).collect();
+            assert_eq!(said, ["All, 6", "Needs you", "Changes", "Problems, 1"], "at {width}: All's count, then Problems'");
+            for (label, b) in &filters {
+                assert!(b.right() <= edge && b.left() >= page.left(), "at {width}: {label} shows whole: {b:?} vs {page:?}");
             }
-            (width, page, tabs)
+            (width, filters)
         })
     };
 
     // The panel as it opens (16.5 rem): the page is about 247 px wide.
-    let (narrow_width, page, narrow) = measure(&ui, cx, false);
+    let (narrow_width, narrow) = measure(&ui, cx);
     assert!((240. ..=255.).contains(&narrow_width), "the default page is QA's ~247: {narrow_width}");
-    let (_, last) = &narrow[3];
-    assert!(last.right() > page.right(), "at {narrow_width} the four don't fit: Problems is past the edge until picked");
-    // Picked with the keyboard, the bar brings it into view.
-    ui.click_label(cx, "All");
-    ui.press(cx, "end");
-    ui.press(cx, "enter");
+    // A click picks a filter: only the refused step under Problems.
+    ui.click(cx, "agent-filter-problems");
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems");
-    // The kit's reveal travels over a few frames.
-    for _ in 0..40 {
-        cx.executor().advance_clock(std::time::Duration::from_millis(20));
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        ui.look(cx, |w, _| w.refresh());
-        cx.run_until_parked();
-    }
     ui.look(cx, |w, _| {
-        let page = w.find("agent-page").bounds();
-        let (_, problems) = &tab_bounds(w)[3];
-        assert!(problems.right() <= page.right() + px(0.5), "the bar scrolled to Problems: {problems:?} vs {page:?}");
+        assert_eq!(w.find("agent-filter-problems").selected(), Some(true), "Problems is in front");
+        let shown_rows: Vec<usize> = (0..8).filter(|ix| w.try_find(format!("agent-entry-{ix}")).is_some()).collect();
+        assert_eq!(shown_rows.len(), 1, "only the refused step: {shown_rows:?}");
     });
-    ui.press(cx, "home");
-    ui.press(cx, "enter");
+    ui.click(cx, "agent-filter-all");
 
     // A wider panel (~370 px page): a window opened with the sidebar the
     // user left wider (the split takes its width when it opens).
@@ -428,10 +470,10 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
     // opens).
     cx.update(|cx| PaneLayout::update(cx, |l| l.set_sidebar_width(px(370.))));
     let wide = open_second_window(cx);
-    let (wide_width, _, wide_tabs) = measure(&wide, cx, true);
+    let (wide_width, wide_filters) = measure(&wide, cx);
     assert!((365. ..=375.).contains(&wide_width), "the wider page is QA's ~370: {wide_width}");
-    // The tabs keep their width at ~247 (labels never cut): they scroll.
-    for ((label, w370), (_, w247)) in wide_tabs.iter().zip(&narrow) {
+    // The filters keep their width at ~247 (words never cut).
+    for ((label, w370), (_, w247)) in wide_filters.iter().zip(&narrow) {
         assert!((w370.size.width - w247.size.width).abs() < px(0.5), "{label} keeps its width: {w370:?} at {wide_width}, {w247:?} at {narrow_width}");
     }
     cx.update(|cx| PaneLayout::update(cx, |l| *l = PaneLayout::default()));
@@ -468,6 +510,9 @@ fn the_agent_page_draws_in_the_light_theme(cx: &mut TestAppContext) {
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tag: Some("waiting".into()), outcome: None, tab: Some(terminal.downgrade()), ..step(1, "go on") }, cx)));
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tag: Some("approved".into()), tab: Some(terminal.downgrade()), ..step(2, "mark the paid ones") }, cx)));
     cx.run_until_parked();
+    // The approved step selected: its stamp shows in its detail.
+    let approved = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().position(|e| e.tag.as_deref() == Some("approved"))).expect("the approved step");
+    select(cx, approved);
     let look = |ui: &Ui, cx: &mut TestAppContext| {
         ui.look(cx, |w, cx| {
             let theme = cx.theme().clone();
@@ -482,28 +527,526 @@ fn the_agent_page_draws_in_the_light_theme(cx: &mut TestAppContext) {
     assert!(dark_warning && light_warning, "Warning is each theme's own");
     assert!((dark_tint.a - dark_agent.a * 0.16).abs() < 0.01 && (light_tint.a - light_agent.a * 0.12).abs() < 0.01, "the tint's strength per theme: {dark_tint:?} {light_tint:?}");
     assert_eq!(dark_labels, light_labels, "the same page in both");
-    assert!(light_labels.iter().any(|l| l.starts_with("Run it from your prompt in ")) && light_labels.iter().any(|l| l.starts_with("You allowed it")), "the pointer and the stamp: {light_labels:?}");
+    assert!(light_labels.iter().any(|l| l == "Waiting for you") && light_labels.iter().any(|l| l.starts_with("You chose Allow")), "the waiting state and the stamp: {light_labels:?}");
 }
 
-/// 9. The user's own runs in an agent's terminal stay out of the agent's
-/// log (they are in the results' Activity and the terminal); the agent's
-/// steps there are in it.
-#[cfg(unix)]
+/// 9. QA P20-5: a statement the user types at the prompt of an agent's
+/// terminal is in the Agent panel the moment it starts (the terminal's own
+/// run event, no record pushed by hand), with the You badge and its state,
+/// once; the agent's steps there are in it too.
+/// `AGENT`'s code run `id` made the page's steps `page_steps`, in order
+/// (`ended`: see `add_run_for_test`).
+fn code_run(cx: &mut TestAppContext, id: u64, reason: &str, page_steps: &[u32], ended: Option<&str>) {
+    let on = profile().id;
+    cx.update(|cx| jnana::agents::code::add_run_for_test(id, on, AGENT, reason, page_steps, ended, cx));
+}
+
+/// Step `n` with `outcome` (a read's "1 row", "committed automatically",
+/// "failed", "declined").
+fn step_with(n: u32, outcome: &str) -> Entry {
+    Entry { outcome: Some(outcome.into()), ..step(n, "check it") }
+}
+
+fn push(cx: &mut TestAppContext, entries: Vec<Entry>) {
+    let id = profile().id;
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| entries.into_iter().for_each(|e| {
+        s.push(id, e, cx);
+    })));
+    cx.run_until_parked();
+}
+
+/// ST21: a run head's second line is "Run c85" and one icon per statement,
+/// in order, the rows' own; Opened Terminal keeps its row but no icon; no
+/// "Completed", no "N steps". A click on an icon selects its step.
 #[gpui_kit::test]
-fn your_own_runs_in_an_agent_terminal_stay_out_of_its_log(cx: &mut TestAppContext) {
+fn a_run_head_lists_its_statements_as_icons_in_order(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 85, "Re-check the late refunds", &[1, 2, 3, 4], Some("completed"));
+    let opened = Entry { step: Some(3), by: RunBy::Agent, actor: Some(AGENT.into()), title: "Opened Terminal 2".into(), ..Entry::default() };
+    push(cx, vec![step_with(1, "1 row"), step_with(2, "committed automatically"), opened, step_with(4, "failed")]);
+    ui.look(cx, |w, _| {
+        let all = labels(w);
+        assert!(shown(w, "agent-run-c85"), "the head: {all:?}");
+        let icons: Vec<(String, f32)> = (1..=4).filter_map(|n| w.try_find(format!("agent-run-c85-step-{n}")).map(|e| (e.label().unwrap_or_default().to_string(), f32::from(e.bounds().left())))).collect();
+        assert_eq!(icons.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>(), ["Step 1 · Count 1", "Step 2 · Autocommitted", "Step 4 · Failed"], "statements only; a read heard by its title: {all:?}");
+        assert!(icons.windows(2).all(|p| p[0].1 < p[1].1), "in order, left to right: {icons:?}");
+        let line = w.find("agent-run-c85-state").label().unwrap_or_default().to_string();
+        assert!(line.starts_with("Run c85"), "{line}");
+        assert!(!line.contains("Completed") && !line.contains("steps"), "the strip is the count: {line}");
+        assert!(w.try_find("agent-run-c85-end").is_none(), "it ran to its end");
+        assert!(all.iter().any(|l| l == "Opened Terminal 2"), "Opened Terminal keeps its row: {all:?}");
+    });
+    let failed = entry_where(cx, |e| e.step == Some(4));
+    ui.click(cx, "agent-run-c85-step-4");
+    let id = profile().id;
+    assert_eq!(cx.update(|cx| AgentSteps::global(cx).read(cx).selected), Some((id, failed)), "a click selects the step's row");
+    // A read's dot never opens to a word ("Ran" said nothing), selected or
+    // hovered.
+    ui.click(cx, "agent-run-c85-step-1");
+    ui.act(cx, |window, cx| window.hover("agent-run-c85-step-1", cx));
+    ui.look(cx, |w, _| assert!(w.try_find("agent-run-c85-step-1-word").is_none(), "no word for a dot"));
+}
+
+/// ST21: over 12 statements, "+N" then the last 11; a run that ended
+/// early says so after the strip.
+#[gpui_kit::test]
+fn a_long_run_shows_plus_n_and_an_early_end_says_so(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    let pages: Vec<u32> = (1..=30).collect();
+    code_run(cx, 27, "Check every refund against its order", &pages, Some("completed"));
+    push(cx, pages.iter().map(|n| step_with(*n, if *n == 5 { "failed" } else { "1 row" })).collect());
+    code_run(cx, 25, "Delete the test rows", &[31, 32], Some("deny"));
+    push(cx, vec![step_with(31, "1 row"), step_with(32, "declined")]);
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-run-c27-more").label(), Some("19 earlier steps"), "+19 first: {:?}", labels(w));
+        assert!(w.try_find("agent-run-c27-step-19").is_none(), "hidden behind +19");
+        assert!((20..=30).all(|n| w.try_find(format!("agent-run-c27-step-{n}")).is_some()), "the last 11");
+        assert_eq!(w.find("agent-run-c25-end").label(), Some("Ended · you chose Deny"));
+        assert_eq!(w.find("agent-run-c25-step-2").label(), Some("Step 2 · Not run"));
+    });
+}
+
+/// ST17–ST19: a commit is ✓✓ alone; hover opens its word in place (no
+/// tooltip), leaving closes it: over 120 ms, at once under Reduce motion.
+#[gpui_kit::test]
+fn a_commits_word_opens_on_hover_and_closes_on_leave(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    push(cx, vec![step_with(1, "committed automatically"), step_with(2, "1 row")]);
+    let commit = entry_where(cx, |e| e.step == Some(1));
+    let other = entry_where(cx, |e| e.step == Some(2));
+    let icon = format!("agent-entry-{commit}-commit");
+    let word = format!("{icon}-word");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find(icon.clone()).label(), Some(format!("Autocommitted · Jnana committed it on {AGENT}’s Autocommit").as_str()));
+        assert!(w.try_find(word.clone()).is_none(), "at rest: the icon alone");
+        assert!(!labels(w).iter().any(|l| l == "Autocommitted"), "no word at rest");
+    });
+    ui.act(cx, |window, cx| window.hover(icon.clone(), cx));
+    ui.look(cx, |w, _| assert_eq!(w.find(word.clone()).label(), Some("Autocommitted"), "hover: its word, in place"));
+    // Leaving: it closes over 120 ms, then is gone.
+    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{other}-what"), cx));
+    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some(), "closing"));
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_none(), "closed"));
+    // Under Reduce motion it goes at once.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    ui.act(cx, |window, cx| window.hover(icon.clone(), cx));
+    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some()));
+    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{other}-what"), cx));
+    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_none(), "at once"));
+    // Focus (the selected row) opens it too.
+    select(cx, commit);
+    ui.look(cx, |w, _| assert!(w.try_find(word.clone()).is_some(), "the selected row's commit says its word"));
+}
+
+/// ST18/ST21: a run's steps sit one who column (20 px) in, their number
+/// under the head's title, their fill from the indent; other rows flush.
+#[gpui_kit::test]
+fn a_runs_steps_sit_one_indent_in_and_other_rows_stay_flush(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 14, "Find late refunds", &[1, 2], Some("completed"));
+    push(cx, vec![step_with(1, "1 row"), step_with(2, "1 row"), step_with(3, "1 row")]);
+    let inside = entry_where(cx, |e| e.step == Some(2));
+    let flush = entry_where(cx, |e| e.step == Some(3));
+    select(cx, inside);
+    ui.look(cx, |w, _| {
+        let left = |id: String| f32::from(w.find(id).bounds().left());
+        // The who column: the mark's column and its gap (1.25 rem; 20 px at
+        // a 16 px rem), measured on the flush row as mark + gap.
+        let indent = left(format!("agent-entry-{inside}-fill")) - left(format!("agent-entry-{flush}-fill"));
+        let who = left(format!("agent-entry-{flush}-what")) - left(format!("agent-entry-{flush}-mark"));
+        assert!(indent > 0. && (indent - who).abs() < 0.5, "one who column in: {indent} vs {who}");
+        assert!((left(format!("agent-entry-{inside}")) - left(format!("agent-entry-{flush}"))).abs() < 0.5, "the row itself spans the panel");
+        let n = left(format!("agent-entry-{inside}-n"));
+        let title = left(format!("agent-entry-{flush}-what"));
+        assert!((n - title).abs() < 0.5, "the step number lines up under the titles: {n} vs {title}");
+    });
+}
+
+/// ST22: Waiting for you is two still ochre bars in the row (and the
+/// header), never the ring; Uncommitted keeps its ○.
+#[gpui_kit::test]
+fn waiting_draws_two_bars_not_a_ring(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    push(cx, vec![Entry { tag: Some("waiting".into()), outcome: None, ..step(1, "hold the late orders") }]);
+    let ix = entry_where(cx, |e| e.step == Some(1));
+    ui.look(cx, |w, _| {
+        assert!(w.find(format!("agent-entry-{ix}-state")).label().is_some_and(|l| l.contains("Waiting for you")), "{:?}", labels(w));
+        assert!(w.try_find("state-mark-waiting").is_some(), "the two bars");
+        assert!(w.try_find("state-mark-uncommitted").is_none() && w.try_find("state-mark-in-transaction").is_none(), "no ring");
+    });
+}
+
+/// ST22: a running row's state is the spinner and the ticking clock, heard
+/// "Running · 2.5 s"; past 2 s a hover offers Stop, which cancels that
+/// statement; then the spinner gives way to its end state.
+#[gpui_kit::test]
+fn a_running_row_offers_stop_after_two_seconds(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     let terminal = agent_with_terminal(&ui, cx);
-    let before = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).len());
-    cx.update(|cx| {
-        AgentSteps::global(cx).update(cx, |s, cx| {
-            s.push(id, Entry { tab: Some(terminal.downgrade()), ..step(1, "count today’s orders") }, cx);
-            s.push(id, Entry { by: RunBy::You, title: "select count(*) from refunds".into(), tab: Some(terminal.downgrade()), block: Some(7), ..Entry::default() }, cx);
-        });
-    });
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, ..step(1, "wait a while") }, cx)));
     cx.run_until_parked();
+    let ix = entry_where(cx, |e| e.step == Some(1));
+    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{ix}-what"), cx));
     ui.look(cx, |w, _| {
-        assert!(w.try_find(format!("agent-entry-{before}")).is_some(), "the agent's step");
-        assert!(w.try_find(format!("agent-entry-{}", before + 1)).is_none(), "not your own run");
+        assert!(w.find(format!("agent-entry-{ix}-state")).label().is_some_and(|l| l.starts_with("Running · ")), "{:?}", labels(w));
+        assert!(w.within(format!("agent-entry-{ix}-state")).try_find("state-mark-running").is_some(), "the row's spinner");
+        assert!(w.try_find(format!("agent-entry-{ix}-stop")).is_none(), "not before 2 s");
+    });
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.age_running_for_test(std::time::Duration::from_millis(2_500))));
+    ui.act(cx, |window, cx| window.hover(format!("agent-entry-{ix}-what"), cx));
+    ui.look(cx, |w, _| assert!(w.try_find(format!("agent-entry-{ix}-stop")).is_some(), "past 2 s, hovered: Stop"));
+    ui.click(cx, format!("agent-entry-{ix}-stop"));
+    cx.run_until_parked();
+    assert!(!terminal.read_with(cx, |t, _| t.is_running()), "Stop cancelled that statement");
+    ui.look(cx, |w, _| {
+        let said = w.find(format!("agent-entry-{ix}-state")).label().unwrap_or_default().to_string();
+        assert!(!said.contains("Running") && said.contains("Not run"), "its end state: {said}");
+        assert!(w.within(format!("agent-entry-{ix}-state")).try_find("state-mark-running").is_none(), "the spinner gave way");
+    });
+}
+
+/// QA build 5 (c135): a run whose only step reads a terminal still has its
+/// head, the read under it (no statement, so no strip icon).
+#[gpui_kit::test]
+fn a_run_of_only_reads_has_its_head(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 135, "Look at the terminal", &[], Some("completed"));
+    let read = Entry {
+        by: RunBy::Agent,
+        actor: Some(AGENT.into()),
+        repeat: 1,
+        title: "Read".into(),
+        tag: Some(jnana::agent_steps::READ.into()),
+        code_step: Some(("c135".into(), 1)),
+        ..Entry::default()
+    };
+    push(cx, vec![read]);
+    let ix = entry_where(cx, |e| e.code_step.is_some());
+    ui.look(cx, |w, _| {
+        assert!(w.try_find("agent-run-c135").is_some(), "its head: {:?}", labels(w));
+        assert!(w.try_find("agent-run-c135-step-1").is_none(), "a read has no strip icon");
+        let head = w.find("agent-run-c135").bounds();
+        let row = w.find(format!("agent-entry-{ix}-fill")).bounds();
+        assert!(row.origin.x > head.origin.x, "the read sits under its head");
+    });
+}
+
+/// QA P20-8: a code run's step sits under its run head, and in its strip
+/// with the turning spinner, from the moment it starts: its page step is
+/// linked when its entry begins, not when it ends.
+#[gpui_kit::test]
+fn a_running_step_sits_under_its_run_head_while_it_runs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    code_run(cx, 132, "Wait a while", &[], None);
+    cx.update(|cx| jnana::agents::code::begin_step_for_test(132, 1, cx));
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(15);", window, cx)));
+    let block = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("its block");
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), block: Some(block), outcome: None, title: "Fifteen-second wait".into(), ..step(1, "wait") }, cx)));
+    // The entry begins: the app links it to its run's step (record::claim).
+    cx.update(|cx| jnana::agents::code::link_page_step("c132", 1, 1, cx));
+    cx.run_until_parked();
+    assert!(terminal.read_with(cx, |t, _| t.is_running()), "still running");
+    let ix = entry_where(cx, |e| e.step == Some(1));
+    ui.look(cx, |w, _| {
+        assert!(w.try_find("agent-run-c132").is_some(), "its run head shows while it runs: {:?}", labels(w));
+        assert_eq!(w.find("agent-run-c132-step-1").label(), Some("Step 1 · Running"), "in the strip, running");
+        assert!(w.within("agent-run-c132-step-1").try_find("state-mark-running").is_some(), "the strip's icon turns");
+        let head = w.find("agent-run-c132").bounds();
+        let row = w.find(format!("agent-entry-{ix}-fill")).bounds();
+        assert!(row.origin.x > head.origin.x, "the step is indented under its head");
+    });
+}
+
+/// ER5/ER6 (the user's call): the terminal's margin draws a commit as the
+/// shared ✓✓ pair and its word, always, like every other status; heard
+/// "Autocommitted · 3 ms". The panel's rows stay icon-only.
+#[gpui_kit::test]
+fn the_terminal_margin_draws_commits_as_ticks_with_their_word(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = open_terminal(&ui, cx);
+    answer_at_once(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("update items set n = 1 where id = 1;", window, cx)));
+    cx.run_until_parked();
+    let block = terminal.read_with(cx, |t, _| t.blocks()[0].id);
+    let state = gpui_kit::ElementId::NamedInteger("terminal-block-state".into(), block);
+    ui.look(cx, |w, _| {
+        assert!(w.find(state.clone()).label().is_some_and(|l| l.starts_with("Autocommitted · ")), "heard in full: {:?}", w.find(state.clone()).label());
+        assert!(w.try_find("state-mark-autocommitted").is_some(), "the ✓✓ pair");
+        assert_eq!(w.find("state-mark-word").label(), Some("Autocommitted"), "and its word, at rest");
+    });
+}
+
+/// `tab`'s runs answer at once (a write for UPDATE, else a read).
+fn answer_at_once(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) {
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                let write = sql.to_lowercase().contains("update ");
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: if write { jnana_db::StatementKind::Write } else { jnana_db::StatementKind::Read },
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Affected(u64::from(write)),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+}
+
+/// In `AGENT`'s terminal, you type a named one-row write at the prompt,
+/// which leaves a transaction open: its block's id.
+fn your_named_write(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<TerminalTab>) -> u64 {
+    answer_at_once(ui, cx, tab);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("-- jnana: Bump row 2\nupdate items set n = n + 1 where id = 2;", window, cx)));
+    cx.run_until_parked();
+    // The simulated session reads as in its transaction from now on.
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.simulate_txn_open(true)));
+    tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the write's block")
+}
+
+/// Phase 18 (13 Dec, the user's call): a block with a pending card under
+/// it (here the Commit bar, while the agent waits on your transaction)
+/// shows the two still ochre bars and "Waiting for you" after its own
+/// status, once; answered, the line goes.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_block_with_a_pending_card_says_waiting_for_you_until_answered(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let write = your_named_write(&ui, cx, &terminal);
+    let waiting = gpui_kit::ElementId::NamedInteger("terminal-block-waiting".into(), write);
+    let state = gpui_kit::ElementId::NamedInteger("terminal-block-state".into(), write);
+    ui.look(cx, |w, _| assert!(w.try_find(waiting.clone()).is_none(), "no card yet, no line"));
+    ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_commit_waiter(Some("Claude Code".into()), cx)));
+    ui.look(cx, |w, _| {
+        let line = w.find(waiting.clone());
+        assert_eq!(line.label(), Some("Waiting for you"));
+        assert_eq!(w.within(waiting.clone()).find_all("state-mark-waiting").len(), 1, "the two bars");
+        assert!(w.within(waiting.clone()).try_find("state-mark-uncommitted").is_none(), "no ring for waiting");
+        if let Some(status) = w.try_find(state.clone()) {
+            assert!(status.bounds().origin.y < line.bounds().origin.y, "its status first, then Waiting for you");
+            assert_ne!(status.label(), Some("Waiting for you"), "never twice");
+        }
+        let block = gpui_kit::ElementId::NamedInteger("terminal-block".into(), write);
+        assert_eq!(w.within(block).find_all("state-mark-waiting").len(), 1, "one waiting line in the block: {:?}", labels(w));
+    });
+    // Answered (the agent stopped waiting, or you ended it): the line goes.
+    ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_commit_waiter(None, cx)));
+    ui.look(cx, |w, _| assert!(w.try_find(waiting.clone()).is_none(), "answered: no waiting line"));
+}
+
+/// QA P20-6: your typed COMMIT joins your write's block and adds no row
+/// of its own; the write's one row still names the write.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn your_typed_commit_adds_no_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    let write = your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.type_text(cx, "commit;");
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    let blocks = terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| b.id).collect::<Vec<_>>());
+    assert_eq!(blocks, [write], "the COMMIT joined the write's block");
+    let yours = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().filter(|e| e.by == RunBy::You && e.block.is_some()).count());
+    assert_eq!(yours, 1, "only the write is recorded");
+    ui.look(cx, |w, _| {
+        assert_eq!(count(w, "Bump row 2"), 1, "one row for the write: {:?}", labels(w));
+        assert!(!labels(w).iter().any(|l| l == "Commit"), "no row for your COMMIT: {:?}", labels(w));
+    });
+}
+
+/// QA P20-9: a second write in your open transaction, then `commit;` in
+/// the same entry (the user's repro, over several lines): the COMMIT joins
+/// the write it directly follows; the first write keeps its block.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_commit_in_the_same_entry_joins_the_last_of_several_writes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let first = your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("-- jnana: Bump row 4\nupdate items\n   set n = n + 1\n where id = 4;\ncommit;", window, cx)));
+    cx.run_until_parked();
+    let blocks = terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| (b.id, b.input.clone(), b.joined.len())).collect::<Vec<_>>());
+    assert_eq!(blocks.len(), 2, "the first write, then the second with its COMMIT: {blocks:?}");
+    assert_eq!(blocks[0].0, first, "the first write keeps its block");
+    assert!(blocks[1].1.trim_end().ends_with("commit;") && blocks[1].2 == 1, "the COMMIT joined Bump row 4: {blocks:?}");
+}
+
+/// QA P20-9: the same with `commit;` typed as the next entry at the prompt.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_typed_commit_joins_the_last_of_several_writes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("-- jnana: Bump row 4\nupdate items set n = n + 1 where id = 4;", window, cx)));
+    cx.run_until_parked();
+    let second = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the second write");
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.type_text(cx, "commit;");
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    let blocks = terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| b.id).collect::<Vec<_>>());
+    assert_eq!(blocks.len(), 2, "no block of its own: {blocks:?}");
+    assert_eq!(blocks[1], second);
+    assert!(terminal.read_with(cx, |t, _| t.blocks()[1].joined_line("commit;").is_some()), "joined to Bump row 4");
+}
+
+/// The transaction line (TL1–TL14, 13 Dec): an open transaction's line
+/// starts with a hollow ring at its first block, runs on through a read
+/// with no break and no end dot, and into the prompt's margin beside
+/// "txn 1". Each piece says where it stands (TL14).
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_open_transactions_line_rings_its_start_and_runs_into_the_prompt(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    let write = your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select * from items;", window, cx)));
+    cx.run_until_parked();
+    let read = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the read");
+    let name = |s: String| gpui_kit::ElementId::Name(s.into());
+    ui.look(cx, |w, _| {
+        let piece = w.find(name(format!("terminal-txn-{write}")));
+        assert_eq!(piece.label(), Some("Write 1 of 1 in transaction 1, uncommitted"));
+        assert!(w.try_find(name(format!("terminal-txn-{write}-ring"))).is_some(), "open: a hollow ring");
+        assert!(w.try_find(name(format!("terminal-txn-{write}-start"))).is_none(), "not a solid dot");
+        let through = w.find(name(format!("terminal-txn-{read}")));
+        assert_eq!(through.label(), Some("Read in transaction 1, open"));
+        assert!(w.try_find(name(format!("terminal-txn-{read}-end"))).is_none(), "open: no end dot");
+        // Unbroken: the read's piece starts where the write's ends.
+        let (a, b) = (piece.bounds(), through.bounds());
+        assert!((b.origin.y - (a.origin.y + a.size.height)).abs() <= px(2.), "no break between {a:?} and {b:?}");
+        let tail = w.find("terminal-txn-tail");
+        assert!(tail.label().is_some_and(|l| l.starts_with("Transaction 1 open")), "the tail: {:?}", tail.label());
+        let t = tail.bounds();
+        eprintln!("tail {t:?} read {b:?}");
+        assert!(t.size.height > px(20.) && t.size.width > px(0.), "the tail is drawn: {t:?}");
+        assert!((t.origin.y - (b.origin.y + b.size.height)).abs() <= px(2.), "it carries on from the last block: {t:?} after {b:?}");
+    });
+    // The panel's rows of that transaction share one line too (ST23).
+    ui.look(cx, |w, _| {
+        let pieces = w.find_all_by_label("Write 1 of 1 in transaction 1, uncommitted");
+        assert!(pieces.len() >= 2, "the terminal's piece and the panel row's: {}", pieces.len());
+    });
+}
+
+/// Build 7: an agent's own transaction (its `begin;`, then its write, the
+/// BEGIN folded into the write's block, Manual commit) runs into the
+/// prompt too.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_open_transaction_runs_into_the_prompt(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    answer_at_once(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent("begin;", "Open a transaction", Some(3), window, cx)));
+    cx.run_until_parked();
+    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate_txn_open(true)));
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent("update items set n = n + 1 where id = 5;", "Bump row 5", Some(4), window, cx)));
+    cx.run_until_parked();
+    let blocks = terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| (b.id, b.input.clone())).collect::<Vec<_>>());
+    eprintln!("blocks {blocks:?}");
+    let last = blocks.last().map(|b| b.0).expect("a block");
+    let name = |s: String| gpui_kit::ElementId::Name(s.into());
+    ui.look(cx, |w, _| {
+        let piece = w.find(name(format!("terminal-txn-{last}")));
+        eprintln!("piece {:?} {:?}", piece.label(), piece.bounds());
+        assert!(w.try_find(name(format!("terminal-txn-{last}-end"))).is_none(), "open: no end dot");
+        let tail = w.try_find("terminal-txn-tail").expect("the tail into the prompt");
+        let (t, p) = (tail.bounds(), piece.bounds());
+        assert!(t.size.height > px(20.), "drawn: {t:?}");
+        assert!((t.origin.y - (p.origin.y + p.size.height)).abs() <= px(2.), "on from the block: {t:?} after {p:?}");
+    });
+}
+
+/// QA P20-6: the waiting bar's Roll back (its own handler) adds no row
+/// either; the write's row changes in place.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_bars_roll_back_adds_no_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    let write = your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.end_transaction(false, window, cx)));
+    cx.run_until_parked();
+    let joined = terminal.read_with(cx, |t, _| t.blocks().iter().map(|b| (b.id, b.joined.iter().map(|j| j.note.clone()).collect::<Vec<_>>())).collect::<Vec<_>>());
+    assert_eq!(joined.len(), 1, "the ROLLBACK joined the write's block: {joined:?}");
+    assert_eq!(joined[0].0, write);
+    assert!(joined[0].1.iter().any(|n| n.starts_with("your Roll back")), "said as the bar's: {joined:?}");
+    let yours = cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().filter(|e| e.by == RunBy::You && e.block.is_some()).count());
+    assert_eq!(yours, 1, "only the write is recorded");
+    ui.look(cx, |w, _| {
+        assert_eq!(count(w, "Bump row 2"), 1, "one row for the write: {:?}", labels(w));
+        assert!(!labels(w).iter().any(|l| l == "Roll back"), "no row for the bar's Roll back: {:?}", labels(w));
+    });
+}
+
+/// QA P20-6: an agent's COMMIT is a step and keeps its row, named by its
+/// statement ("Commit"), never by the block it joined ("Bump row 2").
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_commit_is_named_commit_not_its_writes_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    let write = your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("commit;", window, cx)));
+    cx.run_until_parked();
+    assert_eq!(terminal.read_with(cx, |t, _| t.blocks().len()), 1, "joined: the block reads the write's name and statements");
+    // As the run tool records the agent's own `commit;` step on that block.
+    let commit = Entry { title: "commit;".into(), sql: Some("commit;".into()), name: None, block: Some(write), tab: Some(terminal.downgrade()), outcome: Some("COMMIT".into()), ..step(2, "keep the change") };
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, commit, cx)));
+    cx.run_until_parked();
+    let ix = entry_where(cx, |e| e.step == Some(2));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find(format!("agent-entry-{ix}")).label(), Some("Commit"), "named by its statement: {:?}", labels(w));
+        assert_eq!(count(w, "Bump row 2"), 1, "the write's name once: {:?}", labels(w));
+    });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn your_own_runs_in_an_agent_terminal_show_as_they_start(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    let terminal = agent_with_terminal(&ui, cx);
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.push(id, Entry { tab: Some(terminal.downgrade()), ..step(1, "count today’s orders") }, cx)));
+    let agents = entry_where(cx, |e| e.step == Some(1));
+    // Typed and run at the prompt; the simulated server never answers, so
+    // it is still running when the panel is looked at.
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.type_text(cx, "select count(*) from refunds;");
+    ui.press(cx, "enter");
+    cx.run_until_parked();
+    assert!(terminal.read_with(cx, |t, _| t.is_running()), "the user's statement runs");
+    let yours = entry_where(cx, |e| e.by == RunBy::You && e.block.is_some());
+    assert_eq!(cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().filter(|e| e.by == RunBy::You && e.block.is_some()).count()), 1, "recorded once");
+    ui.look(cx, |w, _| {
+        assert!(w.try_find(format!("agent-entry-{agents}")).is_some(), "the agent's step");
+        assert!(w.try_find(format!("agent-entry-{yours}")).is_some(), "your own run, as it starts: {:?}", labels(w));
+        assert!(w.try_find(format!("agent-entry-{yours}-mark")).is_some(), "with the You badge");
+        assert!(w.try_find(format!("agent-entry-{yours}-state")).is_some(), "and its state (running): {:?}", labels(w));
     });
 }

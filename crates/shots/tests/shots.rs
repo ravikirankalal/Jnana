@@ -80,7 +80,7 @@ mod shots {
         ("terminal", terminal),
         // The Agent page (canvas "Jnana: agent activity", phase 16).
         ("agent-session", agent_session),
-        ("agent-answer-open", agent_answer_open),
+        ("agent-detail-open", agent_detail_open),
         ("agent-header-states", agent_header_states),
         ("agent-release-confirm", agent_release_confirm),
         ("agent-allow-menu", agent_allow_menu),
@@ -886,6 +886,28 @@ mod shots {
             shot.wait("the statement to finish", move |cx| t.read_with(cx, |t, _| !t.is_running()));
         }
         shot.capture("terminal");
+        // The transaction line (TL9/TL10): an open transaction's write, its
+        // ring, and the tail into the prompt's margin, fading.
+        for (sql, open_after) in [("begin;", true), ("update orders set status = 'packed' where id = 1042;", true)] {
+            let t = tab.clone();
+            shot.act(move |window, cx| t.update(cx, |t, cx| t.submit(sql, window, cx)));
+            let t = tab.clone();
+            shot.wait("the statement to finish", move |cx| t.read_with(cx, |t, _| !t.is_running()));
+            // The simulated session reads as in its transaction from BEGIN on.
+            let t = tab.clone();
+            shot.act(move |_, cx| t.update(cx, |t, _| t.simulate_txn_open(open_after)));
+        }
+        shot.capture("terminal-txn-open");
+        // Builds 6–7: the tail was laid out but never painted. Its pixels,
+        // not only its element: beside the prompt's margin the column
+        // differs from the background just right of it.
+        let tail = shot.look(|window, _| window.find("terminal-txn-tail").bounds());
+        let file = shot.out.join(format!("terminal-txn-open-{}.png", theme_name(shot.theme)));
+        let image = image::open(&file).expect("the shot").to_rgba8();
+        let px = |x: f32, y: f32| *image.get_pixel((x * SCALE) as u32, (y * SCALE) as u32);
+        let x = f32::from(tail.origin.x) + 4.;
+        let painted = (4..40).map(|dy| f32::from(tail.origin.y) + dy as f32).filter(|&y| px(x, y) != px(x + 10., y)).count();
+        assert!(painted > 20, "the tail paints beside the prompt's margin: {painted} of 36 rows at x {x} in {tail:?}");
     }
 
     /// The simulated server behind the terminal.
@@ -1049,16 +1071,13 @@ mod shots {
             self.act(|window, cx| window.pointer_move(point(px(1070.), px(50.)), None, cx));
         }
 
-        /// Clicks the log's tab `label` (All, Needs you, Changes, Problems).
+        /// Clicks the list's filter `label` (All, Needs you, Changes,
+        /// Problems: phase 20's segmented words).
         fn log_tab(&mut self, label: &str) {
-            let label = label.to_string();
+            let id = format!("agent-filter-{}", label.to_lowercase().replace(' ', "-"));
             self.act(move |window, cx| {
-                let tab = window
-                    .find_all_by_label(label.as_str())
-                    .into_iter()
-                    .find(|e| e.path().contains(&ElementId::from("agent-filter")))
-                    .unwrap_or_else(|| panic!("the log's {label} tab"));
-                let at = tab.bounds().center();
+                let filter = window.try_find(id.clone()).unwrap_or_else(|| panic!("the list's filter {id}"));
+                let at = filter.bounds().center();
                 window.pointer_move(at, None, cx);
                 window.pointer_down(at, MouseButton::Left, cx);
                 window.pointer_up(at, MouseButton::Left, cx);
@@ -1202,23 +1221,28 @@ mod shots {
         shot.capture("agent-session-end");
     }
 
-    /// The same, with the error's exact answer open (as its block's label
-    /// opens it).
-    fn agent_answer_open(shot: &mut Shot) {
-        shot.agent_story();
+    /// The same, with the error's step selected as its block's label
+    /// selects it: its detail, with what the agent was told (phase 20:
+    /// there is no exact answer to open).
+    fn agent_detail_open(shot: &mut Shot) {
+        let (_, error) = shot.agent_story();
         let shop = shot.shop();
         shot.ws(move |ws, window, cx| ws.show_agent_step_answer(shop, 7, window, cx));
         shot.log_to_end();
-        shot.look(|w, _| assert!(w.try_find("agent-entry-12-answer-lines").is_some(), "the answer is open"));
-        shot.capture("agent-answer-open");
+        shot.look(move |w, _| assert!(w.try_find(format!("agent-entry-{error}-told")).is_some(), "what the agent was told shows"));
+        shot.capture("agent-detail-open");
     }
 
-    /// The header: Working (with Stop), Waiting, Idle, Left, Released.
+    /// The header: Working, Waiting, Idle, Left, Released (phase 20: the
+    /// status word; Stop for a statement is the strip's, not the header's).
     fn agent_header_states(shot: &mut Shot) {
         shot.agent_few_steps();
         let shop = shot.shop();
         shot.steps(move |s, cx| s.set_state(shop, AgentState::Working("Running “Ship order 1041”".into()), cx));
-        shot.look(|w, _| assert!(w.try_find("agent-stop-all").is_some(), "Working has Stop"));
+        shot.look(|w, _| {
+            let status = w.try_find("agent-status").and_then(|e| e.label().map(str::to_string)).unwrap_or_default();
+            assert!(status.ends_with(", Working"), "the header says Working: {status:?}");
+        });
         shot.capture("agent-header-working");
         shot.steps(move |s, cx| s.set_state(shop, AgentState::Waiting("Its statement waits in Terminal 2's prompt".into()), cx));
         shot.capture("agent-header-waiting");
@@ -1286,20 +1310,13 @@ mod shots {
         shot.capture("agent-empty-connected");
     }
 
-    /// The session at ~247 px: the rail's label, the tabs (then scrolled
-    /// to Problems), nothing clipped.
+    /// The session at ~247 px: the four filters whole, nothing clipped;
+    /// then Problems picked.
     fn agent_narrow(shot: &mut Shot) {
         shot.agent_story();
         shot.capture("agent-narrow");
-        // Problems is past the bar's edge: picked with the keyboard, the
-        // bar brings it into view.
-        shot.log_tab("All");
-        shot.press("end");
-        shot.press("enter");
+        shot.log_tab("Problems");
         assert_eq!(shot.workspace.read_with(&shot.cx, |ws, _| ws.agent_log_tab()), "Problems");
         shot.capture("agent-narrow-problems");
     }
-
-    /// A slot of the step rail picked: steps 6 and 7 (one 20 s slot)
-    /// selected in the log.
 }

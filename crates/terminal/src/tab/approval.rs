@@ -183,6 +183,10 @@ impl DryRun {
 pub struct ApprovalSummary {
     pub step: Option<u32>,
     pub sql: String,
+    /// The agent's name for the statement (its `name`), when it gave one.
+    pub name: Option<String>,
+    /// The code run's step that asked, when a code run did (17d).
+    pub code_run: Option<crate::block::CodeRunStep>,
     pub kind: ApprovalKind,
     pub needs_name: bool,
     /// "Dry run: would update 3 rows. Waits for your OK."
@@ -505,6 +509,14 @@ impl TerminalTab {
         self.collab.held_write.is_some()
     }
 
+    /// The write held on your transaction, for the Agent panel's waiting
+    /// row: its SQL, the name the agent sent, and the code run's step that
+    /// asked (QA P20-5).
+    pub fn held_write_summary(&self) -> Option<(String, Option<String>, Option<crate::block::CodeRunStep>)> {
+        let sql = self.collab.held_write.clone()?;
+        Some((sql, self.collab.held_write_name.clone(), self.collab.held_write_run.clone()))
+    }
+
     /// Whether block `id` (a dry run) still runs: the agent's wait ended
     /// first, so the answer is `running` (with stop), not a failure.
     pub fn dry_run_running(&self, id: u64) -> bool {
@@ -547,7 +559,9 @@ impl TerminalTab {
             (_, Some(DryRun::Failed(_))) => "Its dry run failed. Waits for your answer.".to_string(),
             _ => "Waits for your Allow.".to_string(),
         };
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
+        // The agent's name for it, as its line and its denied block show it.
+        let name = self.collab.line.as_ref().and_then(|l| l.title.clone()).or_else(|| self.approval_name(&a.sql)).filter(|n| !n.trim().is_empty());
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), name, code_run: a.code_run.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
             super::allow::AlwaysOffer::Offer(kind) => Some(kind),
             _ => None,
         } })

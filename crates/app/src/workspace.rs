@@ -249,6 +249,9 @@ pub struct Workspace {
     /// Phase 20: the Agent panel's list takes the keys while focused (↑↓
     /// select, ↵ show in terminal, Esc clear, ←/→ the filters).
     agent_list_focus: gpui_kit::FocusHandle,
+    /// QA P20-5: the user's own runs in an agent's terminal already in the
+    /// Agent panel, by terminal and block.
+    user_runs_seen: HashMap<gpui_kit::EntityId, std::collections::HashSet<u64>>,
     /// The list's filter, its unfolded runs and the entry to scroll to.
     agent_log: agent_ui::LogState,
     agent_ticker: Option<gpui_kit::Task<()>>,
@@ -589,6 +592,7 @@ impl Workspace {
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
             agent_list_focus: cx.focus_handle(),
+            user_runs_seen: HashMap::new(),
             agent_log: Default::default(),
             agent_ticker: None,
             agent_tick: Default::default(),
@@ -1955,7 +1959,7 @@ impl Workspace {
                             .ml_1()
                             .map(|d| {
                                 if info.agent_mode && !down {
-                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(jnana_ui::Tone::Agent.fg(cx)))
                                 } else {
                                     d.child(StatusMark::new(info.state.clone()))
                                 }
@@ -3335,11 +3339,33 @@ impl Workspace {
         let open_pill = move |window: &mut Window, cx: &mut App| {
             _ = pill_ws.update(cx, |ws, cx| ws.open_agent_from_pill(window, cx));
         };
-        if let Some(pill) = crate::agents::status_pill(agent_status_ui::pill_words(self, cx), open_pill, cx) {
+        let pill_words = agent_status_ui::pill_words(self, cx);
+        // One running clock in the bar (QA, build 5): the agent's pill says
+        // "<agent> · running 3.6 s" for its statement; the plain segment
+        // below is for the user's own.
+        let pill_runs = pill_words.as_ref().is_some_and(|(w, _)| w.contains(" · running "));
+        if let Some(pill) = crate::agents::status_pill(pill_words, open_pill, cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).
             bar = bar.border_color(cx.theme().primary);
+        }
+        // ER5: while the front terminal runs a statement, the bar says so,
+        // ticking (the panel's 100 ms tick redraws it).
+        if let Some(elapsed) = self.front_terminal().and_then(|t| t.read(cx).running_elapsed()).filter(|_| !pill_runs) {
+            bar = bar.right(
+                h_flex()
+                    .id("status-terminal-running")
+                    .test_support()
+                    .aria_label(format!("Running · {}", jnana_terminal::prompt::clock(elapsed)))
+                    .px_2()
+                    .gap_1p5()
+                    .items_center()
+                    .text_xs()
+                    .text_color(jnana_ui::Accent::RunTime.color(cx))
+                    .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight())
+                    .child(div().font_features(jnana_ui::tabular_figures()).child(jnana_terminal::prompt::running(elapsed))),
+            );
         }
         if let Some(scan) = self.render_scan_status(cx) {
             bar = bar.right(scan);

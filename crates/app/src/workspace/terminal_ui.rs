@@ -239,6 +239,44 @@ impl Workspace {
         crate::agents::tabs_closed(connection, &terminals, &files, cx);
     }
 
+    /// QA P20-5: a run the user started in an agent's terminal (the
+    /// agent's or one it had) goes into the Agent panel as it starts, as
+    /// the agent's steps do; its row reads its block, so it shows Running,
+    /// then how it ended. Each block once; only the newest block, so a
+    /// terminal's older history isn't added when it becomes an agent's.
+    pub(crate) fn record_user_run(&mut self, tab: &Entity<TerminalTab>, cx: &mut Context<Self>) {
+        let t = tab.read(cx);
+        if t.agent().is_none() && t.last_agent().is_none() {
+            return;
+        }
+        let connection = t.connection();
+        let Some(block) = t.blocks().last().filter(|b| b.run_by == jnana_terminal::RunBy::You).map(|b| (b.id, b.input.clone())) else {
+            cx.notify();
+            return;
+        };
+        // Your COMMIT or ROLLBACK (typed, or the waiting bar's buttons)
+        // adds no row: the write's row reads its block live, so its state
+        // changes in place (QA P20-6).
+        let ends_txn = matches!(crate::agent_log::txn_control_words(&block.1), Some("Commit" | "Roll back"));
+        let seen = self.user_runs_seen.entry(tab.entity_id()).or_default();
+        if !ends_txn
+            && seen.insert(block.0)
+            && let Some(steps) = crate::agent_steps::AgentSteps::try_global(cx)
+        {
+            let entry = crate::agent_steps::Entry {
+                by: jnana_terminal::RunBy::You,
+                tab: Some(tab.downgrade()),
+                block: Some(block.0),
+                sql: Some(block.1).filter(|s| !s.trim().is_empty()),
+                ..Default::default()
+            };
+            steps.update(cx, |s, cx| {
+                s.push(connection, entry, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// 14k: the Agent page's "Close finished agent terminals": agents'
     /// terminals whose session expired and that run nothing.
     pub(crate) fn finished_agent_terminals(&self, connection: Uuid, cx: &gpui_kit::App) -> Vec<Entity<TerminalTab>> {
@@ -319,9 +357,7 @@ impl Workspace {
                 crate::preferences::open_terminal_preferences_for(engine, window, cx);
             }
             // Phase 9: a block's Step chip and the header's Agent mode
-            // switch. The user's own runs aren't the agent log's (canvas
-            // agent activity): they stay in the terminal and the results'
-            // Activity.
+            // switch.
             TerminalEvent::ShowStep(step) => {
                 let connection = tab.read(cx).connection();
                 self.show_agent_step(connection, *step, window, cx);
@@ -330,7 +366,15 @@ impl Workspace {
                 let connection = tab.read(cx).connection();
                 self.set_agent_mode(connection, *on, cx);
             }
-            TerminalEvent::RunningChanged => {}
+            // QA P20-5: the user's own runs in an agent's terminal are in
+            // the Agent panel too, from the moment they start; the panel
+            // redraws as they end.
+            TerminalEvent::RunningChanged => {
+                if tab.read(cx).is_running() {
+                    self.ensure_agent_run_tick(cx);
+                }
+                self.record_user_run(tab, cx)
+            }
             // 14l: the user released the agent on the strip; session.txt
             // follows. 14i: the agent loses its hold on the connection and
             // the terminal is the user's (canvas decision 2).
@@ -444,11 +488,12 @@ impl Workspace {
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
                         if running {
-                            this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                            // ER5: the tab's mark becomes the one spinner.
+                            this.child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet())
                         } else {
-                            // An agent's tab shows the bot in the primary tone, so it reads apart from the user's own.
+                            // An agent's tab shows the bare bot in the agent's lapis (GL board), so it reads apart from the user's own.
                             let (icon, color) =
-                                if is_agent { (AppIcon::Agent, theme.primary) } else { (AppIcon::Terminal, theme.muted_foreground) };
+                                if is_agent { (AppIcon::Agent, jnana_ui::Tone::Agent.fg(cx)) } else { (AppIcon::Terminal, theme.muted_foreground) };
                             this.child(Icon::new(icon).xsmall().text_color(color))
                         }
                     }))

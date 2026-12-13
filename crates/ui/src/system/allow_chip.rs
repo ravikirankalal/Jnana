@@ -90,8 +90,8 @@ impl RenderOnce for AllowChip {
             .small()
             .accessibility_label(text.clone())
             .border_1()
+            // A chip still (its border), but no agent fill (GL board).
             .border_color(Tone::Agent.line(cx))
-            .bg(Tone::Agent.faint(cx))
             .child(Icon::new(AppIcon::Allowed).xsmall().text_color(agent))
             .child(words(text).min_w_0().truncate().text_xs().text_color(agent))
             .child(Icon::new(AppIcon::Expanded).xsmall().text_color(agent))

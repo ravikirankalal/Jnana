@@ -248,9 +248,10 @@ impl Run {
     }
 }
 
-/// A run and steps for tests: no sandbox, no tabs.
-#[cfg(test)]
-pub(crate) fn test_run(id: u64) -> Run {
+/// A run and steps for tests: no sandbox, no tabs (the headless app tests
+/// too, through `add_run_for_test`).
+#[doc(hidden)]
+pub fn test_run(id: u64) -> Run {
     Run {
         id: CodeRunId(id),
         client: 1,
@@ -277,8 +278,8 @@ pub(crate) fn test_run(id: u64) -> Run {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
+#[doc(hidden)]
+pub fn test_step(n: u32, tool: &str, end: Option<StepEnd>) -> Step {
     Step {
         n,
         tool: tool.into(),

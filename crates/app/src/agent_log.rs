@@ -11,12 +11,13 @@
 //! the tabs) into [`Facts`], and draws the [`Row`]s and [`Item`]s with
 //! theme tokens only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use jnana_db::Engine;
 use jnana_terminal::{BlockFacts, MarginStatus, TxnState};
+use jnana_ui::MarkKind;
 
 /// Quiet this long between two rows: a "12 min later" break.
 pub const BREAK_SECS: i64 = 10 * 60;
@@ -128,16 +129,44 @@ pub enum State {
     /// A code run's own ends.
     Completed,
     Stopped,
+    /// A code run that ended on the user's answer to a step (Deny, or a
+    /// step's Cancel): nobody stopped it (QA P20-3).
+    Ended,
 }
 
 impl State {
+    /// Its mark: which of the shared state marks (`jnana_ui::StateMark`,
+    /// the one map of state to shape and colour, the terminal's too).
+    pub fn icon(&self) -> MarkKind {
+        match self {
+            State::Running(_) => MarkKind::Running,
+            State::Waiting => MarkKind::Waiting,
+            State::Uncommitted => MarkKind::Uncommitted,
+            State::InTransaction => MarkKind::InTransaction,
+            State::Committed => MarkKind::Committed,
+            State::Autocommitted => MarkKind::Autocommitted,
+            State::Completed => MarkKind::Completed,
+            State::Failed | State::CantCommit => MarkKind::Failed,
+            State::NotRun | State::Cancelled | State::Stopped | State::Ended => MarkKind::NotRun,
+            State::Refused => MarkKind::Refused,
+            State::RolledBack => MarkKind::RolledBack,
+            State::DryRolledBack => MarkKind::DryRolledBack,
+        }
+    }
+
+    /// Drawn as its icon alone, its word only on hover or focus: the two
+    /// commits.
+    pub fn icon_only(&self) -> bool {
+        matches!(self, State::Committed | State::Autocommitted)
+    }
+
     /// The icon in the margin's icon column (`None`: the spinner or the
     /// ochre ring, drawn).
     pub fn glyph(&self) -> Option<&'static str> {
         match self {
             State::Running(_) | State::Waiting | State::Uncommitted | State::InTransaction => None,
             State::Failed | State::CantCommit => Some("×"),
-            State::NotRun | State::Cancelled | State::Refused | State::Stopped => Some("⊘"),
+            State::NotRun | State::Cancelled | State::Refused | State::Stopped | State::Ended => Some("⊘"),
             State::Committed | State::Autocommitted | State::Completed => Some("✓"),
             State::RolledBack | State::DryRolledBack => Some("↺"),
         }
@@ -159,6 +188,7 @@ impl State {
             State::CantCommit => "Can’t commit".into(),
             State::Completed => "Completed".into(),
             State::Stopped => "Stopped".into(),
+            State::Ended => "Ended".into(),
         }
     }
 
@@ -170,7 +200,7 @@ impl State {
             State::Refused => (Ink::Warning, Ink::Warning),
             State::InTransaction => (Ink::Warning, Ink::Muted),
             State::Failed | State::CantCommit => (Ink::Danger, Ink::Danger),
-            State::NotRun | State::Cancelled | State::Stopped | State::DryRolledBack => (Ink::Muted, Ink::Muted),
+            State::NotRun | State::Cancelled | State::Stopped | State::Ended | State::DryRolledBack => (Ink::Muted, Ink::Muted),
             State::Committed | State::Autocommitted | State::Completed => (Ink::Success, Ink::Success),
             State::RolledBack => (Ink::Rose, Ink::Rose),
         }
@@ -245,6 +275,19 @@ pub struct Row {
     pub faded: bool,
     pub kind: Kind,
     pub detail: Detail,
+    /// It ran (or was to run) a statement: it has an icon in its run head's
+    /// strip. Opened Terminal, Turned Autocommit on, Waited for your
+    /// Commit… stay rows without one.
+    pub statement: bool,
+    /// The state as assistive tech hears it: its word, and for the icon-only
+    /// commits who committed ("Committed · RaviBot committed it").
+    pub state_label: Option<String>,
+    /// How long its statement has run, while it runs (past 2 s a hover
+    /// offers Stop).
+    pub running_for: Option<Duration>,
+    /// Its block's piece of its transaction's line (ST23), with the place
+    /// it ran in: rows of one transaction share one line.
+    pub txn: Option<(String, jnana_terminal::block::TxnSeg)>,
 }
 
 /// One entry of the list: its index in the record, who, when, its row.
@@ -357,6 +400,15 @@ pub fn kind_words(sql: &str, engine: Engine) -> String {
     if sql.trim().is_empty() {
         return "A statement".into();
     }
+    if let Some(words) = txn_control_words(sql) {
+        return words.into();
+    }
+    // The agent's own name, written above it ("-- jnana: Delete nothing"),
+    // wins over Jnana's generated one (QA P20-2: a waiting write showed
+    // "Delete jnana tt 999" until answered).
+    if let Some(name) = name_above(sql, engine) {
+        return name;
+    }
     if let Some(name) = jnana_db::names::generate(sql, engine).filter(|n| !n.trim().is_empty()) {
         return name;
     }
@@ -386,6 +438,29 @@ pub fn kind_words(sql: &str, engine: Engine) -> String {
         _ if sql.trim_start().starts_with('\\') => "Client command".into(),
         "" => "A statement".into(),
         v => format!("{} statement", capital(&v.to_lowercase())),
+    }
+}
+
+/// A transaction's own statement in words ("Commit", "Roll back", "Begin
+/// transaction"): it is its own step, never named after the write before
+/// it (QA P20-6). `None` for anything else, a PL/SQL block included.
+pub fn txn_control_words(sql: &str) -> Option<&'static str> {
+    let w = words(sql);
+    match verb(sql).as_str() {
+        "COMMIT" | "END" => Some("Commit"),
+        "ROLLBACK" | "ABORT" => Some("Roll back"),
+        "BEGIN" if w.len() > 1 && w.iter().any(|x| x.trim_end_matches(';').eq_ignore_ascii_case("END")) => None,
+        "BEGIN" | "START" => Some("Begin transaction"),
+        _ => None,
+    }
+}
+
+/// The name in a `-- jnana: …` comment right above the statement in
+/// `sql`, if it has one.
+pub fn name_above(sql: &str, engine: Engine) -> Option<String> {
+    match jnana_db::names::above(sql, 0, engine).0 {
+        jnana_db::names::Above::Jnana(name) => Some(name).filter(|n| !n.trim().is_empty()),
+        _ => None,
     }
 }
 
@@ -513,6 +588,9 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
         o if o.starts_with("rolled back") && tag == "dry run" => State::DryRolledBack,
         o if o.starts_with("rolled back") => State::RolledBack,
         o if o.starts_with("not run · you chose") || o.starts_with("not run: the user chose") || o.starts_with("not run: no answer") => State::NotRun,
+        // Build 6: never sent, with nothing refused: a COMMIT with nothing
+        // to commit, a code run's step it never reached.
+        "not run" | "not run: nothing to commit" | "nothing to commit" => State::NotRun,
         o if o.starts_with("not run") => State::Refused,
         o if o.starts_with("cancelled") => State::Cancelled,
         _ => return None,
@@ -522,7 +600,8 @@ fn state_of_outcome(outcome: &str, tag: &str) -> Option<State> {
 /// A block's margin status as a row state; a read that simply ran has none.
 fn state_of_block(b: &BlockFacts, tag: &str) -> Option<State> {
     Some(match b.status {
-        MarginStatus::Running(d) => State::Running(duration_words(d)),
+        // The running clock, as the terminal ticks it (ST22).
+        MarginStatus::Running(d) => State::Running(jnana_terminal::prompt::clock(d)),
         MarginStatus::Waiting => State::Waiting,
         MarginStatus::Refused => State::Refused,
         MarginStatus::NotRun => State::NotRun,
@@ -559,9 +638,25 @@ pub fn row(f: &Facts) -> Row {
     let sql = block.map(|b| b.statements.join("\n")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| f.sql.clone());
 
     // What happened, in plain words.
-    let name = f.name.clone().or_else(|| block.and_then(|b| b.name.clone())).filter(|n| !n.trim().is_empty());
+    // A COMMIT, ROLLBACK or BEGIN says what it is, never the name of the
+    // write before it, even when it joined that write's block and so reads
+    // its name and statements (QA P20-6): judged by the entry's own
+    // statement, the block's only when the block is that statement alone.
+    let own_sql = if !f.sql.trim().is_empty() {
+        f.sql.as_str()
+    } else if looks_like_sql(&f.title) {
+        f.title.as_str()
+    } else if block.is_some_and(|b| b.statements.len() == 1) {
+        sql.as_str()
+    } else {
+        ""
+    };
+    let control = if presence || read || waits_commit { None } else { txn_control_words(own_sql) };
+    let name = f.name.clone().or_else(|| block.and_then(|b| b.name.clone())).filter(|n| !n.trim().is_empty()).filter(|_| control.is_none());
     let what = if presence || (f.who == Who::You && outcome == "released") {
         one_line(&f.title)
+    } else if let Some(words) = control {
+        words.to_string()
     } else if read {
         match &f.place {
             Some(p) => format!("Read {p}{}", times(f.repeat)),
@@ -618,6 +713,9 @@ pub fn row(f: &Facts) -> Row {
     let edit = f.told.as_ref().filter(|t| !t.2).and_then(|t| serde_json::from_str::<serde_json::Value>(&t.1).ok()).and_then(|v| edit_words(&v, f.place.as_deref()));
     let also = match (&state, &edit) {
         (Some(State::NotRun), _) if outcome == "declined" || outcome.contains("you chose") => Some("you chose Deny".to_string()),
+        // "⊘ Not run · nothing to commit", "· no answer".
+        (Some(State::NotRun), _) if outcome.ends_with("nothing to commit") => Some("nothing to commit".to_string()),
+        (Some(State::NotRun), _) if outcome == "not run: no answer" => Some("no answer".to_string()),
         (_, Some(_)) => f
             .told
             .as_ref()
@@ -638,7 +736,95 @@ pub fn row(f: &Facts) -> Row {
     };
 
     let detail = detail(f, &state, &sql, edit, waiting);
-    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail }
+    let statement = !presence && !read && !waits_commit && (block.is_some() || !f.sql.trim().is_empty() || looks_like_sql(&f.title) || tag == ASKED || f.title == "Was refused");
+    let ended_by = block.and_then(|b| b.txn_end.as_ref()).and_then(|e| e.by.clone());
+    let state_label = state.as_ref().map(|s| state_label(s, &f.who, ended_by.as_deref(), &f.agent));
+    let running_for = block.and_then(|b| match b.status {
+        MarginStatus::Running(d) => Some(d),
+        _ => None,
+    });
+    // ST23: its block's piece of its transaction's line, keyed by place so
+    // two terminals' transactions never join.
+    let txn = f.block.as_ref().and_then(|b| b.txn.clone()).map(|s| (f.place.clone().unwrap_or_default(), s));
+    Row { what, quiet, ms, state: state.clone(), also, bar, faded: matches!(state, Some(State::RolledBack)) && writes, kind, detail, statement, state_label, running_for, txn }
+}
+
+/// A state as assistive tech hears it. The icon-only commits say who
+/// committed: "Autocommitted · Jnana committed it on RaviBot’s Autocommit",
+/// "Committed · RaviBot committed it" (`by`: who ended the transaction, as
+/// its block says; else whose row it is).
+pub fn state_label(state: &State, who: &Who, by: Option<&str>, agent: &str) -> String {
+    match state {
+        State::Autocommitted => match who {
+            Who::You => "Autocommitted · Jnana committed it on your Autocommit".to_string(),
+            Who::Agent(name) => format!("Autocommitted · Jnana committed it on {name}’s Autocommit"),
+            Who::Jnana => format!("Autocommitted · Jnana committed it on {agent}’s Autocommit"),
+        },
+        State::Committed => {
+            let by = match (by, who) {
+                (Some(b), _) => b.to_string(),
+                (None, Who::You) => "you".to_string(),
+                (None, Who::Agent(name)) => name.clone(),
+                (None, Who::Jnana) => "Jnana".to_string(),
+            };
+            format!("Committed · {by} committed it")
+        }
+        // "Running · 3.2 s": the time ticks in the label, the word doesn't.
+        State::Running(t) if !t.is_empty() => format!("Running · {t}"),
+        State::Running(_) => "Running".to_string(),
+        s => s.word(),
+    }
+}
+
+/// The run head's step strip: one icon per statement, at most `STRIP_CAP`;
+/// past that "+N" first (the earlier steps) and the last `STRIP_CAP - 1`.
+pub const STRIP_CAP: usize = 12;
+
+/// What the strip shows of `states` (each statement's state, in order;
+/// `None`: it ran with nothing to report): the index it starts at, and the
+/// "+N" before it with its ink (red if a hidden step failed, ochre if one
+/// waits, else muted).
+pub fn strip(states: &[Option<State>]) -> (usize, Option<(usize, Ink)>) {
+    if states.len() <= STRIP_CAP {
+        return (0, None);
+    }
+    let from = states.len() - (STRIP_CAP - 1);
+    let hidden = &states[..from];
+    let ink = if hidden.iter().any(|s| matches!(s, Some(State::Failed | State::CantCommit))) {
+        Ink::Danger
+    } else if hidden.iter().any(|s| matches!(s, Some(State::Waiting))) {
+        Ink::Warning
+    } else {
+        Ink::Muted
+    };
+    (from, Some((from, ink)))
+}
+
+/// A strip icon's word: its state's, "Ran" for a statement with nothing to
+/// report.
+pub fn strip_word(state: &Option<State>) -> String {
+    match state {
+        Some(State::Running(_)) => "Running".to_string(),
+        Some(s) => s.word(),
+        None => "Ran".to_string(),
+    }
+}
+
+/// How a run that ended early says so after its strip, in muted words:
+/// "Ended · you chose Deny", "Stopped · you stopped it", "Ended · RaviBot
+/// left". `None` for a run that ran to its end, failed (its × says so) or
+/// still runs.
+pub fn run_end_words(state: &State, also: Option<&str>, agent: &str) -> Option<String> {
+    let also = also.unwrap_or_default();
+    match state {
+        State::Ended if also.starts_with("you chose Deny") => Some("Ended · you chose Deny".to_string()),
+        State::Ended if also.is_empty() => Some("Ended".to_string()),
+        State::Ended => Some(format!("Ended · {also}")),
+        State::Stopped if also == format!("{agent} left") => Some(format!("Ended · {also}")),
+        State::Stopped if also.is_empty() => Some("Stopped".to_string()),
+        State::Stopped => Some(format!("Stopped · {also}")),
+        _ => None,
+    }
 }
 
 /// The selected activity's detail.
@@ -693,10 +879,13 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
         )),
         Some(State::RolledBack) => prose.push((format!("{}; {}, so the change is undone.", did.clone().unwrap_or_else(|| "It ran".into()), end_by("rolled back")), Ink::Muted)),
         Some(State::Committed) => prose.push((format!("{}; {}.", did.clone().unwrap_or_else(|| "It ran".into()), if ended.is_some() { end_by("committed") } else { "committed".into() }), Ink::Fg)),
+        // Jnana's automatic COMMIT (Always allow commits) didn't commit by
+        // itself: Jnana sent the COMMIT. Its why follows (below).
+        Some(State::Autocommitted) if f.who == Who::Jnana => prose.push(("Jnana committed the open transaction.".into(), Ink::Fg)),
         Some(State::Autocommitted) => prose.push((format!("{}; committed by itself.", did.clone().unwrap_or_else(|| "It ran".into())), Ink::Fg)),
         Some(State::Uncommitted) => prose.push((format!("{}; not committed yet.", did.clone().unwrap_or_else(|| "It ran".into())), Ink::Warning)),
         Some(State::InTransaction) => prose.push(("Read inside the open transaction: it sees its uncommitted changes.".into(), Ink::Muted)),
-        Some(State::Completed | State::Stopped) => {}
+        Some(State::Completed | State::Stopped | State::Ended) => {}
         None => {
             if let Some(e) = &edit {
                 prose.push((e.clone(), Ink::Fg));
@@ -706,6 +895,14 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
                 prose.push((rows, Ink::Fg));
             }
         }
+    }
+    // Jnana's own lines (an automatic COMMIT or rollback, a merge note) say
+    // why Jnana did it without asking: what the agent was told.
+    if f.who == Who::Jnana
+        && let Some(why) = &told_sub
+        && !prose.iter().any(|(p, _)| p.contains(why.as_str()))
+    {
+        prose.push((why.clone(), Ink::Muted));
     }
     if !f.queries.is_empty() {
         let n = f.queries.len();
@@ -767,6 +964,10 @@ pub fn waiting_row(what: String, sentence: Option<String>, place: &str, reason: 
         faded: false,
         kind: Kind::Waiting,
         detail: Detail { reason: Some(reason).filter(|r| !r.trim().is_empty()), prose, stamp: None, told: None, go: Some(Go::Answer(place.to_string())) },
+        statement: true,
+        state_label: Some(State::Waiting.word()),
+        running_for: None,
+        txn: None,
     }
 }
 
@@ -906,6 +1107,23 @@ pub fn layout(lines: &[Line], filter: Filter, run_of: impl Fn(&Line) -> Option<u
     out
 }
 
+/// Which code run each line belongs to, and its number in that run: a
+/// line by its page step (`page_run`: the run and number of a page step),
+/// and the write waiting on its card by the run's step that asked
+/// (`waiting`: its line, run and number), since a waiting step has no
+/// page step until it is answered (QA P20-4).
+pub fn place_in_runs(lines: &[Line], mut page_run: impl FnMut(u32) -> Option<(u64, u32)>, extra: impl IntoIterator<Item = (usize, u64, u32)>) -> HashMap<usize, (u64, u32)> {
+    let mut out: HashMap<usize, (u64, u32)> = lines.iter().filter_map(|l| Some((l.ix, page_run(l.step?)?))).collect();
+    // Lines placed by their run's step, not a page step: the write waiting
+    // on its card (QA P20-4), a read a code run made (QA build 5).
+    for (ix, run, n) in extra {
+        if lines.iter().any(|l| l.ix == ix) {
+            out.entry(ix).or_insert((run, n));
+        }
+    }
+    out
+}
+
 /// The entries the list shows, in order (↑↓ move through them).
 pub fn entries(items: &[Item]) -> Vec<usize> {
     items
@@ -978,6 +1196,7 @@ mod tests {
             name: None,
             statements: vec![sql.to_string()],
             engine: Engine::Postgres,
+            txn: None,
         }
     }
 
@@ -1102,6 +1321,21 @@ mod tests {
         let r = row(&f);
         assert_eq!((r.what.as_str(), r.state.clone()), ("Switch database", Some(State::Refused)));
         assert_eq!(r.detail.prose, [("Refused: read only. Nothing was sent.".to_string(), Ink::Warning)]);
+        // Build 6: a COMMIT with nothing to commit was never sent: "⊘ Not
+        // run · nothing to commit", a statement step (its strip icon).
+        let mut f = facts(rb(), Some(9), "commit;");
+        f.sql = "commit;".into();
+        f.outcome = "not run: nothing to commit".into();
+        let r = row(&f);
+        assert_eq!((r.what.as_str(), r.state.clone(), r.also.as_deref(), r.statement), ("Commit", Some(State::NotRun), Some("nothing to commit"), true));
+        // A code run's step it never reached, and no answer: not run too.
+        for (o, also) in [("not run", None), ("not run: no answer", Some("no answer"))] {
+            let mut f = facts(rb(), Some(10), "x");
+            f.sql = "update t set a = 1".into();
+            f.outcome = o.into();
+            let r = row(&f);
+            assert_eq!((r.state.clone(), r.also.as_deref()), (Some(State::NotRun), also), "{o}");
+        }
     }
 
     #[test]
@@ -1118,6 +1352,64 @@ mod tests {
         f.outcome = "committed".into();
         let r = row(&f);
         assert_eq!((r.what.as_str(), r.state.clone()), ("Waited for your Commit or Roll back", Some(State::Committed)));
+    }
+
+    /// QA P20-4: a run's step waiting on its card has no page step yet; it
+    /// sits under its run by the run's step that asked, numbered there.
+    #[test]
+    fn a_waiting_step_sits_in_its_run() {
+        let line = |ix: usize, step: Option<u32>| Line::new(ix, at(18, 0, ix as u32), facts(rb(), step, "select 1"));
+        let lines = vec![line(0, Some(10)), line(1, Some(11)), line(2, None), line(3, None)];
+        // Page steps 10 and 11 are run 112's steps 1 and 2; line 3 waits.
+        let placed = place_in_runs(&lines, |p| (p >= 10).then_some((112, p - 9)), Some((3, 112, 3)));
+        assert_eq!(placed.get(&0), Some(&(112, 1)));
+        assert_eq!(placed.get(&1), Some(&(112, 2)));
+        assert_eq!(placed.get(&2), None, "not the run's");
+        assert_eq!(placed.get(&3), Some(&(112, 3)), "the waiting step, step 3 of its run");
+        let items = layout(&lines, Filter::All, |l| placed.get(&l.ix).map(|(r, _)| *r), &HashSet::new(), None);
+        assert_eq!(items.first(), Some(&Item::Head(112)));
+        assert!(items.contains(&Item::Entry { ix: 3, in_run: true }), "under its head: {items:?}");
+        // A waiting line that isn't in the list places nothing.
+        assert_eq!(place_in_runs(&lines, |_| None, Some((9, 112, 3))).len(), 0);
+    }
+
+    /// QA P20-6: a COMMIT, ROLLBACK or BEGIN is its own step, never named
+    /// after the write before it.
+    #[test]
+    fn transaction_statements_say_what_they_are() {
+        let mut f = facts(rb(), Some(4), "");
+        f.name = Some("Bump row 1".into());
+        f.sql = "-- jnana: Bump row 1\ncommit;".into();
+        assert_eq!(row(&f).what, "Commit");
+        f.sql = "rollback".into();
+        assert_eq!(row(&f).what, "Roll back");
+        f.sql = "begin;".into();
+        assert_eq!(row(&f).what, "Begin transaction");
+        f.sql = "begin\n  null;\nend;".into();
+        assert_eq!(row(&f).what, "Bump row 1", "a PL/SQL block keeps its name");
+    }
+
+    /// QA P20-2: the agent's name above its statement is the row's words,
+    /// never Jnana's generated name.
+    #[test]
+    fn the_agents_name_above_wins() {
+        let sql = "-- jnana: Delete nothing\ndelete from jnana_tt where id = 999";
+        assert_eq!(kind_words(sql, Engine::Postgres), "Delete nothing");
+        assert_eq!(name_above("delete from jnana_tt where id = 999", Engine::Postgres), None);
+    }
+
+    /// Jnana's automatic COMMIT (Always allow commits): Jnana sent it, not
+    /// "committed by itself", and the detail says why it didn't ask.
+    #[test]
+    fn jnanas_commit_says_who_and_why() {
+        let mut f = facts(Who::Jnana, None, "Committed “Mark paid”");
+        f.outcome = "committed automatically".into();
+        let why = "Committed at once, because you always allow RaviBot’s commits on shop.";
+        f.told = Some((why.into(), r#"{"status":"committed"}"#.into(), false));
+        let r = row(&f);
+        assert_eq!((r.what.as_str(), r.state.clone(), r.kind), ("Committed “Mark paid”", Some(State::Autocommitted), Kind::Change));
+        let prose: Vec<&str> = r.detail.prose.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(prose, ["Jnana committed the open transaction.", why]);
     }
 
     #[test]
@@ -1203,5 +1495,69 @@ mod tests {
         assert_eq!(duration_words(Duration::from_millis(1_100)), "1.1 s");
         assert_eq!(tab_label("Claude Code · Terminal 2", "Claude Code"), "Terminal 2");
         assert_eq!(tab_label("Terminal 2", "Claude Code"), "Terminal 2");
+    }
+
+    /// Phase 20 (ST17–ST20): the commits are ✓✓ alone, told apart by their
+    /// second tick; every other state keeps its icon and word. Assistive
+    /// tech hears a commit in full.
+    #[test]
+    fn commits_are_icon_only_with_their_full_label() {
+        assert_eq!(State::Autocommitted.icon(), MarkKind::Autocommitted);
+        assert_eq!(State::Committed.icon(), MarkKind::Committed);
+        assert!(State::Committed.icon_only() && State::Autocommitted.icon_only());
+        for s in [State::Failed, State::NotRun, State::RolledBack, State::Uncommitted, State::Waiting, State::Running("1 s".into()), State::Cancelled, State::Refused] {
+            assert!(!s.icon_only(), "{s:?} keeps its word");
+        }
+        assert_eq!(State::Failed.icon(), MarkKind::Failed);
+        assert_eq!(State::RolledBack.icon(), MarkKind::RolledBack);
+        assert_eq!(State::Waiting.icon(), MarkKind::Waiting, "two bars, not the ring");
+        assert_eq!(State::Uncommitted.icon(), MarkKind::Uncommitted);
+        assert_eq!(State::Running(String::new()).icon(), MarkKind::Running);
+        assert_eq!(state_label(&State::Autocommitted, &rb(), None, "RaviBot"), "Autocommitted · Jnana committed it on RaviBot’s Autocommit");
+        assert_eq!(state_label(&State::Committed, &rb(), None, "RaviBot"), "Committed · RaviBot committed it");
+        assert_eq!(state_label(&State::Committed, &rb(), Some("you"), "RaviBot"), "Committed · you committed it", "the block says who ended it");
+        assert_eq!(state_label(&State::Failed, &rb(), None, "RaviBot"), "Failed");
+        // A row reads it so.
+        let mut f = facts(rb(), Some(4), "update orders set paid = true");
+        f.block = Some(block("update orders set paid = true", MarginStatus::Txn(TxnState::Autocommitted), true));
+        let r = row(&f);
+        assert_eq!(r.state, Some(State::Autocommitted));
+        assert_eq!(r.state_label.as_deref(), Some("Autocommitted · Jnana committed it on RaviBot’s Autocommit"));
+        assert!(r.statement);
+    }
+
+    /// ST21: the run head's strip keeps the order, shows at most 12, and
+    /// "+N" says in its ink what the hidden steps hold.
+    #[test]
+    fn the_strip_caps_at_twelve_and_colours_its_plus() {
+        let ran = |n: usize| vec![None; n];
+        assert_eq!(strip(&ran(12)), (0, None), "twelve fit");
+        assert_eq!(strip(&ran(13)), (2, Some((2, Ink::Muted))), "+2, then the last 11");
+        let mut thirty: Vec<Option<State>> = ran(30);
+        thirty[4] = Some(State::Failed);
+        assert_eq!(strip(&thirty), (19, Some((19, Ink::Danger))), "a hidden failure: red");
+        let mut waits = ran(20);
+        waits[0] = Some(State::Waiting);
+        assert_eq!(strip(&waits), (9, Some((9, Ink::Warning))), "a hidden wait: ochre");
+        let mut late = ran(20);
+        late[19] = Some(State::Failed);
+        assert_eq!(strip(&late).1, Some((9, Ink::Muted)), "a shown failure leaves +N muted");
+        assert_eq!(strip_word(&None), "Ran");
+        assert_eq!(strip_word(&Some(State::Running("2 s".into()))), "Running");
+        assert_eq!(strip_word(&Some(State::Failed)), "Failed");
+        // Only statements get icons.
+        assert!(!row(&facts(rb(), Some(2), "Opened Terminal 2")).statement);
+        assert!(!row(&facts(rb(), Some(3), WAITS_FOR_COMMIT)).statement);
+        assert!(row(&facts(rb(), Some(3), "select 1")).statement);
+    }
+
+    #[test]
+    fn a_run_that_ended_early_says_so_after_its_strip() {
+        assert_eq!(run_end_words(&State::Ended, Some("you chose Deny on step 2"), "RaviBot").as_deref(), Some("Ended · you chose Deny"));
+        assert_eq!(run_end_words(&State::Stopped, Some("you stopped it"), "RaviBot").as_deref(), Some("Stopped · you stopped it"));
+        assert_eq!(run_end_words(&State::Stopped, Some("RaviBot left"), "RaviBot").as_deref(), Some("Ended · RaviBot left"));
+        assert_eq!(run_end_words(&State::Completed, None, "RaviBot"), None, "no “Completed”");
+        assert_eq!(run_end_words(&State::Failed, Some("1 failed"), "RaviBot"), None, "its × says so");
+        assert_eq!(run_end_words(&State::Running("3 s".into()), None, "RaviBot"), None);
     }
 }

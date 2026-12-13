@@ -85,6 +85,171 @@ fn esc_stops_a_run_that_never_finishes(cx: &mut TestAppContext) {
     assert!(!tab.read_with(cx, |t, _| t.is_running()), "stopped");
 }
 
+/// The block's margin state line.
+fn block_state(id: u64) -> gpui_kit::ElementId {
+    gpui_kit::ElementId::NamedInteger("terminal-block-state".into(), id)
+}
+
+/// ER5/ST22: the one spinner shows only while the statement runs (margin,
+/// prompt, tab, status bar) and becomes its end state's mark when it ends;
+/// the clock freezes; "Still running" comes only after 1 s, with no second
+/// spinner; "Running" and the end are announced once each, never per tick.
+#[gpui_kit::test]
+fn the_spinner_runs_only_while_the_statement_does(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = open_simulated(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
+    let id = tab.read_with(cx, |t, _| t.blocks()[0].id);
+    ui.look(cx, |w, _| {
+        assert!(w.find_all("state-mark-running").len() >= 3, "margin, prompt and tab (and the bar) turn");
+        assert!(w.find(block_state(id)).label().is_some_and(|l| l.starts_with("Running · ")), "heard as Running · time");
+        assert!(w.try_find("terminal-prompt-running").is_some(), "the prompt says running");
+        assert!(w.try_find("status-terminal-running").is_some(), "the status bar says so");
+        assert!(w.try_find(gpui_kit::ElementId::NamedInteger("terminal-still-running".into(), id)).is_none(), "not before 1 s");
+    });
+    // Ticks don't announce.
+    ui.act(cx, |_, cx| tab.update(cx, |t, _| t.age_running_for_test(std::time::Duration::from_millis(1_500))));
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(w.try_find(gpui_kit::ElementId::NamedInteger("terminal-still-running".into(), id)).is_some(), "past 1 s: one quiet line");
+        let label = w.find(block_state(id)).label().unwrap_or_default().to_string();
+        let secs: f32 = label.trim_start_matches("Running · ").trim_end_matches(" s").parse().unwrap_or_default();
+        assert!(secs >= 1.5, "the clock ticks, one decimal: {label}");
+    });
+    assert_eq!(tab.read_with(cx, |t, _| t.announcements().to_vec()), ["Running"], "once at the start, not per tick");
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
+    cx.run_until_parked();
+    let frozen = tab.read_with(cx, |t, _| t.blocks()[0].elapsed);
+    ui.look(cx, |w, _| {
+        assert!(w.find_all("state-mark-running").is_empty(), "no spinner once it ended");
+        assert!(w.try_find("state-mark-not-run").is_some(), "its end state's mark");
+        assert!(w.try_find("terminal-prompt-running").is_none() && w.try_find("status-terminal-running").is_none());
+    });
+    let said = tab.read_with(cx, |t, _| t.announcements().to_vec());
+    assert_eq!(said.len(), 2, "the end, once: {said:?}");
+    assert!(said[1].starts_with("Cancelled · "), "{said:?}");
+    cx.executor().advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.blocks()[0].elapsed), frozen, "the clock froze at the end");
+    assert_eq!(tab.read_with(cx, |t, _| t.announcements().len()), 2);
+}
+
+/// The transaction line (TL, 13 Dec): two autocommitted writes in a row
+/// are two one-block spans, dot, line, dot each, with about 31 px between
+/// the first's end dot and the next one's start dot; both solid and in
+/// ochre, as every committed write however it was allowed.
+#[gpui_kit::test]
+fn two_transactions_in_a_row_leave_a_gap_between_their_dots(cx: &mut TestAppContext) {
+    use jnana_terminal::block::LineTone;
+    use jnana_terminal::txn_line::ink;
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("a terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Write,
+                    sql: sql.into(),
+                    outcome: jnana_db::Outcome::Affected(1),
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    for sql in ["update items set n = 1 where id = 1;", "update items set n = 2 where id = 2;"] {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(sql, window, cx)));
+        cx.run_until_parked();
+    }
+    let ids: Vec<u64> = tab.read_with(cx, |t, _| t.blocks().iter().map(|b| b.id).collect());
+    let [a, b] = ids[..] else { panic!("two blocks: {ids:?}") };
+    let name = |s: String| gpui_kit::ElementId::Name(s.into());
+    ui.look(cx, |w, cx| {
+        for id in [a, b] {
+            assert_eq!(w.find(name(format!("terminal-txn-{id}"))).label(), Some("Write, autocommitted"));
+            assert!(w.try_find(name(format!("terminal-txn-{id}-start"))).is_some() && w.try_find(name(format!("terminal-txn-{id}-end"))).is_some(), "dot, line, dot");
+        }
+        let end = w.find(name(format!("terminal-txn-{a}-end"))).bounds();
+        let start = w.find(name(format!("terminal-txn-{b}-start"))).bounds();
+        let gap = start.origin.y - (end.origin.y + end.size.height);
+        assert!(gap > gpui_kit::px(26.) && gap < gpui_kit::px(36.), "about 31 px between the spans: {gap:?}");
+        // Colours: ochre wherever it wrote, open or committed; red, and rose at 70 %.
+        let theme = gpui_kit::component::ActiveTheme::theme(cx).clone();
+        assert_eq!(ink(LineTone::Saved, false, cx), theme.warning);
+        assert_eq!(ink(LineTone::Open, false, cx), theme.warning);
+        assert_eq!(ink(LineTone::Failed, false, cx), theme.danger);
+        assert_eq!(ink(LineTone::Saved, true, cx), theme.danger, "a failed write is red in any span");
+        assert_eq!(ink(LineTone::RolledBack, false, cx), jnana_ui::Accent::RolledBack.color(cx).opacity(0.7));
+        assert_eq!(jnana_terminal::txn_line::thin_ink(LineTone::Saved, cx), theme.warning.opacity(0.55));
+    });
+}
+
+/// QA P20-10: a sideways trackpad swipe over a wide result (dx 40, dy 6)
+/// scrolls the grid only; the transcript doesn't drift up or down. A
+/// mainly vertical gesture over the grid still scrolls the transcript.
+#[gpui_kit::test]
+fn a_sideways_swipe_over_a_wide_result_never_scrolls_the_transcript(cx: &mut TestAppContext) {
+    use gpui_kit::{PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    let ui = boot(cx);
+    ui.press(cx, "ctrl-`");
+    let tab = front_terminal(&ui, cx).expect("a terminal");
+    ui.act(cx, |_, cx| {
+        tab.update(cx, |t, _| {
+            t.simulate(Rc::new(|sql| {
+                let outcome = if sql.contains("wide") {
+                    jnana_db::Outcome::Rows(jnana_db::ResultSet {
+                        columns: vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("label", "text")],
+                        cells: (1..=3).flat_map(|i| [Some(i.to_string().into_boxed_str()), Some("x".repeat(400).into_boxed_str())]).collect(),
+                        truncated: false,
+                    })
+                } else {
+                    jnana_db::Outcome::Affected(0)
+                };
+                Some(jnana_db::Gated::Ran(jnana_db::StatementResult {
+                    kind: jnana_db::StatementKind::Read,
+                    sql: sql.into(),
+                    outcome,
+                    elapsed: std::time::Duration::ZERO,
+                    error_kind: None,
+                    note: None,
+                    warnings: 0,
+                    sent: None,
+                }))
+            }))
+        })
+    });
+    // Enough blocks above it that the transcript can scroll.
+    let many: String = (1..=30).map(|i| format!("select {i};\n")).collect();
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit(&many, window, cx)));
+    cx.run_until_parked();
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.submit("select wide;", window, cx)));
+    cx.run_until_parked();
+    let wide = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("the wide block");
+    let grid = gpui_kit::ElementId::NamedInteger("terminal-block-x".into(), wide);
+    let at = ui.look(cx, |w, _| w.find(grid.clone()).bounds().center());
+    let swipe = |cx: &mut TestAppContext, dx: f32, dy: f32, phase: TouchPhase| {
+        ui.act(cx, |window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(dx), px(dy))), touch_phase: phase, ..Default::default() }), cx);
+        });
+        ui.look(cx, |_, _| {});
+    };
+    let (page, grid_x) = tab.read_with(cx, |t, _| t.scroll_offsets_for_test(wide));
+    swipe(cx, -40., 6., TouchPhase::Started);
+    swipe(cx, -40., 6., TouchPhase::Moved);
+    let (page_after, grid_after) = tab.read_with(cx, |t, _| t.scroll_offsets_for_test(wide));
+    assert_eq!(page_after.y, page.y, "the transcript didn't move up or down");
+    assert!(grid_after.x < grid_x.x, "the grid scrolled sideways: {grid_x:?} → {grid_after:?}");
+    // A new, mainly vertical gesture over the grid scrolls the transcript.
+    swipe(cx, 2., 30., TouchPhase::Started);
+    let (page_v, _) = tab.read_with(cx, |t, _| t.scroll_offsets_for_test(wide));
+    assert_ne!(page_v.y, page_after.y, "up and down still scrolls the transcript");
+}
+
 /// Sends one key through the window's own dispatch (as the automation
 /// driver's `press` does) and says whether a binding took it, with the
 /// focused key contexts and the bindings the key resolved to there.

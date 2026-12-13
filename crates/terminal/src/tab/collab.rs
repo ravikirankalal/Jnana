@@ -89,6 +89,9 @@ pub struct BlockFacts {
     /// Its statements, only to name their kind; never shown.
     pub statements: Vec<String>,
     pub engine: jnana_db::Engine,
+    /// Its piece of its transaction's line (TL1–TL14, ST23), filled by
+    /// the reader from the tab's [`TerminalTab::txn_lines`].
+    pub txn: Option<crate::block::TxnSeg>,
 }
 
 /// The agent's side of a terminal.
@@ -381,7 +384,14 @@ impl TerminalTab {
             name: block.name.as_ref().map(|n| n.text.clone()),
             statements: block.statements.clone(),
             engine: self.engine,
+            txn: None,
         })
+    }
+
+    /// Block `id`'s piece of its transaction's line, out of `lines` (the
+    /// tab's [`Self::txn_lines`], read once for many blocks).
+    pub fn txn_seg(&self, id: u64, lines: &crate::block::TxnLines) -> Option<crate::block::TxnSeg> {
+        self.block_index(id).and_then(|ix| lines.segs.get(ix).cloned().flatten())
     }
 
     /// A click or a keystroke ends the arrival: the outline goes, and the

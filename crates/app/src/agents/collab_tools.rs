@@ -201,6 +201,7 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
             (t.connection(), name.unwrap_or_else(|| "Agent".into()))
         };
         let steps = AgentSteps::global(cx);
+        let state = keep_held_wait(connection, state, cx);
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             s.arrive(connection, cx);
@@ -237,8 +238,24 @@ pub(super) fn name_step(tab: &Entity<TerminalTab>, ix: usize, name: Option<Strin
 pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let connection = tab.read(cx).connection();
+        let state = keep_held_wait(connection, state, cx);
         AgentSteps::global(cx).update(cx, |s, cx| s.set_state(connection, state, cx));
     });
+}
+
+/// QA P20-5: while a write of the agent's is held on the user's open
+/// transaction, the agent still waits for the user, whatever its later
+/// calls do (an async run returns at once; a read after it set Active):
+/// `state`, unless it would hide that wait.
+pub(super) fn keep_held_wait(connection: uuid::Uuid, state: AgentState, cx: &gpui_kit::App) -> AgentState {
+    if matches!(state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_)) {
+        return state;
+    }
+    let held = super::hold_of(connection, cx).and_then(|h| h.terminals.iter().find(|t| t.read(cx).holds_write()).map(|t| t.read(cx).title().to_string()));
+    match held {
+        Some(title) => AgentState::WaitingOk(format!("It waits for your Commit or Roll back in {title}")),
+        None => state,
+    }
 }
 
 /// 14k: seconds since the terminal's last run ended (0 while one runs).

@@ -19,6 +19,7 @@ pub mod suggest;
 pub mod settings;
 pub mod store;
 pub mod write_report;
+pub mod txn_line;
 mod tab;
 
 /// The engine console (db-owner): parsing, completeness, prompts, native

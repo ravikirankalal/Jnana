@@ -1399,11 +1399,11 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
     assert_eq!(scroll.offset().y, gpui_kit::px(-40.), "scrolled up: stays put");
 }
 
-/// The Agent page's log (canvas agent activity): the agent's steps on one
-/// thread under its reason, the tabs' counts and filters, an exact answer
-/// opened in place, and a waiting step that only points (nothing to open).
+/// The Agent page's list (canvas phase 20): flat rows by name and state,
+/// the filters by click and by ←/→ on the focused list, what the agent was
+/// told in the selected row's detail, and a waiting step told nothing yet.
 #[gpui_kit::test]
-fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
+fn agent_list_filters_and_says_what_was_told(cx: &mut TestAppContext) {
     use jnana::agent_steps::{AgentSteps, Entry, Told};
     let ui = boot(cx);
     let id = profile().id;
@@ -1430,44 +1430,54 @@ fn agent_log_threads_filters_and_opens_answers(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     // Drawn, whether or not scrolled into view (the log follows its end).
-    let labels = |w: &gpui_kit::Window| w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect::<Vec<_>>();
+    // Every accessible name: labels' words, the rows, their states and
+    // sentences.
+    let labels = |w: &gpui_kit::Window| w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect::<Vec<_>>();
     ui.look(cx, |w, _| {
         let all = labels(w);
-        assert!(all.iter().any(|l| l == "Why: “find the late refunds”"), "one thread under its reason: {all:?}");
-        assert!(all.iter().any(|l| l.starts_with("steps 1–4 · ")), "the thread's steps: {all:?}");
-        assert!(all.iter().any(|l| l == "ran “Find late refunds”"), "a named run says what it ran: {all:?}");
+        // Phase 20: flat rows, no thread heads; a named run says its name.
+        assert!(!all.iter().any(|l| l.starts_with("Why: ") || l.starts_with("steps ")), "no thread heads: {all:?}");
+        assert_eq!(w.find("agent-entry-2").label(), Some("Find late refunds"), "a named run says its name: {all:?}");
+        assert!(all.iter().any(|l| l == "Failed"), "the error says Failed: {all:?}");
+        assert!(all.iter().any(|l| l == "Waiting for you"), "the waiting step says so: {all:?}");
         for ix in 0..4 {
             assert!(shown(w, format!("agent-entry-{ix}")), "entry {ix} under All");
+            assert!(w.try_find(format!("agent-entry-{ix}-detail")).is_none(), "details start closed");
         }
-        assert!(w.try_find("agent-entry-3-answer").is_none(), "a waiting step has nothing to open");
-        assert!(shown(w, "agent-entry-3-wait"), "it points to where it waits");
-        assert!(w.try_find("agent-entry-1-answer-lines").is_none(), "answers start closed");
+        assert_eq!(w.find("agent-filter-all").selected(), Some(true), "All in front");
     });
-    // Problems: only the failed run, still under its thread's head.
-    // The test panel is narrower than the tabs: the last is reached with
-    // the keyboard (the tab list roves with the arrow keys, Return picks).
-    ui.click_label(cx, "Needs you");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Needs you", "a click picks a tab");
-    ui.press(cx, "end");
-    ui.press(cx, "enter");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems", "End, then Return, picks the last tab");
+    // A click on a filter picks it: Needs you, only what waits for you.
+    ui.click(cx, "agent-filter-needs-you");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Needs you", "a click picks a filter");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what waits for you");
+        assert!(w.find("agent-entry-3").selected() != Some(true), "picking a filter selects nothing");
+    });
+    // With the list focused (a click on a row), → and ← step the filters.
+    ui.click(cx, "agent-entry-3");
+    ui.press(cx, "right");
+    ui.press(cx, "right");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems", "→ twice: Problems");
     ui.look(cx, |w, _| {
         assert!(shown(w, "agent-entry-2"), "the error is a problem");
         assert!(!shown(w, "agent-entry-0") && !shown(w, "agent-entry-3"), "nothing else under Problems: {:?}", labels(w));
-        assert!(labels(w).iter().any(|l| l.starts_with("step 3 · ")), "its head names its step");
     });
     ui.press(cx, "left");
     ui.press(cx, "left");
-    ui.press(cx, "enter");
+    ui.press(cx, "left");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "All", "← stops at All");
+    // A waiting step's detail: nothing told yet, no answer to open.
     ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what waits for you");
+        assert!(shown(w, "agent-entry-3-detail"), "the clicked row's detail");
+        assert!(w.try_find("agent-entry-3-told").is_none(), "a waiting step was told nothing yet");
     });
-    ui.press(cx, "home");
-    ui.press(cx, "enter");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "All");
-    // The exact answer opens in place.
-    ui.click(cx, "agent-entry-1-answer");
-    ui.look(cx, |w, _| assert!(shown(w, "agent-entry-1-answer-lines"), "the answer the agent got shows under its entry"));
+    // What the agent was told shows in the selected row's detail, in words.
+    ui.click(cx, "agent-entry-1");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("agent-entry-1").selected(), Some(true), "selected");
+        assert!(shown(w, "agent-entry-1-told"), "what the agent was told shows under its entry");
+        assert_eq!(w.find("agent-entry-1-told").label(), Some("Claude Code was told: connected"), "in words");
+    });
 }
 
 /// QA crash (69162a6, 3 of 3): a log with two heads of one agent (its
@@ -1507,10 +1517,12 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     ui.look(cx, |w, _| {
-        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        let labels: Vec<String> = w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect();
         let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
-        assert!(marks >= 2, "a mark on each head of Claude Code: {labels:?}");
-        assert!(labels.iter().filter(|l| l.starts_with("You allowed it")).count() >= 2, "the same stamp on two steps: {labels:?}");
+        assert!(marks >= 2, "a mark on each row of Claude Code: {labels:?}");
+        // Phase 20: the stamp is in a selected row's detail; the two
+        // refusals say Refused, each on its own row.
+        assert!(labels.iter().filter(|l| *l == "Refused").count() >= 2, "both refusals: {labels:?}");
         // Drawn, whether or not scrolled into view (the log follows its end).
         for ix in 0..6 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
@@ -1562,21 +1574,22 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     ui.look(cx, |w, _| {
-        let labels: Vec<String> = w.find_all_by_role(gpui_kit::Role::Label).iter().filter_map(|e| e.value().map(str::to_string)).collect();
+        let labels: Vec<String> = w.elements().iter().filter_map(|e| e.label().or(e.value()).map(str::to_string)).collect();
         let marks = w.find_all_by_role(gpui_kit::Role::Image).iter().filter(|e| e.label() == Some("Claude Code")).count();
-        assert!(marks >= 3, "a head per thread of Claude Code: {labels:?}");
-        assert!(labels.iter().any(|l| l == "asks you to run “Touch three”"), "the waiting hand-over: {labels:?}");
+        assert!(marks >= 3, "a mark per row of Claude Code: {labels:?}");
+        assert_eq!(w.find("agent-entry-6").label(), Some("Touch three"), "the waiting hand-over, by its name: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Waiting for you"), "it waits: {labels:?}");
         for ix in 0..9 {
             assert!(w.try_find(format!("agent-entry-{ix}")).is_some(), "entry {ix} drawn");
         }
     });
 }
 
-/// The Agent page's header (canvas Header): while the agent waits, its
-/// line is a link that brings the terminal forward; Stop shows only while
-/// it works; a rail slot picked selects its steps in the log; and Release
-/// opened from elsewhere (the strip's "Release connection…") puts the
-/// focus on Cancel, so Return never releases.
+/// The Agent page's header and rows (canvas phase 20): the header says the
+/// status word, with no step rail and no Stop beside it; selecting a row
+/// moves nothing, its Show in Terminal brings the terminal forward; and
+/// Release opened from elsewhere (the strip's "Release connection…") puts
+/// the focus on Cancel, so Return never releases.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) {
@@ -1672,7 +1685,7 @@ fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppCon
     });
 }
 
-/// With a query tab in front, a file run grows its one Activity entry in
+/// With a query tab in front, a file run updates its one Activity entry in
 /// place (its statements, then its outcome): the list still follows while
 /// the user is at the bottom, and keeps their place when scrolled up.
 #[gpui_kit::test]
@@ -1713,8 +1726,9 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
     ui.look(cx, |_, _| ());
     assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
 
-    // The file run lists its statements and ends on its one entry.
-    let before = scroll.max_offset().y;
+    // The file run lists its statements and ends on its one entry (phase
+    // 20: a row stays at most two lines; its queries are in its detail, so
+    // the row doesn't grow: the list stays at the bottom).
     let grow = |cx: &mut TestAppContext, from: usize| {
         cx.update(|cx| {
             AgentSteps::global(cx).update(cx, |s, cx| {
@@ -1736,7 +1750,6 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
     grow(cx, 0);
     ui.look(cx, |_, _| ());
     ui.look(cx, |_, _| ());
-    assert!(scroll.max_offset().y > before, "the entry grew");
     assert!(at_bottom(&scroll), "at the bottom: follows the file run");
 
     // Scrolled up to read: the place is kept.
