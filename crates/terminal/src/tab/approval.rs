@@ -624,6 +624,16 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// The card's agent line: the statement's name and the agent's reason,
+    /// as on its block (live QA 13 Dec: a denied write kept neither).
+    pub fn label_approval_line(&mut self, title: Option<String>, reason: &str, cx: &mut Context<Self>) {
+        if let Some(line) = self.collab.line.as_mut() {
+            line.title = title.filter(|t| !t.trim().is_empty());
+            line.reason = Some(reason.to_string()).filter(|r| !r.trim().is_empty());
+            cx.notify();
+        }
+    }
+
     /// The agent's statement the user denied, as a block of its own: its
     /// name, reason and step as its line showed them, never sent.
     fn push_denied_block(&mut self, a: &Approval, cx: &mut Context<Self>) {

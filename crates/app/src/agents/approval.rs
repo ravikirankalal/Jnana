@@ -389,6 +389,7 @@ pub(super) async fn approve(
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| {
             tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx)?;
+            tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);
             if is_code {
                 tab.set_approval_code_block(cx);
             }

@@ -153,7 +153,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
         if let Some(lost) = &lost {
             notes.push(lost_note(lost, &handle, &connection_name));
         }
-        let last = t.blocks().last().map(|b| json!({ "name": b.name(), "sql": b.input, "status": format!("{:?}", b.mark).to_lowercase() }));
+        let last = t.blocks().last().map(|b| json!({ "name": b.name(), "sql": b.input, "status": if b.denied { "declined".to_string() } else { format!("{:?}", b.mark).to_lowercase() } }));
         let mut entry = json!({
             "handle": handle,
             "id": tab.entity_id().as_u64(),
