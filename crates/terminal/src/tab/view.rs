@@ -945,7 +945,12 @@ impl TerminalTab {
         let waiting = |failed: bool| {
             let text = match (&held, &self.commit_waiter) {
                 (Some((title, agent)), _) => Some((agent.to_string(), prompt::held_write_text(agent, title, failed))),
-                (None, Some(agent)) => Some((agent.to_string(), prompt::commit_wait_text(agent, failed))),
+                (None, Some(agent)) => {
+                    // Its registered name (Qa19Bot), never its client's.
+                    let client = self.agent.as_ref().map(|a| a.name.to_string());
+                    let agent = super::waiter_name(agent, client.as_deref(), self.agent_display_name().as_deref());
+                    Some((agent.clone(), prompt::commit_wait_text(&agent, failed)))
+                }
                 (None, None) => None,
             };
             text.map(|(agent, text)| {

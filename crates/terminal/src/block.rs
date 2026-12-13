@@ -1713,6 +1713,19 @@ mod join_tests {
         assert!(!fades(b, txn_state(b, true, TxnShown::Idle).1), "committed: never faded");
     }
 
+    /// Live check: the waiting bar's Roll back ends the one write as one
+    /// block, `ROLLBACK;  -- your Roll back · time`, highlighted (yours).
+    #[test]
+    fn the_bars_roll_back_joins_the_one_write() {
+        let mut blocks = ended(vec![blk(1, "update t set a = 4 where id = 4;", false, "UPDATE 1"), blk(2, "ROLLBACK;", true, "ROLLBACK")], false);
+        assert_eq!(join_txn_end(&mut blocks, 1, "your Roll back · 19:05:58", PG), Some((1, vec![2])));
+        assert_eq!(blocks.len(), 1);
+        let b = &blocks[0];
+        assert_eq!(b.copy(CopyPart::Statement), "update t set a = 4 where id = 4;\nROLLBACK;  -- your Roll back · 19:05:58");
+        assert!(b.line_note(1, "ROLLBACK;").is_some_and(|n| n.by == LineBy::User && !n.faded()));
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::RolledBack));
+    }
+
     /// A typed ROLLBACK joins too, and the block reads Rolled back, faded.
     #[test]
     fn a_typed_rollback_joins_and_fades() {

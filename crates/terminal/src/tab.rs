@@ -1646,21 +1646,18 @@ impl TerminalTab {
 
     /// Canvas P12–P14: the block `id` that just ended your one-write
     /// transaction (COMMIT or ROLLBACK, typed or the bar's) joins the
-    /// write's block, with its BEGIN when you typed one. Not while an
-    /// agent's write waits on the transaction.
+    /// write's block, with its BEGIN when you typed one. Also while an
+    /// agent waits on it (live check: the waiting bar's Roll back made a
+    /// block of its own): the bar shows only then, so its buttons always
+    /// end a transaction an agent waits on.
     fn join_txn_end(&mut self, id: u64, by_bar: Option<bool>, cx: &mut Context<Self>) {
-        if self.collab.held_write.is_some() || self.commit_waiter.is_some() || self.blocks.last().map(|b| b.id) != Some(id) {
+        if self.blocks.last().map(|b| b.id) != Some(id) {
             return;
         }
-        let now = chrono::Local::now().format("%H:%M:%S");
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
         // An agent's own COMMIT or ROLLBACK (canvas P14): sent by it.
         let agent = self.blocks.last().filter(|b| b.run_by == block::RunBy::Agent).and_then(|b| b.agent.as_ref()).map(|a| a.shown_name().to_string());
-        let note = match (agent, by_bar) {
-            (Some(name), _) => format!("sent by {name} · {now}"),
-            (None, Some(true)) => format!("your Commit · {now}"),
-            (None, Some(false)) => format!("your Roll back · {now}"),
-            (None, None) => format!("typed by you · {now}"),
-        };
+        let note = end_note(agent.as_deref(), by_bar, &now);
         let end_ix = self.blocks.len() - 1;
         if let Some((joined, folded)) = block::join_txn_end(&mut self.blocks, end_ix, &note, self.engine) {
             self.refer_to(joined, &folded);
@@ -2972,6 +2969,28 @@ fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db:
     (agent, you)
 }
 
+/// The note on a joined end (canvas P12–P14): the agent's own "sent by
+/// Qa19Bot · 16:31:00", the Commit bar's "your Commit · …" / "your Roll
+/// back · …", else "typed by you · …".
+fn end_note(agent: Option<&str>, by_bar: Option<bool>, now: &str) -> String {
+    match (agent, by_bar) {
+        (Some(name), _) => format!("sent by {name} · {now}"),
+        (None, Some(true)) => format!("your Commit · {now}"),
+        (None, Some(false)) => format!("your Roll back · {now}"),
+        (None, None) => format!("typed by you · {now}"),
+    }
+}
+
+/// The name the Commit bar's waiting line gives `waiter`: the terminal's
+/// own agent by its registered name (`display`) when `waiter` is its
+/// client's (`client`), as the status bar says it.
+fn waiter_name(waiter: &str, client: Option<&str>, display: Option<&str>) -> String {
+    match (client, display) {
+        (Some(c), Some(d)) if c == waiter && !d.is_empty() => d.to_string(),
+        _ => waiter.to_string(),
+    }
+}
+
 /// An agent's Autocommit mode from the ones set (`set`, by agent name):
 /// its own, else the connection's (`confirms`: Confirm commits on, that
 /// is Autocommit unticked).
@@ -3460,6 +3479,26 @@ mod tests {
         let mut auto = manual.clone();
         auto.agent.as_mut().unwrap().autocommit = Some(true);
         assert_eq!(agent_began([&auto].into_iter(), pg), None, "Autocommit on: Jnana's COMMIT ends it");
+    }
+
+    /// Live check: the waiting bar names the agent by its registered name,
+    /// never its client's.
+    #[test]
+    fn the_waiting_bar_names_the_agent() {
+        assert_eq!(waiter_name("Claude Code", Some("Claude Code"), Some("Qa19Bot")), "Qa19Bot");
+        assert_eq!(waiter_name("Qa19Bot", Some("Claude Code"), Some("Qa19Bot")), "Qa19Bot");
+        assert_eq!(waiter_name("Codex", Some("Claude Code"), Some("Qa19Bot")), "Codex", "another agent keeps its name");
+        assert_eq!(waiter_name("Claude Code", Some("Claude Code"), None), "Claude Code", "no registered name yet");
+    }
+
+    /// Live check: the waiting bar's Commit and Roll back join the one
+    /// write as "your Commit · time" / "your Roll back · time".
+    #[test]
+    fn the_bars_end_notes_say_yours() {
+        assert_eq!(end_note(None, Some(false), "19:05:58"), "your Roll back · 19:05:58");
+        assert_eq!(end_note(None, Some(true), "19:05:58"), "your Commit · 19:05:58");
+        assert_eq!(end_note(None, None, "19:05:58"), "typed by you · 19:05:58");
+        assert_eq!(end_note(Some("Qa19Bot"), None, "19:05:58"), "sent by Qa19Bot · 19:05:58");
     }
 
     /// Phase 19: each agent's Autocommit starts as the connection's
