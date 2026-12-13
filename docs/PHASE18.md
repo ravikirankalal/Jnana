@@ -50,7 +50,7 @@ Each item names its owner. Tokens come from `cx.theme()` only, and there are no 
      - Error: danger-tinted, with the server's text kept mono so the position caret lines up.
      - Refused: ochre.
      - Cancelled and dry run: dashed border.
-   - Values: NULL in `editor_line_number` grey; binary muted. Agent-highlighted rows get an ochre wash at 0.14 with ink semibold text.
+   - Values: NULL in `editor_line_number` grey; binary muted. Agent-highlighted rows get an ochre wash at 0.14 with ink semibold text. (Phase 19 replaces this with the agent's blue: see `PHASE19.md` F.)
 7. **Status glyphs:**
 
    | Status | Glyph |
@@ -94,7 +94,7 @@ Each item names its owner. Tokens come from `cx.theme()` only, and there are no 
 
 **shell-owner** (`crates/ui/src/themes/jnana.json`):
 
-15. **Syntax palette** under `highlight.syntax`, for both themes:
+15. **Syntax palette** under `highlight.syntax`, for both themes (Phase 19 replaces these colours: sky keywords, lime-olive table names, ink functions, sand literals; see `PHASE19.md` A):
 
     | Token | Dark | Light |
     |---|---|---|

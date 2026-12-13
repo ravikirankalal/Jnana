@@ -88,7 +88,9 @@ fn waiting_things(hold: &Hold, cx: &App) -> Vec<String> {
     for tab in &hold.terminals {
         let t = tab.read(cx);
         let title = t.title();
-        if t.awaits_approval() {
+        if t.holds_write() {
+            out.push(format!("its write waiting for your Commit or Roll back in {title}"));
+        } else if t.awaits_approval() {
             out.push(format!("its write waiting for your OK in {title}"));
         }
         if t.ask().is_some() {
@@ -406,6 +408,9 @@ impl Workspace {
                 this.agent_log.filter = crate::agent_log::Filter::All;
                 this.show_agent_step(connection, step, window, cx);
             }))),
+            // A completed run's line with steps that didn't end done reads
+            // in the warning tone, as Activity does (Phase 18 QA, bug 5).
+            None if view.run.as_ref().is_some_and(|(r, _)| r.ended_warns && r.ended.as_ref().is_some_and(|(_, line)| *line == st.detail)) => header.sub_toned(st.detail.clone(), Tone::Warning),
             None => header.sub(st.detail.clone()),
         };
         // The picked slot, where its newest step is now (the rail moves).

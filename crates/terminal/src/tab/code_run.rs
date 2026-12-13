@@ -131,6 +131,7 @@ impl TerminalTab {
             confirmed: None,
             code_run,
             display,
+            autocommit: None,
         });
         self.blocks.push(b);
         self.follow(cx);
@@ -141,7 +142,7 @@ impl TerminalTab {
 
     /// The code-run step block `id` was, when it was one.
     pub fn block_code_run(&self, id: u64) -> Option<&CodeRunStep> {
-        self.blocks.iter().find(|b| b.id == id)?.agent.as_ref()?.code_run.as_ref()
+        self.block_by_id(id)?.agent.as_ref()?.code_run.as_ref()
     }
 
     /// Run `run` ended before its code did (Stop code run, the agent left,
@@ -171,6 +172,14 @@ impl TerminalTab {
         if card {
             ended.card = self.collab.approval.as_ref().map(|a| a.sql.clone());
             self.withdraw_approval_because(ENDED_WHY, cx);
+        }
+        // Live QA D7: a write of the run held by your open transaction (no
+        // card yet) is withdrawn too: the Commit bar's waiting line goes,
+        // and it never gets a card once you commit.
+        if of_run(self.collab.held_write_run.as_ref(), run)
+            && let Some(sql) = self.withdraw_held_write(ENDED_WHY, cx)
+        {
+            ended.card = ended.card.or(Some(sql));
         }
         if ask && let Some(a) = self.collab.ask.take() {
             // Withdrawn, not declined: the user never answered it. The

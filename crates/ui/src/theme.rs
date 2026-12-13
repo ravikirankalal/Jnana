@@ -131,23 +131,39 @@ mod tests {
     }
 
     #[test]
-    fn table_names_are_ink_and_data_types_in_the_keyword_colour() {
-        // Phase 18 item 15: the palette names no table colour, so table
-        // names (`type`) stay in ink with the other identifiers; data types
-        // (the type after `::`) in the keyword colour at normal weight;
-        // keywords keep 500.
+    fn table_names_are_the_accent_and_data_types_in_the_keyword_colour() {
+        // Phase 19 palette: table names (`type`) are the one accent,
+        // lime-olive at 600; data types (the type after `::`) in the
+        // keyword colour at normal weight; keywords sky at 600.
         let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
-        for (name, ink, keyword) in [("Jnana Light", "#1E222B", "#6A44B5"), ("Jnana Dark", "#E4E2DC", "#BFA5F2")] {
+        for (name, table_c, keyword) in [("Jnana Light", "#5C6B10", "#16679F"), ("Jnana Dark", "#C3D17A", "#7CC4F2")] {
             let theme = set.themes.iter().find(|t| t.name == name).expect(name);
             let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
             let table = syntax.style("type").expect("type");
-            assert_eq!(table.color, Some(hex(ink)), "{name}: table names");
+            assert_eq!(table.color, Some(hex(table_c)), "{name}: table names");
+            assert_eq!(table.font_weight, Some(gpui_kit::FontWeight::SEMIBOLD), "{name}: table names at 600");
             let data_type = syntax.style(SQL_TYPE_CAPTURE).expect("data types");
             assert_eq!(data_type.color, Some(hex(keyword)), "{name}: data types");
             assert_eq!(data_type.font_weight, None, "{name}: data types at normal weight");
             let kw = syntax.style("keyword").expect("keyword");
             assert_eq!(kw.color, Some(hex(keyword)), "{name}: keywords");
-            assert_eq!(kw.font_weight, Some(gpui_kit::FontWeight::MEDIUM), "{name}: keywords keep 500");
+            assert_eq!(kw.font_weight, Some(gpui_kit::FontWeight::SEMIBOLD), "{name}: keywords at 600");
+        }
+    }
+
+    #[test]
+    fn no_syntax_colour_repeats_a_state_or_kind_colour() {
+        // Phase 19: rollback rose, Schema violet and Code block cyan must not
+        // come back as syntax colours (the old function rose was the rollback
+        // colour exactly).
+        let taken = ["#E79BB8", "#A1366A", "#BFA5F2", "#6A44B5", "#67C6CF", "#0F7680"];
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        for theme in set["themes"].as_array().expect("themes") {
+            for (key, style) in theme["highlight"]["syntax"].as_object().expect("syntax") {
+                if let Some(color) = style["color"].as_str() {
+                    assert!(!taken.iter().any(|t| t.eq_ignore_ascii_case(color)), "{key}: {color}");
+                }
+            }
         }
     }
 
@@ -207,15 +223,16 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).and_then(|(_, s)| s.color)
         };
-        // Phase 18 item 15's palette (light).
-        let (keyword, number, function, ink) = (hex("#6A44B5"), hex("#0F7680"), hex("#A1366A"), hex("#1E222B"));
+        // Phase 19's palette (light): sky keywords, sand literals, ink
+        // functions, lime-olive table names.
+        let (keyword, literal, ink, table) = (hex("#16679F"), hex("#7D6A4F"), hex("#1E222B"), hex("#5C6B10"));
         assert_eq!(color_of("select"), Some(keyword));
         assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
-        assert_eq!(color_of("100"), Some(number), "integers are numbers, not strings");
-        assert_eq!(color_of("250.00"), Some(number), "decimals too");
-        assert_eq!(color_of("count"), Some(function), "a function");
-        assert_eq!(color_of("orders"), Some(ink), "table names stay in ink");
-        assert_ne!(color_of("o.id"), Some(function), "an alias qualifier isn't a function");
+        assert_eq!(color_of("100"), Some(literal), "integers are literals");
+        assert_eq!(color_of("250.00"), Some(literal), "decimals too");
+        assert_eq!(color_of("count"), Some(ink), "a function is ink");
+        assert_eq!(color_of("orders"), Some(table), "table names are the accent");
+        assert_ne!(color_of("o.id"), Some(table), "an alias qualifier isn't a table");
     }
 
     #[test]
@@ -233,8 +250,9 @@ mod tests {
             let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
             styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s)
         };
-        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#BFA5F2")), "the type after :: in the keyword colour");
-        assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#B5C97A")), "strings");
+        assert_eq!(style_of("date").and_then(|s| s.color), Some(hex("#7CC4F2")), "the type after :: in the keyword colour");
+        assert_eq!(style_of("'2026").and_then(|s| s.color), Some(hex("#D8C4A2")), "strings are sand");
+        assert_eq!(style_of("orders").and_then(|s| s.color), Some(hex("#C3D17A")), "the table name is lime-olive");
         let comment = style_of("-- when").expect("the comment is styled");
         assert_eq!(comment.color, Some(hex("#7A808C")));
         assert_eq!(comment.font_style, Some(gpui_kit::FontStyle::Italic), "comments are italic");

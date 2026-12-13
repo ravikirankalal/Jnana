@@ -361,7 +361,7 @@ pub(crate) enum WaitPlace {
     File(String),
     /// Jnana's own question on the statement (no WHERE…) in a terminal or
     /// a file tab (`file`), with the buttons it shows ("Run anyway or
-    /// Cancel"): never the approval card's Allow or Don't run (QA pass 2, 66).
+    /// Cancel"): never the approval card's Allow or Deny (QA pass 2, 66).
     Question { place: String, file: bool, buttons: String },
 }
 
@@ -384,8 +384,14 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         _ if question.is_some() => ("confirmation", format!("Jnana asks the user about the statement{at} ({}); it has not run.", question.unwrap_or_default())),
         (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
         (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
+        (Some("user_transaction"), _) => (
+            "user_transaction",
+            format!("The write waits for the user's own transaction{at} to end (their Commit or Roll back); no card yet, nothing has run. Then it runs if always allowed, otherwise the user is asked on its card."),
+        ),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
-        _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Don't run, or its typed name); it has not run.")),
+        // Phase 19 option 3: Allow stays off while the user's own transaction
+        // is open in that terminal, so the agent is told it may wait for that.
+        _ => ("approval_card", format!("The user is asked to allow the statement{at} (Allow or Deny, or its typed name); it has not run. If the user has a transaction of their own open there, it waits for their Commit or Roll back first.")),
     };
     let mut out = json!({ "card": card, "message": message });
     match place {
@@ -451,8 +457,18 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             })
         });
     let asking = terminals.iter().find(|t| t.read(cx).ask().is_some()).map(|t| t.read(cx).title().to_string());
-    let carding = terminals.iter().find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming() || waiting.contains(&t.read(cx).connection())).map(|t| t.read(cx).title().to_string());
+    // The terminal showing the card first; only then any of the run's
+    // terminals on the waiting connection (live QA 13 Dec: the agent was
+    // told Terminal 3 while the card was in Terminal 4, same connection).
+    let carding = terminals
+        .iter()
+        .find(|t| t.read(cx).awaits_approval() || t.read(cx).confirming())
+        .or_else(|| terminals.iter().find(|t| waiting.contains(&t.read(cx).connection())))
+        .map(|t| t.read(cx).title().to_string());
     let home = home.map(|t| t.read(cx).title().to_string());
+    // Live QA (13 Dec): a write held by the user's own transaction has no
+    // card yet; the agent is told it waits for that transaction to end.
+    let holding = terminals.iter().any(|t| t.read(cx).holds_write());
     let changed = CodeRuns::global(cx).update(cx, |r, cx| {
         let Some(run) = r.get_mut(id) else { return None };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
@@ -461,6 +477,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
             "delete_file" if deleting.is_some() => Some("approval"),
+            _ if holding && question.is_none() => Some("user_transaction"),
             _ if on_card || question.is_some() => Some("approval"),
             _ => None,
         });
@@ -634,7 +651,7 @@ fn open_transactions(id: CodeRunId, cx: &App) -> Vec<Value> {
         .iter()
         .filter_map(|tab| {
             let t = tab.read(cx);
-            let mut txn = super::tools::transaction_of(t.session_key(), t.connection(), cx)?;
+            let mut txn = super::tools::transaction_in(t, cx)?;
             if txn.get("open").and_then(Value::as_bool) != Some(true) {
                 return None;
             }
@@ -909,6 +926,7 @@ pub fn run_on(connection: Uuid, cx: &App) -> Option<(crate::agent_status::RunFac
             line.push_str(&last_ran_words(run).unwrap_or_default());
             (e.at, line)
         }),
+        ended_warns: run.ended.as_ref().is_some_and(|e| e.stopped_by.is_none()) && run_had_trouble(run),
     };
     Some((facts, run.band()))
 }
@@ -1006,10 +1024,12 @@ fn count_words(c: &run::Tally) -> String {
     parts.join(", ")
 }
 
-/// A finished run whose steps failed or were refused is never Success.
+/// A finished run with a step that didn't end done (failed, refused,
+/// declined, stopped or still waiting) is never Success: "Completed · 0
+/// done, 1 not run" is no success (Phase 18 QA, bug 5).
 fn run_had_trouble(run: &Run) -> bool {
     let c = run.counts();
-    c.failed + c.refused > 0
+    c.failed + c.refused + c.declined + c.waiting + c.not_run > 0
 }
 
 /// The run that made the Agent page's step `page_step` on `connection`,
@@ -1307,6 +1327,11 @@ mod tests {
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 3 steps · "), "{meta}");
         assert_eq!(outcome.as_deref(), Some("Completed · 2 done, 1 declined"));
+        assert!(run_had_trouble(&run), "a declined step is no success");
+        run.steps[2].end = Some(StepEnd::Cancelled);
+        assert!(run_had_trouble(&run), "0 done, 1 not run is no success");
+        run.steps[2].end = Some(StepEnd::Done);
+        assert!(!run_had_trouble(&run));
         // N9: failed steps are said, never a plain Completed.
         run.steps[1].end = Some(StepEnd::Failed);
         run.steps[2].end = Some(StepEnd::Failed);
@@ -1408,6 +1433,21 @@ mod tests {
         // A statement the user cancelled while it ran: not run, not failed.
         let cancelled = json!({ "status": "ok", "blocks": [{ "block": 4, "status": "cancelled", "error": { "code": "cancelled", "message": "ERROR:  canceling statement due to user request", "cancelled_by": "user" } }] });
         assert_eq!(host::step_end_of(&cancelled, false), StepEnd::Cancelled);
+    }
+
+    /// Live QA C8: the agent's `commit;` alone, held by Confirm commits,
+    /// counted "done". It counts not run; one that ran counts done; one
+    /// that ran but left the transaction open counts failed.
+    #[test]
+    fn a_held_commit_step_never_counts_done() {
+        use super::super::tools::{commit_only_answer, held_commit_answer};
+        let held = commit_only_answer(held_commit_answer("commit", None), Vec::new());
+        assert_eq!(host::step_end_of(&held, false), StepEnd::Cancelled);
+        assert_eq!(host::thrown_for(StepEnd::Cancelled, "run", &held), None, "the code gets the answer, with its empty blocks");
+        let ran = commit_only_answer(json!({ "commit": { "status": "committed" } }), vec![json!({ "block": 9, "status": "done", "error": null })]);
+        assert_eq!(host::step_end_of(&ran, false), StepEnd::Done);
+        let open = commit_only_answer(json!({ "commit": { "status": "failed", "message": "still open" } }), vec![json!({ "block": 10, "status": "done" })]);
+        assert_eq!(host::step_end_of(&open, false), StepEnd::Failed);
     }
 
     #[test]

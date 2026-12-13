@@ -238,6 +238,20 @@ pub fn commit_gate_text(verb: &str, rows: u64, uncounted: bool, at: &str) -> Str
     }
 }
 
+/// The Commit bar's title (phase 19, a standing summary, not a question):
+/// "Open transaction · 2 writes · 3 rows · uncommitted".
+pub fn open_txn_text(writes: usize, uncounted: bool, rows: u64) -> String {
+    let rows = if uncounted { String::new() } else { format!(" · {rows} {}", if rows == 1 { "row" } else { "rows" }) };
+    format!("Open transaction · {}{rows} · uncommitted", writes_text(writes, uncounted))
+}
+
+/// The Commit bar's waiting line while an agent's write waits on your
+/// transaction (phase 19): "RaviBot is waiting for your Commit or Roll back
+/// · Hold late orders".
+pub fn held_write_text(agent: &str, title: &str, failed: bool) -> String {
+    format!("{} · {title}", commit_wait_text(agent, failed))
+}
+
 /// The Commit bar's waiting line while an agent waits on the transaction
 /// (14a, canvas CommitWait): "Claude Code is waiting for your Commit or
 /// Roll back"; on a failed transaction only Roll back is left.
@@ -348,6 +362,9 @@ mod tests {
         assert_eq!(txn_header(1, false, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
         assert_eq!(txn_header(0, true, Duration::from_secs(40)), "In transaction · writes not counted · open 40 s");
         assert_eq!(commit_wait_text("Claude Code", false), "Claude Code is waiting for your Commit or Roll back");
+        assert_eq!(held_write_text("RaviBot", "Hold late orders", false), "RaviBot is waiting for your Commit or Roll back · Hold late orders");
+        assert_eq!(open_txn_text(2, false, 3), "Open transaction · 2 writes · 3 rows · uncommitted");
+        assert_eq!(open_txn_text(1, false, 1), "Open transaction · 1 write · 1 row · uncommitted");
         assert_eq!(commit_wait_text("Claude Code", true), "Claude Code is waiting for your Roll back");
         assert_eq!(writes_text(1, false), "1 write");
         assert_eq!(writes_text(0, true), "writes not counted");

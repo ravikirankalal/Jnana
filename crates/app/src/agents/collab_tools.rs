@@ -25,7 +25,7 @@ const POLL: Duration = Duration::from_millis(40);
 
 /// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
 /// `ask_user` is gone (17-0): agents ask their questions in their own client.
-pub const TOOLS: [&str; 8] = ["batch", "list_tabs", "ask_to_run", "annotate", "history_search", "bring_to_front", "resume", "close_terminal"];
+pub const TOOLS: [&str; 9] = ["batch", "list_tabs", "ask_to_run", "annotate", "history_search", "bring_to_front", "resume", "close_terminal", "set_autocommit"];
 
 /// Steps one `batch` may hold.
 const MAX_BATCH: usize = 50;
@@ -40,6 +40,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "bring_to_front" => bring_to_front(args, t, cx),
         "resume" => resume(client, args, t, cx),
         "close_terminal" => close_terminal(client, args, t, cx),
+        "set_autocommit" => set_autocommit(client, args, t, cx),
         _ => return None,
     })
 }
@@ -311,9 +312,13 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 // Who opened it, truthfully, whoever holds it now (live
                 // retest 5: Release made the agent's own terminal read "the
                 // user").
-                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()) {
-                    Some(a) if Some(a) == me.as_deref() => "you".into(),
-                    Some(a) => a.to_string(),
+                // After a restart Jnana no longer knows who opened it, but
+                // the terminal remembers its agent (live QA 13 Dec: an
+                // agent's old terminals read "the user").
+                let remembered = t.last_agent().map(|l| l.name);
+                let opened_by: String = match Hub::global(cx).read(cx).opened_by(tab.entity_id().as_u64()).map(str::to_string).or(remembered) {
+                    Some(a) if Some(a.as_str()) == me.as_deref() => "you".into(),
+                    Some(a) => a,
                     None if yours => "you".into(),
                     None => "the user".into(),
                 };
@@ -345,6 +350,9 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     // and uncounted true when the server's writes weren't
                     // counted, phase 14n); null when none is open.
                     "transaction": transaction,
+                    // Phase 19: your own Autocommit mode in your terminal
+                    // (set_autocommit); null in the user's.
+                    "autocommit": if yours { t.own_agent_autocommit(cx) } else { None },
                 })
             })
             .collect();
@@ -465,6 +473,45 @@ fn file_kind(scratch: bool, table: bool) -> &'static str {
 /// terminals. Refused with `transaction_open` while it runs a statement or
 /// has a transaction open, unless `force` (which stops the run and rolls
 /// the transaction back); `force` is never honoured on Production.
+/// Phase 19 (canvas P8, P25, WR1–WR2): the agent sets its own Autocommit
+/// mode in one of its terminals, from its next statement. A step like any
+/// other (Activity shows it with the reason). Never the connection's
+/// setting or the user's prompt checkbox. Refused with transaction_open
+/// while its own transaction is open there.
+fn set_autocommit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let on = args.get("autocommit").and_then(Value::as_bool).ok_or_else(|| bad_args("autocommit", "\"autocommit\" is required: true (Jnana commits each write as it runs) or false (your writes stay in your own transaction until you send COMMIT or ROLLBACK)"))?;
+    let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    show_tab(&tab, t, cx)?;
+    let title = if on { "Turned Autocommit on" } else { "Turned Autocommit off (manual commit)" };
+    let (step, ix) = begin_step(&tab, RunBy::Agent, title, &reason, AgentState::Idle, cx);
+    let set = cx.update(|cx| {
+        tab.update(cx, |tb, cx| {
+            let agent = tb.agent_name().unwrap_or_default().to_string();
+            tb.set_agent_autocommit(&agent, on, cx)
+        })
+    });
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    let outcome = if set.is_ok() { "done" } else { "refused" };
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.outcome = Some(outcome.to_string()), cx)));
+    set.map_err(|m| super::errors::err(super::errors::Code::TransactionOpen, m))?;
+    Ok(autocommit_answer(step, on))
+}
+
+/// `set_autocommit`'s answer: the mode, from when, and what it means.
+fn autocommit_answer(step: u32, on: bool) -> Value {
+    json!({
+        "step": step,
+        "autocommit": on,
+        "applies": "from your next statement",
+        "message": if on {
+            "Autocommit is on for you here: each write of yours that runs (after Allow, Always allow, or with Read and write) is committed as it runs. Your BEGIN still opens your own transaction."
+        } else {
+            "Autocommit is off for you here: a write of yours leaves your own transaction open (no Commit bar, the user isn't asked to commit it). End it with COMMIT or ROLLBACK; Jnana's automatic rollback of idle transactions still applies."
+        },
+    })
+}
+
 fn close_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     if args.get("terminal").is_none_or(Value::is_null) {
         return Err(bad_args("terminal", "\"terminal\" is required: the id or title of one of your terminals (see list_tabs)"));
@@ -690,7 +737,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                 sleep(cx, POLL).await;
             }
             set_state(&tab, AgentState::Idle, cx);
-            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
+            let out = cx.update(|cx| tab.read(cx).block_by_id(block).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
             Ok(json!({ "step": step, "status": "ran", "sql": sql, "edited": edited, "block": out }))
         }
     }
@@ -853,6 +900,19 @@ pub fn tool_list() -> Vec<Value> {
                 "required": ["terminal"],
             },
         }),
+        json!({
+            "name": "set_autocommit",
+            "description": "Sets your own Autocommit mode in one of your terminals, from your next statement (it starts as the connection's setting). On: each write of yours that runs is committed as it runs. Off: a write leaves your own transaction open, and you end it with COMMIT or ROLLBACK (no Commit bar; Jnana's automatic rollback of idle transactions applies). Allow, Always allow and Read and write let a write run; they never commit it. Never changes the connection's setting or the user's. Refused with transaction_open while your own transaction is open there. A step in Activity, with your reason.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "autocommit": { "type": "boolean" },
+                    "terminal": terminal,
+                    "reason": { "type": "string", "description": "One sentence the user reads in Activity." },
+                },
+                "required": ["autocommit", "reason"],
+            },
+        }),
     ]
 }
 
@@ -860,6 +920,24 @@ pub fn tool_list() -> Vec<Value> {
 mod tests {
     use jnana_db::BringToFront;
     use serde_json::json;
+
+    /// Phase 19: set_autocommit is listed with its reason, says the mode
+    /// and from when; open_terminal takes autocommit too.
+    #[test]
+    fn set_autocommit_says_the_mode() {
+        let list = super::tool_list();
+        let tool = list.iter().find(|t| t["name"] == "set_autocommit").expect("listed");
+        assert_eq!(tool["inputSchema"]["required"], json!(["autocommit", "reason"]));
+        assert!(tool["description"].as_str().unwrap().contains("never commit it"));
+        assert!(super::TOOLS.contains(&"set_autocommit"));
+        let on = super::autocommit_answer(7, true);
+        assert_eq!((on["step"].clone(), on["autocommit"].clone(), on["applies"].clone()), (json!(7), json!(true), json!("from your next statement")));
+        let off = super::autocommit_answer(8, false);
+        assert_eq!(off["autocommit"], json!(false));
+        assert!(off["message"].as_str().unwrap().contains("COMMIT or ROLLBACK"));
+        let open = super::super::tools::tool_list().into_iter().find(|t| t["name"] == "open_terminal").expect("listed");
+        assert_eq!(open["inputSchema"]["properties"]["autocommit"]["type"], "boolean");
+    }
 
     #[test]
     fn a_transaction_you_cant_run_in_is_the_users() {

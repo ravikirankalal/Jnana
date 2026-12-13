@@ -83,7 +83,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         CheckKind::Read | CheckKind::Command => ok("nothing", None),
         CheckKind::Transaction => ok(
             "nothing",
-            rules.confirms_commits.then(|| "Confirm commits is on: the user commits or rolls back in Jnana; after a write, call wait_transaction instead".to_string()),
+            rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write with your Autocommit off); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
             // A statement that commits by itself can't be dry-run (the
@@ -98,24 +98,24 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                     needs: "typed_name",
                     why: Some(match implicit {
                         Some(i) => format!("{i}. On Production the user types the connection's name to run it."),
-                        None => "On Production the user dry-runs it with a click, then types the connection's name to run it.".into(),
+                        None => "On Production the user types the connection's name to run it.".into(),
                     }),
                     ..ok("", None)
                 },
                 AgentAccess::AskWrites => Verdict {
                     needs: "approval",
                     why: Some(match implicit {
-                        Some(i) => format!("{i}. It waits for the user's Run it, with no dry run."),
-                        None => "It is dry-run first and waits for the user's Run it.".into(),
+                        Some(i) => format!("{i}. It waits for the user's Allow."),
+                        None => "It waits for the user's Allow.".into(),
                     }),
                     ..ok("", None)
                 },
                 _ => ok(
                     "nothing",
                     Some(match implicit {
-                        Some(i) if rules.gate.open.is_some() => format!("{i}. It has no dry run."),
-                        Some(i) => format!("{i}. It runs at once, with no dry run."),
-                        None => "It is dry-run first and runs only if the dry run works.".into(),
+                        Some(i) if rules.gate.open.is_some() => format!("{i}."),
+                        Some(i) => format!("{i}. It runs at once."),
+                        None => "It runs at once, without asking.".into(),
                     }),
                 ),
             };
@@ -466,7 +466,9 @@ mod tests {
         assert_eq!((ask_prod.allowed, ask_prod.needs), (true, "typed_name"));
         let rw = verdict(update, rules(AgentAccess::ReadWrite, true, false));
         assert_eq!((rw.allowed, rw.needs), (true, "nothing"));
-        assert!(rw.why.unwrap().contains("dry-run first"));
+        // Live QA 13 Dec: no automatic dry run.
+        let why = rw.why.unwrap();
+        assert!(why.contains("without asking") && !why.contains("dry-run first"), "{why}");
         let none = verdict("select 1", rules(AgentAccess::None, false, false));
         assert_eq!((none.allowed, none.code), (false, Some(Code::NoAccess)));
     }
@@ -603,7 +605,8 @@ mod tests {
         assert_eq!(v.needs, "confirm");
         let why = v.why.unwrap();
         assert!(why.contains("TRUNCATE empties orders: every row goes. It stays undoable until COMMIT. The run asks"), "{why}");
-        assert_eq!(why.matches("dry-run first").count(), 1, "said once: {why}");
+        assert_eq!(why.matches("without asking").count(), 1, "said once: {why}");
+        assert!(!why.contains("dry-run first"), "no automatic dry run: {why}");
         assert!(!why.contains("can't be rolled back") && !why.contains("has no WHERE"), "{why}");
         // MySQL, MariaDB and Oracle: it commits by itself.
         for (engine, mark) in [(Engine::MySql, jnana_db::EngineMark::MySql), (Engine::MySql, jnana_db::EngineMark::MariaDb), (Engine::Oracle, jnana_db::EngineMark::Oracle)] {
@@ -628,7 +631,7 @@ mod tests {
             assert_eq!(verdict(sql, maria(AgentAccess::ReadWrite, true)).needs, "confirm", "{sql}: the run asks Run anyway with Confirm commits on");
             let ask = verdict(sql, maria(AgentAccess::AskWrites, false));
             assert_eq!(ask.needs, "approval");
-            assert!(ask.why.unwrap().contains("with no dry run"), "{sql}");
+            assert!(ask.why.unwrap().contains("It waits for the user's Allow."), "{sql}");
         }
     }
 

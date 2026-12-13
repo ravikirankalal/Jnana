@@ -1478,14 +1478,22 @@ impl Workspace {
 
     /// The status bar's "Transaction open": brings forward the query tab
     /// whose writes `key`'s transaction holds (else the front query tab)
-    /// and opens its Commit bar. A terminal's own Commit bar is always in
-    /// view at its prompt, so a terminal in front needs nothing.
+    /// and opens its Commit bar. A terminal has no Commit bar for your own
+    /// transaction (canvas P1, TX1): the terminal holding it comes forward,
+    /// scrolled to its prompt (whose margin says what it holds) and
+    /// focused, to type COMMIT; or ROLLBACK;.
     fn open_commit_bar(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         let owner = connection::uncommitted_tab(key, cx)
             .or_else(|| jnana_query::txn::pending_tab(key, cx).flatten())
             .and_then(|id| self.find_query(id));
-        if owner.is_none() && self.front_terminal().is_some() {
-            return;
+        if owner.is_none() {
+            let terminal = self.terminals.iter().map(|(_, t)| t.clone()).find(|t| t.read(cx).session_key() == Some(key)).or_else(|| self.front_terminal());
+            if let Some(terminal) = terminal {
+                self.select_terminal(&terminal, window, cx);
+                terminal.update(cx, |t, cx| t.show_transaction(window, cx));
+                cx.notify();
+                return;
+            }
         }
         let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
         if self.conns.show_query(&tab) {
@@ -3217,11 +3225,30 @@ impl Workspace {
                                 .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
                         )
                     });
+                // QA Run 3, D10: your transaction in a terminal (its own
+                // session) shows too, the front terminal's first, whether
+                // or not a terminal is in front, an agent's terminal
+                // included. Not a transaction the agent owns (its BEGIN, its
+                // Autocommit-off write), nor one an agent waits on (the
+                // Commit bar and its status say that).
+                let yours = |t: &Entity<jnana_terminal::TerminalTab>| {
+                    let t = t.read(cx);
+                    let txn = t.session_key().and_then(|k| connections.txn(k));
+                    user_txn_shows(
+                        txn.is_some_and(|x| !x.writes.is_empty() || x.uncounted()),
+                        t.agent_own_txn().is_some(),
+                        t.commit_waiter().is_some() || t.holds_write(),
+                    )
+                };
+                let front_terminal = self.front_terminal().filter(|t| yours(t)).and_then(|t| t.read(cx).session_key());
+                let terminal_keys: Vec<SessionKey> =
+                    self.terminals.iter().filter(|(c, t)| *c == id && yours(t)).filter_map(|(_, t)| t.read(cx).session_key()).collect();
+                let txn_key = status_txn_key(key, front_terminal, &terminal_keys, |k| connections.txn(k).is_some());
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
                     bar.left(status_reconnect(id))
-                } else if let Some(txn) = connections.txn(key) {
+                } else if let Some((key, txn)) = txn_key.and_then(|k| connections.txn(k).map(|t| (k, t))) {
                     // Writes the server holds but Jnana couldn't count say
                     // so (phase 14n), never "0 writes".
                     let text: SharedString = txn_status_text(txn.uncounted()).into();
@@ -3460,6 +3487,23 @@ impl FitBar {
 /// the strip scrolls instead.
 fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
     if share < min { (min, true) } else { (share.min(max), false) }
+}
+
+/// The session whose open transaction the status bar's "Transaction open"
+/// names (QA Run 3, D10): the front terminal's (yours) when a terminal is in
+/// front, else the front tab's session `front`, else any terminal of yours
+/// on the connection (`terminals`) that holds one. A terminal runs on a
+/// session of its own, so `front` alone never saw it.
+fn status_txn_key(front: SessionKey, front_terminal: Option<SessionKey>, terminals: &[SessionKey], open: impl Fn(SessionKey) -> bool) -> Option<SessionKey> {
+    front_terminal.into_iter().chain([front]).chain(terminals.iter().copied()).find(|k| open(*k))
+}
+
+/// Whether a terminal's open transaction is the status bar's "Transaction
+/// open" (QA Run 3, D10): it holds writes, the agent doesn't own it, and no
+/// agent waits on it. Any terminal, an agent's included: the user can type
+/// their own BEGIN there.
+fn user_txn_shows(open_with_writes: bool, agent_owns: bool, agent_waits: bool) -> bool {
+    open_with_writes && !agent_owns && !agent_waits
 }
 
 /// The status bar's open-transaction words: "Transaction open", or
@@ -3875,6 +3919,30 @@ mod tests {
     fn uncounted_writes_say_so_in_the_status_bar_and_pool() {
         assert_eq!(txn_status_text(false), "Transaction open");
         assert_eq!(txn_status_text(true), "Transaction open · writes not counted");
+    }
+
+    /// QA Run 3, D10: your transaction in a terminal (its own session)
+    /// reaches the status bar, terminal in front or not.
+    #[test]
+    fn the_status_bar_finds_your_terminals_transaction() {
+        let id = uuid::Uuid::new_v4();
+        let (query, term) = (SessionKey::first(id), SessionKey::new(id, jnana_db::SessionId::terminal(1)));
+        assert_ne!(query, term);
+        // Nothing open: no item.
+        assert_eq!(status_txn_key(query, None, &[term], |_| false), None);
+        // A terminal behind a query tab holds it: found.
+        assert_eq!(status_txn_key(query, None, &[term], |k| k == term), Some(term));
+        // The query tab's own transaction comes first when no terminal is in front.
+        assert_eq!(status_txn_key(query, None, &[term], |_| true), Some(query));
+        // The terminal in front: its own.
+        assert_eq!(status_txn_key(query, Some(term), &[term], |_| true), Some(term));
+        // Which terminal transactions count: yours with writes, in any
+        // terminal. Run 3's case: your own BEGIN and write typed in the
+        // agent's "Qa19Bot · Terminal 9", no agent waiting: it shows.
+        assert!(user_txn_shows(true, false, false), "your transaction in an agent's terminal");
+        assert!(!user_txn_shows(false, false, false), "no writes yet");
+        assert!(!user_txn_shows(true, true, false), "the agent's own (its BEGIN, its Autocommit-off write)");
+        assert!(!user_txn_shows(true, false, true), "an agent waits on it: the Commit bar says so");
         // The pool's copy can't use the terminal's words; they must match.
         assert_eq!(jnana_connections::pool_ui::NOT_COUNTED, jnana_terminal::prompt::NOT_COUNTED);
         assert_eq!(

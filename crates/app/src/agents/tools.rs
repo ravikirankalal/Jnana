@@ -229,7 +229,7 @@ async fn run_tool_now(client: ClientId, tool: &str, args: &Value, t: &Target, cx
             while running && begun.elapsed() < STOP_WAIT && cx.update(|cx| tab.read(cx).is_running()) {
                 sleep(cx, POLL).await;
             }
-            let read_block = |cx: &mut AsyncApp| block.and_then(|id| cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
+            let read_block = |cx: &mut AsyncApp| block.and_then(|id| cx.update(|cx| tab.read(cx).block_by_id(id).map(|b| tab_block_json(tab.entity_id(), b, cx))));
             let mut shown = read_block(cx);
             // Then a moment more for the server's error (ORA-01013…).
             let settling = Instant::now();
@@ -388,7 +388,7 @@ pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value 
     if let Some(blocks) = answer.get_mut("blocks").and_then(Value::as_array_mut) {
         for b in blocks.iter_mut() {
             let name = b["name"].clone();
-            if let Some(now) = b["block"].as_u64().and_then(|n| t.blocks().iter().find(|x| x.id == n)) {
+            if let Some(now) = b["block"].as_u64().and_then(|n| t.block_by_id(n)) {
                 *b = tab_block_json(tab.entity_id(), now, cx);
                 // The name the answer gave (an incomplete block's too).
                 if b["name"].is_null() {
@@ -406,7 +406,7 @@ pub(super) fn refreshed(client: ClientId, mut answer: Value, cx: &App) -> Value 
     }
     settle(&mut answer);
     if answer["approved"] == json!(true) || answer["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| b["status"] == "cancelled")) {
-        answer["transaction"] = transaction_of(t.session_key(), t.connection(), cx).unwrap_or_else(no_open_transaction);
+        answer["transaction"] = transaction_in(t, cx).unwrap_or_else(no_open_transaction);
     }
     answer
 }
@@ -538,6 +538,23 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
     let connection = str_arg(args, "connection").and_then(|arg| cx.update(|cx| resolve_connection(arg, cx)).ok()).map(|(p, _)| p.id);
     let was_on = connection.is_some_and(|c| cx.update(|cx| crate::agent_mode::AgentMode::is_on(c, cx)));
     let mut out = open_terminal_inner(client, args, t, cx).await?;
+    // Phase 19: `autocommit` sets the agent's own Autocommit mode in the
+    // terminal it got (as set_autocommit does, without a step of its own).
+    if let Some(on) = args.get("autocommit").and_then(Value::as_bool)
+        && out.get("id").is_some_and(Value::is_u64)
+    {
+        let set = cx.update(|cx| {
+            let tab = own_terminal(client, &json!({ "terminal": out["id"].clone() }), cx)?;
+            Ok::<_, AgentError>(tab.update(cx, |tb, cx| {
+                let agent = tb.agent_name().unwrap_or_default().to_string();
+                tb.set_agent_autocommit(&agent, on, cx).map(|_| tb.agent_autocommit(&agent, cx))
+            }))
+        })?;
+        match set {
+            Ok(now) => out["autocommit"] = json!(now),
+            Err(m) => out["autocommit_refused"] = json!({ "code": "transaction_open", "message": m }),
+        }
+    }
     if let Some(c) = connection
         && !was_on
         && cx.update(|cx| crate::agent_mode::AgentMode::is_on(c, cx))
@@ -555,7 +572,7 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
             "message": if by == "user" {
                 "Agent mode was off on this connection; the user turned it on for you just now."
             } else {
-                "Agent mode was off on this connection; Jnana turned it on without asking because the user chose Agent mode without asking for you. The user sees it in the terminal's header."
+                "Agent mode was off on this connection; Jnana turned it on without asking because the user chose Agent mode without asking for you. The user sees it on the terminal's strip and the Agent page."
             },
         });
     } else if let Some(c) = connection
@@ -811,6 +828,9 @@ fn terminal_answer(client: ClientId, tab: &Entity<TerminalTab>, profile: &Connec
         "connection": profile.name,
         "engine": engine_word(profile.engine),
         "access": access.word(),
+        // Phase 19: your own Autocommit mode here (set_autocommit, or
+        // open_terminal's autocommit); it starts as the connection's.
+        "autocommit": t.own_agent_autocommit(cx).unwrap_or_else(|| t.agent_autocommit(t.agent_name().unwrap_or_default(), cx)),
         // The tab's own session is open, as run and read_terminal say it
         // (live retest 5: open_terminal said false while they said true).
         // `connection_status` is the connection's, as list_connections
@@ -1232,7 +1252,12 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
             let agent = Hub::global(cx).read(cx).client_name(client)?;
             let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, &profile, jnana_db::AllowKind::Commits).map(str::to_string);
-            Some((profile.confirms_commits(), agent, since))
+            // The user's decision (13 Dec, C8): a transaction the agent
+            // began itself (open now, or begun by this same input) is its
+            // own to end: its COMMIT is never held for the user.
+            let tab = tab.read(cx);
+            let own = agents_own_commit(tab.agent_own_txn().is_some(), tab.txn(cx).is_some(), &sql, engine);
+            Some((profile.confirms_commits() && !own, agent, since))
         });
         // Held either way: when its commits are always allowed, the tab
         // sends it after the run (commit_for_agent), tagged and with its
@@ -1259,12 +1284,22 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         let reason = str_arg(args, "reason").unwrap_or("").to_string();
         let (step, entry) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, commit, &reason, crate::agent_steps::AgentState::Idle, cx);
         super::record::claim_tab(args, &tab, entry, cx);
-        let mut out = if let Some((agent, since)) = &commit_allowed {
+        let before = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
+        let out = if let Some((agent, since)) = &commit_allowed {
             commit_now(&tab, commit, agent, since, Some(step), true, t, cx).await
         } else {
             let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
             held_commit_answer(commit, txn)
         };
+        // Live QA C8: this answer had no `blocks` (the agent's code threw
+        // on `blocks.map`) and no status, so codemode counted the held
+        // COMMIT "done". Now shaped like every run answer: the blocks it
+        // sent (none when held) and, when it didn't run, why.
+        let sent = cx.update(|cx| {
+            let t = tab.read(cx);
+            t.blocks().iter().filter(|b| before.is_none_or(|id| b.since(id))).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>()
+        });
+        let mut out = commit_only_answer(out, sent);
         let outcome = match out["commit"]["status"].as_str() {
             Some("committed_automatically") => "committed automatically",
             Some("committed") => "committed · Always allow",
@@ -1346,6 +1381,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         ..Default::default()
     };
     let mut sql = sql;
+    // Phase 19: Jnana ended the agent's allowed write with its own COMMIT,
+    // which stands in for a COMMIT the agent sent (held above).
+    let mut ended_by_jnana = false;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
         // Jnana's own question about it (no WHERE, DROP, a commit by
         // itself), shown on the card: its Run anyway answers it, and the
@@ -1356,6 +1394,21 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             description,
             ok: ok.to_string(),
         });
+        // Phase 19: an agent commits the way the user does. Always allow
+        // and Read and write are permission to write, never to commit: with
+        // the agent's Autocommit on, Jnana commits the write where the
+        // session would leave it open; with it off, the write leaves the
+        // agent's own transaction open for it to end.
+        let commit_after = |sql: &str, cx: &mut AsyncApp| -> Option<String> {
+            let ends = cx.update(|cx| {
+                let tab = tab.read(cx);
+                let confirms = ConnectionRegistry::global(cx).read(cx).profile(tab.connection()).is_some_and(|p| p.confirms_commits());
+                // Never inside the agent's own transaction (its BEGIN): it
+                // ends that itself (the user's decision, 13 Dec).
+                super::approval::jnana_commits(sql, tab.engine(), confirms, tab.agent_own_txn().is_some(), tab.agent_autocommit(tab.agent_name().unwrap_or_default(), cx))
+            });
+            ends.then(|| format!("{}\nCOMMIT;", super::object_tools::terminated(sql)))
+        };
         match super::approval::approve(client, args, &tab, &sql, &reason, question, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
             // Writes that run without a question still read as writes.
@@ -1364,6 +1417,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_said = dry;
                 mark.approved = Some(how);
                 read_write = true;
+                if let Some(ended) = commit_after(&sql, cx) {
+                    sql = ended;
+                    ended_by_jnana = true;
+                    mark.added.push("COMMIT;".into());
+                }
             }
             // The user's Always allow: the block says so, and so does the
             // answer (`by: "always_allow"`), never silent.
@@ -1372,6 +1430,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 dry_said = dry;
                 mark.always_allowed = Some(how);
                 always_allowed = Some((kind, since));
+                if let Some(ended) = commit_after(&sql, cx) {
+                    sql = ended;
+                    ended_by_jnana = true;
+                    mark.added.push("COMMIT;".into());
+                }
             }
             super::approval::Approval::Approved { how, commit, question_shown, kind, dry, always_since } => {
                 approved = true;
@@ -1387,6 +1450,10 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     // Ended first (a PL/SQL block keeps its / line), so
                     // COMMIT is a statement of its own.
                     sql = format!("{}\nCOMMIT;", super::object_tools::terminated(&sql));
+                    ended_by_jnana = true;
+                    // Shown in the write's block as `COMMIT;  -- committed
+                    // by Jnana · Autocommit · time`.
+                    mark.added.push("COMMIT;".into());
                 }
             }
             super::approval::Approval::Stopped(mut reply) => {
@@ -1518,7 +1585,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !timed_out {
         let unsent = cx.update(|cx| {
             let t = tab.read(cx);
-            let block = block_id.and_then(|id| t.blocks().iter().find(|b| b.id == id));
+            let block = block_id.and_then(|id| t.block_by_id(id));
             (block.is_some_and(cancelled_unsent) && t.session().is_none()).then(|| t.open_error().map(str::to_string))
         });
         if let Some(open_error) = unsent {
@@ -1588,7 +1655,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // A write that waits for Commit isn't saved: say so, or "approved"
     // reads as done.
     if !timed_out {
-        match cx.update(|cx| transaction_of(tab.read(cx).session_key(), tab.read(cx).connection(), cx)) {
+        match cx.update(|cx| transaction_in(tab.read(cx), cx)) {
             Some(txn) => out["transaction"] = txn,
             // The run ended the one open before (COMMIT, ROLLBACK, DDL
             // that commits): say how, so the agent knows.
@@ -1632,9 +1699,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         out["kind"] = json!(kind.map(jnana_db::AllowKind::word));
         out["commits_by_itself"] = json!(commits);
         out["read_write"] = json!(format!(
-            "Read and write access here: your {} run without asking{}.{}",
+            "Read and write access here: your {} run without asking.{}",
             kind.map_or("writes", jnana_db::AllowKind::word),
-            if out.get("dry_run").is_some_and(|d| d["status"] == "not_possible") { " (this one couldn't be dry-run first)" } else { ", after a dry run" },
             if commits { " It commits by itself (DDL on MySQL/MariaDB and Oracle): anything open before it was committed too." } else { "" }
         ));
     }
@@ -1689,14 +1755,14 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                 "on": true,
                 "kind": kind.word(),
                 "since": since,
-                "message": format!("The user approved this one on the card and chose Always allow your {} on this connection ({}): from now on they run without asking, after a dry run. They can revoke it at any time.", kind.word(), since_word(since)),
+                "message": format!("The user approved this one on the card and chose Always allow your {} on this connection ({}): from now on they run without asking. They can revoke it at any time.", kind.word(), since_word(since)),
             });
         }
     }
     // The COMMIT that Confirm commits held: with the agent's commits always
     // allowed (and the run done, nothing asked), the tab commits by
     // itself; otherwise not run, and the transaction waits for the user.
-    if let Some(commit) = &held_commit {
+    if let Some(commit) = held_commit.as_ref().filter(|_| !ended_by_jnana) {
         let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running()) && out.get("confirmation").is_none();
         match &commit_allowed {
             Some((agent, since)) if settled => {
@@ -1725,7 +1791,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         // asking, running, or holding the user's writes: commit_now says.
         let settled = !timed_out && !cx.update(|cx| tab.read(cx).confirming() || tab.read(cx).is_running());
         let open = out["transaction"]["open"] == json!(true) && out["transaction"]["writes"] != json!(0);
-        let began = cx.update(|cx| tab.read(cx).began_txn());
+        // Phase 19: a transaction the agent's write opened with its
+        // Autocommit off is its own too: Jnana never commits it.
+        let began = cx.update(|cx| tab.read(cx).began_txn() || tab.read(cx).agent_own_txn().is_some());
         if settled && open && !began && out["status"] != json!("declined") && out["status"] != json!("no_answer") {
             let done = commit_now(&tab, "COMMIT", agent, since, Some(step), false, t, cx).await;
             if done["commit"]["status"] == json!("committed_automatically") {
@@ -1745,16 +1813,37 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             out["transaction"]["waits_for_user"] = json!(false);
             out["transaction"]["auto_commit"] = json!({ "on": false, "why": "began_by_you" });
             out["transaction"]["message"] = json!(format!(
-                "You began this transaction (BEGIN), so Jnana won't commit it by itself even though the user always allows your commits here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK; until then the user can also Commit or Roll back with the Commit bar.",
+                "This transaction is yours (you began it, or your write opened it with your Autocommit off), so Jnana won't commit it by itself even though the user always allows your commits here ({}). Send COMMIT when you're done (it runs without asking) or ROLLBACK.",
                 since_word(since)
             ));
             out["transaction"]["next"] = json!("COMMIT");
         }
     }
+    // Phase 19: an agent's write runs in its own transaction. When it failed
+    // before Jnana's COMMIT and left that transaction open (PostgreSQL
+    // aborts it), Jnana rolls it back, so it never becomes the user's to end.
+    if ended_by_jnana && !timed_out && out["transaction"]["open"] == json!(true) {
+        let sent = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_transaction(false, window, cx))).is_ok();
+        let begun = Instant::now();
+        while sent && cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < Duration::from_secs(10) {
+            sleep(cx, Duration::from_millis(40)).await;
+        }
+        let still = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
+        out["transaction"] = still.unwrap_or_else(|| json!({ "open": false }));
+        out["transaction"]["ended"] = json!("rolled_back");
+        out["transaction"]["message"] = json!("Your write failed before it committed, so Jnana rolled back its transaction: nothing from it was saved.");
+    }
     // What didn't run is always listed, as [] when everything ran (live
     // retest: a run with nothing left out had no not_run).
     if out.get("not_run").is_none_or(Value::is_null) && !timed_out {
         out["not_run"] = json!([]);
+    }
+    // Phase 19: the agent's own Autocommit mode here, on every run answer.
+    if out.is_object() && guest.is_none() {
+        out["autocommit"] = json!(cx.update(|cx| {
+            let t = tab.read(cx);
+            t.agent_autocommit(t.agent_name().unwrap_or_default(), cx)
+        }));
     }
     Ok(out)
 }
@@ -1884,6 +1973,13 @@ pub(super) fn hold_commit(sql: &str, engine: jnana_db::Engine) -> HeldCommit {
     HeldCommit::InMiddle(stmts[first].1.trim().to_string())
 }
 
+/// Whether the agent's COMMIT in `sql` ends its own transaction (the
+/// user's decision, 13 Dec): the open one is the agent's (`own_open`), or
+/// none is open and `sql` begins one itself (`BEGIN; …; COMMIT;`).
+pub(super) fn agents_own_commit(own_open: bool, open: bool, sql: &str, engine: jnana_db::Engine) -> bool {
+    own_open || (!open && jnana_terminal::TerminalTab::input_begins_txn(sql, engine))
+}
+
 /// The refusal of a COMMIT before other statements under Confirm commits.
 fn commit_in_middle(commit: &str, agent: &str) -> AgentError {
     err(
@@ -1907,6 +2003,32 @@ pub(super) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Va
         v["transaction"] = txn;
     }
     v
+}
+
+/// The answer to a run that was only the agent's COMMIT under Confirm
+/// commits (live QA C8), shaped like every run answer: `blocks` (what the
+/// terminal ran for it; none when Jnana held it) always; when the COMMIT
+/// wasn't run, `status: not_run` with the message and `next`, so codemode
+/// never counts it done; when it ran but the transaction is still open,
+/// `status: failed`.
+pub(super) fn commit_only_answer(mut out: Value, blocks: Vec<Value>) -> Value {
+    out["blocks"] = Value::Array(blocks);
+    let commit = out["commit"].clone();
+    match commit["status"].as_str() {
+        Some("committed" | "committed_automatically") => {}
+        Some("failed") => {
+            out["status"] = json!("failed");
+            out["message"] = commit["message"].clone();
+        }
+        _ => {
+            out["status"] = json!("not_run");
+            out["message"] = commit["message"].clone();
+            if let Some(next) = commit.get("next") {
+                out["next"] = next.clone();
+            }
+        }
+    }
+    out
 }
 
 /// "since 16:58" or "since 5 December", from a stored RFC 3339 time.
@@ -2009,6 +2131,74 @@ pub(super) fn transaction_of(key: Option<jnana_connections::SessionKey>, connect
     Some(if txn.aborted() { aborted_transaction(open) } else { open })
 }
 
+/// The open transaction in terminal `t`, for a tool's answer: as
+/// [`transaction_of`], told as the user's own when only the user wrote in
+/// it (live QA 13 Dec: the agent heard "don't send COMMIT yourself" about
+/// the user's write, as if it were its own).
+pub(super) fn transaction_in(t: &jnana_terminal::TerminalTab, cx: &App) -> Option<Value> {
+    let txn = transaction_of(t.session_key(), t.connection(), cx)?;
+    let (agent, yours) = t.txn_writers();
+    Some(if agent.is_none() && yours {
+        users_transaction(txn)
+    } else if t.agent_own_txn().is_some() {
+        agents_own_transaction(txn)
+    } else {
+        txn
+    })
+}
+
+/// A transaction the agent began itself (its BEGIN; none of the user's
+/// writes), as the agent hears it: the user's decision (13 Dec) is that it
+/// is the agent's own to end, Confirm commits or not. No Commit bar for
+/// it; Jnana's automatic rollback of an idle transaction still applies.
+pub(super) fn agents_own_transaction(mut open: Value) -> Value {
+    if open["open"].as_bool() != Some(true) {
+        return open;
+    }
+    open["opened_by"] = json!("agent");
+    open["waits_for_user"] = json!(false);
+    if open["aborted"].as_bool() == Some(true) {
+        open["message"] = json!("Your own transaction (you began it) is aborted by an error: only ROLLBACK works. Send ROLLBACK to end it.");
+        open["next"] = json!("ROLLBACK");
+        return open;
+    }
+    let writes = match open["writes"].as_u64() {
+        Some(1) => "1 write".to_string(),
+        Some(n) => format!("{n} writes"),
+        None => "writes".to_string(),
+    };
+    open["message"] = json!(format!(
+        "This transaction is yours (you began it, or your write opened it with your Autocommit off), so it is yours to end ({writes}, not committed yet): send COMMIT to save it or ROLLBACK to undo it. The user isn't asked to commit it, and nothing is saved until you do; Jnana's automatic rollback of idle transactions still applies to it."
+    ));
+    open["next"] = json!("COMMIT");
+    open
+}
+
+/// A transaction the user opened and wrote in, as the agent hears it: the
+/// user's to end; the agent's writes there wait for it (phase 19 option 3).
+pub(super) fn users_transaction(mut open: Value) -> Value {
+    if open["open"].as_bool() != Some(true) {
+        return open;
+    }
+    open["opened_by"] = json!("user");
+    open["waits_for_user"] = json!(true);
+    open["next"] = json!("wait_transaction");
+    if open["aborted"].as_bool() == Some(true) {
+        // Aborted, but still the user's: they roll it back, not the agent.
+        open["message"] = json!("The user's own transaction in this terminal is aborted by an error: only ROLLBACK works. It is theirs to roll back: don't send ROLLBACK yourself. A write you run here waits until it ends. Call wait_transaction to learn how it ended.");
+        return open;
+    }
+    let writes = match open["writes"].as_u64() {
+        Some(1) => "1 write".to_string(),
+        Some(n) => format!("{n} writes"),
+        None => "writes".to_string(),
+    };
+    open["message"] = json!(format!(
+        "The user has a transaction of their own open in this terminal ({writes}, not committed yet). It is theirs to commit or roll back: don't send COMMIT or ROLLBACK. A write you run here waits for their Commit or Roll back before they can allow it. Call wait_transaction to learn how it ended."
+    ));
+    open
+}
+
 /// PostgreSQL: a statement failed in the open transaction, so only
 /// ROLLBACK works.
 pub(super) const ABORTED: &str = "The transaction is aborted by an error: only ROLLBACK works; COMMIT would roll it back.";
@@ -2095,7 +2285,7 @@ pub(super) fn tab_block_json(tab: gpui_kit::EntityId, b: &Block, cx: &App) -> Va
             }
             out["next"] = json!(STILL_RUNNING_NEXT);
         }
-        jnana_terminal::Mark::Cancelled => {
+        jnana_terminal::Mark::Cancelled if !b.denied => {
             let by = runs.and_then(|r| r.stopped.get(&key).copied()).unwrap_or("user");
             out["error"]["cancelled_by"] = json!(by);
         }
@@ -2254,7 +2444,7 @@ fn stopped_at(out: &mut Value, tab: &Entity<TerminalTab>, last: u64, cx: &App) {
     let ran: Vec<Value> = t
         .blocks()
         .iter()
-        .filter(|b| b.id > last && b.finished.is_some())
+        .filter(|b| b.since(last) && b.finished.is_some())
         .map(|b| json!({ "block": b.id, "name": b.name(), "input": b.input, "status": format!("{:?}", b.mark).to_lowercase() }))
         .collect();
     if let Some((block, statement, not_run)) = t.pending_confirm() {
@@ -2275,6 +2465,10 @@ fn stopped_at(out: &mut Value, tab: &Entity<TerminalTab>, last: u64, cx: &App) {
         ));
         out["ran"] = json!(ran);
         out["not_run"] = json!(not_run);
+    } else if t.holds_write() {
+        // 13 Dec (one prompt): no card yet; the user's open transaction holds it.
+        out["stopped_at"] = json!({ "question": { "kind": "user_transaction", "title": "The user's open transaction (their Commit or Roll back)" } });
+        out["ran"] = json!(ran);
     } else if t.awaits_approval() {
         out["stopped_at"] = json!({ "question": { "kind": "approval", "title": "The approval card (Run it)" } });
         out["ran"] = json!(ran);
@@ -2544,9 +2738,27 @@ pub(super) fn block_json(b: &Block) -> Value {
         out["error"] = json!({ "code": "incomplete", "message": line.text });
         out["next"] = json!(INCOMPLETE_NEXT);
     }
+    // Live QA (13 Dec): a statement the user denied on its card is a block
+    // of its own, never sent.
+    if b.denied {
+        out["status"] = json!("declined");
+        out["error"] = json!({ "code": "declined", "message": "Not run: the user chose Deny on its card. Nothing was sent." });
+    }
     // What db sent in place of a statement (Oracle's LIMIT as FETCH FIRST).
     if !out_ran_as.is_empty() {
         out["ran_as"] = json!(out_ran_as.iter().map(|r| json!({ "statement": r.statement, "sent": r.sent })).collect::<Vec<_>>());
+    }
+    // Canvas P12–P14, TX4: the user's one-write transaction reads as this
+    // one block: its BEGIN and its end, joined, each with who and when.
+    // Jnana's own ROLLBACK is in the input but not in `statements` (the
+    // user didn't send it).
+    if !b.joined.is_empty() {
+        out["joined"] = json!(b.joined.iter().map(|j| json!({ "sql": j.sql, "note": j.note, "by": j.by.word() })).collect::<Vec<_>>());
+    }
+    // The blocks folded into this one (its BEGIN's, its end's numbers): a
+    // run that ended it answers with this block, not one of its own.
+    if !b.folded.is_empty() {
+        out["folded_blocks"] = json!(b.folded);
     }
     out
 }
@@ -2562,7 +2774,8 @@ pub(super) fn read(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> V
         "connected": t.session().is_some(),
         "running": t.is_running(),
         "prompt": prompt_shown(t.session().is_some(), t.native_prompt(cx)),
-        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
+        // A block the run's end folded into (canvas P14) comes too.
+        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.since(s))).map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>(),
     })
 }
 
@@ -2609,7 +2822,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "list_connections",
-            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write: writes run once their dry run works, but PL/SQL blocks, DO blocks and procedure calls always ask the user) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
+            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write: writes run without asking, but PL/SQL blocks, DO blocks and procedure calls always ask the user) and whether they are connected. duplicate_name: true (another has the same name) or name_empty: true (no name; it reads user@host/db): pass the id as connection, since a name two connections share is refused.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -2621,6 +2834,7 @@ pub fn tool_list() -> Vec<Value> {
                     "connection": { "type": "string", "description": "The connection's name or id from list_connections." },
                     "reason": { "type": "string", "description": "Why you want to work there; the user reads it if they are asked to turn on agent mode." },
                     "new": { "type": "boolean", "description": "Open another terminal even though you have one there, to run something in parallel. Past the cap: too_many_terminals." },
+                    "autocommit": { "type": "boolean", "description": "Your own Autocommit mode in this terminal (default: the connection's setting; the answer says autocommit). true: each write of yours is committed as it runs; false: your writes stay in your own transaction until you send COMMIT or ROLLBACK. See set_autocommit." },
                     "wait_ms": { "type": "integer", "description": "How long to wait for the user to turn on agent mode (default 0: answer needs_user at once), and for the connection to open, including the user's answer to the system keychain prompt (default 30000; past it the answer says waiting_for: keychain)." },
                 },
                 "required": ["connection"],
@@ -2628,7 +2842,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". PL/SQL blocks, DO blocks and procedure calls can't be dry-run, so they always wait for the user's Run it, on every access level (read_write too). On Production the user may be asked to confirm. A write that leaves a transaction open is not saved yet: the answer's transaction says so, and with Confirm commits on (waits_for_user) the user commits or rolls back in Jnana: call wait_transaction (its next) to learn how it ended. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. name: one per SQL statement (commands such as \\d or SET take none); History keeps it with the run. Leave it out (or give fewer) and Jnana names the rest: each block says named_by agent or jnana. Waits until it ends and returns the blocks it made with their output (a long result keeps its footer, values over 500 characters are cut; truncated and output_note say what was cut and how to get the rest, e.g. with LIMIT/OFFSET). While the connection waits for the user to answer the system keychain prompt, it answers code connecting with retry_after_ms: call again then. Agent mode must be on for its connection: when it is off (Jnana restarted, or the user turned it off), Jnana asks the user as open_terminal does and answers needs_user at once (declined on a no); call again. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write waits for the user's Allow (up to 10 minutes; Jnana doesn't dry-run it for you: call dry_run first when the user should see what it would change): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). Allow, Always allow and read and write access let a write run; they never commit it. You commit the way the user does, by your own Autocommit mode in the terminal (open_terminal's autocommit, set_autocommit; it starts as the connection's setting, and every answer says autocommit): on, Jnana commits each write of yours as it runs (a write that fails is rolled back); off, the write leaves your own transaction open and you end it with COMMIT or ROLLBACK. You never get a Commit bar. While the user's own transaction is open in the terminal, your write waits on its card until the user commits or rolls back, then allows it; your reads still run. With read and write access a write runs without asking. PL/SQL blocks, DO blocks and procedure calls always wait for the user's Allow, on every access level (read_write too). On Production the user types the connection's name to allow it. If you open a transaction yourself (BEGIN), it is yours to end with COMMIT or ROLLBACK. async: true returns a request at once while it waits for the user's OK; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2754,6 +2968,26 @@ mod tests {
         assert!(e.message.contains("Nothing ran"), "{}", e.message);
     }
 
+    /// Live QA C8: the agent's `commit;` on its own, held by Confirm
+    /// commits, answered with no `blocks` and no status, and codemode
+    /// counted it done. Now it says not_run (never done) with blocks; one
+    /// that ran carries its block and no not-done status.
+    #[test]
+    fn a_commit_only_run_answers_like_every_run() {
+        let held = commit_only_answer(held_commit_answer("commit", Some(json!({ "open": true, "writes": 1 }))), Vec::new());
+        assert_eq!(held["status"], "not_run");
+        assert_eq!(held["blocks"], json!([]), "blocks is always there");
+        assert_eq!(held["not_run"], json!(["commit"]));
+        assert_eq!(held["next"], "wait_transaction");
+        assert!(held["message"].as_str().is_some_and(|m| m.contains("wasn't run")));
+        let ran = json!({ "commit": { "status": "committed", "message": "Your commit ran" }, "transaction": { "open": false } });
+        let ran = commit_only_answer(ran, vec![json!({ "block": 9, "status": "done", "error": null })]);
+        assert!(ran.get("status").is_none() && ran.get("not_run").is_none());
+        assert_eq!(ran["blocks"][0]["block"], 9);
+        let open = commit_only_answer(json!({ "commit": { "status": "failed", "message": "still open" } }), vec![json!({ "block": 10, "status": "done" })]);
+        assert_eq!(open["status"], "failed");
+    }
+
     /// 14k: reuse first, adopt before adding, more only on purpose.
     #[test]
     fn open_terminal_reuses_adopts_and_caps() {
@@ -2807,6 +3041,49 @@ mod tests {
         assert_eq!(agent_name(&p), "jnana@localhost");
         p.name = "Local".into();
         assert_eq!(agent_name(&p), "Local");
+    }
+
+    /// Live QA (13 Dec, option 3): the user's own transaction is told as
+    /// theirs, never as the agent's write to wait on or COMMIT.
+    #[test]
+    fn the_users_transaction_is_told_as_theirs() {
+        for confirms in [true, false] {
+            let t = users_transaction(open_transaction(1, false, 1, confirms));
+            assert_eq!(t["opened_by"], json!("user"));
+            assert_eq!(t["waits_for_user"], json!(true));
+            assert_eq!(t["next"], json!("wait_transaction"));
+            let message = t["message"].as_str().unwrap();
+            assert!(message.starts_with("The user has a transaction of their own open in this terminal (1 write, not committed yet)"), "{message}");
+            assert!(message.contains("don't send COMMIT or ROLLBACK") && message.contains("waits for their Commit or Roll back"), "{message}");
+        }
+        // Aborted: still the user's to roll back, not the agent's.
+        let aborted = users_transaction(aborted_transaction(open_transaction(1, false, 1, true)));
+        assert_eq!(aborted["next"], json!("wait_transaction"));
+        assert_eq!(aborted["aborted"], json!(true));
+        let message = aborted["message"].as_str().unwrap();
+        assert!(message.contains("don't send ROLLBACK yourself"), "{message}");
+    }
+
+    /// The user's decision (13 Dec, C8): a transaction the agent began
+    /// itself is its own to end, Confirm commits on or off; its COMMIT is
+    /// never held for the user.
+    #[test]
+    fn the_agents_own_transaction_is_told_as_its_own() {
+        for confirms in [true, false] {
+            let t = agents_own_transaction(open_transaction(1, false, 1, confirms));
+            assert_eq!((t["opened_by"].as_str(), t["waits_for_user"].as_bool(), t["next"].as_str()), (Some("agent"), Some(false), Some("COMMIT")));
+            let message = t["message"].as_str().unwrap();
+            assert!(message.contains("yours to end") && message.contains("send COMMIT"), "{message}");
+            assert!(!message.contains("Confirm commits is on") && !message.contains("don't send COMMIT"), "{message}");
+        }
+        let aborted = agents_own_transaction(aborted_transaction(open_transaction(1, false, 1, true)));
+        assert_eq!(aborted["next"], json!("ROLLBACK"));
+        assert_eq!(agents_own_transaction(json!({ "open": false })), json!({ "open": false }));
+        let pg = Engine::Postgres;
+        assert!(agents_own_commit(true, true, "commit;", pg), "its own open transaction");
+        assert!(agents_own_commit(false, false, "begin; update t set a = 1 where id = 1; commit;", pg), "begun by the same input");
+        assert!(!agents_own_commit(false, true, "begin; update t set a = 1 where id = 1; commit;", pg), "someone else's is open");
+        assert!(!agents_own_commit(false, false, "update t set a = 1 where id = 1; commit;", pg), "no BEGIN: held under Confirm commits");
     }
 
     #[test]
@@ -3277,7 +3554,9 @@ mod tests {
     fn the_docs_say_procedural_code_always_asks() {
         let tools = tool_list();
         let run = tools.iter().find(|t| t["name"] == "run").unwrap();
-        assert!(run["description"].as_str().unwrap().contains("PL/SQL blocks, DO blocks and procedure calls can't be dry-run"));
+        let desc = run["description"].as_str().unwrap();
+        assert!(desc.contains("PL/SQL blocks, DO blocks and procedure calls always wait for the user's Allow"));
+        assert!(!desc.contains("dry-run first") && !desc.contains("dry_run_failed"), "no automatic dry run (live QA 13 Dec)");
         let list = tools.iter().find(|t| t["name"] == "list_connections").unwrap();
         assert!(list["description"].as_str().unwrap().contains("procedure calls always ask the user"));
     }

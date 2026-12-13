@@ -47,7 +47,7 @@ use std::rc::Rc;
 use gpui_kit::{App, ClickEvent, SharedString, Window};
 
 pub use agent_details::{AgentDetails, AgentTrigger, NAME_RULE};
-pub use agent_mark::AgentMark;
+pub use agent_mark::{AgentMark, YouMark};
 pub use allow_chip::AllowChip;
 pub use answer_facts::{AnswerFacts, AnswerText, Fact, FactLook};
 pub use confirm_popover::ConfirmPopover;

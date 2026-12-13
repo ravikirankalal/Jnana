@@ -14,7 +14,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// Whether `line` is one of the savepoint lines Jnana adds around a dry run
-/// (drawn faint, "added by Jnana").
+/// (drawn faded, "dry run by Jnana" / "rolled back by Jnana").
 pub(crate) fn is_savepoint_line(line: &str) -> bool {
     let (open, undo) = savepoint_wrap(Engine::Postgres, DRY_RUN_SAVEPOINT);
     let release = savepoint_release(Engine::Postgres, DRY_RUN_SAVEPOINT).unwrap_or_default();

@@ -298,6 +298,9 @@ pub struct RunFacts {
     /// "QaBot stopped code run c4 …"): shown while the agent is Active, 60 s
     /// (decision 18).
     pub ended: Option<(DateTime<Local>, String)>,
+    /// It completed with steps that didn't end done: its line is in the
+    /// warning tone (Phase 18 QA, bug 5).
+    pub ended_warns: bool,
 }
 
 /// Who ended a run, for its header line.
@@ -437,7 +440,7 @@ mod tests {
     #[test]
     fn a_code_run_header_names_the_agent_and_who_ended_it() {
         let base = status(&facts(AgentState::Idle, &[at(15, 0, 0)]), &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 1));
-        let mut run = RunFacts { id: "c4".into(), reason: "Check sizes".into(), steps: 3, waiting: None, live: true, ended: None };
+        let mut run = RunFacts { id: "c4".into(), reason: "Check sizes".into(), steps: 3, waiting: None, live: true, ended: None, ended_warns: false };
         let s = with_code_run(base.clone(), &run, "RaviBot", "Shop", at(15, 0, 1));
         assert_eq!((s.title.as_str(), s.detail.as_str()), ("RaviBot is running code", "Step 3 · Check sizes"));
         run.live = false;

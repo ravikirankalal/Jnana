@@ -13,10 +13,9 @@
 
 mod allow;
 mod approval;
-mod write_rows;
 mod code_run;
 mod collab;
-mod dry_undo;
+pub(crate) mod dry_undo;
 mod identity;
 mod last_agent;
 mod naming;
@@ -149,6 +148,8 @@ const OPEN_POLL: Duration = Duration::from_millis(50);
 const RUN_TICK: Duration = Duration::from_millis(100);
 /// How often the open transaction's age repaints.
 const TXN_TICK: Duration = Duration::from_secs(1);
+/// How long the result's copy button says "Copied as TSV" (phase 19).
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// How long the terminal's own connection may take to open (or its
 /// connection to connect first) before it fails with the reason; a wait
 /// for the keychain doesn't count. Under the agent tools' 30 s so an
@@ -264,8 +265,8 @@ impl ConfirmBy {
             (ConfirmAnswer::RunAnyway, ConfirmBy::Key) => "Run anyway · you, Enter on the focused Run anyway button",
             (ConfirmAnswer::RunAnyway, _) => "Run anyway · you, button",
             (ConfirmAnswer::Esc, ConfirmBy::Esc) => "Not run · Esc",
-            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · Cancel button",
-            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · Enter on the focused Cancel button",
+            (ConfirmAnswer::Esc, ConfirmBy::Click) => "Not run · you chose Cancel",
+            (ConfirmAnswer::Esc, ConfirmBy::Key) => "Not run · you chose Cancel (Enter on it)",
             (ConfirmAnswer::Esc, ConfirmBy::OtherRun) => "Not run · you ran something else while Jnana asked",
             (ConfirmAnswer::Esc, ConfirmBy::Agent) => "Not run · the agent's stop left it",
         }
@@ -343,6 +344,11 @@ pub struct TerminalTab {
     /// psql: text typed before a meta-command goes back to the prompt.
     put_back: Option<String>,
     copy_format: CopyFormat,
+    /// Phase 19: TSV and CSV copy with their header row (the menu's toggle).
+    copy_header: bool,
+    /// The result just copied with its button or ⌘C: its block, when, and
+    /// the format, for "Copied as TSV" (1.5 s).
+    copied: Option<(u64, std::time::Instant, CopyFormat)>,
     copy_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     search: Option<(Entity<HistorySearch>, Subscription)>,
     /// The last finished run: mark, time, when.
@@ -365,6 +371,14 @@ pub struct TerminalTab {
     /// The block whose statement opened the transaction: the commit gate
     /// sits under it (board 6.2).
     txn_block: Option<u64>,
+    /// The Commit bar's Commit (`true`) or Roll back (`false`) the next
+    /// block runs, for its joined line's note (canvas P12–P14): "your
+    /// Commit" rather than "typed by you".
+    end_by_bar: Option<bool>,
+    /// Phase 19 (canvas P8, P25, WR1–WR2): each agent's own Autocommit
+    /// mode here, by its name, once it set one (`open_terminal`'s
+    /// `autocommit`, `set_autocommit`); until then the connection's.
+    agent_autocommit: HashMap<String, bool>,
     /// Repaints the running time and the transaction's age while either
     /// shows.
     ticking: bool,
@@ -498,6 +512,8 @@ impl TerminalTab {
             last_confirm: None,
             put_back: None,
             copy_format: CopyFormat::default(),
+            copy_header: true,
+            copied: None,
             copy_menu: None,
             search: None,
             last_run: None,
@@ -509,6 +525,8 @@ impl TerminalTab {
             renaming: None,
             suggest: suggest_ui::PromptSuggest::default(),
             txn_block: None,
+            end_by_bar: None,
+            agent_autocommit: HashMap::new(),
             ticking: false,
             // A restored terminal keeps its own; a new one starts from
             // Preferences › Terminal.
@@ -866,9 +884,23 @@ impl TerminalTab {
                 None
             } else {
                 // Jnana's automatic COMMIT for the agent credits Jnana.
+                // Phase 19 (live QA, 13 Dec): the COMMIT Jnana added after
+                // an allowed write credits Jnana and your Allow, and an agent
+                // is named as the margin names it (Qa19Bot, not its client).
+                let added_commit = |b: &Block| b.agent.as_ref().is_some_and(|a| a.added.iter().any(|s| collab::sql_key(s) == collab::sql_key("COMMIT;")));
                 self.blocks.last().map(|b| match b.run_by {
                     _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
-                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into()),
+                    // Phase 19 (canvas P8, P25): Jnana commits an agent's
+                    // write only under the agent's Autocommit, and says so
+                    // (the same source as its COMMIT line's comment).
+                    block::RunBy::Agent if committed && added_commit(b) => {
+                        let agent = b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into());
+                        match b.agent.as_ref().and_then(|a| a.autocommit) {
+                            Some(true) => block::autocommit_end_by(&agent),
+                            _ => format!("Jnana, for {agent}"),
+                        }
+                    }
+                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into()),
                     block::RunBy::Jnana => "Jnana".into(),
                     block::RunBy::You | block::RunBy::Assisted => "you".into(),
                 })
@@ -888,6 +920,15 @@ impl TerminalTab {
                 let after = self.txn_block.and_then(|b| self.blocks.iter().rev().find(|x| x.id >= b)).or(self.blocks.last()).map(|b| b.id);
                 let at = chrono::Local::now().format("%H:%M").to_string();
                 self.memory.note_auto_rolled_back(after, *cause, *statements, *rows_changed, limit, &at);
+                // Canvas TX4: after one write of yours, Jnana's ROLLBACK
+                // joins its block (the note above then isn't drawn again).
+                if self.collab.held_write.is_none() && self.commit_waiter.is_none() {
+                    let note = format!("rolled back by Jnana · {} · {}", last_agent::auto_rollback_why(*cause, limit), chrono::Local::now().format("%H:%M:%S"));
+                    let out = self.client_lines_for("ROLLBACK");
+                    if let Some((joined, folded)) = block::join_jnana_rollback(&mut self.blocks, &note, out, self.engine) {
+                        self.refer_to(joined, &folded.into_iter().collect::<Vec<_>>());
+                    }
+                }
                 self.commit_waiter = None;
                 self.save(cx);
                 cx.notify();
@@ -1468,6 +1509,9 @@ impl TerminalTab {
     fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
         let has_text_selection = !self.editor.read(cx).selected_text().to_string().is_empty();
         match self.selected {
+            // Phase 19: a block with a result copies it at once in the
+            // chosen format, as the result's ⎘ does.
+            Some(ix) if !has_text_selection && self.blocks.get(ix).is_some_and(Block::has_result) => self.copy_result(ix, cx),
             Some(ix) if !has_text_selection => self.open_copy_menu(ix, None, window, cx),
             _ => cx.propagate(),
         }
@@ -1479,9 +1523,48 @@ impl TerminalTab {
         if let CopyPart::Result(f) | CopyPart::Both(f) = part {
             self.copy_format = f;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(block.copy(part)));
+        cx.write_to_clipboard(ClipboardItem::new_string(block.copy_with(part, self.copy_header)));
         self.copy_menu = None;
         cx.notify();
+    }
+
+    /// The result's ⎘ (phase 19): copies block `ix`'s result in the chosen
+    /// format; the button says "Copied as TSV" for 1.5 s.
+    pub fn copy_result(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let format = self.copy_format;
+        self.copy(ix, CopyPart::Result(format), cx);
+        let Some(id) = self.blocks.get(ix).map(|b| b.id) else { return };
+        self.copied = Some((id, std::time::Instant::now(), format));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |t, cx| {
+                if t.copied.is_some_and(|(b, at, _)| b == id && at.elapsed() >= COPIED_FOR) {
+                    t.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The format the result's ⎘ copies in; Include header row.
+    pub fn set_copy_format(&mut self, format: CopyFormat, cx: &mut Context<Self>) {
+        self.copy_format = format;
+        cx.notify();
+    }
+
+    pub fn copy_header(&self) -> bool {
+        self.copy_header
+    }
+
+    pub fn toggle_copy_header(&mut self, cx: &mut Context<Self>) {
+        self.copy_header = !self.copy_header;
+        cx.notify();
+    }
+
+    /// Block `id`'s result was just copied: in which format.
+    pub fn just_copied(&self, id: u64) -> Option<CopyFormat> {
+        self.copied.filter(|(b, at, _)| *b == id && at.elapsed() < COPIED_FOR).map(|(.., f)| f)
     }
 
     pub fn copy_format(&self) -> CopyFormat {
@@ -1554,7 +1637,56 @@ impl TerminalTab {
 
     /// Commit or Roll back the open transaction (the gate's buttons).
     pub fn end_transaction(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_running = self.running.is_some();
         self.submit(if commit { "COMMIT;" } else { "ROLLBACK;" }, window, cx);
+        // Its block may join the write's (canvas P12): said as the bar's.
+        if !was_running && self.running.is_some() {
+            self.end_by_bar = Some(commit);
+        }
+    }
+
+    /// Canvas P12–P14: the block `id` that just ended your one-write
+    /// transaction (COMMIT or ROLLBACK, typed or the bar's) joins the
+    /// write's block, with its BEGIN when you typed one. Also while an
+    /// agent waits on it (live check: the waiting bar's Roll back made a
+    /// block of its own): the bar shows only then, so its buttons always
+    /// end a transaction an agent waits on.
+    fn join_txn_end(&mut self, id: u64, by_bar: Option<bool>, cx: &mut Context<Self>) {
+        if self.blocks.last().map(|b| b.id) != Some(id) {
+            return;
+        }
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        // An agent's own COMMIT or ROLLBACK (canvas P14): sent by it.
+        let agent = self.blocks.last().filter(|b| b.run_by == block::RunBy::Agent).and_then(|b| b.agent.as_ref()).map(|a| a.shown_name().to_string());
+        let note = end_note(agent.as_deref(), by_bar, &now);
+        let end_ix = self.blocks.len() - 1;
+        if let Some((joined, folded)) = block::join_txn_end(&mut self.blocks, end_ix, &note, self.engine) {
+            self.refer_to(joined, &folded);
+            self.save(cx);
+        }
+    }
+
+    /// After blocks `folded` joined block `joined`: what pointed at them
+    /// points at it (the gate's block, the answers and notes after them);
+    /// the selection goes.
+    fn refer_to(&mut self, joined: u64, folded: &[u64]) {
+        let moved = |id: &mut u64| {
+            if folded.contains(id) {
+                *id = joined;
+            }
+        };
+        if let Some(id) = self.txn_block.as_mut() {
+            moved(id);
+        }
+        for (after, _) in &mut self.collab.answers {
+            if let Some(id) = after.as_mut() {
+                moved(id);
+            }
+        }
+        if let Some(id) = self.memory.rolled_back.as_mut().and_then(|r| r.after.as_mut()) {
+            moved(id);
+        }
+        self.selected = None;
     }
 
     /// The agent's stop (or its dry run's undo) leaves the question: not run.
@@ -1636,6 +1768,49 @@ impl TerminalTab {
     pub fn txn_writers(&self) -> (Option<String>, bool) {
         let Some(from) = self.txn_block else { return (None, false) };
         writers(self.blocks.iter().filter(|b| b.id >= from), self.engine)
+    }
+
+    /// The agent whose own transaction is open here: it began it on
+    /// purpose (its BEGIN / START TRANSACTION), or its write opened it with
+    /// its Autocommit off, and you wrote nothing in it. The user's decision
+    /// (13 Dec): it is the agent's to end, Confirm commits or not: no
+    /// Commit bar for it, its COMMIT or ROLLBACK runs.
+    pub fn agent_own_txn(&self) -> Option<String> {
+        let from = self.txn_block?;
+        agent_began(self.blocks.iter().filter(|b| b.id >= from), self.engine)
+    }
+
+    /// Agent `agent`'s Autocommit mode in this terminal (phase 19): the
+    /// one it set, else the connection's (Autocommit ticked, that is
+    /// Confirm commits off). Never the user's runs' mode.
+    pub fn agent_autocommit(&self, agent: &str, cx: &App) -> bool {
+        let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
+        autocommit_of(&self.agent_autocommit, agent, confirms)
+    }
+
+    /// The terminal's own agent's Autocommit mode, for its strip and its
+    /// answers; `None` without one.
+    pub fn own_agent_autocommit(&self, cx: &App) -> Option<bool> {
+        self.agent.as_ref().map(|a| self.agent_autocommit(&a.name, cx))
+    }
+
+    /// The agent sets its Autocommit mode here, from its next statement.
+    /// Refused (`Err`, the reason) while its own transaction is open: it
+    /// ends that first. The connection's setting and the user's prompt
+    /// checkbox are never changed.
+    pub fn set_agent_autocommit(&mut self, agent: &str, on: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(why) = autocommit_refusal(self.agent_own_txn().as_deref(), agent) {
+            return Err(why);
+        }
+        self.agent_autocommit.insert(agent.to_string(), on);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Whether `sql` (one input) begins a transaction on purpose before
+    /// anything else ends one: an agent's `BEGIN; …; COMMIT;` is its own.
+    pub fn input_begins_txn(sql: &str, engine: jnana_db::Engine) -> bool {
+        engine != jnana_db::Engine::Oracle && jnana_db::sql::split_statements(sql, engine).iter().any(|s| begins_txn(s.trim()))
     }
 
     /// Run anyway, after the gate asked (as the button's click).
@@ -1920,6 +2095,23 @@ impl TerminalTab {
         self.blocks.iter_mut().find(|b| b.id == id)
     }
 
+    /// Block `id`, or the block it was folded into (canvas P12–P14): every
+    /// lookup of a block by the number an agent, Activity or the Agent page
+    /// was given goes through here.
+    pub fn block_by_id(&self, id: u64) -> Option<&Block> {
+        block::find_block(&self.blocks, id).map(|ix| &self.blocks[ix])
+    }
+
+    /// The index of [`Self::block_by_id`]'s block.
+    pub fn block_index(&self, id: u64) -> Option<usize> {
+        block::find_block(&self.blocks, id)
+    }
+
+    /// [`Self::block_by_id`], to change it (annotate, rename, show as).
+    pub(crate) fn block_by_id_mut(&mut self, id: u64) -> Option<&mut Block> {
+        block::find_block(&self.blocks, id).map(|ix| &mut self.blocks[ix])
+    }
+
     /// Phase 18 (13): keeps the transcript's foot in view only when the
     /// user was already there, within one line of it, as a terminal does.
     /// Scrolled up to read, the view stays put while output arrives. The
@@ -1934,6 +2126,16 @@ impl TerminalTab {
     /// ↵, typing and ⌘↓.
     pub(crate) fn reveal_foot(&self) {
         self.scroll.scroll_to_bottom();
+    }
+
+    /// The status bar's "Transaction open" for this terminal (canvas P1,
+    /// TX1): no Commit bar for your own transaction, so it scrolls to the
+    /// prompt, whose margin says what the transaction holds, and focuses
+    /// it to type COMMIT; or ROLLBACK;.
+    pub fn show_transaction(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_foot();
+        self.focus_prompt(window, cx);
+        cx.notify();
     }
 
     fn push_lines(&mut self, id: u64, lines: Vec<Line>, outcome: Mark, cx: &mut Context<Self>) {
@@ -1962,9 +2164,15 @@ impl TerminalTab {
             b.elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
         }
         self.end_block(id, mark, cx);
+        // Canvas P12–P14: your one-write transaction's end joins its block.
+        let by_bar = self.end_by_bar.take();
+        if mark == Mark::Ok {
+            self.join_txn_end(id, by_bar, cx);
+        }
         // The gate sits under the block that opened the transaction.
         match self.txn(cx) {
-            Some(_) if self.txn_block.is_none() => self.txn_block = Some(id),
+            // (The block's own id, unless it just joined another.)
+            Some(_) if self.txn_block.is_none() => self.txn_block = Some(if self.blocks.iter().any(|b| b.id == id) { id } else { self.blocks.last().map_or(id, |b| b.id) }),
             Some(_) => {}
             None => self.txn_block = None,
         }
@@ -1997,17 +2205,8 @@ impl TerminalTab {
         if waited {
             self.auto_commit_after(id, mark == Mark::Ok, window, cx);
         }
-        // Always allow my commits: your own statements' transaction commits
-        // when your input ends, on a visible line. Not a transaction you
-        // began yourself (BEGIN, START TRANSACTION): that one is yours to end.
-        if !waited
-            && mark == Mark::Ok
-            && self.allowances.your_commits
-            && self.blocks.iter().find(|b| b.id == id).is_some_and(|b| matches!(b.run_by, block::RunBy::You | block::RunBy::Assisted))
-            && !self.began_txn()
-        {
-            self.commit_automatically(None, window, cx);
-        }
+        // 13 Dec: "Always allow my commits" is gone from the terminal; the
+        // prompt's Autocommit checkbox (Confirm commits off) is the switch.
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
         }
@@ -2083,7 +2282,9 @@ impl TerminalTab {
                     return Attach::Ready(s);
                 }
                 last_agent::AgentAttach::Refuse => {
-                    let name = self.agent_name().unwrap_or("The agent").to_string();
+                    // Its registered name (Qa19Bot), not its client's
+                    // (live QA 13 Dec).
+                    let name = self.agent_display_name().unwrap_or_else(|| "The agent".to_string());
                     return Attach::Failed(last_agent::agent_refused_text(&name));
                 }
                 last_agent::AgentAttach::Reopen => {
@@ -2110,6 +2311,34 @@ impl TerminalTab {
         }
         self.ensure_open(cx);
         if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }
+    }
+
+    /// What the engine's client prints for `sql` ending well with no rows
+    /// ("ROLLBACK" in psql, "Rollback complete." in SQL*Plus): the lines of
+    /// a statement Jnana sent outside a block (QA Run 3, B9: its automatic
+    /// rollback).
+    fn client_lines_for(&self, sql: &str) -> Vec<Line> {
+        let r = StatementResult {
+            sql: sql.to_string(),
+            outcome: Outcome::Affected(0),
+            elapsed: std::time::Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: jnana_db::StatementKind::Write,
+            warnings: 0,
+            sent: None,
+        };
+        let mut prev = None;
+        self.console
+            .format_lines(&r, false)
+            .into_iter()
+            .map(|l| {
+                let role = l.role;
+                let line = messages::result_line(l, false, prev);
+                prev = Some(role);
+                line
+            })
+            .collect()
     }
 
     /// Writes a statement's result into block `id`, with what follows it
@@ -2721,13 +2950,13 @@ fn begins_txn(stmt: &str) -> bool {
 }
 
 /// Which Always allow the Commit bar offers for a transaction written by
-/// `agent` and/or `you`: `Some(Some(name))` the agent's commits,
-/// `Some(None)` yours, `None` when both wrote (it always asks) or no one
-/// did.
+/// `agent` and/or `you`: `Some(Some(name))` the agent's commits; `None`
+/// when you wrote (13 Dec: "Always allow my commits" is gone; the
+/// prompt's Autocommit checkbox is the one switch for your commits), when
+/// both wrote (it always asks) or no one did.
 fn commit_always(agent: Option<String>, you: bool) -> Option<Option<String>> {
     match (agent, you) {
         (Some(name), false) => Some(Some(name)),
-        (None, true) => Some(None),
         _ => None,
     }
 }
@@ -2742,7 +2971,7 @@ fn commit_always_copy(agent: Option<&str>, connection: &str, production: bool) -
     let tip = match (production, agent) {
         (true, _) => "Production asks every time. Always allow never covers it, for writes or commits.".to_string(),
         (false, Some(a)) => format!(
-            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Always allow my commits). A transaction with your writes in it still waits for you."
+            "Commit this, and let {a} commit its own transactions on {connection} without asking. Your own commits are separate (Autocommit, at the prompt). A transaction with your writes in it still waits for you."
         ),
         (false, None) => format!(
             "Commit this, and commit your own transactions on {connection} without asking. An agent's commits are separate. A transaction with an agent's writes in it still waits for you."
@@ -2767,6 +2996,57 @@ fn writers<'a>(blocks: impl Iterator<Item = &'a crate::Block>, engine: jnana_db:
         }
     }
     (agent, you)
+}
+
+/// The note on a joined end (canvas P12–P14): the agent's own "sent by
+/// Qa19Bot · 16:31:00", the Commit bar's "your Commit · …" / "your Roll
+/// back · …", else "typed by you · …".
+fn end_note(agent: Option<&str>, by_bar: Option<bool>, now: &str) -> String {
+    match (agent, by_bar) {
+        (Some(name), _) => format!("sent by {name} · {now}"),
+        (None, Some(true)) => format!("your Commit · {now}"),
+        (None, Some(false)) => format!("your Roll back · {now}"),
+        (None, None) => format!("typed by you · {now}"),
+    }
+}
+
+/// The name the Commit bar's waiting line gives `waiter`: the terminal's
+/// own agent by its registered name (`display`) when `waiter` is its
+/// client's (`client`), as the status bar says it.
+fn waiter_name(waiter: &str, client: Option<&str>, display: Option<&str>) -> String {
+    match (client, display) {
+        (Some(c), Some(d)) if c == waiter && !d.is_empty() => d.to_string(),
+        _ => waiter.to_string(),
+    }
+}
+
+/// An agent's Autocommit mode from the ones set (`set`, by agent name):
+/// its own, else the connection's (`confirms`: Confirm commits on, that
+/// is Autocommit unticked).
+fn autocommit_of(set: &HashMap<String, bool>, agent: &str, confirms: bool) -> bool {
+    set.get(agent).copied().unwrap_or(!confirms)
+}
+
+/// Why agent `agent` can't change its Autocommit mode now: its own
+/// transaction (`own`, whose it is) is open.
+fn autocommit_refusal(own: Option<&str>, agent: &str) -> Option<String> {
+    (own == Some(agent)).then(|| "your own transaction is open here: send COMMIT or ROLLBACK first, then change Autocommit".to_string())
+}
+
+/// [`TerminalTab::agent_own_txn`] over the blocks since the transaction
+/// opened: the first one that begins it on purpose, or that wrote in it
+/// with the agent's Autocommit off (phase 19), is an agent's (not a dry
+/// run), and none of yours wrote in it.
+fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + Clone, engine: jnana_db::Engine) -> Option<String> {
+    if writers(blocks.clone(), engine).1 {
+        return None;
+    }
+    let begins = |b: &crate::Block| engine != jnana_db::Engine::Oracle && b.statements.iter().any(|s| begins_txn(s.trim()));
+    let manual = |b: &crate::Block| b.agent.as_ref().is_some_and(|a| a.manual_commit()) && b.statements.iter().any(|s| jnana_db::safety::is_write(s, engine));
+    let mut blocks = blocks;
+    let opener = blocks.find(|b| begins(b) || manual(b))?;
+    let agent = opener.agent.as_ref().filter(|a| !a.dry_run)?;
+    (opener.run_by == block::RunBy::Agent).then(|| agent.name.clone())
 }
 
 /// Phase 18 (13): whether the view at `offset` (scrolled `-offset` from the
@@ -3165,11 +3445,10 @@ mod tests {
     #[test]
     fn the_commit_bar_offers_always_allow_to_the_only_writer() {
         assert_eq!(commit_always(Some("Claude Code".into()), false), Some(Some("Claude Code".into())));
-        assert_eq!(commit_always(None, true), Some(None));
+        assert_eq!(commit_always(None, true), None, "yours: the prompt's Autocommit checkbox, not the bar");
         assert_eq!(commit_always(Some("Claude Code".into()), true), None, "both wrote: it always asks");
         assert_eq!(commit_always(None, false), None);
         assert_eq!(commit_always_copy(Some("Claude Code"), "Staging", false).0, "Always allow Claude Code's commits");
-        assert_eq!(commit_always_copy(None, "Staging", false).0, "Always allow my commits");
         assert!(commit_always_copy(None, "Staging", true).1.starts_with("Production asks every time."));
     }
 
@@ -3194,6 +3473,7 @@ mod tests {
                     confirmed: None,
                     code_run: None,
                     display: None,
+                    autocommit: None,
                 });
             }
             b
@@ -3205,6 +3485,65 @@ mod tests {
         assert_eq!(writers([&agent, &read].into_iter(), pg), (Some("Claude Code".into()), false));
         assert_eq!(writers([&dry, &mine].into_iter(), pg), (None, true), "a dry run never counts");
         assert_eq!(writers([&agent, &mine].into_iter(), pg), (Some("Claude Code".into()), true));
+        // The user's decision (13 Dec, C8): a transaction the agent began
+        // with its own BEGIN is the agent's to end, unless you wrote in it.
+        let begin = block(5, "begin", block::RunBy::Agent, false);
+        let your_begin = block(6, "BEGIN", block::RunBy::You, false);
+        assert_eq!(agent_began([&begin, &agent, &read].into_iter(), pg), Some("Claude Code".into()));
+        assert_eq!(agent_began([&begin, &agent, &mine].into_iter(), pg), None, "your write makes it shared: yours to end");
+        assert_eq!(agent_began([&your_begin, &agent].into_iter(), pg), None, "you began it");
+        assert_eq!(agent_began([&agent, &read].into_iter(), pg), None, "no BEGIN: Jnana's or Confirm commits' transaction");
+        assert_eq!(agent_began([&begin, &agent].into_iter(), Engine::Oracle), None, "Oracle's BEGIN is a block");
+        assert!(TerminalTab::input_begins_txn("begin; update t set a = 1 where id = 1; commit;", pg));
+        assert!(TerminalTab::input_begins_txn("START TRANSACTION;\nDELETE FROM t WHERE id = 1;\nCOMMIT;", Engine::MySql));
+        assert!(!TerminalTab::input_begins_txn("update t set a = 1 where id = 1; commit;", pg));
+
+        // Phase 19: a write with the agent's Autocommit off opens its own
+        // transaction (no Commit bar, its COMMIT ends it), on Oracle too.
+        let mut manual = block(7, "UPDATE t SET a = 3 WHERE id = 1", block::RunBy::Agent, false);
+        manual.agent.as_mut().unwrap().autocommit = Some(false);
+        assert_eq!(agent_began([&manual, &read].into_iter(), pg), Some("Claude Code".into()));
+        assert_eq!(agent_began([&manual].into_iter(), Engine::Oracle), Some("Claude Code".into()));
+        assert_eq!(agent_began([&manual, &mine].into_iter(), pg), None, "your write makes it yours to end");
+        let mut auto = manual.clone();
+        auto.agent.as_mut().unwrap().autocommit = Some(true);
+        assert_eq!(agent_began([&auto].into_iter(), pg), None, "Autocommit on: Jnana's COMMIT ends it");
+    }
+
+    /// Live check: the waiting bar names the agent by its registered name,
+    /// never its client's.
+    #[test]
+    fn the_waiting_bar_names_the_agent() {
+        assert_eq!(waiter_name("Claude Code", Some("Claude Code"), Some("Qa19Bot")), "Qa19Bot");
+        assert_eq!(waiter_name("Qa19Bot", Some("Claude Code"), Some("Qa19Bot")), "Qa19Bot");
+        assert_eq!(waiter_name("Codex", Some("Claude Code"), Some("Qa19Bot")), "Codex", "another agent keeps its name");
+        assert_eq!(waiter_name("Claude Code", Some("Claude Code"), None), "Claude Code", "no registered name yet");
+    }
+
+    /// Live check: the waiting bar's Commit and Roll back join the one
+    /// write as "your Commit · time" / "your Roll back · time".
+    #[test]
+    fn the_bars_end_notes_say_yours() {
+        assert_eq!(end_note(None, Some(false), "19:05:58"), "your Roll back · 19:05:58");
+        assert_eq!(end_note(None, Some(true), "19:05:58"), "your Commit · 19:05:58");
+        assert_eq!(end_note(None, None, "19:05:58"), "typed by you · 19:05:58");
+        assert_eq!(end_note(Some("Qa19Bot"), None, "19:05:58"), "sent by Qa19Bot · 19:05:58");
+    }
+
+    /// Phase 19: each agent's Autocommit starts as the connection's
+    /// setting, is its own once set, and can't change while its own
+    /// transaction is open.
+    #[test]
+    fn an_agents_autocommit_starts_from_the_connection() {
+        let mut set = HashMap::new();
+        assert!(autocommit_of(&set, "Claude Code", false), "Confirm commits off: Autocommit");
+        assert!(!autocommit_of(&set, "Claude Code", true), "Confirm commits on: manual commit");
+        set.insert("Claude Code".to_string(), false);
+        assert!(!autocommit_of(&set, "Claude Code", false), "its own, whatever the connection's");
+        assert!(autocommit_of(&set, "Codex", false), "another agent keeps the connection's");
+        assert!(autocommit_refusal(Some("Claude Code"), "Claude Code").is_some_and(|m| m.contains("COMMIT or ROLLBACK first")));
+        assert_eq!(autocommit_refusal(Some("Codex"), "Claude Code"), None);
+        assert_eq!(autocommit_refusal(None, "Claude Code"), None);
     }
 
     #[test]
@@ -3247,7 +3586,8 @@ mod tests {
         assert_eq!(ConfirmBy::Click.line(RunAnyway), "Run anyway · you, button");
         assert_eq!(ConfirmBy::Key.line(RunAnyway), "Run anyway · you, Enter on the focused Run anyway button");
         assert_eq!(ConfirmBy::Esc.line(Esc), "Not run · Esc");
-        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · Cancel button");
+        assert_eq!(ConfirmBy::Click.line(Esc), "Not run · you chose Cancel");
+        assert_eq!(ConfirmBy::Key.line(Esc), "Not run · you chose Cancel (Enter on it)");
         assert_eq!(ConfirmBy::OtherRun.line(Esc), "Not run · you ran something else while Jnana asked");
         assert_eq!(ConfirmBy::Agent.line(Esc), "Not run · the agent's stop left it");
         // Every way of leaving it says Not run; only the button says Run anyway.

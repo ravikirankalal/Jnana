@@ -153,7 +153,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
         if let Some(lost) = &lost {
             notes.push(lost_note(lost, &handle, &connection_name));
         }
-        let last = t.blocks().last().map(|b| json!({ "name": b.name(), "sql": b.input, "status": format!("{:?}", b.mark).to_lowercase() }));
+        let last = t.blocks().last().map(|b| json!({ "name": b.name(), "sql": b.input, "status": if b.denied { "declined".to_string() } else { format!("{:?}", b.mark).to_lowercase() } }));
         let mut entry = json!({
             "handle": handle,
             "id": tab.entity_id().as_u64(),
@@ -162,7 +162,7 @@ pub(crate) fn answer(client: ClientId, token: &str, t: &Target, cx: &mut App) ->
             "blocks": t.blocks().len(),
             "last_block": last,
             "running": t.is_running(),
-            "transaction": super::tools::transaction_of(t.session_key(), connection, cx).unwrap_or_else(|| json!({ "open": false })),
+            "transaction": super::tools::transaction_in(t, cx).unwrap_or_else(|| json!({ "open": false })),
         });
         if let Some(lost) = lost {
             entry["transaction_lost"] = json!({ "writes": lost.writes });

@@ -17,6 +17,9 @@ use crate::AppIcon;
 
 enum Sub {
     Plain(SharedString),
+    /// A plain line in a tone: a run that completed with steps that
+    /// didn't end done (Phase 18 QA, bug 5).
+    Toned(SharedString, Tone),
     Link(LinkButton),
 }
 
@@ -123,6 +126,14 @@ impl StatusHeader {
     }
 
     /// Where it waits for the user ("Step 7 · a question in Terminal 2 ›").
+    /// The line under the title in `tone` (Warning: "Code run c36
+    /// completed · 4 steps (3 done, 1 failed)").
+    pub fn sub_toned(mut self, sub: impl Into<SharedString>, tone: Tone) -> Self {
+        let sub: SharedString = sub.into();
+        self.sub = (!sub.is_empty()).then_some(Sub::Toned(sub, tone));
+        self
+    }
+
     pub fn sub_link(mut self, link: LinkButton) -> Self {
         self.sub = Some(Sub::Link(link));
         self
@@ -181,6 +192,7 @@ impl RenderOnce for StatusHeader {
         });
         let sub = self.sub.map(|sub| match sub {
             Sub::Plain(text) => words(text).id(id("sub")).text_xs().text_color(theme.muted_foreground).into_any_element(),
+            Sub::Toned(text, tone) => words(text).id(id("sub")).text_xs().text_color(tone.fg(cx)).into_any_element(),
             Sub::Link(link) => link.into_any_element(),
         });
         v_flex()

@@ -291,8 +291,8 @@ pub(crate) fn primary_label(ticked: bool) -> &'static str {
 pub(crate) fn level_detail(access: AgentAccess) -> &'static str {
     match access {
         AgentAccess::ReadOnly | AgentAccess::None => "It can only read here.",
-        AgentAccess::AskWrites => "Reads run; each write waits for your OK, with a dry run.",
-        AgentAccess::ReadWrite => "Each write is dry-run first and runs only if the dry run works; PL/SQL blocks, DO blocks and procedure calls always ask you.",
+        AgentAccess::AskWrites => "Reads run; each write waits for your Allow.",
+        AgentAccess::ReadWrite => "Writes run without asking; PL/SQL blocks, DO blocks and procedure calls always ask you.",
     }
 }
 
@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(c.says, "Claude Code says");
         assert_eq!(c.reason.as_deref(), Some("“To find the orders stuck in pending since Friday”"));
         assert_eq!(c.lead, "Turn on agent mode for Staging orders?");
-        assert_eq!((c.level, c.level_detail), ("Ask before writes", "Reads run; each write waits for your OK, with a dry run."));
+        assert_eq!((c.level, c.level_detail), ("Ask before writes", "Reads run; each write waits for your Allow."));
         assert_eq!(WATCH, ("You can watch it", "Every step is listed on the Agent page with its reason."));
         assert_eq!(until(false), "Until you turn it off or quit Jnana");
         assert_eq!(until(true), "Until you turn it off. Always allow brings it back after a restart.");
@@ -642,7 +642,7 @@ mod tests {
         assert_eq!((prod.level, prod.level_detail), ("Read only", "It can only read here."));
         assert_eq!(
             level_detail(AgentAccess::ReadWrite),
-            "Each write is dry-run first and runs only if the dry run works; PL/SQL blocks, DO blocks and procedure calls always ask you."
+            "Writes run without asking; PL/SQL blocks, DO blocks and procedure calls always ask you."
         );
 
         let plain = dialog_copy("Claude Code", "", "x", "Local Postgres", None, AgentAccess::ReadWrite, ask);

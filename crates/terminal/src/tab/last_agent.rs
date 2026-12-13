@@ -49,8 +49,21 @@ pub(crate) fn rolled_back_text(when: RolledBackWhen, writes: usize) -> String {
 /// without the user: "Rolled back automatically · left open 5 minutes · 1
 /// row change undone · 15:58". `limit`: the auto-rollback time (Timeout).
 pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usize, rows: u64, limit: Option<std::time::Duration>, at: &str) -> String {
+    let why = auto_rollback_why(cause, limit);
+    let undone = match (rows, writes) {
+        (0, 0) => None,
+        (0, w) => Some(format!("{} undone", plural(w as u64, "write"))),
+        (r, _) => Some(format!("{} undone", plural(r, "row change"))),
+    };
+    let at = Some(at.to_string()).filter(|a| !a.is_empty());
+    ["Rolled back automatically".to_string()].into_iter().chain(Some(why)).chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
+}
+
+/// Why Jnana (or the server) rolled a transaction back: "left open 5
+/// minutes", "the connection's session ended"…
+pub(crate) fn auto_rollback_why(cause: jnana_db::RollbackCause, limit: Option<std::time::Duration>) -> String {
     use jnana_db::RollbackCause as C;
-    let why = match cause {
+    match cause {
         C::Timeout => match limit.map(|d| d.as_secs()) {
             Some(s) if s >= 60 && s % 60 == 0 => format!("left open {}", plural(s / 60, "minute")),
             Some(s) if s > 0 => format!("left open {}", plural(s, "second")),
@@ -60,14 +73,7 @@ pub(crate) fn auto_rolled_back_text(cause: jnana_db::RollbackCause, writes: usiz
         C::Server => "the server rolled it back".to_string(),
         C::Failed => "a statement in it failed".to_string(),
         C::User => "you rolled it back".to_string(),
-    };
-    let undone = match (rows, writes) {
-        (0, 0) => None,
-        (0, w) => Some(format!("{} undone", plural(w as u64, "write"))),
-        (r, _) => Some(format!("{} undone", plural(r, "row change"))),
-    };
-    let at = Some(at.to_string()).filter(|a| !a.is_empty());
-    ["Rolled back automatically".to_string()].into_iter().chain(Some(why)).chain(undone).chain(at).collect::<Vec<_>>().join(" · ")
+    }
 }
 
 fn plural(n: u64, word: &str) -> String {
@@ -150,7 +156,7 @@ pub(crate) fn agent_attach(session_agent: Option<&jnana_db::AgentSession>, agent
 /// The refusal when an agent can't run in the user's open transaction.
 pub(crate) fn agent_refused_text(name: &str) -> String {
     format!(
-        "{name} can't run here yet: this terminal's connection was opened before {name} took it back, and a transaction is open on it. Commit or roll back, then {name} runs with its own access."
+        "{name} can't run here yet: this terminal's connection doesn't carry {name}'s access, and a transaction is open on it. Commit or roll back, then {name} runs with its own access."
     )
 }
 

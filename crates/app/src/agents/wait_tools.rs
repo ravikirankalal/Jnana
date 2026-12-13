@@ -588,8 +588,9 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     let (step, ix) = super::collab_tools::begin_step(&tab, RunBy::Agent, "Waiting for your Commit or Roll back", &reason, AgentState::WaitingCommit(title.clone()), cx);
     super::record::claim_tab(args, &tab, ix, cx);
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
-    // while this call waits.
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "The agent".into());
+    // while this call waits: its registered name (Qa19Bot), as the status
+    // bar says it, never its client's (live check: "Claude Code").
+    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "The agent".into());
     // Its commits always allowed here (and only its writes in it): the tab
     // commits by itself, with its visible line, instead of waiting.
     cx.update(|cx| super::allow::sync_tab(&tab, cx));

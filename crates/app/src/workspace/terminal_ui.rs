@@ -180,7 +180,9 @@ impl Workspace {
     }
 
     /// Brings terminal `tab` to the front and focuses its prompt (the
-    /// automation driver's focus_terminal).
+    /// automation driver's focus_terminal). Built only with the driver
+    /// (debug builds), its one caller.
+    #[cfg(all(debug_assertions, unix))]
     pub(crate) fn focus_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         self.select_terminal(tab, window, cx);
         tab.update(cx, |t, cx| t.focus_prompt(window, cx));
@@ -404,10 +406,16 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(n, tab)| {
-                // An agent's terminal carries the agent's name.
+                // An agent's terminal carries the agent's registered name
+                // (live QA 13 Dec: the strip showed the program's, "Claude
+                // Code · Terminal 5", while the Agent page said Qa19Bot).
                 let is_agent = tab.read(cx).agent().is_some();
                 let title = match tab.read(cx).agent() {
-                    Some(a) => SharedString::from(format!("{} · {}", a.name, terminal_title(n))),
+                    Some(a) => {
+                        let t = tab.read(cx);
+                        let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
+                        SharedString::from(format!("{name} · {}", terminal_title(n)))
+                    }
                     None => terminal_title(n),
                 };
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();

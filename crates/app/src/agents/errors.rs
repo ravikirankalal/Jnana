@@ -30,7 +30,7 @@ pub enum Code {
     BadArgs,
     /// More names than statements (14c).
     NamesExtra,
-    /// The user said no (Don't run, Not now, Don't allow).
+    /// The user said no (Don't run, Not now, Deny).
     Declined,
     /// A run or wait passed its time.
     Timeout,

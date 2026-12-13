@@ -29,6 +29,17 @@ pub(crate) struct Collab {
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
     pub approval_answer: Option<super::approval::ApprovalAnswer>,
+    /// 13 Dec (the user's call, one prompt): the agent's write (its SQL)
+    /// held by your open transaction. No card meanwhile: only the Commit
+    /// bar says it waits; once the transaction ends it is asked (or runs,
+    /// when always allowed).
+    pub held_write: Option<String>,
+    /// The name the agent sent for its held write (live QA D2: the Commit
+    /// bar showed its SQL instead), said on the Commit bar's waiting line.
+    pub held_write_name: Option<String>,
+    /// The code-run step the held write belongs to (live QA D7): the run's
+    /// stop withdraws it, so it never runs or gets a card afterwards.
+    pub held_write_run: Option<CodeRunStep>,
     /// What the agent's next run is: a dry run, or approved.
     pub mark: RunMark,
     /// The user's answers, each drawn as one line after block `.0`
@@ -182,6 +193,9 @@ pub(crate) struct NextRun {
     pub always_allowed: Option<String>,
     pub sent_by: Option<String>,
     pub confirmed: Option<Vec<jnana_db::Reason>>,
+    /// The agent's Autocommit mode for this run (see
+    /// [`BlockAgent::autocommit`]).
+    pub autocommit: Option<bool>,
     /// The code-run step it is (17d).
     pub code_run: Option<CodeRunStep>,
 }
@@ -331,7 +345,11 @@ impl TerminalTab {
         let mark = std::mem::take(&mut self.collab.mark);
         let approved_run = self.collab.approved_code_run.take().filter(|(s, _)| *s == step).map(|(_, run)| run);
         let code_run = self.collab.code_run.clone().or(approved_run);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, code_run });
+        // Phase 19: the agent's own Autocommit mode here (a dry run is
+        // rolled back whatever it is).
+        let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
+        let autocommit = (!mark.dry_run).then(|| self.agent_autocommit(&who, cx));
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, autocommit, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -365,7 +383,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -462,7 +480,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None, code_run: ask.code_run });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: ask.code_run });
         }
     }
 
@@ -497,11 +515,15 @@ impl TerminalTab {
                 confirmed: n.confirmed.clone(),
                 code_run: n.code_run.clone(),
                 display,
+                autocommit: n.autocommit,
             });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };
             session.set_runner(runner);
+            // Phase 19: the agent's run with its Autocommit off confirms
+            // commits; anyone else's follows the connection.
+            session.set_manual_commit(by == RunBy::Agent && next.as_ref().is_some_and(|n| n.autocommit == Some(false)));
             session.set_agent_reason(next.as_ref().filter(|_| by == RunBy::Agent).map(|n| n.reason.as_str()));
             // 17f, 17h: the rows of the agent's run carry its registered
             // name and its code step (nothing on the user's own runs).
@@ -513,7 +535,7 @@ impl TerminalTab {
 
     /// The agent highlights rows of a block's result and/or adds a note.
     pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, by: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let b = self.blocks.iter_mut().find(|b| b.id == block).ok_or_else(|| format!("no block {block} in this terminal"))?;
+        let b = self.block_by_id_mut(block).ok_or_else(|| format!("no block {block} in this terminal"))?;
         if let Some(rows) = rows {
             let n = b.data_rows().len();
             if let Some(bad) = rows.iter().find(|r| **r >= n) {

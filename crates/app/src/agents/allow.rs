@@ -87,8 +87,8 @@ fn access_meaning(a: jnana_db::AgentAccess) -> &'static str {
     match a {
         jnana_db::AgentAccess::None => "the connection is no longer shown to you, and nothing runs there",
         jnana_db::AgentAccess::ReadOnly => "you may only read there; writes are refused",
-        jnana_db::AgentAccess::AskWrites => "each write there is dry-run first and waits for the user's OK",
-        jnana_db::AgentAccess::ReadWrite => "writes there run once their dry run works, without asking",
+        jnana_db::AgentAccess::AskWrites => "each write there waits for the user's Allow",
+        jnana_db::AgentAccess::ReadWrite => "writes there run without asking",
     }
 }
 
@@ -117,6 +117,16 @@ fn access_maybe_changed(cx: &mut App) {
         now.iter().filter_map(|(id, a)| before.get(id).filter(|b| *b != a).map(|b| (*id, *b, *a))).collect();
     cx.default_global::<AccessSeen>().0 = now;
     for (connection, was, is) in changed {
+        // The agents' open terminals there take the new access: their
+        // session reopens for it on the next run (`opened_for`), so a write
+        // never runs with the access it had before (Phase 18 QA, bug 2).
+        let terminals = super::Hub::try_global(cx).map(|h| h.read(cx).all_terminals_on(connection, cx)).unwrap_or_default();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
+        for tab in terminals {
+            let Some(agent) = tab.read(cx).agent_name().map(str::to_string) else { continue };
+            let Some(session) = profile.as_ref().and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(&agent, p)) else { continue };
+            tab.update(cx, |t, cx| t.set_agent(session, cx));
+        }
         let name = connection_name(connection, cx);
         let agents = super::Hub::try_global(cx).map(|h| h.read(cx).agents_on(connection, cx)).unwrap_or_default();
         // An Activity line where agents work (an environment's change in
@@ -195,7 +205,7 @@ pub fn set_agent_kind(agent: &str, connection: Uuid, kind: AllowKind, on: bool, 
     activity(connection, line, cx);
     let allowed = allowed_now(agent, connection, cx);
     let message = if on {
-        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking{}. It covers only your own; the user can revoke it at any time.", kind.word(), if matches!(kind, AllowKind::Commits) { "" } else { ", after a dry run" })
+        format!("The user chose Always allow {what} on {name}: from now on your {} there run without asking. It covers only your own; the user can revoke it at any time.", kind.word())
     } else {
         format!("The user revoked Always allow {what} on {name}: your {} there ask again.", kind.word())
     };
@@ -273,7 +283,10 @@ pub fn tab_allowances(tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &
         let covered: Vec<CoveredQuestion> = CoveredQuestion::ALL.into_iter().filter(|q| prefs.covers(&name, &profile, *q)).collect();
         (!kinds.is_empty()).then_some(jnana_terminal::AgentAllowance { name, kinds, covered })
     });
-    jnana_terminal::TabAllowances { agent, your_commits: prefs.you_allowed(&profile, YourAllow::Commits).is_some() }
+    // 13 Dec (the user's call): the terminal no longer has "Always allow my
+    // commits"; its prompt's Autocommit checkbox (Confirm commits off) is
+    // the one switch for your commits. The SQL editor still reads it.
+    jnana_terminal::TabAllowances { agent, your_commits: false }
 }
 
 /// Keeps `tab`'s allowances current (its chips, its automatic commits,

@@ -1060,6 +1060,20 @@ fn name_ddl(ts: &[Tok], verb: &str) -> Option<String> {
     finish(s)
 }
 
+/// The name of the first statement inside a DO block's body (`DO $$ BEGIN
+/// UPDATE t … END $$`): what it does, before its own BEGIN's statements.
+fn do_block_first(sql: &str, engine: Engine) -> Option<String> {
+    let upper = sql.to_ascii_uppercase();
+    let begin = upper.find("BEGIN")? + "BEGIN".len();
+    let rest = &sql[begin..];
+    let end = rest.find(';').unwrap_or(rest.len());
+    let first = rest[..end].trim();
+    if first.is_empty() || first.to_ascii_uppercase().starts_with("DO") {
+        return None;
+    }
+    generate(first, engine)
+}
+
 /// A name from the SQL: verb + main table + filter, join or grouping
 /// words, in sentence case, at most 48 characters, no trailing period.
 /// None for commands (SET, SHOW, BEGIN, `\d`, …) and for SQL it can't read.
@@ -1166,6 +1180,12 @@ pub fn generate(sql: &str, engine: Engine) -> Option<String> {
             })
         }
         "DECLARE" => finish("PL/SQL block".into()),
+        // PostgreSQL's DO block: named by its first statement, never
+        // "Query 1" (Phase 18 QA, bug 6).
+        "DO" => finish(match do_block_first(sql, engine) {
+            Some(n) => format!("{n} (DO block)"),
+            None => "DO block".into(),
+        }),
         "VALUES" => finish("Values".into()),
         "TABLE" => finish(qualified(ts, 1)?.0),
         _ => None,

@@ -48,6 +48,7 @@ pub(super) const ACTS: &[&str] = &[
     "dry_run",
     "open_terminal",
     "close_terminal",
+    "set_autocommit",
     "ask_to_run",
     "annotate",
     "bring_to_front",
@@ -127,7 +128,10 @@ pub(super) fn open_prompt(t: &Target, cx: &App) -> Option<Value> {
             let r = registered.and_then(|p| p.0.get(&id));
             return Some(prompt_json("confirm", &tr.title(), Some(&statement), r.and_then(|r| r.request.as_deref())));
         }
-        if tr.awaits_approval() {
+        // Live QA D3: a write held by the user's open transaction has no
+        // card, so it blocks nothing: reads run at once (in that
+        // transaction); a second write is refused by `approve` itself.
+        if tr.awaits_approval() && !tr.holds_write() {
             let request = super::approval::waiting_request(id, cx);
             return Some(prompt_json("approval", &tr.title(), None, request.as_deref()));
         }
@@ -143,7 +147,7 @@ fn prompt_json(kind: &str, place: &str, statement: Option<&str>, request: Option
 pub(super) fn refusal(prompt: &Value) -> AgentError {
     let place = prompt["where"].as_str().unwrap_or("Jnana");
     let what = match prompt["kind"].as_str() {
-        Some("approval") => "the Run it card",
+        Some("approval") => "the Allow card",
         _ => "Jnana's confirmation (Run anyway, or Esc)",
     };
     let request = prompt["request"].as_str();
@@ -217,7 +221,9 @@ pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<Strin
     let word = match (unanswered, answer) {
         (true, _) => "none",
         (false, Some(ConfirmAnswer::RunAnyway)) => "run_anyway",
-        (false, Some(ConfirmAnswer::Esc)) => "esc",
+        // Cancel, by its button, Enter on it or Esc (`by` says which):
+        // never "esc" for a click (Phase 18 QA, bug 7).
+        (false, Some(ConfirmAnswer::Esc)) => "cancel",
         (false, None) => "left",
     };
     out["confirmation"] = json!({ "statement": waiting, "answer": word, "by": by.map(by_word) });
@@ -226,7 +232,7 @@ pub(super) fn confirm_outcome(out: &mut Value, waiting: &str, not_run: Vec<Strin
     if unanswered {
         out["status"] = json!("no_answer");
         out["message"] = json!(format!("Jnana's question on this statement is still open in the terminal; it hasn't run.{rest}"));
-    } else if word == "esc" || word == "left" {
+    } else if word == "cancel" || word == "left" {
         out["status"] = json!("declined");
         let how = match (word, by) {
             ("left", _) => "Jnana's question closed without an answer",
@@ -263,10 +269,13 @@ mod tests {
         use jnana_terminal::{ConfirmAnswer, ConfirmBy};
         confirm_outcome(&mut out, "DROP TABLE x;", vec!["SELECT 1;".into()], false, Some(ConfirmAnswer::Esc), Some(ConfirmBy::Esc));
         assert_eq!(out["status"], "declined");
-        assert_eq!(out["confirmation"]["answer"], "esc");
+        assert_eq!(out["confirmation"]["answer"], "cancel");
         assert_eq!(out["confirmation"]["by"], "esc");
         assert_eq!(out["not_run"], json!(["SELECT 1;"]));
         assert!(out.get("waiting_for_user").is_none());
+        let mut out = json!({ "blocks": [] });
+        confirm_outcome(&mut out, "DELETE FROM t;", vec![], false, Some(ConfirmAnswer::Esc), Some(ConfirmBy::Click));
+        assert_eq!((out["status"].as_str(), out["confirmation"]["answer"].as_str(), out["confirmation"]["by"].as_str()), (Some("declined"), Some("cancel"), Some("button")), "a click on Cancel is never esc");
         // Left by another run: never run_anyway.
         let mut out = json!({ "blocks": [] });
         confirm_outcome(&mut out, "DROP TABLE x;", vec![], false, Some(ConfirmAnswer::Esc), Some(ConfirmBy::OtherRun));

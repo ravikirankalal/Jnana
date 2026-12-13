@@ -659,10 +659,20 @@ pub struct AgentSession {
     pub environment: String,
 }
 
+/// [`AgentSession::environment`] when the connection's own Read-only switch
+/// (not the environment's access) made the session read-only.
+pub const READ_ONLY_CONNECTION: &str = "a read-only connection";
+
 impl AgentSession {
     /// The refusal of a write on a read-only agent session (mockup "A write
     /// outside its access is refused").
     pub fn read_only_message(&self) -> String {
+        if self.environment == READ_ONLY_CONNECTION {
+            return format!(
+                "This connection is read-only, so agents may only read here. {} was told the same. To let agents write here, turn off Read-only in the connection’s Safety settings.",
+                self.name
+            );
+        }
         format!(
             "Agents have read-only access on {}. {} was told the same. To let agents write here, change {} in Preferences › Agents.",
             self.environment, self.name, self.environment
@@ -1248,6 +1258,10 @@ pub(crate) struct Shared {
     /// History keeps read results ([`ConnectionProfile::keep_results`],
     /// changed with [`Connection::set_keep_results`]).
     keep_results: std::sync::atomic::AtomicBool,
+    /// Confirm commits as set now ([`ConnectionProfile::confirm_commits`],
+    /// changed with [`Connection::set_confirm_commits`], e.g. by the
+    /// terminal's Autocommit checkbox): applies from the next statement.
+    confirm_commits: std::sync::atomic::AtomicBool,
     /// Primary keys read for History's row keys, by (schema, table)
     /// (`None`: the table has none); emptied by a DDL statement.
     primary_keys: Mutex<std::collections::HashMap<(String, String), Option<Vec<String>>>>,
@@ -1273,6 +1287,12 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Whether commits wait for the user's Commit now: the live flag, or
+    /// Production (always).
+    pub(crate) fn confirms_commits(&self) -> bool {
+        self.confirm_commits.load(std::sync::atomic::Ordering::Relaxed) || self.profile.environment == Some(Environment::Production)
+    }
+
     pub(crate) fn transport_alive(&self) -> bool {
         self.transport.read().alive()
     }
@@ -1619,6 +1639,7 @@ impl Connection {
             info: info.clone(),
             history: Mutex::new(None),
             keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
+            confirm_commits: std::sync::atomic::AtomicBool::new(profile.confirm_commits),
             primary_keys: Mutex::default(),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
@@ -1969,6 +1990,19 @@ impl Connection {
     /// See [`Connection::set_keep_results`].
     pub fn keeps_results(&self) -> bool {
         self.shared.keep_results.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Confirm commits on or off without reconnecting (the terminal's
+    /// Autocommit checkbox, 13 Dec): from each session's next statement.
+    /// A transaction already open stays open. Production confirms anyway.
+    pub fn set_confirm_commits(&self, on: bool) {
+        self.shared.confirm_commits.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The flag [`Connection::set_confirm_commits`] last set (not counting
+    /// Production).
+    pub fn confirm_commits_flag(&self) -> bool {
+        self.shared.confirm_commits.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The server certificate seen while connecting, when TLS was used.

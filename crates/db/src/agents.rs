@@ -195,13 +195,18 @@ impl AllowKind {
     }
 
     /// The one kind a whole input (one or more statements) belongs to, for
-    /// the card's Always allow: plain reads in it are skipped; `None` when
+    /// the card's Always allow: plain reads in it are skipped, and so is
+    /// transaction control that writes nothing (BEGIN, START TRANSACTION,
+    /// SAVEPOINT, RELEASE, ROLLBACK, SET TRANSACTION; live QA C8: `begin;
+    /// update …` got a card despite Always allow edits). COMMIT (and
+    /// PostgreSQL's END) is a kind of its own, [`AllowKind::Commits`]; on
+    /// Oracle BEGIN opens a PL/SQL block, which no kind covers. `None` when
     /// it has no write, mixes kinds, or holds a statement no kind covers
     /// (PL/SQL, DO, CALL, GRANT…).
     pub fn of_script(sql: &str, engine: Engine) -> Option<AllowKind> {
         let mut kind = None;
         for stmt in crate::sql::split_statements(sql, engine) {
-            if crate::gate::is_plain_read(&stmt, engine) {
+            if crate::gate::is_plain_read(&stmt, engine) || Self::is_quiet_transaction_control(&stmt, engine) {
                 continue;
             }
             let k = Self::of_statement(&stmt, engine)?;
@@ -211,6 +216,12 @@ impl AllowKind {
             kind = Some(k);
         }
         kind
+    }
+
+    /// Transaction control that writes nothing and is no kind: everything
+    /// the classifier calls transaction control except a commit.
+    fn is_quiet_transaction_control(stmt: &str, engine: Engine) -> bool {
+        crate::safety::classify(stmt, engine) == crate::safety::StatementClass::Transaction && Self::of_statement(stmt, engine) != Some(AllowKind::Commits)
     }
 
     /// The statements it covers, for tooltips and Preferences.
@@ -560,10 +571,17 @@ impl AgentPrefs {
             .clamp(*Self::TERMINALS_PER_CONNECTION.start(), *Self::TERMINALS_PER_CONNECTION.end())
     }
 
-    /// The access agents have on `profile`.
+    /// The access agents have on `profile`. A read-only connection (its
+    /// Safety switch) caps it at read-only: no agent may write where the
+    /// user can't, and the agent is told so up front, never offered a card
+    /// for a write that would then be refused (Phase 18 QA, bugs 2 and 3).
     pub fn access_to(&self, profile: &ConnectionProfile) -> AgentAccess {
         let own = self.per_connection.get(&profile.id).copied().filter(|_| profile.environment != Some(Environment::Production));
-        own.unwrap_or_else(|| self.access.get(profile.environment))
+        let access = own.unwrap_or_else(|| self.access.get(profile.environment));
+        match access {
+            AgentAccess::AskWrites | AgentAccess::ReadWrite if profile.read_only => AgentAccess::ReadOnly,
+            other => other,
+        }
     }
 
     /// The allowed client with this name and path.
@@ -586,7 +604,8 @@ impl AgentPrefs {
             AgentAccess::ReadOnly => true,
             AgentAccess::AskWrites | AgentAccess::ReadWrite => false,
         };
-        let environment = profile.environment.map_or("connections with no environment set", |e| e.label()).to_string();
+        let capped = read_only && profile.read_only;
+        let environment = if capped { crate::READ_ONLY_CONNECTION } else { profile.environment.map_or("connections with no environment set", |e| e.label()) }.to_string();
         let ask_writes = self.access_to(profile) == AgentAccess::AskWrites;
         Some(AgentSession { name: name.into(), read_only, ask_writes, environment })
     }
@@ -813,6 +832,27 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_connection_caps_agents_at_read_only() {
+        let mut prefs = AgentPrefs::default();
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.environment = Some(Environment::Local);
+        prefs.access.set(Some(Environment::Local), AgentAccess::ReadWrite);
+        p.read_only = true;
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadOnly);
+        let s = prefs.session_for("Claude Code", &p).unwrap();
+        assert!(s.read_only && !s.ask_writes);
+        assert!(s.read_only_message().starts_with("This connection is read-only, so agents may only read here."), "{}", s.read_only_message());
+        prefs.access.set(Some(Environment::Local), AgentAccess::AskWrites);
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadOnly);
+        prefs.access.set(Some(Environment::Local), AgentAccess::None);
+        assert_eq!(prefs.access_to(&p), AgentAccess::None, "never raised");
+        p.read_only = false;
+        prefs.access.set(Some(Environment::Local), AgentAccess::ReadWrite);
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadWrite);
+        assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
+    }
+
+    #[test]
     fn always_allow_is_per_connection_and_never_on_production() {
         let mut prefs = AgentPrefs::default();
         let mut p = ConnectionProfile::new(Engine::Postgres);
@@ -979,6 +1019,33 @@ mod tests {
         assert_eq!(CoveredQuestion::of_statement("DROP TABLE t", pg), Some(CoveredQuestion::Drop));
         assert_eq!(CoveredQuestion::of_statement("DROP USER u", pg), None);
         assert_eq!(CoveredQuestion::of_statement("ALTER TABLE t DROP COLUMN c", pg), None);
+    }
+
+    /// Live QA C8: `begin; update …` showed a card despite Always allow
+    /// edits, and its card (labelled Edit) offered no Always allow.
+    #[test]
+    fn transaction_control_that_writes_nothing_keeps_the_scripts_kind() {
+        let s = |sql: &str, e: Engine| AllowKind::of_script(sql, e);
+        let (pg, my, ora) = (Engine::Postgres, Engine::MySql, Engine::Oracle);
+        assert_eq!(s("begin; update jnana_tt set amount = amount + 1 where id = 1;", pg), Some(AllowKind::Edits));
+        assert_eq!(s("BEGIN TRANSACTION;\nUPDATE t SET v = 1 WHERE id = 1", pg), Some(AllowKind::Edits));
+        assert_eq!(s("START TRANSACTION;\nINSERT INTO t VALUES (1)", my), Some(AllowKind::Edits));
+        assert_eq!(s("SAVEPOINT a;\nDELETE FROM t WHERE id = 1;\nRELEASE SAVEPOINT a", pg), Some(AllowKind::Deletes));
+        assert_eq!(s("BEGIN;\nUPDATE t SET v = 1 WHERE id = 1;\nROLLBACK TO SAVEPOINT a", pg), Some(AllowKind::Edits));
+        assert_eq!(s("BEGIN;\nCREATE TABLE x (id int)", pg), Some(AllowKind::Schema));
+        // Transaction control alone is no write.
+        assert_eq!(s("BEGIN", pg), None);
+        assert_eq!(s("ROLLBACK", pg), None);
+        // COMMIT stays a kind of its own: with an edit it is two kinds.
+        assert_eq!(s("COMMIT", pg), Some(AllowKind::Commits));
+        assert_eq!(s("END", pg), Some(AllowKind::Commits));
+        assert_eq!(s("BEGIN;\nCOMMIT", pg), Some(AllowKind::Commits));
+        assert_eq!(s("begin; update t set v = 1 where id = 1; commit;", pg), None, "edits and a commit are two kinds");
+        // On Oracle BEGIN opens a PL/SQL block: no kind.
+        assert_eq!(s("BEGIN UPDATE t SET v = 1; END;", ora), None);
+        // ROLLBACK and BEGIN are still no kind of their own.
+        assert_eq!(AllowKind::of_statement("BEGIN", pg), None);
+        assert_eq!(AllowKind::of_statement("SAVEPOINT a", pg), None);
     }
 
     #[test]

@@ -81,13 +81,15 @@ pub(crate) fn always_offer(production: bool, dry_ask: bool, ask_writes: Option<b
 
 /// The card's Always allow label and tooltip.
 pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, production: bool) -> (String, String) {
-    let label = format!("Always allow {agent}'s {}", kind.word());
+    // 13 Dec (the user's call): just "Always allow"; the kind is the card's
+    // own (its title and colour), the agent is named on its line, and the
+    // tooltip says what it covers.
+    let label = "Always allow".to_string();
     let tip = if production {
-        "Production asks every time. Always allow never covers it, for writes or commits.".to_string()
+        "Production asks every time. Always allow never covers it.".to_string()
     } else {
-        let dry = if kind == AllowKind::Schema { "" } else { " Each one still dry-runs first." };
         format!(
-            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Other kinds and commits still ask.{dry} Revoke it from the strip or Preferences › Agents.",
+            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Each commits with {agent}'s Autocommit, or when it sends COMMIT. Other kinds still ask. Revoke it from the strip or Preferences › Agents.",
             kind.word(),
             kind.verbs()
         )
@@ -96,8 +98,7 @@ pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, produc
 }
 
 /// The answer line of Always allow: "Always allow Claude Code's edits ·
-/// from now on its edits on Staging Postgres run without asking, after a
-/// dry run" (schema changes can't be dry-run everywhere: no "after").
+/// from now on its edits on Staging Postgres run without asking".
 /// Who sent an automatic COMMIT for `agent`: Jnana, under its allowance.
 pub(crate) fn jnana_sent_by(agent: &str) -> String {
     format!("Jnana, under Always allow commits for {agent}")
@@ -105,8 +106,7 @@ pub(crate) fn jnana_sent_by(agent: &str) -> String {
 
 pub(crate) fn always_answer(agent: &str, kind: AllowKind, connection: &str) -> String {
     let word = kind.word();
-    let after = if kind == AllowKind::Schema { "" } else { ", after a dry run" };
-    format!("Always allow {agent}'s {word} · from now on its {word} on {connection} run without asking{after}")
+    format!("Always allow {agent}'s {word} · from now on its {word} on {connection} run without asking")
 }
 
 /// What a covered question says it was: "DROP is", "Deletes on every row
@@ -409,14 +409,16 @@ mod tests {
     #[test]
     fn always_allow_names_the_owner_and_the_kind() {
         let (label, tip) = always_copy("Claude Code", AllowKind::Edits, "Staging Postgres", false);
-        assert_eq!(label, "Always allow Claude Code's edits");
-        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking."), "{tip}");
-        assert!(tip.contains("dry-runs first"));
-        assert!(!always_copy("Claude Code", AllowKind::Schema, "S", false).1.contains("dry-runs"));
+        // 13 Dec: the button is just "Always allow"; the tooltip names the kind.
+        assert_eq!(label, "Always allow");
+        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Each commits with Claude Code's Autocommit, or when it sends COMMIT."), "{tip}");
+        assert!(!tip.contains("commits as it runs"), "Always allow is permission to write, never to commit");
+        // Live QA 13 Dec: no automatic dry run, so none is promised.
+        assert!(!tip.contains("dry-run"), "{tip}");
         assert!(always_copy("Claude Code", AllowKind::Edits, "S", true).1.starts_with("Production asks every time."));
         assert_eq!(
             always_answer("Claude Code", AllowKind::Edits, "Staging Postgres"),
-            "Always allow Claude Code's edits · from now on its edits on Staging Postgres run without asking, after a dry run"
+            "Always allow Claude Code's edits · from now on its edits on Staging Postgres run without asking"
         );
     }
 

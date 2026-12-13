@@ -228,6 +228,9 @@ pub fn view(f: &Facts) -> View {
         // Asked on the card, and it didn't run (QA D8).
         Some(name) if asked || outcome == "declined" => format!("asked you to run “{name}”"),
         Some(name) if not_run => format!("was refused “{name}”"),
+        // Cancelled on Jnana's question or stopped while running: it never
+        // "ran" (Phase 18 QA, bug 1).
+        Some(name) if matches!(outcome.as_str(), "stopped" | "cancelled") && !matches!(tag, "dry run" | "explain") => format!("was stopped “{name}”"),
         Some(name) => match tag {
             "dry run" => format!("dry-ran “{name}”"),
             "explain" => format!("explained “{name}”"),
@@ -307,7 +310,7 @@ pub fn view(f: &Facts) -> View {
             _ => format!("You allowed it{at}."),
         }),
         ("Always allowed by you", _) => Some("Ran at once, because you always allow it here.".to_string()),
-        (_, "declined") => Some(format!("You chose Don’t run{at}.")),
+        (_, "declined") => Some(format!("You chose Deny{at}.")),
         (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
         (_, "not now") => Some("You chose Not now.".to_string()),
         (_, "turned on") => Some("You turned agent mode on.".to_string()),
@@ -687,6 +690,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_or_cancelled_statement_never_ran() {
+        for outcome in ["stopped", "cancelled", "Stopped"] {
+            let mut f = facts(cc(), Some(14), "SELECT pg_sleep(120)");
+            f.name = Some("Value of pg sleep".into());
+            f.outcome = outcome.into();
+            assert_eq!(view(&f).text, "was stopped “Value of pg sleep”", "{outcome}");
+        }
+        let mut f = facts(cc(), Some(11), "DELETE FROM jnana_tt");
+        f.name = Some("Delete all jnana tt".into());
+        f.tag = Some("dry run".into());
+        f.outcome = "stopped".into();
+        assert_eq!(view(&f).text, "dry-ran “Delete all jnana tt”", "a dry run keeps its own verb");
+    }
+
+    #[test]
     fn a_waiting_entry_points_and_has_nothing_to_open() {
         let mut f = facts(cc(), Some(7), "Asked you a question");
         f.tag = Some("waiting".into());
@@ -739,7 +757,7 @@ mod tests {
         f.told = Some((String::new(), r#"{"status":"declined"}"#.into(), false));
         let v = view(&f);
         assert_eq!((v.icon, v.tone, v.text.as_str()), (AppIcon::Refused, Tone::Muted, "asked you to run “Drop the archive”"));
-        assert_eq!(v.stamp.as_deref(), Some("You chose Don’t run at 17:07:10."));
+        assert_eq!(v.stamp.as_deref(), Some("You chose Deny at 17:07:10."));
         assert_eq!(v.facts, [Fact { label: "Result".into(), value: "Not run: you declined".into(), tone: Tone::Normal, mono: false }]);
         assert_eq!(v.answer, [("\"status\":".to_string(), "\"declined\"".to_string())]);
         f.outcome = "not run: no answer".into();
