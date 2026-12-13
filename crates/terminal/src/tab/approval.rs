@@ -289,6 +289,19 @@ fn cancelled_line(why: &str, time: &str) -> String {
     format!("Not run. Cancelled: {why} · {time}")
 }
 
+/// The line of an agent's held write (it waited on your transaction, so it
+/// sits under your block) withdrawn because `why` (QA Run 3, D7): whose
+/// write it was and its name, never read as your write's outcome.
+/// "Qa19Bot's “Bump row 3” not run: its code run ended · 19:43".
+fn held_cancelled_line(agent: &str, name: Option<&str>, why: &str, time: &str) -> String {
+    let why = why.trim().trim_end_matches('.');
+    let why = why.strip_prefix("the agent's ").map(|r| format!("its {r}")).unwrap_or_else(|| why.to_string());
+    match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => format!("{agent}'s “{name}” not run: {why} · {time}"),
+        None => format!("{agent}'s write not run: {why} · {time}"),
+    }
+}
+
 /// What [`TerminalTab::dry_run_outcome`] says of a dry run still running
 /// when the agent's wait ended.
 pub const DRY_RUN_RUNNING: &str = "The dry run is still running, so nothing was run for real yet; wait for it, or stop it.";
@@ -476,10 +489,13 @@ impl TerminalTab {
     /// one was held.
     pub fn withdraw_held_write(&mut self, why: &str, cx: &mut Context<Self>) -> Option<String> {
         let sql = self.collab.held_write.take()?;
-        self.collab.held_write_name = None;
+        let name = self.collab.held_write_name.take();
         self.collab.held_write_run = None;
         self.collab.line = None;
-        self.add_answer(AnswerLine { text: cancelled_line(why, &now()), declined: true });
+        // QA Run 3, D7: the line sits under your write's block (where the
+        // held write waited), so it names whose write didn't run.
+        let text = held_cancelled_line(&self.held_write_agent(), name.as_deref(), why, &now());
+        self.add_answer(AnswerLine { text, declined: true });
         cx.notify();
         Some(sql)
     }
@@ -552,7 +568,19 @@ impl TerminalTab {
     /// agent cancelled it, its session ended): "Not run. Cancelled: {why} ·
     /// 17:21" in the terminal.
     pub fn withdraw_approval_because(&mut self, why: &str, cx: &mut Context<Self>) {
-        self.withdraw_with(cancelled_line(why, &now()), cx);
+        // QA Run 3, D7: a held write (it waited on your transaction, under
+        // your block) is named, so the line can't read as your write's.
+        let text = match (&self.collab.held_write, &self.collab.approval) {
+            (Some(_), None) => held_cancelled_line(&self.held_write_agent(), self.collab.held_write_name.as_deref(), why, &now()),
+            _ => cancelled_line(why, &now()),
+        };
+        self.withdraw_with(text, cx);
+    }
+
+    /// Whose held write it is, by the name the agent registered ("Qa19Bot"),
+    /// never its client's ("Claude Code"; live re-check of D7).
+    fn held_write_agent(&self) -> String {
+        self.agent_display_name().or_else(|| self.agent_name().map(str::to_string)).unwrap_or_else(|| "The agent".into())
     }
 
     fn withdraw_with(&mut self, text: String, cx: &mut Context<Self>) {
@@ -1005,6 +1033,9 @@ mod tests {
     #[test]
     fn a_cancelled_approval_says_why_not_the_ten_minutes() {
         assert_eq!(super::cancelled_line("the agent stopped it.", "17:21"), "Not run. Cancelled: the agent stopped it · 17:21");
+        // QA Run 3, D7: a held write's line names whose write it was.
+        assert_eq!(super::held_cancelled_line("Qa19Bot", Some("Bump row 3"), "the agent's code run ended", "19:43"), "Qa19Bot's “Bump row 3” not run: its code run ended · 19:43");
+        assert_eq!(super::held_cancelled_line("Qa19Bot", None, "the agent's code run ended", "19:43"), "Qa19Bot's write not run: its code run ended · 19:43");
     }
 
     #[test]

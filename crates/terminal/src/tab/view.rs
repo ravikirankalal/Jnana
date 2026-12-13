@@ -2759,7 +2759,10 @@ mod ui_tests {
                 assert!(!t.holds_write() && !t.awaits_approval(), "withdrawn: no Commit bar line, nothing waits");
                 assert!(t.held_write_title(cx).is_none());
                 let line = t.collab.answers.last().map(|(_, l)| l.text.clone()).unwrap_or_default();
-                assert!(line.contains("the agent's code run ended"), "{line}");
+                // QA Run 3, D7: it sits under the user's block, so it names
+                // whose write didn't run, never reading as the user's.
+                assert!(line.contains("’s “Delete nothing” not run: its code run ended · ") || line.contains("'s “Delete nothing” not run: its code run ended · "), "{line}");
+                assert!(!line.starts_with("Not run"), "{line}");
             });
         })
         .expect("the test window is open");

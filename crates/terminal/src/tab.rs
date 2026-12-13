@@ -924,7 +924,8 @@ impl TerminalTab {
                 // joins its block (the note above then isn't drawn again).
                 if self.collab.held_write.is_none() && self.commit_waiter.is_none() {
                     let note = format!("rolled back by Jnana · {} · {}", last_agent::auto_rollback_why(*cause, limit), chrono::Local::now().format("%H:%M:%S"));
-                    if let Some((joined, folded)) = block::join_jnana_rollback(&mut self.blocks, &note, self.engine) {
+                    let out = self.client_lines_for("ROLLBACK");
+                    if let Some((joined, folded)) = block::join_jnana_rollback(&mut self.blocks, &note, out, self.engine) {
                         self.refer_to(joined, &folded.into_iter().collect::<Vec<_>>());
                     }
                 }
@@ -2310,6 +2311,34 @@ impl TerminalTab {
         }
         self.ensure_open(cx);
         if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }
+    }
+
+    /// What the engine's client prints for `sql` ending well with no rows
+    /// ("ROLLBACK" in psql, "Rollback complete." in SQL*Plus): the lines of
+    /// a statement Jnana sent outside a block (QA Run 3, B9: its automatic
+    /// rollback).
+    fn client_lines_for(&self, sql: &str) -> Vec<Line> {
+        let r = StatementResult {
+            sql: sql.to_string(),
+            outcome: Outcome::Affected(0),
+            elapsed: std::time::Duration::ZERO,
+            error_kind: None,
+            note: None,
+            kind: jnana_db::StatementKind::Write,
+            warnings: 0,
+            sent: None,
+        };
+        let mut prev = None;
+        self.console
+            .format_lines(&r, false)
+            .into_iter()
+            .map(|l| {
+                let role = l.role;
+                let line = messages::result_line(l, false, prev);
+                prev = Some(role);
+                line
+            })
+            .collect()
     }
 
     /// Writes a statement's result into block `id`, with what follows it
