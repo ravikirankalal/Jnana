@@ -119,7 +119,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
         (None, Some(sql)) => sql.to_string(),
         (None, None) => {
             let block = block_of(&tab, args, cx).map_err(|_| bad_args("sql", "give \"sql\" (a query), or \"block\" (one of yours that ran one)"))?;
-            cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).and_then(|b| b.statements.last().cloned()))
+            cx.update(|cx| tab.read(cx).block_by_id(block).and_then(|b| b.statements.last().cloned()))
                 .ok_or_else(|| bad_args("block", format!("block {block} ran no statement to export")))?
         }
     };
@@ -151,7 +151,7 @@ async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -
     }
     set_state(&tab, AgentState::Idle, cx);
     let done = !cx.update(|cx| tab.read(cx).is_running());
-    let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
+    let block = cx.update(|cx| block_id.and_then(|id| tab.read(cx).block_by_id(id)).map(|b| super::tools::tab_block_json(tab.entity_id(), b, cx)));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
     let rows = std::fs::read_to_string(&path).ok().map(|text| data_rows(&text, tsv));
     let mut out = export_answer(step, done, &path.display().to_string(), bytes, rows, block.as_ref());

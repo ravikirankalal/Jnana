@@ -15,7 +15,7 @@ impl TerminalTab {
     /// Shows block `block`'s result as `show_as`. A form other than the
     /// table needs a block that returned rows.
     pub fn set_show_as(&mut self, block: u64, show_as: ShowAs, cx: &mut Context<Self>) -> Result<(), String> {
-        let b = self.blocks.iter_mut().find(|b| b.id == block).ok_or_else(|| format!("no block {block} in this terminal"))?;
+        let b = self.block_by_id_mut(block).ok_or_else(|| format!("no block {block} in this terminal"))?;
         if !show_as.is_table() && b.table.is_none() {
             return Err(format!("block {block} returned no rows to show as {}", show_as.label()));
         }
@@ -28,7 +28,7 @@ impl TerminalTab {
     /// The block's result as it shows now (the summary as a small table),
     /// for Copy and for the agent.
     pub fn shown_result(&self, block: u64) -> Option<String> {
-        let b = self.blocks.iter().find(|b| b.id == block)?;
+        let b = self.block_by_id(block)?;
         match b.show_as {
             ShowAs::Summary => b.table.as_ref().map(|t| {
                 let mut out = String::from("column\tdistinct\tnulls");

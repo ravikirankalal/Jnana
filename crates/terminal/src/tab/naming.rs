@@ -69,7 +69,7 @@ impl TerminalTab {
     /// Rename on a block (its name line's Rename, its ⋯ menu): an editable
     /// field in place of the name. ↵ keeps it, Esc leaves it.
     pub fn start_rename(&mut self, block: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(current) = self.blocks.iter().find(|b| b.id == block).filter(|b| b.statements.iter().any(|s| !names::is_command(s))).map(|b| b.name().unwrap_or_default().to_string()) else {
+        let Some(current) = self.block_by_id(block).filter(|b| b.statements.iter().any(|s| !names::is_command(s))).map(|b| b.name().unwrap_or_default().to_string()) else {
             return;
         };
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Name this query").default_value(current));
@@ -125,7 +125,7 @@ impl TerminalTab {
     /// (and so every list), and a dry run's real run takes it.
     pub fn rename_block(&mut self, block: u64, name: Option<&str>, cx: &mut Context<Self>) -> Option<BlockName> {
         let engine = self.engine;
-        let b = self.blocks.iter_mut().find(|b| b.id == block)?;
+        let b = self.block_by_id_mut(block)?;
         let sql = b.statements.iter().rev().find(|s| !names::is_command(s)).cloned()?;
         let old = b.name.clone();
         let new = match name.map(names::clean) {

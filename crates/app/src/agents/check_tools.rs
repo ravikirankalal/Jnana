@@ -83,7 +83,7 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
         CheckKind::Read | CheckKind::Command => ok("nothing", None),
         CheckKind::Transaction => ok(
             "nothing",
-            rules.confirms_commits.then(|| "Confirm commits is on: the user commits or rolls back in Jnana; after a write, call wait_transaction instead".to_string()),
+            rules.confirms_commits.then(|| "Your COMMIT or ROLLBACK ends a transaction of your own (your BEGIN, or a write with your Autocommit off); one holding the user's writes waits for their Commit bar: call wait_transaction".to_string()),
         ),
         CheckKind::Write | CheckKind::Ddl => {
             // A statement that commits by itself can't be dry-run (the

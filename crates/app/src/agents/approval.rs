@@ -218,12 +218,24 @@ pub(super) fn commits_on_allow(sql: &str, engine: jnana_db::Engine, confirms_com
     !own && (confirms_commits || engine == jnana_db::Engine::Oracle)
 }
 
+/// Phase 19 (canvas WR1–WR2): whether Jnana appends its COMMIT to an
+/// agent's write that is allowed to run. An agent commits the way the user
+/// does: only under its own Autocommit (`autocommit`), where the session
+/// would leave the write open ([`commits_on_allow`]), and never inside its
+/// own transaction (`own_open`). Allow, Always allow and Read and write
+/// are permission to write, never to commit.
+pub(super) fn jnana_commits(sql: &str, engine: jnana_db::Engine, confirms_commits: bool, own_open: bool, autocommit: bool) -> bool {
+    autocommit && !own_open && commits_on_allow(sql, engine, confirms_commits)
+}
+
 /// What the agent asked for, for a card that ended without running it:
 /// the write, its kind, and its dry run when there was one.
 struct Asked<'a> {
     sql: &'a str,
     kind: Option<jnana_db::AllowKind>,
     dry: Option<&'a Value>,
+    /// A code block (its card says so; no allow kind covers it).
+    code: bool,
 }
 
 fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str, asked: Asked<'_>, cx: &mut AsyncApp) -> Approval {
@@ -241,7 +253,7 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
                 "status": "declined",
                 "by": "user_on_card",
                 "card": what,
-                "message": format!("You were asked on the card{after}; the user chose Deny at the {what}. Nothing was written."),
+                "message": format!("You were asked on the card{after}; the user chose Deny on it. Nothing was written."),
             })
         }
         None => {
@@ -249,7 +261,8 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
             json!({ "status": "no_answer", "card": what, "message": "The user didn't answer in 10 minutes. Nothing ran." })
         }
     };
-    out["kind"] = json!(asked.kind.map(jnana_db::AllowKind::word));
+    // Master query list C6 (13 Dec): a denied code block said kind null.
+    out["kind"] = json!(asked.kind.map(jnana_db::AllowKind::word).or(asked.code.then_some("code block")));
     // The dry run happened (its own step and block, rolled back); null when
     // the user said no before it.
     out["dry_run"] = asked.dry.cloned().map_or(Value::Null, |mut d| {
@@ -310,7 +323,10 @@ pub(super) async fn approve(
     if !matches!(access, Some(AgentAccess::AskWrites | AgentAccess::ReadWrite)) {
         return Ok(Approval::NotNeeded);
     }
-    let (check, txn_open, engine) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some(), tab.read(cx).engine()));
+    // The agent's own transaction (its BEGIN, the user's decision 13 Dec)
+    // holds nothing back: its writes go in it, asked as usual.
+    let (check, txn_open, engine) =
+        cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some() && tab.read(cx).agent_own_txn().is_none(), tab.read(cx).engine()));
     // A caller that can't dry-run what it runs (a file's writes) says why:
     // asked always, like procedural code.
     let forced = args.get("_no_dry_run").and_then(Value::as_str).map(str::to_string);
@@ -326,6 +342,13 @@ pub(super) async fn approve(
         if !writes.is_empty() && writes.iter().all(|s| unparsable(s, engine) || transaction_control(s, engine)) {
             return Ok(Approval::NotNeeded);
         }
+    }
+    // Live QA D3: one write waits on the user's transaction at a time. A
+    // second one would replace the first on the Commit bar and race it, so
+    // it is refused, saying why; reads still run.
+    if cx.update(|cx| tab.read(cx).holds_write()) {
+        let title = cx.update(|cx| tab.read(cx).title().to_string());
+        return Err(second_held_write(&title));
     }
     // Live QA (13 Dec, the user's call): no automatic dry run, anywhere. The
     // card asks only who, what kind and where; the agent may still call
@@ -381,10 +404,16 @@ pub(super) async fn approve(
     // runs until the user's Allow.
     let dry_said: Option<Value> = None;
     cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(None)));
-    // The real run (phase 19): Allow runs it in its own transaction and
-    // commits it, on every connection; while the user's transaction is open
-    // the card holds it (Allow off) until it ends.
-    let commits = commits_on_allow(sql, engine, confirms_commits);
+    // The real run (phase 19): Allow is permission to write, never to
+    // commit. Jnana commits it only under the agent's own Autocommit (where
+    // the session would leave it open); with its Autocommit off the write
+    // leaves the agent's own transaction open. While the user's transaction
+    // is open the card holds it (Allow off) until it ends. Never inside the
+    // agent's own transaction: its COMMIT ends that.
+    let commits = cx.update(|cx| {
+        let t = tab.read(cx);
+        jnana_commits(sql, engine, confirms_commits, t.agent_own_txn().is_some(), t.agent_autocommit(t.agent_name().unwrap_or_default(), cx))
+    });
     let is_code = procedural.is_some();
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| {
@@ -440,7 +469,7 @@ pub(super) async fn approve(
                 always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
             })
         }
-        other => Ok(stopped(tab, other, "real run", Asked { sql, kind: write_kind, dry: dry_said.as_ref() }, cx)),
+        other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind, dry: dry_said.as_ref(), code: is_code }, cx)),
     }
 }
 
@@ -467,7 +496,9 @@ async fn hold_for_user_txn(
     cx.update(|cx| {
         let connection = Some(tab.read(cx).connection());
         cx.default_global::<Waits>().0.insert(id, Wait { request, cancelled: None, connection });
-        tab.update(cx, |tab, cx| tab.hold_write(sql, cx));
+        // Live QA D2: the Commit bar says the name the agent sent.
+        let sent = super::names::sent(args).into_iter().next();
+        tab.update(cx, |tab, cx| tab.hold_write(sql, sent, cx));
     });
     let wanted = format!("It waits for your Commit or Roll back in {title}");
     set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
@@ -477,7 +508,13 @@ async fn hold_for_user_txn(
     loop {
         if cancelled(cx) {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.release_held_write(cx)));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None, code: false }, cx));
+        }
+        // Live QA D7: the terminal withdrew it (its code run was stopped):
+        // it is cancelled for good, never evaluated again, so no card
+        // comes once the user commits.
+        if cx.update(|cx| !tab.read(cx).holds_write()) {
+            return Some(held_write_withdrawn(tab, cx));
         }
         if cx.update(|cx| tab.read(cx).txn(cx).is_none()) {
             cx.update(|cx| {
@@ -489,11 +526,32 @@ async fn hold_for_user_txn(
         if begun.elapsed() > wait {
             // stopped() withdraws it with "No answer in 10 minutes".
             cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None, code: false }, cx));
         }
         sleep(cx, POLL).await;
     }
 }
+
+/// The held write the terminal withdrew before the user's transaction
+/// ended (live QA D7: the code run was stopped): cancelled, never run.
+fn held_write_withdrawn(tab: &Entity<TerminalTab>, cx: &mut AsyncApp) -> Approval {
+    set_state(tab, AgentState::Idle, cx);
+    let why = take_cancelled(tab, cx).unwrap_or_else(|| HELD_WITHDRAWN.to_string());
+    Approval::Stopped(cancelled_answer(&why))
+}
+
+/// The refusal of a write while an earlier one of the agent's waits on the
+/// user's open transaction in terminal `title` (live QA D3).
+fn second_held_write(title: &str) -> AgentError {
+    super::errors::err(
+        super::errors::Code::TransactionOpen,
+        format!("Your earlier write waits for the user's Commit or Roll back in {title}, so this write wasn't run (nothing was sent). Reads still run, in the user's transaction."),
+    )
+    .hint("Wait for the earlier write's answer, then send this one again.")
+}
+
+/// Why a held write the terminal withdrew didn't run.
+const HELD_WITHDRAWN: &str = "the agent's code run ended while the write waited for the user's Commit or Roll back";
 
 /// Why `sql` is never dry-run because it holds procedural code (a PL/SQL
 /// or DO block, a procedure call), shown on the approval card.
@@ -510,6 +568,23 @@ mod tests {
     use super::*;
 
     use jnana_db::Engine::{MySql, Oracle, Postgres};
+
+    /// Phase 19: Jnana commits an agent's allowed write only under the
+    /// agent's own Autocommit; off, the write stays in its own transaction.
+    #[test]
+    fn jnana_commits_only_under_the_agents_autocommit() {
+        let update = "UPDATE t SET a = 1 WHERE id = 1";
+        // Autocommit on: Jnana's COMMIT where the session leaves it open.
+        assert!(jnana_commits(update, Postgres, true, false, true), "Confirm commits on");
+        assert!(jnana_commits(update, Oracle, false, false, true), "Oracle never autocommits");
+        assert!(!jnana_commits(update, Postgres, false, false, true), "the session commits it by itself");
+        // Autocommit off: never, whatever let it run.
+        assert!(!jnana_commits(update, Postgres, true, false, false));
+        assert!(!jnana_commits(update, Oracle, false, false, false));
+        // Inside its own transaction its COMMIT ends it.
+        assert!(!jnana_commits(update, Postgres, true, true, true));
+        assert!(!jnana_commits("begin; update t set a = 1 where id = 1", Postgres, true, false, true), "its BEGIN");
+    }
 
     #[test]
     fn a_statement_with_no_verb_gets_no_card() {
@@ -540,5 +615,26 @@ mod tests {
         let a = cancelled_answer("its terminal was closed");
         assert_eq!(a["status"], "cancelled");
         assert!(a["message"].as_str().unwrap().contains("its terminal was closed. Nothing ran, and it won't run later"));
+    }
+
+    /// Live QA D7: a held write withdrawn by its code run's stop answers
+    /// cancelled, saying it won't run later.
+    #[test]
+    fn a_withdrawn_held_write_answers_cancelled() {
+        let a = cancelled_answer(HELD_WITHDRAWN);
+        assert_eq!(a["status"], "cancelled");
+        let m = a["message"].as_str().unwrap();
+        assert!(m.contains("code run ended") && m.contains("won't run later"), "{m}");
+    }
+
+    /// Live QA D3: a second write while one is held is refused truthfully
+    /// (no card is open; the earlier write waits for the user's Commit).
+    #[test]
+    fn a_second_write_behind_a_held_one_is_refused_truthfully() {
+        let e = second_held_write("Qa19Bot · Terminal 7").to_json();
+        assert_eq!(e["code"], "transaction_open");
+        let m = e["message"].as_str().unwrap();
+        assert!(m.contains("earlier write waits for the user's Commit or Roll back in Qa19Bot · Terminal 7") && m.contains("wasn't run"), "{m}");
+        assert!(!m.contains("card"), "there is no card: {m}");
     }
 }

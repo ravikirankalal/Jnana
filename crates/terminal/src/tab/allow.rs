@@ -89,7 +89,7 @@ pub(crate) fn always_copy(agent: &str, kind: AllowKind, connection: &str, produc
         "Production asks every time. Always allow never covers it.".to_string()
     } else {
         format!(
-            "Allow this, and let {agent} make {} ({}) on {connection} without asking; each commits as it runs. Other kinds still ask. Revoke it from the strip or Preferences › Agents.",
+            "Allow this, and let {agent} make {} ({}) on {connection} without asking. Each commits with {agent}'s Autocommit, or when it sends COMMIT. Other kinds still ask. Revoke it from the strip or Preferences › Agents.",
             kind.word(),
             kind.verbs()
         )
@@ -411,7 +411,8 @@ mod tests {
         let (label, tip) = always_copy("Claude Code", AllowKind::Edits, "Staging Postgres", false);
         // 13 Dec: the button is just "Always allow"; the tooltip names the kind.
         assert_eq!(label, "Always allow");
-        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking; each commits as it runs."), "{tip}");
+        assert!(tip.starts_with("Allow this, and let Claude Code make edits (UPDATE, INSERT, MERGE) on Staging Postgres without asking. Each commits with Claude Code's Autocommit, or when it sends COMMIT."), "{tip}");
+        assert!(!tip.contains("commits as it runs"), "Always allow is permission to write, never to commit");
         // Live QA 13 Dec: no automatic dry run, so none is promised.
         assert!(!tip.contains("dry-run"), "{tip}");
         assert!(always_copy("Claude Code", AllowKind::Edits, "S", true).1.starts_with("Production asks every time."));

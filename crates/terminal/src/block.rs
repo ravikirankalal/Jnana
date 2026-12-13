@@ -432,6 +432,94 @@ pub struct Block {
     /// "you chose Deny" line under it. No side bar, no transaction state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub denied: bool,
+    /// Canvas P12–P14, TX4: the transaction control folded into this block,
+    /// a one-write transaction of yours read as one block (its BEGIN, the
+    /// COMMIT or ROLLBACK that ended it). Each is one of the input's lines,
+    /// drawn muted with its note. Empty in blocks saved before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<JoinedLine>,
+    /// The ids of the blocks folded into this one (its BEGIN's, its end's):
+    /// a reader of the blocks after one of them still finds this block
+    /// ([`Block::since`]), so the run that ended it answers with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<u64>,
+}
+
+/// A transaction-control line folded into a one-write block: its SQL as
+/// the input shows it, and the note after it ("your Commit · 17:42:05",
+/// "typed by you · 17:41:58", "rolled back by Jnana · left open 5 minutes ·
+/// 17:47:00").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinedLine {
+    pub sql: String,
+    pub note: String,
+    /// Who sent it. Jnana's own rollback (Auto-rollback, a lost session)
+    /// was never sent by you, so it is not in the block's statements.
+    #[serde(default)]
+    pub by: LineBy,
+}
+
+/// Who sent a line of a block's query that isn't one of its own
+/// statements (a joined BEGIN or end, a line Jnana added): you or an agent
+/// on purpose (drawn as SQL), or Jnana on its own (drawn faded).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineBy {
+    #[default]
+    User,
+    Agent,
+    Jnana,
+}
+
+impl LineBy {
+    /// "user", "agent", "jnana".
+    pub fn word(self) -> &'static str {
+        match self {
+            LineBy::User => "user",
+            LineBy::Agent => "agent",
+            LineBy::Jnana => "jnana",
+        }
+    }
+}
+
+/// The `-- who · when` comment after a line of a block's query: its note
+/// and who sent the line (canvas P8, P12–P14, P25, TX4, WR4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineNote {
+    pub note: String,
+    pub by: LineBy,
+}
+
+impl LineNote {
+    /// Faded (muted, whole line) only when Jnana sent it on its own.
+    pub fn faded(&self) -> bool {
+        self.by == LineBy::Jnana
+    }
+}
+
+/// The comment a noted line ends with: two spaces, `-- `, the note.
+pub fn line_comment(note: &str) -> String {
+    format!("  -- {note}")
+}
+
+/// What Jnana did with a line it sent for an agent, as its comment says:
+/// "committed by Jnana" (its COMMIT after an allowed write), "rolled back
+/// by Jnana" (a dry run's ROLLBACK, or ROLLBACK TO its savepoint), "dry
+/// run by Jnana" (a dry run's BEGIN, preview SELECT, savepoint), else
+/// "sent by Jnana".
+pub fn jnana_line_note(text: &str, dry_run: bool) -> &'static str {
+    let first = text.trim().trim_end_matches(';').split_whitespace().next().unwrap_or_default().to_ascii_uppercase();
+    match first.as_str() {
+        "COMMIT" => "committed by Jnana",
+        "ROLLBACK" => "rolled back by Jnana",
+        _ if dry_run => "dry run by Jnana",
+        _ => "sent by Jnana",
+    }
+}
+
+/// A line Jnana adds around a dry run: BEGIN, START TRANSACTION, ROLLBACK.
+pub(crate) fn is_dry_run_wrapper(line: &str) -> bool {
+    matches!(line.trim().trim_end_matches(';').to_uppercase().as_str(), "BEGIN" | "START TRANSACTION" | "ROLLBACK")
 }
 
 /// A block's query name and who gave it.
@@ -655,7 +743,8 @@ pub struct BlockAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<String>,
     /// Input lines Jnana added around the agent's statement (the dry run's
-    /// BEGIN, preview SELECT and ROLLBACK): drawn faint, "added by Jnana".
+    /// BEGIN, preview SELECT and ROLLBACK, the COMMIT after an allowed
+    /// write): drawn faded, with what Jnana did ([`jnana_line_note`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<String>,
     /// A write that ran without asking because the user always allows it
@@ -682,6 +771,27 @@ pub struct BlockAgent {
     /// session, one name: `TerminalTab::set_agent_identity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
+    /// The agent's Autocommit mode in this terminal when it ran (phase 19,
+    /// canvas P8, P25, WR1–WR2): on, Jnana commits each write (its COMMIT
+    /// says "committed by Jnana · Autocommit"); off, a write leaves the
+    /// agent's own transaction open for it to end. `None` in blocks saved
+    /// before it, and on the user's runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocommit: Option<bool>,
+}
+
+/// Who ended a transaction by Jnana's COMMIT after the agent's write, under
+/// the agent's Autocommit: "Jnana, on Qa19Bot's Autocommit".
+pub fn autocommit_end_by(agent: &str) -> String {
+    format!("Jnana, on {agent}'s Autocommit")
+}
+
+impl BlockAgent {
+    /// It ran with the agent's Autocommit off: its write left the agent's
+    /// own transaction open.
+    pub fn manual_commit(&self) -> bool {
+        self.autocommit == Some(false)
+    }
 }
 
 impl BlockAgent {
@@ -921,7 +1031,10 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
             // An agent's write committed on Allow (Jnana's COMMIT or its own)
             // is Autocommitted; one your Commit saved says Committed (live
             // QA, 13 Dec: an older agent write in your transaction).
-            Some(end) if end.committed && b.run_by == RunBy::Agent && end.by.as_deref() != Some("you") => Some(TxnState::Autocommitted),
+            // Not inside a transaction the agent began itself (canvas P14,
+            // live QA: "Autocommitted" in its own BEGIN … COMMIT): that one
+            // it committed, so Committed.
+            Some(end) if end.committed && b.run_by == RunBy::Agent && end.by.as_deref() != Some("you") && !in_begun_txn(b) => Some(TxnState::Autocommitted),
             Some(end) if end.committed => Some(TxnState::Committed),
             Some(_) => Some(TxnState::RolledBack),
             None => match after {
@@ -944,6 +1057,204 @@ pub fn txn_state(b: &Block, writes: bool, after: TxnShown) -> (Option<TxnState>,
         }
     };
     (state, state.and_then(bar).or(span))
+}
+
+/// The index of block `id` in `blocks`: the block with that id, else the
+/// one it was folded into (canvas P12–P14: a joined BEGIN or end keeps
+/// resolving, for Activity's links, annotate, show_as…).
+pub fn find_block(blocks: &[Block], id: u64) -> Option<usize> {
+    blocks.iter().position(|b| b.id == id).or_else(|| blocks.iter().position(|b| b.folded.contains(&id)))
+}
+
+/// Whether block `b` ran inside a transaction begun on purpose: one was
+/// open at its prompt, or it holds the BEGIN itself (sent with it, or
+/// joined to it).
+fn in_begun_txn(b: &Block) -> bool {
+    b.at.as_ref().is_some_and(|a| !a.txn.is_idle()) || b.statements.iter().any(|s| begins_txn(s.trim(), jnana_db::Engine::Postgres))
+}
+
+/// Canvas P11 (13 Dec): whether a block's body fades because its
+/// transaction rolled back. Every block of it (BEGIN, reads, writes, the
+/// ROLLBACK itself), so undone data never looks live; `bar` is its side bar
+/// from [`txn_state`]. Committed transactions don't fade.
+pub fn fades(b: &Block, bar: Option<WriteBar>) -> bool {
+    matches!(bar, Some(WriteBar::RolledBack | WriteBar::Span(SpanTone::RolledBack))) || (b.mark == Mark::Ok && b.txn_end.as_ref().is_some_and(|e| !e.committed))
+}
+
+/// BEGIN (alone, WORK, TRANSACTION, ISOLATION…) or START TRANSACTION: a
+/// statement that opens a transaction on purpose. Never on Oracle, where
+/// BEGIN opens a PL/SQL block.
+fn begins_txn(statement: &str, engine: jnana_db::Engine) -> bool {
+    if engine == jnana_db::Engine::Oracle {
+        return false;
+    }
+    let words: Vec<String> = statement.split_whitespace().take(2).map(|w| w.trim_end_matches(';').to_ascii_uppercase()).collect();
+    match (words.first().map(String::as_str), words.get(1).map(String::as_str)) {
+        (Some("BEGIN"), None | Some("" | "WORK" | "TRANSACTION" | "ISOLATION" | "READ")) => true,
+        (Some("START"), Some("TRANSACTION")) => true,
+        _ => false,
+    }
+}
+
+/// Who a block's one-write transaction belongs to, for joining it (canvas
+/// P12–P14): you, or one agent by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Owner {
+    You,
+    Agent(String),
+}
+
+/// A finished block that can be part of a joined one-write transaction,
+/// and whose it is: never a failure, a dry run, a denied or note block,
+/// one Jnana added to or sent, the settings sheet's, or one already joined.
+fn owner(b: &Block) -> Option<Owner> {
+    if b.mark != Mark::Ok || b.from_settings || b.denied || b.agent_note || !b.joined.is_empty() {
+        return None;
+    }
+    match (b.run_by, b.agent.as_ref()) {
+        (RunBy::You | RunBy::Assisted, None) => Some(Owner::You),
+        (RunBy::Agent, Some(a)) if !a.dry_run && a.added.is_empty() && a.sent_by.is_none() => Some(Owner::Agent(a.shown_name().to_string())),
+        _ => None,
+    }
+}
+
+impl Owner {
+    fn line_by(&self) -> LineBy {
+        match self {
+            Owner::You => LineBy::User,
+            Owner::Agent(_) => LineBy::Agent,
+        }
+    }
+}
+
+/// The note after a joined BEGIN: "typed by you · 17:41:58", "sent by
+/// Qa19Bot · 17:41:58".
+fn begin_note(owner: &Owner, at: Option<chrono::DateTime<chrono::Local>>) -> String {
+    let who = match owner {
+        Owner::You => "typed by you".to_string(),
+        Owner::Agent(name) => format!("sent by {name}"),
+    };
+    match at {
+        Some(t) => format!("{who} · {}", t.format("%H:%M:%S")),
+        None => who,
+    }
+}
+
+/// Canvas P12–P14, TX4: the one-write transaction (yours, or one agent's)
+/// that ends right after block index `upto` (exclusive): its write's index,
+/// its BEGIN block's when one was sent just before it, and whose it is. The
+/// write block holds exactly one write, or a BEGIN and one write sent
+/// together. `None` for anything else, which stays as separate blocks: a
+/// failure, a read or a second write in between, a BEGIN with no write,
+/// someone else's block in between, a write already joined.
+fn one_write_txn(blocks: &[Block], upto: usize, engine: jnana_db::Engine) -> Option<(Option<usize>, usize, Owner)> {
+    let idle_at = |b: &Block| b.at.as_ref().is_some_and(|a| a.txn.is_idle());
+    let w = upto.checked_sub(1)?;
+    let write = blocks.get(w)?;
+    let who = owner(write)?;
+    let writes = |s: &String| jnana_db::safety::is_write(s, engine);
+    match write.statements.as_slice() {
+        // The write opened it (Confirm commits on), or a BEGIN before it.
+        [one] if writes(one) => {}
+        // A BEGIN and the write sent together (an agent's `begin; update …`).
+        [begin, one] if begins_txn(begin.trim(), engine) && writes(one) => return idle_at(write).then_some((None, w, who)),
+        _ => return None,
+    }
+    if idle_at(write) {
+        return Some((None, w, who));
+    }
+    let begin = blocks.get(w.checked_sub(1)?)?;
+    let one_begin = matches!(begin.statements.as_slice(), [s] if begins_txn(s.trim(), engine));
+    (owner(begin).as_ref() == Some(&who) && idle_at(begin) && one_begin).then_some((Some(w - 1), w, who))
+}
+
+/// For a write block that holds its own BEGIN (sent with it): that BEGIN's
+/// input line, joined muted with `note`.
+fn join_inline_begin(write: &mut Block, engine: jnana_db::Engine, who: &Owner) {
+    let Some(begin) = write.statements.first().filter(|s| write.statements.len() == 2 && begins_txn(s.trim(), engine)).cloned() else { return };
+    // Only when it is a line of its own in the input (its note after it).
+    if write.input.lines().any(|l| l.trim() == begin.trim()) {
+        let note = begin_note(who, write.finished);
+        write.joined.insert(0, JoinedLine { sql: begin.trim().to_string(), note, by: who.line_by() });
+    }
+}
+
+/// Folds the end of a one-write transaction (the block at `end_ix`, your
+/// COMMIT or ROLLBACK, typed or the Commit bar's) into its write's block:
+/// its SQL becomes the write's last input line (`note` after it), its
+/// statement and output follow the write's, and a BEGIN you typed just
+/// before the write joins as its first line ("typed by you · its time"). The
+/// write keeps its margin (who, time, run time). Returns the joined
+/// block's id and the ids of the blocks folded into it; `None` (nothing
+/// changed) when it isn't such a transaction.
+pub fn join_txn_end(blocks: &mut Vec<Block>, end_ix: usize, note: &str, engine: jnana_db::Engine) -> Option<(u64, Vec<u64>)> {
+    let end = blocks.get(end_ix)?;
+    let open_at = end.at.as_ref().is_some_and(|a| !a.txn.is_idle());
+    if !open_at || end.statements.len() != 1 || !is_txn_end(&end.statements[0]) {
+        return None;
+    }
+    let end_owner = owner(end)?;
+    let (begin, w, who) = one_write_txn(blocks, end_ix, engine)?;
+    // The same hands began, wrote and ended it (you, or that one agent).
+    if who != end_owner {
+        return None;
+    }
+    let end = blocks.remove(end_ix);
+    let mut folded = vec![end.id];
+    join_inline_begin(&mut blocks[w], engine, &who);
+    let write = &mut blocks[w];
+    write.input = format!("{}\n{}", write.input.trim_end(), end.input.trim());
+    write.statements.extend(end.statements);
+    write.lines.extend(end.lines);
+    write.ran_as.extend(end.ran_as);
+    write.joined.push(JoinedLine { sql: end.input.trim().to_string(), note: note.to_string(), by: who.line_by() });
+    if end.txn_end.is_some() {
+        write.txn_end = end.txn_end;
+    }
+    write.folded.push(end.id);
+    if let Some(b) = begin {
+        folded.push(fold_begin(blocks, b, &who));
+        return Some((blocks[b].id, folded));
+    }
+    Some((blocks[w].id, folded))
+}
+
+/// Folds the BEGIN block at `b` into the write block after it (its first
+/// line, "typed by you · its time" or "sent by … · its time"); the BEGIN's id.
+fn fold_begin(blocks: &mut Vec<Block>, b: usize, who: &Owner) -> u64 {
+    let begin = blocks.remove(b);
+    let write = &mut blocks[b];
+    write.folded.push(begin.id);
+    write.input = format!("{}\n{}", begin.input.trim(), write.input);
+    write.statements.insert(0, begin.statements[0].clone());
+    let mut lines = begin.lines;
+    lines.append(&mut write.lines);
+    write.lines = lines;
+    write.joined.insert(0, JoinedLine { sql: begin.input.trim().to_string(), note: begin_note(who, begin.finished), by: who.line_by() });
+    // The transaction opened at the BEGIN's prompt.
+    write.at = begin.at;
+    begin.id
+}
+
+/// TX4: Jnana's own rollback (Auto-rollback, a lost session) of a
+/// one-write transaction of yours, the last block(s): `ROLLBACK;` joins the
+/// write as a faded last line, `note` after it ("rolled back by Jnana ·
+/// left open 5 minutes · 17:47:00"), with a BEGIN you typed before it as its first
+/// line. Not one of its statements (you didn't send it). The joined
+/// block's id and the BEGIN's id when it folded one.
+pub fn join_jnana_rollback(blocks: &mut Vec<Block>, note: &str, engine: jnana_db::Engine) -> Option<(u64, Option<u64>)> {
+    let (begin, w, who) = one_write_txn(blocks, blocks.len(), engine)?;
+    join_inline_begin(&mut blocks[w], engine, &who);
+    let write = &mut blocks[w];
+    write.input = format!("{}\nROLLBACK;", write.input.trim_end());
+    write.joined.push(JoinedLine { sql: "ROLLBACK;".into(), note: note.to_string(), by: LineBy::Jnana });
+    match begin {
+        Some(b) => {
+            let folded = fold_begin(blocks, b, &who);
+            Some((blocks[b].id, Some(folded)))
+        }
+        None => Some((blocks[w].id, None)),
+    }
 }
 
 /// COMMIT, ROLLBACK, END or ABORT (not ROLLBACK TO a savepoint).
@@ -1034,7 +1345,68 @@ impl Block {
             txn_end: None,
             agent_note: false,
             denied: false,
+            joined: Vec::new(),
+            folded: Vec::new(),
         }
+    }
+
+    /// Whether the block is new since block `id` (a run's blocks after its
+    /// start): its own id is later, or one folded into it is.
+    pub fn since(&self, id: u64) -> bool {
+        self.id > id || self.folded.iter().any(|f| *f > id)
+    }
+
+    /// The joined line `text` is (a line of its input), if it is one.
+    pub fn joined_line(&self, text: &str) -> Option<&JoinedLine> {
+        let t = text.trim();
+        if t.is_empty() {
+            return None;
+        }
+        self.joined.iter().find(|j| j.sql.trim() == t)
+    }
+
+    /// The `-- who · when` note on input line `li` (`text`), when it isn't
+    /// one of the statements sent as typed: a joined BEGIN or end (its
+    /// note, by whoever sent it), a line Jnana added for an agent (the
+    /// COMMIT after an allowed write, a dry run's BEGIN, preview SELECT and
+    /// ROLLBACK, and inside a transaction its savepoint lines).
+    pub fn line_note(&self, li: usize, text: &str) -> Option<LineNote> {
+        if let Some(j) = self.joined_line(text) {
+            return Some(LineNote { note: j.note.clone(), by: j.by });
+        }
+        let agent = self.agent.as_ref()?;
+        let last = self.input.split('\n').count().saturating_sub(1);
+        let added = !text.trim().is_empty() && agent.added.iter().any(|l| l.trim() == text.trim());
+        let wraps = agent.dry_run && (((li == 0 || li == last) && is_dry_run_wrapper(text)) || crate::tab::dry_undo::is_savepoint_line(text));
+        if !(added || wraps) {
+            return None;
+        }
+        let what = jnana_line_note(text, agent.dry_run);
+        // Its COMMIT after the agent's write: why and when, like its
+        // rollback ("committed by Jnana · Autocommit · 15:12:31").
+        let note = match (what, agent.autocommit) {
+            ("committed by Jnana", Some(true)) => match self.finished {
+                Some(at) => format!("{what} · Autocommit · {}", at.format("%H:%M:%S")),
+                None => format!("{what} · Autocommit"),
+            },
+            _ => what.to_string(),
+        };
+        Some(LineNote { note, by: LineBy::Jnana })
+    }
+
+    /// The input as the block draws it: each noted line followed by its
+    /// `-- who · when` comment (Copy statement, so it pastes as runnable
+    /// SQL; canvas P8, P12–P14, P25).
+    pub fn input_with_notes(&self) -> String {
+        self.input
+            .split('\n')
+            .enumerate()
+            .map(|(li, text)| match self.line_note(li, text) {
+                Some(n) => format!("{}{}", text.trim_end(), line_comment(&n.note)),
+                None => text.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Notes what db sent for statement `r` when it rewrote it.
@@ -1185,9 +1557,9 @@ impl Block {
             (CopyFormat::SqlInsert, Some(t)) => t.to_insert(&self.insert_table()),
         };
         match part {
-            CopyPart::Statement => self.input.trim().to_string(),
+            CopyPart::Statement => self.input_with_notes().trim().to_string(),
             CopyPart::Result(f) => result(f),
-            CopyPart::Both(f) => format!("{}\n\n{}", self.input.trim(), result(f)),
+            CopyPart::Both(f) => format!("{}\n\n{}", self.input_with_notes().trim(), result(f)),
         }
     }
 
@@ -1228,6 +1600,334 @@ mod millis {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         Ok(Duration::from_millis(u64::deserialize(d)?))
+    }
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+    use jnana_db::Engine;
+
+    const PG: Engine = Engine::Postgres;
+
+    /// A finished block of yours: `sql`, the transaction at its prompt
+    /// (`open`), its output tag.
+    fn blk(id: u64, sql: &str, open: bool, tag: &str) -> Block {
+        let mut b = Block::new(id, "shop=>".into(), sql.into());
+        b.mark = Mark::Ok;
+        b.statements = vec![sql.into()];
+        b.lines = vec![Line::out(tag)];
+        b.at = Some(BlockAt { user: "u".into(), database: "shop".into(), schema: None, txn: if open { TxnShown::Open { writes: 1, uncounted: false } } else { TxnShown::Idle } });
+        b
+    }
+
+    fn ended(mut blocks: Vec<Block>, committed: bool) -> Vec<Block> {
+        let end = TxnEnd { committed, at: "17:42".into(), by: Some("you".into()) };
+        for b in &mut blocks {
+            b.txn_end = Some(end.clone());
+        }
+        blocks
+    }
+
+    /// The bar's Commit: highlighted (yours), its comment in the copy.
+    #[test]
+    fn a_joined_commit_copies_with_its_comment() {
+        let mut blocks = ended(vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "commit;", true, "COMMIT")], true);
+        join_txn_end(&mut blocks, 1, "your Commit · 16:12:40", PG).expect("joined");
+        let b = &blocks[0];
+        let n = b.line_note(1, "commit;").expect("noted");
+        assert_eq!((n.by, n.faded()), (LineBy::User, false));
+        assert!(b.line_note(0, "update t set a = 1 where id = 1;").is_none());
+        assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\ncommit;  -- your Commit · 16:12:40");
+        assert!(b.copy(CopyPart::Both(CopyFormat::Text)).starts_with("update t set a = 1 where id = 1;\ncommit;  -- your Commit · 16:12:40\n\n"));
+    }
+
+    /// Lines Jnana sent for an agent say what it did, and fade.
+    #[test]
+    fn jnanas_lines_for_an_agent_say_what_it_did() {
+        let mut b = agent(blk(1, "update t set a = 1 where id = 1;\nCOMMIT;", false, "UPDATE 1"), "Qa19Bot");
+        b.agent.as_mut().unwrap().added = vec!["COMMIT;".into()];
+        let n = b.line_note(1, "COMMIT;").expect("noted");
+        assert_eq!((n.note.as_str(), n.by, n.faded()), ("committed by Jnana", LineBy::Jnana, true));
+        assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\nCOMMIT;  -- committed by Jnana");
+        // Under the agent's Autocommit: the reason and when.
+        b.finished = Some(chrono::Local::now());
+        let at = b.finished.unwrap().format("%H:%M:%S").to_string();
+        b.agent.as_mut().unwrap().autocommit = Some(true);
+        assert_eq!(b.line_note(1, "COMMIT;").unwrap().note, format!("committed by Jnana · Autocommit · {at}"));
+        assert_eq!(b.copy(CopyPart::Statement), format!("update t set a = 1 where id = 1;\nCOMMIT;  -- committed by Jnana · Autocommit · {at}"));
+        assert_eq!(autocommit_end_by("Qa19Bot"), "Jnana, on Qa19Bot's Autocommit");
+        assert!(!b.agent.as_ref().unwrap().manual_commit());
+
+        let mut dry = agent(blk(2, "BEGIN;\ndelete from t where id = 2;\nROLLBACK;", false, "DELETE 1"), "Qa19Bot");
+        dry.agent.as_mut().unwrap().dry_run = true;
+        assert_eq!(dry.input_with_notes(), "BEGIN;  -- dry run by Jnana\ndelete from t where id = 2;\nROLLBACK;  -- rolled back by Jnana");
+        assert!(dry.line_note(1, "delete from t where id = 2;").is_none(), "the agent's own statement has no comment");
+        assert_eq!(jnana_line_note("SELECT * FROM t WHERE id = 2;", true), "dry run by Jnana");
+        assert_eq!(jnana_line_note("ROLLBACK TO SAVEPOINT jnana_dry;", true), "rolled back by Jnana");
+    }
+
+    /// Phase 19: with its Autocommit off, the agent's write left its own
+    /// transaction open; its COMMIT joins the write as one block, highlighted
+    /// ("sent by"), and no Jnana COMMIT is in it.
+    #[test]
+    fn a_manual_commit_agents_commit_joins_its_write() {
+        let mut write = agent(blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), "Qa19Bot");
+        write.agent.as_mut().unwrap().autocommit = Some(false);
+        let mut commit = agent(blk(2, "COMMIT;", true, "COMMIT"), "Qa19Bot");
+        commit.agent.as_mut().unwrap().autocommit = Some(false);
+        let mut blocks = ended(vec![write, commit], true);
+        assert_eq!(join_txn_end(&mut blocks, 1, "sent by Qa19Bot · 16:31:00", PG), Some((1, vec![2])));
+        let b = &blocks[0];
+        let n = b.line_note(1, "COMMIT;").expect("noted");
+        assert_eq!((n.by, n.faded()), (LineBy::Agent, false));
+        assert_eq!(b.copy(CopyPart::Statement), "update t set a = 1 where id = 1;\nCOMMIT;  -- sent by Qa19Bot · 16:31:00");
+        assert!(b.agent.as_ref().unwrap().manual_commit());
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::Committed));
+    }
+
+    /// A folded block's id still finds a block: the one it was folded into.
+    #[test]
+    fn a_folded_id_finds_the_block_it_joined() {
+        let mut blocks = ended(vec![blk(1, "select 1;", false, "1 row"), blk(2, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(3, "COMMIT;", true, "COMMIT")], true);
+        assert_eq!(join_txn_end(&mut blocks, 2, "your Commit · 17:42:05", PG), Some((2, vec![3])));
+        assert_eq!(find_block(&blocks, 1), Some(0));
+        assert_eq!(find_block(&blocks, 2), Some(1));
+        assert_eq!(find_block(&blocks, 3), Some(1), "the folded COMMIT resolves to the write's block");
+        assert_eq!(find_block(&blocks, 4), None);
+    }
+
+    /// Autocommit unticked: the write, then the bar's Commit: one block.
+    #[test]
+    fn the_bars_commit_joins_the_one_write() {
+        let mut blocks = ended(vec![blk(1, "update t set a = a + 1 where id = 1;", false, "UPDATE 1"), blk(2, "COMMIT;", true, "COMMIT")], true);
+        assert_eq!(join_txn_end(&mut blocks, 1, "your Commit · 17:42:05", PG), Some((1, vec![2])));
+        assert_eq!(blocks.len(), 1);
+        let b = &blocks[0];
+        assert_eq!(b.input, "update t set a = a + 1 where id = 1;\nCOMMIT;");
+        assert_eq!(b.statements.len(), 2, "the COMMIT is one of its statements");
+        assert_eq!(b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["UPDATE 1", "COMMIT"]);
+        assert_eq!(b.joined_line("COMMIT;").map(|j| j.note.as_str()), Some("your Commit · 17:42:05"));
+        assert!(b.joined_line("update t set a = a + 1 where id = 1;").is_none());
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::Committed));
+        assert!(!fades(b, txn_state(b, true, TxnShown::Idle).1), "committed: never faded");
+    }
+
+    /// A typed ROLLBACK joins too, and the block reads Rolled back, faded.
+    #[test]
+    fn a_typed_rollback_joins_and_fades() {
+        let mut blocks = ended(vec![blk(4, "delete from t where id = 9;", false, "DELETE 1"), blk(5, "rollback;", true, "ROLLBACK")], false);
+        assert_eq!(join_txn_end(&mut blocks, 1, "typed by you · 17:43:00", PG), Some((4, vec![5])));
+        let b = &blocks[0];
+        assert_eq!(b.joined[0].note, "typed by you · 17:43:00");
+        assert_eq!(b.joined[0].by, LineBy::User);
+        assert_eq!(b.input_with_notes(), "delete from t where id = 9;\nrollback;  -- typed by you · 17:43:00");
+        let (state, bar) = txn_state(b, b.writes(PG), TxnShown::Idle);
+        assert_eq!((state, bar), (Some(TxnState::RolledBack), Some(WriteBar::RolledBack)));
+        assert!(fades(b, bar));
+    }
+
+    /// Autocommit ticked: a typed BEGIN, one write, its end: one block.
+    #[test]
+    fn begin_write_commit_join_as_one_block() {
+        let mut begin = blk(7, "begin;", false, "BEGIN");
+        begin.finished = Some(chrono::Local::now());
+        let mut blocks = ended(vec![blk(6, "select 1;", false, "1 row"), begin, blk(8, "update t set a = 2 where id = 1;", true, "UPDATE 1"), blk(9, "commit;", true, "COMMIT")], true);
+        blocks[0].txn_end = None;
+        assert_eq!(join_txn_end(&mut blocks, 3, "your Commit · 17:44:00", PG), Some((8, vec![9, 7])));
+        assert_eq!(blocks.iter().map(|b| b.id).collect::<Vec<_>>(), [6, 8]);
+        let b = &blocks[1];
+        assert_eq!(b.input, "begin;\nupdate t set a = 2 where id = 1;\ncommit;");
+        assert_eq!(b.statements, ["begin;", "update t set a = 2 where id = 1;", "commit;"]);
+        assert_eq!(b.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["BEGIN", "UPDATE 1", "COMMIT"]);
+        assert!(b.joined[0].note.starts_with("typed by you · "), "{}", b.joined[0].note);
+        assert_eq!(b.joined[1].sql, "commit;");
+        assert!(b.at.as_ref().is_some_and(|a| a.txn.is_idle()), "it opened at the BEGIN's prompt");
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::Committed));
+    }
+
+    /// TX4: Jnana's own rollback after one write joins as a muted line,
+    /// never one of the statements the user sent.
+    #[test]
+    fn jnanas_auto_rollback_joins_the_one_write() {
+        let mut blocks = ended(vec![blk(3, "update t set a = 3 where id = 1;", false, "UPDATE 1")], false);
+        let note = "rolled back by Jnana · left open 5 minutes · 17:47:00";
+        assert_eq!(join_jnana_rollback(&mut blocks, note, PG), Some((3, None)));
+        let b = &blocks[0];
+        assert_eq!(b.input, "update t set a = 3 where id = 1;\nROLLBACK;");
+        assert_eq!(b.statements.len(), 1, "the user didn't send it");
+        assert!(b.joined_line("ROLLBACK;").is_some_and(|j| j.by == LineBy::Jnana && j.note == note));
+        assert!(b.line_note(1, "ROLLBACK;").is_some_and(|n| n.faded()), "Jnana's own: faded");
+        assert_eq!(b.copy(CopyPart::Statement), "update t set a = 3 where id = 1;\nROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 17:47:00");
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::RolledBack));
+        // With a typed BEGIN before it, that joins too.
+        let mut blocks = ended(vec![blk(1, "begin;", false, "BEGIN"), blk(2, "update t set a = 3 where id = 1;", true, "UPDATE 1")], false);
+        assert_eq!(join_jnana_rollback(&mut blocks, note, PG), Some((2, Some(1))));
+        assert_eq!(blocks[0].input, "begin;\nupdate t set a = 3 where id = 1;\nROLLBACK;");
+    }
+
+    /// Anything more than one write stays as separate blocks.
+    #[test]
+    fn more_than_one_write_never_joins() {
+        let cases: Vec<(&str, Vec<Block>)> = vec![
+            ("two writes", vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "update t set a = 2 where id = 2;", true, "UPDATE 1"), blk(3, "commit;", true, "COMMIT")]),
+            ("a read in between", vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "select * from t;", true, "1 row"), blk(3, "commit;", true, "COMMIT")]),
+            ("BEGIN with nothing", vec![blk(1, "begin;", false, "BEGIN"), blk(2, "commit;", true, "COMMIT")]),
+            ("BEGIN and two writes", vec![blk(1, "begin;", false, "BEGIN"), blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), blk(3, "update t set a = 2 where id = 2;", true, "UPDATE 1"), blk(4, "commit;", true, "COMMIT")]),
+        ];
+        for (why, mut blocks) in cases {
+            let before = blocks.clone();
+            let end = blocks.len() - 1;
+            assert_eq!(join_txn_end(&mut blocks, end, "typed", PG), None, "{why}");
+            assert_eq!(blocks, before, "{why}: nothing changed");
+        }
+        // A failed write.
+        let mut failed = vec![blk(1, "update t set a = 'x' where id = 1;", false, "ERROR"), blk(2, "rollback;", true, "ROLLBACK")];
+        failed[0].mark = Mark::Error;
+        assert_eq!(join_txn_end(&mut failed, 1, "typed", PG), None, "a failure");
+        // An agent's write.
+        let mut agent = vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "commit;", true, "COMMIT")];
+        agent[0].run_by = RunBy::Agent;
+        assert_eq!(join_txn_end(&mut agent, 1, "typed", PG), None, "an agent's block");
+        // The end isn't a COMMIT or ROLLBACK (a savepoint's rollback).
+        let mut to = vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "rollback to savepoint a;", true, "ROLLBACK")];
+        assert_eq!(join_txn_end(&mut to, 1, "typed", PG), None);
+        // Autocommit ticked, no BEGIN: the write committed by itself.
+        let mut idle = vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "commit;", false, "WARNING")];
+        assert_eq!(join_txn_end(&mut idle, 1, "typed", PG), None, "no transaction was open at the COMMIT");
+        // Jnana's rollback after two writes stays apart.
+        let mut two = vec![blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), blk(2, "update t set a = 2 where id = 2;", true, "UPDATE 1")];
+        assert_eq!(join_jnana_rollback(&mut two, "by Jnana", PG), None);
+    }
+
+    /// `blk`, sent by agent `name`.
+    fn agent(mut b: Block, name: &str) -> Block {
+        b.run_by = RunBy::Agent;
+        b.agent = Some(BlockAgent {
+            name: "Claude Code".into(),
+            reason: "r".into(),
+            step: None,
+            from_history: false,
+            dry_run: false,
+            approved: None,
+            added: Vec::new(),
+            always_allowed: None,
+            sent_by: None,
+            confirmed: None,
+            code_run: None,
+            display: Some(name.into()),
+            autocommit: None,
+        });
+        b
+    }
+
+    /// Canvas P14: the agent's BEGIN, one write, then its own COMMIT in a
+    /// later run: one agent block, Committed (never Autocommitted), and a
+    /// reader after the COMMIT's old number still finds it.
+    #[test]
+    fn an_agents_begin_write_commit_join_as_one_block() {
+        let mut blocks = ended(
+            vec![
+                agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"),
+                agent(blk(2, "update jnana_tt set amount = amount + 1 where id = 2;", true, "UPDATE 1"), "Qa19Bot"),
+                agent(blk(3, "commit;", true, "COMMIT"), "Qa19Bot"),
+            ],
+            true,
+        );
+        for b in &mut blocks {
+            b.txn_end.as_mut().unwrap().by = Some("Qa19Bot".into());
+        }
+        assert_eq!(join_txn_end(&mut blocks, 2, "sent by Qa19Bot · 17:50:00", PG), Some((2, vec![3, 1])));
+        assert_eq!(blocks.len(), 1);
+        let b = &blocks[0];
+        assert_eq!(b.run_by, RunBy::Agent);
+        assert_eq!(b.input, "begin;\nupdate jnana_tt set amount = amount + 1 where id = 2;\ncommit;");
+        assert!(b.joined[0].note.starts_with("sent by Qa19Bot"), "{}", b.joined[0].note);
+        assert_eq!(b.joined[1].note, "sent by Qa19Bot · 17:50:00");
+        assert_eq!(txn_state(b, b.writes(PG), TxnShown::Idle).0, Some(TxnState::Committed), "its own transaction: Committed");
+        assert!(b.since(2), "the COMMIT's run (after block 2) answers with this block");
+        assert!(!b.since(3));
+        // BEGIN sent with the write in one input, then the COMMIT.
+        let mut blocks = vec![
+            agent(blk(4, "begin;\nupdate t set a = 1 where id = 1;", false, "BEGIN\nUPDATE 1"), "Qa19Bot"),
+            agent(blk(5, "commit;", true, "COMMIT"), "Qa19Bot"),
+        ];
+        blocks[0].statements = vec!["begin;".into(), "update t set a = 1 where id = 1;".into()];
+        assert_eq!(join_txn_end(&mut blocks, 1, "sent by Qa19Bot · 17:51:00", PG), Some((4, vec![5])));
+        assert_eq!(blocks[0].joined.iter().map(|j| j.sql.as_str()).collect::<Vec<_>>(), ["begin;", "commit;"]);
+        // Before its COMMIT, its write is Uncommitted.
+        let open = agent(blk(6, "update t set a = 1 where id = 1;", true, "UPDATE 1"), "Qa19Bot");
+        assert_eq!(txn_state(&open, true, TxnShown::Open { writes: 1, uncounted: false }).0, Some(TxnState::Uncommitted));
+    }
+
+    /// The agent's own ROLLBACK joins too, faded.
+    #[test]
+    fn an_agents_begin_write_rollback_join_and_fade() {
+        let mut blocks = ended(
+            vec![
+                agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"),
+                agent(blk(2, "delete from t where id = 9;", true, "DELETE 1"), "Qa19Bot"),
+                agent(blk(3, "rollback;", true, "ROLLBACK"), "Qa19Bot"),
+            ],
+            false,
+        );
+        assert_eq!(join_txn_end(&mut blocks, 2, "sent by Qa19Bot · 17:52:00", PG), Some((2, vec![3, 1])));
+        let (state, bar) = txn_state(&blocks[0], true, TxnShown::Idle);
+        assert_eq!(state, Some(TxnState::RolledBack));
+        assert!(fades(&blocks[0], bar));
+    }
+
+    /// An agent's two writes, your block in between, or another agent's
+    /// end: separate blocks.
+    #[test]
+    fn an_agents_transaction_joins_only_its_own_one_write() {
+        let mut two = vec![
+            agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"),
+            agent(blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), "Qa19Bot"),
+            agent(blk(3, "update t set a = 2 where id = 2;", true, "UPDATE 1"), "Qa19Bot"),
+            agent(blk(4, "commit;", true, "COMMIT"), "Qa19Bot"),
+        ];
+        assert_eq!(join_txn_end(&mut two, 3, "x", PG), None, "two writes");
+        let mut yours_between = vec![agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"), blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), agent(blk(3, "commit;", true, "COMMIT"), "Qa19Bot")];
+        assert_eq!(join_txn_end(&mut yours_between, 2, "x", PG), None, "your write in its transaction");
+        let mut you_end = vec![agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"), agent(blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), "Qa19Bot"), blk(3, "commit;", true, "COMMIT")];
+        assert_eq!(join_txn_end(&mut you_end, 2, "x", PG), None, "you ended the agent's transaction");
+        let mut dry = vec![agent(blk(1, "update t set a = 1 where id = 1;", false, "UPDATE 1"), "Qa19Bot"), agent(blk(2, "rollback;", true, "ROLLBACK"), "Qa19Bot")];
+        dry[0].agent.as_mut().unwrap().dry_run = true;
+        assert_eq!(join_txn_end(&mut dry, 1, "x", PG), None, "a dry run");
+    }
+
+    /// TX4 for an agent: Jnana's automatic rollback after its one write.
+    #[test]
+    fn jnanas_auto_rollback_joins_an_agents_one_write() {
+        let mut blocks = ended(vec![agent(blk(1, "begin;", false, "BEGIN"), "Qa19Bot"), agent(blk(2, "update t set a = 1 where id = 1;", true, "UPDATE 1"), "Qa19Bot")], false);
+        assert_eq!(join_jnana_rollback(&mut blocks, "rolled back by Jnana · left open 5 minutes · 17:57:00", PG), Some((2, Some(1))));
+        let b = &blocks[0];
+        assert_eq!(b.input, "begin;\nupdate t set a = 1 where id = 1;\nROLLBACK;");
+        assert!(b.joined[0].note.starts_with("sent by Qa19Bot"));
+        assert_eq!(b.joined[0].by, LineBy::Agent);
+        assert!(!b.line_note(0, "begin;").unwrap().faded(), "the agent's own BEGIN: highlighted");
+        assert_eq!(b.joined[1].by, LineBy::Jnana);
+        assert_eq!(txn_state(b, true, TxnShown::Idle).0, Some(TxnState::RolledBack));
+    }
+
+    /// Canvas P11: every block of a rolled-back transaction fades; a
+    /// committed one never does.
+    #[test]
+    fn a_rolled_back_transaction_fades_every_block() {
+        let rolled = ended(vec![blk(1, "begin;", false, "BEGIN"), blk(2, "select 1;", true, "1 row"), blk(3, "update t set a = 1 where id = 1;", true, "UPDATE 1"), blk(4, "rollback;", true, "ROLLBACK")], false);
+        for b in &rolled {
+            let (_, bar) = txn_state(b, b.writes(PG), TxnShown::Idle);
+            assert!(fades(b, bar), "{}", b.input);
+        }
+        let committed = ended(vec![blk(1, "begin;", false, "BEGIN"), blk(2, "select 1;", true, "1 row"), blk(3, "commit;", true, "COMMIT")], true);
+        for b in &committed {
+            let (_, bar) = txn_state(b, b.writes(PG), TxnShown::Idle);
+            assert!(!fades(b, bar), "{}", b.input);
+        }
+        // Outside any transaction: never.
+        let plain = blk(9, "select 1;", false, "1 row");
+        assert!(!fades(&plain, None));
     }
 }
 
@@ -1391,7 +2091,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None, autocommit: None });
         assert_eq!(b.by(), RunBy::Agent);
         assert_eq!(b.agent.as_ref().unwrap().shown_name(), "Claude Code", "a block from before 17i shows the program");
         b.agent.as_mut().unwrap().display = Some("RaviBot".into());
@@ -1413,7 +2113,7 @@ mod tests {
         assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
         assert_eq!(super::CodeRunStep::step_label(None, None), None);
         let mut b = Block::new(3, "p".into(), "select 1;".into());
-        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()), display: None });
+        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()), display: None, autocommit: None });
         let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back.agent.and_then(|a| a.code_run), Some(tag));
         // Blocks saved before 17d read with no run.

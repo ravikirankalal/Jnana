@@ -1478,14 +1478,22 @@ impl Workspace {
 
     /// The status bar's "Transaction open": brings forward the query tab
     /// whose writes `key`'s transaction holds (else the front query tab)
-    /// and opens its Commit bar. A terminal's own Commit bar is always in
-    /// view at its prompt, so a terminal in front needs nothing.
+    /// and opens its Commit bar. A terminal has no Commit bar for your own
+    /// transaction (canvas P1, TX1): the terminal holding it comes forward,
+    /// scrolled to its prompt (whose margin says what it holds) and
+    /// focused, to type COMMIT; or ROLLBACK;.
     fn open_commit_bar(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         let owner = connection::uncommitted_tab(key, cx)
             .or_else(|| jnana_query::txn::pending_tab(key, cx).flatten())
             .and_then(|id| self.find_query(id));
-        if owner.is_none() && self.front_terminal().is_some() {
-            return;
+        if owner.is_none() {
+            let terminal = self.terminals.iter().map(|(_, t)| t.clone()).find(|t| t.read(cx).session_key() == Some(key)).or_else(|| self.front_terminal());
+            if let Some(terminal) = terminal {
+                self.select_terminal(&terminal, window, cx);
+                terminal.update(cx, |t, cx| t.show_transaction(window, cx));
+                cx.notify();
+                return;
+            }
         }
         let Some(tab) = owner.or_else(|| self.active_tab().cloned()) else { return };
         if self.conns.show_query(&tab) {

@@ -103,6 +103,11 @@ pub struct UserSession {
     /// MySQL: autocommit is off on the session as Jnana set it up for
     /// Confirm commits (at connect, or since [`Self::follow_confirm_commits`]).
     confirm_applied: AtomicBool,
+    /// The statements sent next are an agent's with its Autocommit off
+    /// (phase 19): they follow Confirm commits whatever the connection's
+    /// setting, so a write leaves the agent's transaction open. Set before
+    /// each run by the terminal ([`Self::set_manual_commit`]).
+    manual_commit: AtomicBool,
     /// Oracle: DBMS_OUTPUT is on (a query tab's session turns it on when it
     /// opens and after a reconnect; a user statement's
     /// `DBMS_OUTPUT.ENABLE` too) and no user statement turned it off since,
@@ -218,6 +223,7 @@ impl UserSession {
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
             confirm_applied: AtomicBool::new(shared_confirm_off),
+            manual_commit: AtomicBool::new(false),
             output_enabled: AtomicBool::new(false),
             output_off_by_user: AtomicBool::new(false),
             runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
@@ -559,7 +565,7 @@ impl UserSession {
         if self.engine() != Engine::MySql || !self.engine().capabilities().confirm_commits_turns_autocommit_off || self.autocommit_on.lock().is_some() {
             return;
         }
-        let want_off = self.shared.confirms_commits();
+        let want_off = self.confirms_now();
         if self.confirm_applied.load(Ordering::Relaxed) == want_off || self.snapshot().txn.is_some() || !self.actor.usable() {
             return;
         }
@@ -1009,10 +1015,24 @@ impl UserSession {
 
     fn mode(&self) -> gate::Mode {
         let mut mode = gate::Mode::of(self.profile());
-        // As set now (the terminal's Autocommit checkbox), not as connected.
-        mode.confirm_commits = self.shared.confirms_commits();
+        // As set now (the terminal's Autocommit checkbox), not as connected;
+        // an agent's run with its Autocommit off always confirms.
+        mode.confirm_commits = self.confirms_now();
         mode.read_only |= self.agent_read_only();
         mode
+    }
+
+    /// Confirm commits for the statements sent next: the connection's as
+    /// set now, or on for an agent's run with its Autocommit off.
+    fn confirms_now(&self) -> bool {
+        self.manual_commit.load(Ordering::Relaxed) || self.shared.confirms_commits()
+    }
+
+    /// Phase 19: the next statements are an agent's with its Autocommit
+    /// off (`true`), or anyone's that follow the connection (`false`). The
+    /// connection's setting and the user's runs are never changed by it.
+    pub fn set_manual_commit(&self, on: bool) {
+        self.manual_commit.store(on, Ordering::Relaxed);
     }
 
     /// The agent this session was opened for, if any (docs/AGENTS.md).

@@ -311,7 +311,7 @@ pub(super) fn in_transaction_refusal(sql: &str, engine: Engine) -> Option<AgentE
 
 /// `sql` inside a transaction that is rolled back, after the SELECT of the
 /// rows it changes when it is a single-table UPDATE or DELETE (phase 10):
-/// the input, and the lines Jnana added (drawn faint, "added by Jnana").
+/// the input, and the lines Jnana added (drawn faded, "dry run by Jnana").
 /// `in_transaction` (14e): under the savepoint `jnana_dry` instead, undone
 /// with ROLLBACK TO SAVEPOINT and released where the engine has RELEASE.
 /// `dry_run` of procedural code (a PL/SQL or DO block, a procedure call):

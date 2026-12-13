@@ -220,7 +220,7 @@ pub fn render(cx: &App) -> AnyElement {
         .collect();
     let agents_box = v_flex()
         .gap_2()
-        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection, each kind on its own. Each commits as it runs.")))
+        .child(h_flex().gap_2().child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Agents")).child(note("One agent on one connection, each kind on its own. Permission to write, not to commit: the agent commits with its Autocommit, or with COMMIT.")))
         .map(|d| {
             if agents.is_empty() {
                 d.child(note("Nothing yet. An agent’s card offers Always allow for the kind of write it asks about."))

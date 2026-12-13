@@ -135,14 +135,26 @@ impl PromptKind {
     }
 }
 
+/// What the Commit bar's waiting line calls a held write (live QA D2): the
+/// name the agent sent with it, else the name Jnana knows for it, else its
+/// first line of SQL.
+fn held_title(sent: Option<String>, known: Option<String>, sql: &str) -> String {
+    sent.filter(|n| !n.trim().is_empty())
+        .or(known)
+        .unwrap_or_else(|| sql.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("--")).unwrap_or_default().to_string())
+}
+
 /// The card's foot line (phase 19): what Allow does, or why it waits.
-fn foot_line(kind: PromptKind, dry_ask: bool, held: bool, connection: &str) -> String {
+/// Allow is permission to write, never to commit (canvas WR1–WR2): the
+/// write commits with the agent's Autocommit, or when it sends COMMIT.
+fn foot_line(kind: PromptKind, dry_ask: bool, held: bool, connection: &str, agent: &str) -> String {
+    let allow = format!("Allow runs it. It commits with Autocommit, or when {agent} sends COMMIT.");
     match (held, dry_ask, kind) {
         (true, ..) => "Waits for your transaction: Commit or Roll back, then Allow.".into(),
         (false, true, _) => format!("Jnana runs it inside a transaction and rolls it back. Nothing changes in {connection}."),
-        (false, false, PromptKind::CodeBlock) => "Code blocks ask every time. Allow runs it and commits.".into(),
-        (false, false, PromptKind::Production) => "Production asks every time. Allow runs it and commits.".into(),
-        (false, false, _) => "Allow runs it and commits.".into(),
+        (false, false, PromptKind::CodeBlock) => format!("Code blocks ask every time. {allow}"),
+        (false, false, PromptKind::Production) => format!("Production asks every time. {allow}"),
+        (false, false, _) => allow,
     }
 }
 
@@ -433,22 +445,43 @@ impl TerminalTab {
     /// yours is open here the agent's real run waits: its card's Allow is
     /// off until you Commit or Roll back.
     pub fn approval_held(&self, cx: &App) -> bool {
-        self.collab.approval.as_ref().is_some_and(|a| matches!(a.kind, ApprovalKind::Real { .. })) && self.txn(cx).is_some()
+        // Not the agent's own transaction (its BEGIN): its writes go in it.
+        self.collab.approval.as_ref().is_some_and(|a| matches!(a.kind, ApprovalKind::Real { .. })) && self.txn(cx).is_some() && self.agent_own_txn().is_none()
     }
 
     /// 13 Dec (one prompt): the agent's write `sql` waits for your open
-    /// transaction to end, with no card; the Commit bar says so.
-    pub fn hold_write(&mut self, sql: &str, cx: &mut Context<Self>) {
+    /// transaction to end, with no card; the Commit bar says so, by `name`
+    /// (the one the agent sent) when it has one.
+    pub fn hold_write(&mut self, sql: &str, name: Option<String>, cx: &mut Context<Self>) {
         self.collab.held_write = Some(sql.to_string());
+        self.collab.held_write_name = name.filter(|n| !n.trim().is_empty());
+        self.collab.held_write_run = self.collab.code_run.clone();
         cx.notify();
     }
 
     /// The held write stops waiting (your transaction ended, or it was
     /// cancelled or timed out).
     pub fn release_held_write(&mut self, cx: &mut Context<Self>) {
+        self.collab.held_write_name = None;
+        self.collab.held_write_run = None;
         if self.collab.held_write.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// The held write is withdrawn (`why`: "the agent's code run ended"):
+    /// the Commit bar's waiting line goes at once, the terminal says it
+    /// wasn't run, and the app's wait for your transaction sees it gone and
+    /// answers cancelled (it never runs or gets a card later). Its SQL, if
+    /// one was held.
+    pub fn withdraw_held_write(&mut self, why: &str, cx: &mut Context<Self>) -> Option<String> {
+        let sql = self.collab.held_write.take()?;
+        self.collab.held_write_name = None;
+        self.collab.held_write_run = None;
+        self.collab.line = None;
+        self.add_answer(AnswerLine { text: cancelled_line(why, &now()), declined: true });
+        cx.notify();
+        Some(sql)
     }
 
     /// Whether an agent's write waits on your transaction (no card).
@@ -524,6 +557,10 @@ impl TerminalTab {
 
     fn withdraw_with(&mut self, text: String, cx: &mut Context<Self>) {
         let held = self.collab.held_write.take().is_some();
+        if held {
+            self.collab.held_write_name = None;
+            self.collab.held_write_run = None;
+        }
         if self.collab.approval.take().is_some() || held {
             self.collab.line = None;
             self.add_answer(AnswerLine { text, declined: true });
@@ -663,6 +700,7 @@ impl TerminalTab {
             confirmed: None,
             code_run: a.code_run.clone(),
             display,
+            autocommit: None,
         });
         self.blocks.push(b);
         self.save(cx);
@@ -723,12 +761,12 @@ impl TerminalTab {
     /// The write that waits on your open transaction: its name, else its
     /// first line (for the Commit bar's waiting line).
     pub(super) fn held_write_title(&self, cx: &App) -> Option<String> {
-        let sql = match &self.collab.held_write {
-            Some(sql) if self.txn(cx).is_some() => sql,
-            _ if self.approval_held(cx) => &self.collab.approval.as_ref()?.sql,
+        let (sql, sent) = match &self.collab.held_write {
+            Some(sql) if self.txn(cx).is_some() => (sql, self.collab.held_write_name.clone()),
+            _ if self.approval_held(cx) => (&self.collab.approval.as_ref()?.sql, None),
             _ => return None,
         };
-        Some(self.approval_name(sql).unwrap_or_else(|| sql.lines().next().unwrap_or_default().to_string()))
+        Some(held_title(sent, self.approval_name(sql), sql))
     }
 
     /// The card under the agent's line.
@@ -809,7 +847,7 @@ impl TerminalTab {
             .when(dry_ask, |d| d.border_dashed())
             .text_size(rems(0.8))
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(foot_line(kind, dry_ask, held, &connection)))
+            .child(div().flex_1().min_w_0().child(foot_line(kind, dry_ask, held, &connection, &self.agent_display_name().unwrap_or_else(|| "the agent".into()))))
             // 13 Dec (the user's call): Deny · Always allow · Allow.
             // Deny is a red outline (the user's comment, 13 Dec), as Roll back is rose.
             .child(Button::new("approval-decline").outline().small().label(DENY).text_color(theme.danger).border_color(theme.danger.opacity(0.6)).on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
@@ -883,9 +921,21 @@ impl TerminalTab {
 
 #[cfg(test)]
 mod tests {
-    use super::{dry_run_short, engine_name, failure_line, statement_count};
+    use super::{dry_run_short, engine_name, failure_line, held_title, statement_count};
     use crate::block::{Block, BlockAgent};
     use jnana_db::Engine;
+
+    /// Live QA D2: the Commit bar's waiting line showed the held write's
+    /// SQL, not the name the agent sent.
+    #[test]
+    fn a_held_write_is_called_by_the_name_the_agent_sent() {
+        let sql = "delete from jnana_tt where id = 99;";
+        assert_eq!(held_title(Some("Delete nothing".into()), None, sql), "Delete nothing");
+        assert_eq!(held_title(Some("Delete nothing".into()), Some("Other".into()), sql), "Delete nothing");
+        assert_eq!(held_title(Some("  ".into()), Some("Known".into()), sql), "Known");
+        assert_eq!(held_title(None, None, sql), sql, "SQL only when there is no name");
+        assert_eq!(held_title(None, None, "-- note\nupdate t set v = 1;"), "update t set v = 1;");
+    }
 
     fn dry_block(statements: &[&str], added: &[&str]) -> Block {
         let mut b = Block::new(1, "SQL>".into(), String::new());
@@ -903,6 +953,7 @@ mod tests {
             confirmed: None,
             code_run: None,
             display: None,
+            autocommit: None,
         });
         b
     }

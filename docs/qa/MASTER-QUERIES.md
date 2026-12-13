@@ -1,0 +1,117 @@
+# Master query list (terminal QA)
+
+The fixed set of statements for live QA of the terminal tab: every margin status, the side line, the Commit bar, the agent's cards and the held write. Expected results come from the master canvas, "Jnana phase 18: terminal form" (Permissions boards), and `docs/PHASE19.md`.
+
+Created 13 Dec 2026 (the user asked for one list to test with).
+
+**Setup.** Local PostgreSQL (`postgres` database), table `jnana_tt (id, label, amount)` with rows 1–3. The connection's agent access is Ask before writes; Auto-rollback is left at 5 minutes. "You" means typed at your prompt in the agent's terminal; "Agent" means sent by the QA agent with a name and reason. The agent never clicks a card or a bar: you do.
+
+Reset between runs:
+
+```sql
+update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 5.50 where id = 3;
+```
+
+## A. Yours, Autocommit ticked
+
+| # | Who | Statement | Expect |
+|---|---|---|---|
+| A1 | You | `select * from jnana_tt order by id;` | ✓ Autocommitted, no side line |
+| A2 | You | `update jnana_tt set amount = amount + 1 where id = 1;` | ✓ Autocommitted, ochre side line, no Commit bar |
+| A3 | You | `select * from no_such_table;` | × Failed (red), error under the query |
+
+## B. Yours, Autocommit unticked (Confirm commits)
+
+| # | Who | Statement | Expect |
+|---|---|---|---|
+| B1 | You | untick Autocommit | No "Reconnect to apply" banner |
+| B2 | You | `update jnana_tt set amount = amount + 1 where id = 1;` | ○ Uncommitted (ochre). Commit bar: "1 write · 1 row", Roll back · 4:59 counting down |
+| B3 | You | `select amount from jnana_tt where id = 1;` | ○ In transaction, the side line continues over the read |
+| B4 | You | click Commit | ✓ Committed on the write, the read and COMMIT; the side line spans all three |
+| B5 | You | `update jnana_tt set amount = amount + 1 where id = 2;` then Roll back | ↺ Rolled back (rose), the write's body faded, the side line rose |
+| B6 | You | `begin;` `select 1;` `rollback;` | The rose side line spans BEGIN to ROLLBACK; no margin state on the reads beyond In transaction |
+| B7 | You | `update jnana_tt set amount = amount + 1 where id = 1;` `select * from no_such_table;` | × Failed; the write says Can't commit; the bar offers Roll back only, filled |
+| B8 | You | after B7, click Roll back | Rolled back; the bar goes |
+| B9 | You | leave a write open 4+ minutes | Roll back fills rose in the last minute, then Jnana rolls back: "Rolled back automatically" line |
+
+## C. The agent
+
+| # | Who | Statement (name) | Expect |
+|---|---|---|---|
+| C1 | Agent | `select * from jnana_tt order by id;` ("Test rows") | Runs at once, no card; name and reason above the query |
+| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1") | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → one block `UPDATE …; COMMIT;` (COMMIT "added by Jnana"), ✓ Autocommitted, "You chose Allow" |
+| C3 | Agent | same as C2 ("Bump row 1") | Deny → struck-through block, "Not run" margin, name kept, red "you chose Deny"; the agent hears `declined` |
+| C4 | Agent | `delete from jnana_tt where id = 99;` ("Delete nothing") | Red Delete card |
+| C5 | Agent | `create table jnana_tt_tmp (id int);` ("Temp table") | Violet Schema change card (Deny it) |
+| C6 | Agent | `do $$ begin perform 1; end $$;` ("Do block") | Cyan Code block card, no Always allow |
+| C7 | Agent | C2 again, click Always allow | Runs and commits; the next edit (C2 again) runs with no card, "Always allowed" |
+| C8 | Agent | `begin; update jnana_tt set amount = amount + 1 where id = 1;` ("Agent's own transaction") | Allow → the transaction stays the agent's: Jnana adds no COMMIT; the agent ends it with `commit;` |
+
+## D. The held write (your transaction open)
+
+| # | Who | Statement | Expect |
+|---|---|---|---|
+| D1 | You | Autocommit unticked, `update jnana_tt set amount = amount + 1 where id = 2;` | Commit bar with the timer |
+| D2 | Agent | `update jnana_tt set amount = amount + 1 where id = 3;` ("Bump row 3") | No card. The Commit bar adds "Qa19Bot is waiting for your Commit or Roll back · Bump row 3". The agent's paused answer: `waits_for: user_transaction` |
+| D3 | Agent | a read while D2 waits | Runs at once, In transaction |
+| D4 | You | Commit | Your blocks Committed; then the agent's card comes (Allow or Deny) |
+| D5 | Repeat D1–D2, then Roll back | | Your write Rolled back; the agent's card comes |
+| D6 | Repeat D1–D2 with Always allow edits on | Commit | The agent's write runs at once after your Commit, no card |
+| D7 | Repeat D1–D2, then the agent stops its run | | The Commit bar's waiting line goes; nothing of the agent's runs |
+
+## E. Elsewhere
+
+| # | What | Expect |
+|---|---|---|
+| E1 | The terminal header | No Agent mode switch |
+| E2 | The agent's tab title | "Qa19Bot · Terminal N" |
+| E3 | Hover a result | The copy split button shows top right; ▾ lists TSV, CSV, Markdown, JSON, SQL INSERT, plain text and Include header row |
+| E4 | Production connection | No Autocommit checkbox |
+
+## Results
+
+Record each run below: date, build, and per row ✓, ✗ (with what was seen) or "not run".
+
+### Run 1: 13 Dec 2026, release-local build of d3eef17 (Claude drove the app; the user clicked Always allow)
+
+| # | Result |
+|---|---|
+| A1–A3 | ✓ |
+| B1–B6 | ✓ |
+| B7 | ✗ the bar was right (Roll back only, filled), but the earlier write still said Uncommitted, not Can't commit. Fixed in `block_txn` (follows the transaction forward); to re-check |
+| B8 | ✓ |
+| B9 | ✓ rose in the last minute; "Rolled back automatically · left open 5 minutes · 1 row change undone"; the agent was told (`transaction_lost`) |
+| C1 | ✓ |
+| C2 | ✓ one block `UPDATE …; COMMIT;` (added by Jnana), Autocommitted |
+| C3 | ✓ struck through, name kept; the agent's message said "chose Deny at the real run" (fixed: "on it"; card `allow`) |
+| C4–C5 | ✓ red Delete, violet Schema change |
+| C6 | ✓ cyan Code block, no Always allow; the agent got `kind: null` (fixed: "code block") |
+| C7 | ✓ the next edit ran with no card. The first block's server time was 3.8 s (later 201 ms, before 5 ms): under investigation |
+| C8 | ✗ `begin; update …` still asked under Always allow edits (card said Edit, no Always allow); the agent's own `commit;` came back with no blocks and the transaction stayed open (Autocommit was unticked). Open question: should the agent's own transaction get your Commit bar? |
+| D1–D2 | ✓ no card, the bar's waiting line; ✗ the line shows the SQL instead of the name "Delete nothing" |
+| D3 | ✗ the agent's read was refused: "the Allow card waits for the user", though a held write has no card |
+| D4–D5 | ✓ after Commit / Roll back the card comes |
+| D6 | ✓ the always-allowed edit ran after Commit with no card; nit: its end says "on your Allow" |
+| D7 | ✗ serious: after the agent stopped its run (told "nothing of it ran"), the waiting line stayed and, after Commit, the stopped write's card appeared (Allow would have run it) |
+| E1–E2 | ✓ |
+| E3 | the copy split button shows on the selected block ✓; the ▾ menu didn't open under background control (check by hand) |
+| E4 | not run (no Production connection) |
+
+## Run 2: 13 Dec 2026 (release build with the QA fixes, 0.1.0-alpha.14-phase19, zip sha 44634ac6…)
+
+Only the rows that failed or were fixed in Run 1. Terminal 8, Autocommit unticked, Claude Code always allowed for edits.
+
+| Case | Result |
+|---|---|
+| B7 | ✓ after the failed read the earlier write says Can't commit; the bar offers Roll back only; after Roll back it says Rolled back |
+| C3 | ✓ the agent got "You were asked on the card; the user chose Deny on it. Nothing was written.", `card: "allow"`, `kind: "deletes"` |
+| C6 | ✓ same message, `kind: "code block"` |
+| C8 | ✓ `begin; update …` ran under Always allow edits with no card; `transaction` said `opened_by: "agent"`, `waits_for_user: false`, `next: "COMMIT"`; the agent's own `commit;` answered with its block and `{open: false, ended: "committed"}`; no Commit bar |
+| D2 | ✓ the bar's waiting line says "Qa19Bot is waiting for your Commit or Roll back · Bump row 4" |
+| D3 | ✓ a read in the user's open transaction runs at once and says In transaction. A read in the same code run as a held write waits its turn, by design: a run's steps go one at a time (`code/host.rs` `pump`), so it is not refused either |
+| D7 | ✓ stopping the run withdrew the held write ("Not run. Cancelled: the agent's code run ended"); after Commit no card came |
+
+Seen on the way, not bugs:
+- A typed statement took the name "Agent's own transaction": Jnana remembers a name per connection and SQL (`names` table), and Run 1 had given that SQL this name.
+- The status bar said "Qa19Bot is waiting for your OK" while the write waited for the user's Commit, not a card (nit: could say "for your Commit or Roll back").
+- The agent's own `begin; update; commit;` (C8) shows as three blocks; the one-block view (canvas P12–P14) is for the user's own transactions.

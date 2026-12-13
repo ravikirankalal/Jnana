@@ -1435,6 +1435,21 @@ mod tests {
         assert_eq!(host::step_end_of(&cancelled, false), StepEnd::Cancelled);
     }
 
+    /// Live QA C8: the agent's `commit;` alone, held by Confirm commits,
+    /// counted "done". It counts not run; one that ran counts done; one
+    /// that ran but left the transaction open counts failed.
+    #[test]
+    fn a_held_commit_step_never_counts_done() {
+        use super::super::tools::{commit_only_answer, held_commit_answer};
+        let held = commit_only_answer(held_commit_answer("commit", None), Vec::new());
+        assert_eq!(host::step_end_of(&held, false), StepEnd::Cancelled);
+        assert_eq!(host::thrown_for(StepEnd::Cancelled, "run", &held), None, "the code gets the answer, with its empty blocks");
+        let ran = commit_only_answer(json!({ "commit": { "status": "committed" } }), vec![json!({ "block": 9, "status": "done", "error": null })]);
+        assert_eq!(host::step_end_of(&ran, false), StepEnd::Done);
+        let open = commit_only_answer(json!({ "commit": { "status": "failed", "message": "still open" } }), vec![json!({ "block": 10, "status": "done" })]);
+        assert_eq!(host::step_end_of(&open, false), StepEnd::Failed);
+    }
+
     #[test]
     fn an_error_says_what_did_not_run() {
         let run = two_steps();
