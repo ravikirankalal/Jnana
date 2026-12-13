@@ -850,6 +850,12 @@ html { scroll-behavior: smooth; }
           <dt>Trade-off</dt><dd>An agent cannot batch several writes for one review; each is its own decision and commit, unless it opens its own transaction with BEGIN. While the user keeps a transaction open, an agent that wants to write waits on the user.</dd>
         </dl>
       </div>
+      <div class="dec">
+        <h4><span>D29</span>The Agent panel is the terminal margin, stacked</h4>
+        <dl>
+          <dt>Decision</dt><dd>Phase 20 (canvas &quot;Jnana phase 20: agent activity&quot;; contract docs/PHASE20.md): each agent step is one row of at most two lines in the margin's own words and colours, never SQL (<code>agent_log::row</code>, a pure function of the record and <code>TerminalTab::block_facts</code>); the selected row's detail has one way to the block, which arrives lit (<code>TerminalTab::arrive_at_block</code>); selecting moves nothing; waits post macOS notifications only while Jnana is behind (<code>agents::wait_notify</code>, GPUI's system notifications).</dd>
+        </dl>
+      </div>
     </section>
 
     <section id="runtime">

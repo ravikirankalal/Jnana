@@ -951,6 +951,12 @@ pub struct RunHeadFacts {
     pub outcome: Option<String>,
     pub agent: String,
     pub told: Option<Value>,
+    /// Phase 20's quiet head: when it began, how many steps ("2 steps"),
+    /// its state word, and what else to say ("2 not run", "you stopped it").
+    pub started: DateTime<Local>,
+    pub steps: String,
+    pub state: crate::agent_log::State,
+    pub also: Option<String>,
 }
 
 /// A run head's meta and outcome, on the one count (QA pass 3): "Code run
@@ -1053,6 +1059,11 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
         },
     };
     let (meta, outcome) = run_head_words(run);
+    let (state, also) = run_head_state(run);
+    let steps = match run.steps.len() {
+        1 => "1 step".to_string(),
+        n => format!("{n} steps"),
+    };
     Some(RunHeadFacts {
         id: run.id,
         reason: run.reason.clone(),
@@ -1062,7 +1073,39 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
         outcome,
         agent: run.agent.clone(),
         told: run.ended.as_ref().map(|e| e.answer.clone()),
+        started: run.started,
+        steps,
+        state,
+        also,
     })
+}
+
+/// Phase 20: a run head's state word and what follows it, in the
+/// terminal strip's words: running (its time so far), waiting for you,
+/// completed (with what didn't end done: "2 not run"), failed, or stopped
+/// (by whom: "you stopped it").
+fn run_head_state(run: &Run) -> (crate::agent_log::State, Option<String>) {
+    use crate::agent_log::State;
+    let Some(e) = &run.ended else {
+        return if run.waiting() { (State::Waiting, None) } else { (State::Running(crate::agent_log::duration_words(run.elapsed())), None) };
+    };
+    let tally = run_tally_words(run).map(|w| {
+        // "0 done, 2 not run" says only what didn't end done.
+        w.split(", ").filter(|p| !p.ends_with(" done")).collect::<Vec<_>>().join(", ")
+    });
+    let tally = tally.filter(|t| !t.is_empty());
+    match e.stopped_by {
+        Some(StoppedBy::User) => (State::Stopped, Some("you stopped it".into())),
+        Some(StoppedBy::Agent) => (State::Stopped, Some(format!("{} left", run.agent))),
+        Some(StoppedBy::Released) => (State::Stopped, Some("you released the connection".into())),
+        Some(StoppedBy::Jnana) => (State::Stopped, Some("Jnana quit".into())),
+        Some(StoppedBy::Limit) => (State::Stopped, Some("a limit stopped it".into())),
+        None if e.answer.get("status").and_then(Value::as_str) == Some("error") => match user_ended(run, e.answer.pointer("/error/code").and_then(Value::as_str).unwrap_or_default()) {
+            Some(_) => (State::Stopped, Some("you stopped it".into())),
+            None => (State::Failed, tally),
+        },
+        None => (State::Completed, tally),
+    }
 }
 
 /// The run's facts for the results' Activity (17e): at its start, after

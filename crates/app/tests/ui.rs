@@ -1606,32 +1606,23 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
     });
     cx.run_until_parked();
 
-    // Waiting: the line is the link; no Stop.
+    // Phase 20: the header says "Waiting for you"; no step rail, no Stop
+    // beside the status (the strip's Stop statement stays).
     ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-waits-in"), "the waiting line links to where it waits");
-        assert!(!shown(w, "agent-stop-all"), "Stop only while it works");
+        assert!(shown(w, "agent-status-word"), "its status word");
+        assert!(w.try_find("agent-rail").is_none(), "no step rail");
+        assert!(!shown(w, "agent-stop-all"), "no Stop in the header");
     });
-    ui.click(cx, "agent-waits-in");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminal.clone()), "the link brings its terminal forward");
 
-    // Working: Stop shows.
-    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.set_state(id, AgentState::Working("Running a statement".into()), cx)));
-    cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(shown(w, "agent-stop-all"), "Stop while it works"));
-    // Stop reaches the cancel: the statement running in its terminal (a
-    // simulated session that never answers) stops.
-    ui.act(cx, |_, cx| terminal.update(cx, |t, _| t.simulate(std::rc::Rc::new(|_| None))));
-    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("select pg_sleep(600);", window, cx)));
-    assert!(terminal.read_with(cx, |t, _| t.is_running()), "a statement runs in its terminal");
-    ui.click(cx, "agent-stop-all");
-    assert!(!terminal.read_with(cx, |t, _| t.is_running()), "Stop cancelled it");
-    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").label(), Some("Step 1: mark paid"), "its step number in its label"));
-
-    // The rail: the newest slot holds the step; picking it selects it.
-    let last = jnana::agent_status::RAIL_SLOTS - 1;
-    ui.act(cx, |w, cx| w.within("agent-rail").click(("tick", last), cx));
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.rail_picked(id)), [0], "the slot's step is picked");
-    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "and selected in the log"));
+    // Phase 20: selecting a row moves nothing (the query tab stays in
+    // front); Show in Terminal (↵, its button, a double-click) brings its
+    // terminal forward.
+    ui.click(cx, "agent-entry-0");
+    ui.look(cx, |w, _| assert_eq!(w.find("agent-entry-0").selected(), Some(true), "selected"));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), None, "selecting moved nothing");
+    ui.look(cx, |w, _| assert!(shown(w, "agent-entry-0-detail"), "its detail opens"));
+    ui.click(cx, "agent-entry-0-go");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()), Some(terminal.clone()), "Show in Terminal brings it forward");
 
     // Release from elsewhere: Cancel has the focus.
     cx.update(|cx| jnana::agents::hold_for_test("Claude Code", id, cx));
@@ -1676,7 +1667,8 @@ fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppCon
     assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Agent);
     ui.look(cx, |w, _| {
         assert_eq!(w.find("agent-entry-0").selected(), Some(true), "its step selected");
-        assert!(shown(w, "agent-entry-0-answer-lines"), "its exact answer open");
+        // Phase 20: the detail says what the agent was told, in words.
+        assert!(shown(w, "agent-entry-0-told"), "what it was told");
     });
 }
 

@@ -30,7 +30,7 @@ mod view;
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
-pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
+pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
 pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
 pub(crate) use collab::sql_key;
@@ -321,6 +321,10 @@ pub struct TerminalTab {
     scroll: ScrollHandle,
     /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
     scroll_aimed: bool,
+    /// Phase 20 (EP6–EP8): the block arrived at from the Agent panel, lit
+    /// in the agent tint until the flash fades; it stays selected until a
+    /// click or a keystroke ([`collab::Arrival`]).
+    arrival: Option<collab::Arrival>,
     /// The app's clock (the executor's: tests drive it), for the agent's
     /// typing.
     clock: gpui_kit::BackgroundExecutor,
@@ -470,6 +474,8 @@ impl TerminalTab {
             // Typing keeps the prompt line (the transcript's last item) in view.
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
+                    // Typing ends a block's arrival (phase 20, EP7).
+                    this.end_arrival(cx);
                     this.ask_input_changed(cx);
                     this.suggest_typed(cx);
                     this.reveal_foot();
@@ -499,6 +505,7 @@ impl TerminalTab {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             scroll_aimed: false,
+            arrival: None,
             clock: cx.background_executor().clone(),
             result_scrolls: RefCell::default(),
             link: Link::Closed,

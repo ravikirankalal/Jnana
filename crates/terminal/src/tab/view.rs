@@ -826,6 +826,20 @@ impl TerminalTab {
             // The commit gate, under the transaction's last block (board
             // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
             .children(gate);
+        // Phase 20 (EP6–EP8): arrived at from the Agent panel, the block
+        // lights in the agent tint with a 1 px agent outline over its
+        // selection fill, fading to the fill alone (steady under reduced
+        // motion).
+        let arrival = self.arrival_look().filter(|(id, _)| *id == block_id).map(|(_, look)| {
+            div()
+                .id(("terminal-arrival", block_id as usize))
+                .test_support()
+                .absolute()
+                .inset_0()
+                .bg(jnana_ui::tokens::agent_tint(cx).opacity(look.tint))
+                .border_1()
+                .border_color(jnana_ui::tokens::agent_line(cx).opacity(look.outline))
+        });
         h_flex()
             .id(("terminal-block", block_id as usize))
             .relative()
@@ -838,6 +852,7 @@ impl TerminalTab {
             .border_color(theme.border)
             .when(selected, |d| d.bg(theme.muted))
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .children(arrival)
             .children(side_bar)
             .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
@@ -2215,6 +2230,10 @@ impl Render for TerminalTab {
         if self.type_agent_line(cx) {
             window.request_animation_frame();
         }
+        // Phase 20: an arriving block's flash is drawn from the clock too.
+        if self.arrival_look().is_some_and(|(_, look)| look.moving) {
+            window.request_animation_frame();
+        }
         self.sync_quoted_ink(cx);
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
@@ -2295,6 +2314,9 @@ impl Render for TerminalTab {
             .on_action(cx.listener(Self::on_copy_block))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ResetSettings, window, cx| this.reset_settings(window, cx)))
+            // Phase 20 (EP7): a click anywhere ends a block's arrival (a
+            // click on a block selects it again right after).
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.end_arrival(cx)))
             .size_full()
             .relative()
             .bg(theme.background)

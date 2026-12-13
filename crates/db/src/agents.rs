@@ -385,6 +385,10 @@ pub struct AgentPrefs {
     /// Code mode's limits (phase 17, decision 10): Preferences › Agents ›
     /// Code runs. Absent in older files: the defaults.
     pub code_runs: CodeRunLimits,
+    /// Phase 20 (EP5): a macOS notification when an agent waits for the
+    /// user while Jnana is in the background. On by default (older files
+    /// without it: on).
+    pub notify_waits: bool,
 }
 
 impl Default for AgentPrefs {
@@ -399,6 +403,7 @@ impl Default for AgentPrefs {
             agent_allow: Vec::new(),
             your_allow: BTreeMap::new(),
             code_runs: CodeRunLimits::default(),
+            notify_waits: true,
         }
     }
 }
@@ -810,6 +815,17 @@ impl AgentPrefs {
 mod tests {
     use super::*;
     use crate::Engine;
+
+    /// Phase 20 (EP5): "Notify me when an agent waits for me" is on by
+    /// default, also for a file saved before it existed.
+    #[test]
+    fn wait_notifications_are_on_by_default() {
+        assert!(AgentPrefs::default().notify_waits);
+        let old: AgentPrefs = serde_json::from_str(r#"{"enabled":true}"#).expect("an older file loads");
+        assert!(old.notify_waits && old.enabled);
+        let off: AgentPrefs = serde_json::from_str(r#"{"notify_waits":false}"#).expect("loads");
+        assert!(!off.notify_waits);
+    }
 
     #[test]
     fn production_is_closed_and_writes_need_a_writable_environment() {

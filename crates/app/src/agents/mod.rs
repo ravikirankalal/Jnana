@@ -41,6 +41,7 @@ pub mod sessions;
 pub mod tools;
 pub(crate) mod turn_on;
 mod wait_tools;
+pub(crate) mod wait_notify;
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -57,7 +58,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::{AgentAccess, AllowedClient, Environment};
 use jnana_terminal::TerminalTab;
@@ -1785,7 +1786,7 @@ pub fn any_connected(cx: &App) -> bool {
 /// agent-status: "Claude Code · active on Local Postgres", "… not
 /// connected · holds Local Postgres"), which the pill says when given. A
 /// session that left still holding shows the pill without Disconnect.
-pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> Option<AnyElement> {
+pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, open: impl Fn(&mut gpui_kit::Window, &mut App) + 'static, cx: &App) -> Option<AnyElement> {
     let hub = Hub::try_global(cx)?;
     // 17g: the agents by their registered names.
     let names = hub.read(cx).connected_labels();
@@ -1850,9 +1851,20 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, cx: &App) -> 
             .bg(theme.selection)
             .text_xs()
             .text_color(theme.foreground)
-            .child(dot)
             .children(details)
-            .child(text.clone())
+            // Phase 20 (EP4): the dot and the words open the Agent panel,
+            // with the step waiting for the user selected, its terminal in
+            // front and its block flashed. Disconnect stays its own button.
+            .child(
+                h_flex()
+                    .id("agent-status-open")
+                    .gap_1p5()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(dot)
+                    .child(text.clone())
+                    .on_click(move |_, window, cx| open(window, cx)),
+            )
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
                 Hub::global(cx).update(cx, |h, cx| h.disconnect_all(cx));
             }))

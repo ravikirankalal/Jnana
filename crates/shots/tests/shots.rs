@@ -87,7 +87,6 @@ mod shots {
         ("agent-tabs", agent_tabs),
         ("agent-empty", agent_empty),
         ("agent-narrow", agent_narrow),
-        ("agent-rail-pick", agent_rail_pick),
     ];
 
     pub fn run() -> i32 {
@@ -1303,13 +1302,4 @@ mod shots {
 
     /// A slot of the step rail picked: steps 6 and 7 (one 20 s slot)
     /// selected in the log.
-    fn agent_rail_pick(shot: &mut Shot) {
-        shot.agent_story();
-        let shop = shot.shop();
-        // Slot 29 is the newest 20 s; steps 6 and 7 are 145–152 s back.
-        shot.ws(move |ws, _, cx| ws.pick_rail_slot(shop, 29 - 152 / 20, cx));
-        let picked = shot.workspace.read_with(&shot.cx, |ws, _| ws.rail_picked(shop));
-        assert_eq!(picked.len(), 2, "the slot holds steps 6 and 7: {picked:?}");
-        shot.capture("agent-rail-pick");
-    }
 }

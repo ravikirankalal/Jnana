@@ -17,11 +17,18 @@ use crate::AppIcon;
 
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
+/// What opens the confirmation: an icon button, or a worded one
+/// ("Release…", phase 20's panel header).
+enum Trigger {
+    Icon(IconButton),
+    Button(Button),
+}
+
 #[derive(IntoElement)]
 pub struct ConfirmPopover {
     id: SharedString,
     title: SharedString,
-    trigger: IconButton,
+    trigger: Trigger,
     lines: Vec<(SharedString, bool)>,
     confirm: (SharedString, AppIcon),
     open: bool,
@@ -32,7 +39,12 @@ pub struct ConfirmPopover {
 impl ConfirmPopover {
     /// `title` names the object and the verb, with a question mark.
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>, trigger: IconButton) -> Self {
-        Self { id: id.into(), title: title.into(), trigger, lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), open: false, on_open_change: None, on_confirm: None }
+        Self { id: id.into(), title: title.into(), trigger: Trigger::Icon(trigger), lines: Vec::new(), confirm: ("Confirm".into(), AppIcon::Warning), open: false, on_open_change: None, on_confirm: None }
+    }
+
+    /// The same confirmation opened by a worded button ("Release…").
+    pub fn with_button(id: impl Into<SharedString>, title: impl Into<SharedString>, trigger: Button) -> Self {
+        Self { trigger: Trigger::Button(trigger), ..Self::new(id, title, IconButton::new("unused", AppIcon::Warning, "")) }
     }
 
     /// A consequence, in plain words.
@@ -95,11 +107,12 @@ impl RenderOnce for ConfirmPopover {
         let on_confirm = self.on_confirm;
         let close = self.on_open_change.clone();
         let focus = cancel_focus.clone();
-        let popover = Popover::new(self.id)
-            .anchor(gpui_kit::Anchor::TopRight)
-            .open(self.open)
-            .track_focus(&cancel_focus)
-            .trigger(self.trigger)
+        let popover = Popover::new(self.id).anchor(gpui_kit::Anchor::TopRight).open(self.open).track_focus(&cancel_focus);
+        let popover = match self.trigger {
+            Trigger::Icon(icon) => popover.trigger(icon),
+            Trigger::Button(button) => popover.trigger(button),
+        };
+        let popover = popover
             .content(move |_, _, cx| {
                 let theme = cx.theme().clone();
                 let (close, confirm) = (close.clone(), on_confirm.clone());

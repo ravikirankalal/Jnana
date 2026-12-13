@@ -246,15 +246,15 @@ pub struct Workspace {
     /// Canvas agent-status: the connection whose Release confirmation is
     /// open, the 1 s status tick and what it last drew.
     release_confirm: Option<Uuid>,
-    /// The steps of the step rail's picked slot (canvas Header: a click or
-    /// ← → picks one; the log selects its steps), by entry index.
-    agent_rail_pick: Option<(Uuid, Vec<usize>)>,
-    /// A rail pick waits to bring its first step into view.
-    agent_scroll_to_pick: std::cell::Cell<bool>,
-    /// The log's tab in front and the exact answers open.
+    /// Phase 20: the Agent panel's list takes the keys while focused (↑↓
+    /// select, ↵ show in terminal, Esc clear, ←/→ the filters).
+    agent_list_focus: gpui_kit::FocusHandle,
+    /// The list's filter, its unfolded runs and the entry to scroll to.
     agent_log: agent_ui::LogState,
     agent_ticker: Option<gpui_kit::Task<()>>,
     agent_tick: agent_status_ui::StatusTick,
+    /// Phase 20 (EP5): the wait notifications posted, and the waits seen.
+    wait_notices: crate::agents::wait_notify::Notices,
     /// Details of one table or view, at the window's right edge.
     inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
@@ -588,11 +588,11 @@ impl Workspace {
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
-            agent_rail_pick: None,
-            agent_scroll_to_pick: Default::default(),
+            agent_list_focus: cx.focus_handle(),
             agent_log: Default::default(),
             agent_ticker: None,
             agent_tick: Default::default(),
+            wait_notices: Default::default(),
             inspector,
             conns: ConnTabs::default(),
             show_sidebar,
@@ -1309,11 +1309,9 @@ impl Workspace {
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
             ShellCommand::ShowScriptsView => self.show_sidebar_view(SidebarView::Scripts, cx),
-            ShellCommand::ShowAgentActivity => {
-                if self.agent_activity_available(cx) {
-                    self.show_sidebar_view(SidebarView::Agent, cx);
-                }
-            }
+            // ⌘⇧A (phase 20, EP1): the panel, its list focused, the waiting
+            // step selected when one waits.
+            ShellCommand::ShowAgentActivity => self.open_agent_activity(window, cx),
             ShellCommand::AddFolder => {
                 self.show_sidebar_view(SidebarView::Scripts, cx);
                 self.scripts_view.update(cx, |view, cx| view.add_folder(window, cx));
@@ -3333,7 +3331,11 @@ impl Workspace {
         let limit = AppPrefs::global(cx).row_limit();
         // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
         #[cfg(unix)]
-        if let Some(pill) = crate::agents::status_pill(agent_status_ui::pill_words(self, cx), cx) {
+        let pill_ws = cx.entity().downgrade();
+        let open_pill = move |window: &mut Window, cx: &mut App| {
+            _ = pill_ws.update(cx, |ws, cx| ws.open_agent_from_pill(window, cx));
+        };
+        if let Some(pill) = crate::agents::status_pill(agent_status_ui::pill_words(self, cx), open_pill, cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).
