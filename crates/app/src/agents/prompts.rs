@@ -143,7 +143,7 @@ fn prompt_json(kind: &str, place: &str, statement: Option<&str>, request: Option
 pub(super) fn refusal(prompt: &Value) -> AgentError {
     let place = prompt["where"].as_str().unwrap_or("Jnana");
     let what = match prompt["kind"].as_str() {
-        Some("approval") => "the Run it card",
+        Some("approval") => "the Allow card",
         _ => "Jnana's confirmation (Run anyway, or Esc)",
     };
     let request = prompt["request"].as_str();

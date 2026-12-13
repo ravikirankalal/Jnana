@@ -384,6 +384,10 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         _ if question.is_some() => ("confirmation", format!("Jnana asks the user about the statement{at} ({}); it has not run.", question.unwrap_or_default())),
         (Some("ask_to_run"), _) => ("handed_over", format!("The statement was handed to the user{at}: it runs only if they run it from their prompt.")),
         (Some("commit"), _) => ("commit", format!("The transaction waits for the user's Commit or Roll back{at}.")),
+        (Some("user_transaction"), _) => (
+            "user_transaction",
+            format!("The write waits for the user's own transaction{at} to end (their Commit or Roll back); no card yet, nothing has run. Then it runs if always allowed, otherwise the user is asked on its card."),
+        ),
         (_, "delete_file") => ("delete_card", format!("The user is asked to delete the file{at} (Delete or Don't delete); nothing is deleted until they choose.")),
         // Phase 19 option 3: Allow stays off while the user's own transaction
         // is open in that terminal, so the agent is told it may wait for that.
@@ -462,6 +466,9 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
         .or_else(|| terminals.iter().find(|t| waiting.contains(&t.read(cx).connection())))
         .map(|t| t.read(cx).title().to_string());
     let home = home.map(|t| t.read(cx).title().to_string());
+    // Live QA (13 Dec): a write held by the user's own transaction has no
+    // card yet; the agent is told it waits for that transaction to end.
+    let holding = terminals.iter().any(|t| t.read(cx).holds_write());
     let changed = CodeRuns::global(cx).update(cx, |r, cx| {
         let Some(run) = r.get_mut(id) else { return None };
         let on_card = run.connections.iter().any(|c| waiting.contains(c));
@@ -470,6 +477,7 @@ fn tick_waits(id: CodeRunId, cx: &mut App) {
             "ask_to_run" => Some("ask_to_run"),
             "wait_transaction" => Some("commit"),
             "delete_file" if deleting.is_some() => Some("approval"),
+            _ if holding && question.is_none() => Some("user_transaction"),
             _ if on_card || question.is_some() => Some("approval"),
             _ => None,
         });

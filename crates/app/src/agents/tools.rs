@@ -555,7 +555,7 @@ async fn open_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut Asyn
             "message": if by == "user" {
                 "Agent mode was off on this connection; the user turned it on for you just now."
             } else {
-                "Agent mode was off on this connection; Jnana turned it on without asking because the user chose Agent mode without asking for you. The user sees it in the terminal's header."
+                "Agent mode was off on this connection; Jnana turned it on without asking because the user chose Agent mode without asking for you. The user sees it on the terminal's strip and the Agent page."
             },
         });
     } else if let Some(c) = connection
