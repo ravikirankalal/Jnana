@@ -65,6 +65,12 @@ pub struct AgentChip {
 
 /// A state dot of `size` (rems): filled, or a 1 px ring.
 pub fn agent_dot(tone: AgentTone, size: f32, cx: &App) -> AnyElement {
+    // ST22: working is the one spinner, waiting the two still bars.
+    match tone {
+        AgentTone::Working => return crate::StateMark::new(crate::MarkKind::Running).tight().into_any_element(),
+        AgentTone::Waiting => return crate::StateMark::new(crate::MarkKind::Waiting).tight().into_any_element(),
+        _ => {}
+    }
     let (color, ring) = tone.dot(cx);
     let dot = div().flex_none().size(rems(size)).rounded_full();
     if ring { dot.border_1().border_color(color) } else { dot.bg(color) }.into_any_element()

@@ -66,8 +66,8 @@ actions!(
         /// Show the sidebar's Scripts view (⌘⇧E).
         ShowScriptsView,
         /// Show the Agent page of the connection in front, while it is in
-        /// agent mode (the palette's "Show agent activity"; no key: ⌘J is
-        /// a query tab's Activity).
+        /// agent mode (the palette's "Show agent activity"; ⌘⇧A since
+        /// phase 20, in every context: ⌘J stays a query tab's Activity).
         ShowAgentActivity,
         /// Refresh the sidebar's active view (⌘R, F5).
         RefreshSidebar,
@@ -109,6 +109,10 @@ pub const SHOW_SUGGESTIONS_KEYS: &str = if cfg!(target_os = "macos") { "alt-esca
 /// [`ShowHistory`]: "Queries", the palette in its `!` scope. ⌘Y on
 /// macOS, Ctrl+H elsewhere, in every context (phase 7, decision 8).
 pub const SHOW_HISTORY_KEYS: &str = if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-h" };
+
+/// [`ShowAgentActivity`]: ⌘⇧A (Ctrl+Shift+A elsewhere), in every context
+/// (phase 20, EP4).
+pub const SHOW_AGENT_ACTIVITY_KEYS: &str = "secondary-shift-a";
 
 /// Run statement `n` (1-based) of the front tab: ⌘1–⌘9.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
@@ -170,6 +174,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-o", Box::new(ShowConnectionsView), None, cx),
         key_binding("secondary-shift-d", Box::new(ShowDatabaseView), None, cx),
         key_binding("secondary-shift-e", Box::new(ShowScriptsView), None, cx),
+        // Phase 20 (EP4): the Agent panel. Free in every context (no other
+        // ⌘⇧A here, in the terminal or in the kit's inputs).
+        key_binding(SHOW_AGENT_ACTIVITY_KEYS, Box::new(ShowAgentActivity), None, cx),
         key_binding("f5", Box::new(RefreshSidebar), None, cx),
         key_binding("secondary-r", Box::new(RefreshSidebar), None, cx),
         // Find in results only while the grid has focus; the editor keeps its ⌘F.
@@ -253,6 +260,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
         ("Queries", Box::new(ShowHistory), None),
+        ("Show agent activity", Box::new(ShowAgentActivity), None),
         ("Rename tab", Box::new(RenameTab), None),
         ("Previous connection tab", Box::new(PrevConnectionTab), None),
         ("Next connection tab", Box::new(NextConnectionTab), None),
@@ -329,6 +337,18 @@ mod tests {
             }
             // ⌘/ is intentionally unbound for now.
             assert!(bound(cx, "secondary-/").is_empty(), "⌘/ stays unbound");
+        });
+    }
+
+    /// Phase 20 (EP4): ⌘⇧A shows the Agent panel and means nothing else
+    /// anywhere; ⌘J stays ToggleActivity.
+    #[gpui_kit::test]
+    fn show_agent_activity_has_its_own_key(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            let actions = bound(cx, SHOW_AGENT_ACTIVITY_KEYS);
+            assert!(!actions.is_empty() && actions.iter().all(|a| a.partial_eq(&ShowAgentActivity)), "⌘⇧A only shows agent activity: {:?}", actions.iter().map(|a| a.name()).collect::<Vec<_>>());
+            assert!(binds(cx, "secondary-j", &ToggleActivity) && !binds(cx, "secondary-j", &ShowAgentActivity), "⌘J stays Activity");
         });
     }
 

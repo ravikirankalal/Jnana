@@ -142,6 +142,30 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                 }),
         );
 
+    // Phase 20 (EP5): a macOS notification when an agent waits for you
+    // while Jnana is behind.
+    let notify = h_flex()
+        .w_full()
+        .items_start()
+        .gap_3()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Notify me when an agent waits for me"))
+                .child(note("Only while Jnana is in the background. On by default.")),
+        )
+        .child(
+            Switch::new("agents-notify-waits")
+                .checked(prefs.notify_waits)
+                .accessibility_label("Notify me when an agent waits for me")
+                .on_change(|on: &bool, _, cx| {
+                    let on = *on;
+                    AppPrefs::update(cx, move |p| p.agents.notify_waits = on);
+                }),
+        );
+
     // 14i: one agent per connection is always on (17j: its switch is
     // gone). 14k: the most terminals one agent opens on one connection (1 to 5).
     let terminals_row = h_flex()
@@ -239,6 +263,7 @@ pub fn render(agent_terminals: &gpui_kit::Entity<gpui_kit::component::input::Inp
                                 .child(access),
                         )
                         .child(front)
+                        .child(notify)
                         .child(one_per_connection)
                         .child(code_runs)
                         .child(can_do),

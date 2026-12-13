@@ -951,6 +951,12 @@ pub struct RunHeadFacts {
     pub outcome: Option<String>,
     pub agent: String,
     pub told: Option<Value>,
+    /// Phase 20's quiet head: when it began, how many steps ("2 steps"),
+    /// its state word, and what else to say ("2 not run", "you stopped it").
+    pub started: DateTime<Local>,
+    pub steps: String,
+    pub state: crate::agent_log::State,
+    pub also: Option<String>,
 }
 
 /// A run head's meta and outcome, on the one count (QA pass 3): "Code run
@@ -1032,12 +1038,97 @@ fn run_had_trouble(run: &Run) -> bool {
     c.failed + c.refused + c.declined + c.waiting + c.not_run > 0
 }
 
+/// The run's own number of the Agent page's step `page_step` on
+/// `connection` ("step 1" of its run), when a run made it.
+pub fn run_step_number(connection: Uuid, page_step: u32, cx: &App) -> Option<u32> {
+    let runs = CodeRuns::try_global(cx)?;
+    let r = runs.read(cx);
+    r.runs.iter().filter(|run| run.connections.contains(&connection)).find_map(|run| run.steps.iter().find(|s| s.page_step == Some(page_step)).map(|s| s.n))
+}
+
 /// The run that made the Agent page's step `page_step` on `connection`,
 /// with its head's facts.
 pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHeadFacts> {
     let runs = CodeRuns::try_global(cx)?;
     let r = runs.read(cx);
     let run = r.runs.iter().find(|run| run.connections.contains(&connection) && run.steps.iter().any(|s| s.page_step == Some(page_step)))?;
+    Some(head_facts(run))
+}
+
+/// Step `n` of run `label` ("c132") is the Agent page's step `page`, known
+/// when its entry begins (QA P20-8: a running step sat outside its run
+/// until it ended). Kept if already set (its end sets it again).
+pub fn link_page_step(label: &str, n: u32, page: u32, cx: &mut App) {
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    runs.update(cx, |r, cx| {
+        let Some(run) = r.runs.iter_mut().find(|run| run.id.to_string() == label) else { return };
+        let Some(step) = run.steps.iter_mut().find(|s| s.n == n).filter(|s| s.page_step.is_none()) else { return };
+        step.page_step = Some(page);
+        let id = run.id;
+        cx.emit(run::RunsEvent::Step(id));
+        cx.notify();
+    });
+}
+
+/// Run `label` ("c112") with its head's facts: the run whose step waits on
+/// a card (its step has no page step until answered, QA P20-4).
+pub fn run_by_label(label: &str, cx: &App) -> Option<RunHeadFacts> {
+    let runs = CodeRuns::try_global(cx)?;
+    let r = runs.read(cx);
+    r.runs.iter().find(|run| run.id.to_string() == label).map(head_facts)
+}
+
+/// For the headless tests (phase 20 run heads): run `id` of `agent` on
+/// `connection`, its steps the Agent page's steps `page_steps` in order,
+/// live (`ended`: `None`), or ended: "completed", "deny" (its last step
+/// declined) or "stopped" (by you).
+#[doc(hidden)]
+pub fn add_run_for_test(id: u64, connection: Uuid, agent: &str, reason: &str, page_steps: &[u32], ended: Option<&str>, cx: &mut App) {
+    let mut run = run::test_run(id);
+    run.agent = agent.into();
+    run.reason = reason.into();
+    run.connections = vec![connection];
+    run.steps = page_steps
+        .iter()
+        .enumerate()
+        .map(|(i, page)| {
+            let mut s = run::test_step(i as u32 + 1, "run", Some(StepEnd::Done));
+            s.page_step = Some(*page);
+            s
+        })
+        .collect();
+    let at = run.started;
+    run.ended = match ended {
+        None => None,
+        Some("deny") => {
+            if let Some(last) = run.steps.last_mut() {
+                last.end = Some(StepEnd::Declined);
+            }
+            Some(Ended { at, answer: json!({ "status": "error", "error": { "code": "declined" } }), stopped_by: None, outcome: "Ended".into() })
+        }
+        Some("stopped") => Some(Ended { at, answer: json!({ "status": "stopped" }), stopped_by: Some(StoppedBy::User), outcome: "Stopped by you".into() }),
+        Some(_) => Some(Ended { at, answer: json!({ "status": "completed" }), stopped_by: None, outcome: "Completed".into() }),
+    };
+    CodeRuns::global(cx).update(cx, |r, cx| {
+        r.runs.push(run);
+        cx.notify();
+    });
+}
+
+/// For the headless tests (QA P20-8): live run `id` begins step `n` (a
+/// `run`), still running: no end and, as in the app until its entry is
+/// claimed, no page step.
+#[doc(hidden)]
+pub fn begin_step_for_test(id: u64, n: u32, cx: &mut App) {
+    CodeRuns::global(cx).update(cx, |r, cx| {
+        if let Some(run) = r.runs.iter_mut().find(|run| run.id.0 == id) {
+            run.steps.push(run::test_step(n, "run", None));
+        }
+        cx.notify();
+    });
+}
+
+fn head_facts(run: &Run) -> RunHeadFacts {
     use jnana_ui::Tone;
     let tone = match &run.ended {
         None if run.waiting() => Tone::Warning,
@@ -1053,7 +1144,12 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
         },
     };
     let (meta, outcome) = run_head_words(run);
-    Some(RunHeadFacts {
+    let (state, also) = run_head_state(run);
+    let steps = match run.steps.len() {
+        1 => "1 step".to_string(),
+        n => format!("{n} steps"),
+    };
+    RunHeadFacts {
         id: run.id,
         reason: run.reason.clone(),
         tone,
@@ -1062,7 +1158,49 @@ pub fn run_of_step(connection: Uuid, page_step: u32, cx: &App) -> Option<RunHead
         outcome,
         agent: run.agent.clone(),
         told: run.ended.as_ref().map(|e| e.answer.clone()),
-    })
+        started: run.started,
+        steps,
+        state,
+        also,
+    }
+}
+
+/// Phase 20: a run head's state word and what follows it, in the
+/// terminal strip's words: running (its time so far), waiting for you,
+/// completed (with what didn't end done: "2 not run"), failed, or stopped
+/// (by whom: "you stopped it").
+fn run_head_state(run: &Run) -> (crate::agent_log::State, Option<String>) {
+    use crate::agent_log::State;
+    let Some(e) = &run.ended else {
+        return if run.waiting() { (State::Waiting, None) } else { (State::Running(jnana_terminal::prompt::clock(run.elapsed())), None) };
+    };
+    let tally = run_tally_words(run).map(|w| {
+        // "0 done, 2 not run" says only what didn't end done.
+        w.split(", ").filter(|p| !p.ends_with(" done")).collect::<Vec<_>>().join(", ")
+    });
+    let tally = tally.filter(|t| !t.is_empty());
+    match e.stopped_by {
+        Some(StoppedBy::User) => (State::Stopped, Some("you stopped it".into())),
+        Some(StoppedBy::Agent) => (State::Stopped, Some(format!("{} left", run.agent))),
+        Some(StoppedBy::Released) => (State::Stopped, Some("you released the connection".into())),
+        Some(StoppedBy::Jnana) => (State::Stopped, Some("Jnana quit".into())),
+        Some(StoppedBy::Limit) => (State::Stopped, Some("a limit stopped it".into())),
+        // QA P20-3: a run that ended on the user's answer to a step wasn't
+        // stopped: it ended there ("Ended · you chose Deny on step 1").
+        None if e.answer.get("status").and_then(Value::as_str) == Some("error") => match user_ended(run, e.answer.pointer("/error/code").and_then(Value::as_str).unwrap_or_default()) {
+            Some(_) => {
+                let last = run.steps.last();
+                let words = match last.and_then(|s| s.end.map(|end| (s.n, end))) {
+                    Some((n, StepEnd::Declined)) => format!("you chose Deny on step {n}"),
+                    Some((n, _)) => format!("you cancelled step {n}"),
+                    None => "on your answer".to_string(),
+                };
+                (State::Ended, Some(words))
+            }
+            None => (State::Failed, tally),
+        },
+        None => (State::Completed, tally),
+    }
 }
 
 /// The run's facts for the results' Activity (17e): at its start, after
@@ -1344,6 +1482,20 @@ mod tests {
         let (meta, outcome) = run_head_words(&run);
         assert!(meta.starts_with("Code run c19 · 2 steps ran · "), "{meta}");
         assert_eq!(outcome.as_deref(), Some("Stopped by you · 2 done, the rest not run"));
+    }
+
+    /// QA P20-3 (c111): a run that ended because the user chose Deny was
+    /// not stopped: its head says it ended on the declined step.
+    #[test]
+    fn a_run_ended_by_deny_says_so() {
+        use crate::agent_log::State;
+        let mut run = test_run(111);
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Declined))];
+        let at = run.started;
+        run.ended = Some(Ended { at, answer: json!({ "status": "error", "error": { "code": "declined" } }), stopped_by: None, outcome: "Ended".into() });
+        assert_eq!(run_head_state(&run), (State::Ended, Some("you chose Deny on step 1".to_string())));
+        run.ended = Some(Ended { at, answer: json!({ "status": "stopped" }), stopped_by: Some(StoppedBy::User), outcome: "Stopped by you".into() });
+        assert_eq!(run_head_state(&run), (State::Stopped, Some("you stopped it".to_string())));
     }
 
     /// QA pass 2 (c11 to c13): a step that ended waiting and was answered

@@ -19,6 +19,7 @@ pub mod suggest;
 pub mod settings;
 pub mod store;
 pub mod write_report;
+pub mod txn_line;
 mod tab;
 
 /// The engine console (db-owner): parsing, completeness, prompts, native
@@ -41,6 +42,9 @@ pub use agent_text::AgentOutput;
 pub use tab::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 /// Phase 17i: the agent's registered name and details.
 pub use tab::AgentIdentity;
+/// Phase 20: a block as the Agent panel reads it.
+pub use tab::{BlockFacts, MarginStatus};
+pub use block::{TxnEnd, TxnState};
 pub use tab::{no_terminator_text, ConfirmAnswer, ConfirmBy,DRY_RUN_RUNNING, AgentLine, ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, LastAgent, RolledBack, RolledBackWhen, AgentAllowance, AutoCommit, TabAllowances, WriteCheck, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(

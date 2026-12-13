@@ -23,7 +23,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("EmptyState::new", &["description", "action", "inline"]),
     ("Stamp::new", &["text"]),
     ("PointerRow::new", &["icon", "tone", "on_click"]),
-    ("AgentMark::new", &[]),
+    ("AgentMark::new", &["xsmall", "small"]),
+    ("YouMark::new", &["xsmall", "small"]),
     ("StepRail::new", &["label", "hot", "picked", "on_pick", "run"]),
     ("ConfirmPopover::new", &["line", "strong_line", "confirm", "open", "on_open_change", "on_confirm"]),
     ("HoldLine::new", &["release"]),
@@ -48,6 +49,8 @@ const COMPONENTS: &[(&str, &[&str])] = &[
         "AgentDetails::new",
         &["trigger", "program", "folder", "purpose", "started", "session", "holds", "renaming", "rename_error", "on_renaming", "on_rename"],
     ),
+    // Phase 18/20: a state's one mark.
+    ("StateMark::new", &["tight", "quiet", "with_word"]),
     // The kit's Separator, as Jnana draws it: nothing to chain.
     ("divider", &[]),
 ];

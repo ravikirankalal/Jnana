@@ -271,6 +271,11 @@ fn is_state_column(col: &str) -> bool {
 const FINISHED: &[&str] = &["closed", "done", "completed", "complete", "resolved", "finished", "cancelled", "canceled", "archived"];
 
 /// `order_items` → "order items"; `"Line Items"` → "line items".
+/// "an" before a vowel ("an amount", "an email"), else "a" ("a label").
+fn article(word: &str) -> &'static str {
+    if word.trim_start().chars().next().is_some_and(|c| "aeiouAEIOU".contains(c)) { "an" } else { "a" }
+}
+
 fn words_of(ident: &str) -> String {
     let s = ident.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']');
     let mut out = String::new();
@@ -545,7 +550,8 @@ fn read_condition(c: &[Tok], f: &mut Filter) {
                 (Some(s), false) => f.after.push(format!("not yet {}", words_of(s))),
                 (Some(s), true) => f.adjectives.push(words_of(s)),
                 (None, false) => f.after.push(format!("with no {col}")),
-                (None, true) => f.after.push(format!("with a {col}")),
+                // "with an amount", "with a label" (QA build 5: "a amount").
+                (None, true) => f.after.push(format!("with {} {col}", article(&col))),
             }
         }
         "IN" if next.is_some_and(|t| t.text == "(") => {

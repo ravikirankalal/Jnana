@@ -30,7 +30,7 @@ mod view;
 pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
-pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
+pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};
 pub use last_agent::{LastAgent, RolledBack, RolledBackWhen};
 pub use allow::{AgentAllowance, AutoCommit, TabAllowances};
 pub(crate) use collab::sql_key;
@@ -312,6 +312,14 @@ pub struct TerminalTab {
     blocks: Vec<Block>,
     next_block: u64,
     selected: Option<usize>,
+    /// What was last announced to assistive tech, once per change, never
+    /// per tick: "Running" when a statement starts, its end state and time
+    /// when it ends (ER5/ST22).
+    announced: Vec<String>,
+    /// The scroll gesture over a wide result (QA P20-10): its block, its
+    /// last event, and whether it is sideways (the grid takes all of it;
+    /// the transcript doesn't move up or down until it ends).
+    x_gesture: Option<(u64, Instant, bool)>,
     recall: Recall,
     editor: Entity<EditorState>,
     /// Not connected: the failure, the connection lines, an agent's
@@ -321,6 +329,10 @@ pub struct TerminalTab {
     scroll: ScrollHandle,
     /// A block was scrolled to on purpose this frame ([`Self::aim_at_block`]).
     scroll_aimed: bool,
+    /// Phase 20 (EP6–EP8): the block arrived at from the Agent panel, lit
+    /// in the agent tint until the flash fades; it stays selected until a
+    /// click or a keystroke ([`collab::Arrival`]).
+    arrival: Option<collab::Arrival>,
     /// The app's clock (the executor's: tests drive it), for the agent's
     /// typing.
     clock: gpui_kit::BackgroundExecutor,
@@ -420,6 +432,10 @@ pub struct TerminalTab {
     auto_commit: Option<allow::AutoCommitState>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
+    /// Headless tests: the prompt reads as in a transaction with one write
+    /// (a simulated run has no session to ask).
+    #[cfg(feature = "test-support")]
+    simulated_txn_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -470,6 +486,8 @@ impl TerminalTab {
             // Typing keeps the prompt line (the transcript's last item) in view.
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
+                    // Typing ends a block's arrival (phase 20, EP7).
+                    this.end_arrival(cx);
                     this.ask_input_changed(cx);
                     this.suggest_typed(cx);
                     this.reveal_foot();
@@ -493,12 +511,15 @@ impl TerminalTab {
             blocks: saved.blocks,
             next_block,
             selected: None,
+            announced: Vec::new(),
+            x_gesture: None,
             recall: saved.recall,
             editor,
             offline: Default::default(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             scroll_aimed: false,
+            arrival: None,
             clock: cx.background_executor().clone(),
             result_scrolls: RefCell::default(),
             link: Link::Closed,
@@ -535,6 +556,8 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
+            #[cfg(feature = "test-support")]
+            simulated_txn_open: false,
             agent: None,
             collab: collab::Collab::default(),
             identity: identity::Identity::default(),
@@ -1040,11 +1063,17 @@ impl TerminalTab {
         let state = self.prompt_state(cx);
         let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
         let user = prompt::user_name(&state.user).to_string();
+        #[allow(unused_mut)]
+        let mut txn = self.txn_shown(cx);
+        #[cfg(feature = "test-support")]
+        if self.simulated_txn_open {
+            txn = TxnShown::Open { writes: 1, uncounted: false };
+        }
         BlockAt {
             schema: prompt::shown_schema(self.engine, &user, &schema),
             user,
             database: state.database.unwrap_or_default(),
-            txn: self.txn_shown(cx),
+            txn,
         }
     }
 
@@ -1335,6 +1364,12 @@ impl TerminalTab {
     /// (the wall clock since it started); `None` when nothing runs.
     pub fn running_elapsed(&self) -> Option<Duration> {
         self.running.as_ref().map(|r| r.started.elapsed())
+    }
+
+    /// What was announced to assistive tech, in order: "Running" at each
+    /// start, "Committed · 3.4 s" (its end state and time) at each end.
+    pub fn announcements(&self) -> &[String] {
+        &self.announced
     }
 
     /// A connect that failed (or timed out) is tried again: an agent's
@@ -1874,6 +1909,8 @@ impl TerminalTab {
             Some(block::RunBy::You | block::RunBy::Assisted) => self.reveal_foot(),
             _ => self.follow(cx),
         }
+        // Once, at the start (never per tick, ER5).
+        self.announced.push("Running".to_string());
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
     }
@@ -2053,6 +2090,14 @@ impl TerminalTab {
         }
     }
 
+    /// The Agent panel's Stop on a running row (ST22): cancels block `id`
+    /// as Esc would, only while it is the one running.
+    pub fn cancel_block(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.running.as_ref().is_some_and(|r| r.block == id) {
+            self.cancel(cx);
+        }
+    }
+
     /// Esc / ⌃C while running: asks the server to cancel; a run that can't
     /// be reached (still waiting, between `\watch` rounds) stops at once.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -2105,6 +2150,13 @@ impl TerminalTab {
     /// The index of [`Self::block_by_id`]'s block.
     pub fn block_index(&self, id: u64) -> Option<usize> {
         block::find_block(&self.blocks, id)
+    }
+
+    /// Whether block `id` was folded into another (a BEGIN or a COMMIT /
+    /// ROLLBACK that joined its one-write transaction's block, canvas
+    /// P12–P14): it has no block of its own any more.
+    pub fn block_joined(&self, id: u64) -> bool {
+        !self.blocks.iter().any(|b| b.id == id) && self.blocks.iter().any(|b| b.folded.contains(&id))
     }
 
     /// [`Self::block_by_id`], to change it (annotate, rename, show as).
@@ -2243,6 +2295,15 @@ impl TerminalTab {
             self.push_lines(id, vec![Line::new(LineKind::Error, format!("Could not write to {}: {e}", path.display()))], Mark::Ok, cx);
         }
         self.last_run = Some((mark, elapsed, now));
+        // Once, at the end: its end state and its time (ER5).
+        let end = match mark {
+            Mark::Ok => self.block_index(id).and_then(|ix| self.block_txn(ix, &self.blocks[ix], cx).0).map_or("Done", |s| s.words()),
+            Mark::Error => "Failed",
+            Mark::Cancelled => "Cancelled",
+            Mark::Refused => "Refused",
+            Mark::Running => "Running",
+        };
+        self.announced.push(format!("{end} · {}", prompt::duration(elapsed)));
         self.save(cx);
         cx.emit(TerminalEvent::RunningChanged);
         cx.emit(TerminalEvent::StateChanged);
@@ -2450,6 +2511,48 @@ impl TerminalTab {
     pub fn simulate(&mut self, answer: Simulated) {
         self.simulated = Some(answer);
         self.link = Link::Closed;
+    }
+
+    /// Headless tests: the transcript's scroll offset and block `id`'s
+    /// result's sideways one (QA P20-10).
+    #[cfg(feature = "test-support")]
+    pub fn scroll_offsets_for_test(&self, id: u64) -> (gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Point<gpui_kit::Pixels>) {
+        (self.scroll.offset(), self.result_scroll(id).offset())
+    }
+
+    /// Headless tests: the running statement started `by` earlier (its
+    /// clock reads the wall clock, which tests don't move).
+    #[cfg(feature = "test-support")]
+    pub fn age_running_for_test(&mut self, by: Duration) {
+        if let Some(r) = self.running.as_mut() {
+            r.started = r.started.checked_sub(by).unwrap_or(r.started);
+        }
+    }
+
+    /// Headless tests: the next blocks start as in an open transaction
+    /// (one write), so a COMMIT or ROLLBACK after a write joins it, and an
+    /// agent waiting on it gets the Commit bar.
+    #[cfg(feature = "test-support")]
+    pub fn simulate_txn_open(&mut self, open: bool) {
+        self.simulated_txn_open = open;
+    }
+
+    /// The transaction at the prompt as the transaction line reads it: a
+    /// headless test's simulated one too.
+    pub(crate) fn line_now(&self, cx: &App) -> TxnShown {
+        match self.txn_shown(cx) {
+            TxnShown::Idle if self.simulated_txn() => TxnShown::Open { writes: 1, uncounted: false },
+            now => now,
+        }
+    }
+
+    /// Whether a headless test stands in an open transaction (never in
+    /// the app).
+    fn simulated_txn(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.simulated_txn_open;
+        #[cfg(not(feature = "test-support"))]
+        false
     }
 }
 

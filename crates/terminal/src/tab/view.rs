@@ -22,8 +22,7 @@ use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{Editor, Input, Rope};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::base::InteractiveElementExt as _;
-use gpui_kit::component::scroll::{ScrollableMask, Scrollbar, ScrollbarMode};
-use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
@@ -65,6 +64,9 @@ const EDITOR_INSET: Pixels = gpui_kit::px(4.);
 
 // Phase 18 type and spacing (canvas Tokens board), in the root rem (the
 // theme's font size, 15 px): five text roles in two families.
+
+/// Past this a running block adds its one quiet line: how to stop it.
+const STILL_RUNNING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Meta (the margin, tags' rows, the running line): Inter 12/18.
 const META_SIZE: f32 = 0.8;
@@ -148,9 +150,29 @@ pub(super) fn tag(text: impl Into<SharedString>, color: Hsla, fill: Option<Hsla>
     .into_any_element()
 }
 
-/// The ochre ring: it waits on you.
-fn waiting_ring(theme: &Theme) -> gpui_kit::Div {
+/// A hollow ring: the strip's agent-gone mark, recoloured muted (waiting
+/// is two bars now, [`waiting_mark`]).
+fn hollow_ring(theme: &Theme) -> gpui_kit::Div {
     div().flex_none().size(rems(0.4667)).rounded_full().border_1().border_color(theme.warning)
+}
+
+/// Waiting for you (ER5, ST22): two still ochre bars, never a ring, so it
+/// never reads as Uncommitted's ○ or the spinner.
+fn waiting_mark() -> jnana_ui::StateMark {
+    jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight()
+}
+
+/// A transaction state's mark, from the shared map (`StateMark`).
+fn txn_mark(state: block::TxnState) -> jnana_ui::MarkKind {
+    use block::TxnState;
+    match state {
+        TxnState::Uncommitted => jnana_ui::MarkKind::Uncommitted,
+        TxnState::InTransaction => jnana_ui::MarkKind::InTransaction,
+        TxnState::Committed => jnana_ui::MarkKind::Committed,
+        TxnState::Autocommitted => jnana_ui::MarkKind::Autocommitted,
+        TxnState::RolledBack => jnana_ui::MarkKind::RolledBack,
+        TxnState::Failed | TxnState::CantCommit => jnana_ui::MarkKind::Failed,
+    }
 }
 
 /// The row the Commit bar sits under: the transaction's last block (the one
@@ -509,13 +531,13 @@ impl TerminalTab {
     /// between blocks; under 90 columns the margin folds into a meta line.
     /// The welcome lines always sit above the first block, so every block
     /// has its hairline.
-    fn render_block(&self, ix: usize, block: &Block, gate: Option<AnyElement>, kinds: bool, cx: &Context<Self>) -> AnyElement {
+    fn render_block(&self, ix: usize, block: &Block, gate: Option<AnyElement>, kinds: bool, seg: Option<block::TxnSeg>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
         let by = block.by();
         let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
         let narrow = self.narrow();
-        let margin = self.block_margin(ix, block, by, kinds, cx);
+        let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
         let (_, write_bar) = self.block_txn(ix, block, cx);
         // Canvas P11: every block of a rolled-back transaction fades, not
@@ -574,13 +596,14 @@ impl TerminalTab {
         }));
         let statement = statement.w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
-        // While it runs: how to stop it, under the query (the spinner and
-        // the time are in the margin).
-        let running = (block.mark == Mark::Running).then(|| {
-            meta_text(h_flex().gap(rems(0.4)).pt(rems(0.2667)), theme)
-                .child(Spinner::new().xsmall().color(theme.foreground))
-                .child(div().text_color(theme.foreground).child("Running"))
-                .child(format!("· {} or Esc cancels", key("⌃C", "Ctrl+C")))
+        // Past 1 s a running block adds one quiet line under the query: how
+        // to stop it (ER5). The motion stays in the margin: no second
+        // spinner here.
+        let ran_for = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
+        let running = (block.mark == Mark::Running && ran_for >= STILL_RUNNING_AFTER).then(|| {
+            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().pt(rems(0.2667)), theme)
+                .text_color(theme.muted_foreground)
+                .child(format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C")))
         });
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
@@ -741,6 +764,9 @@ impl TerminalTab {
                 .items_start()
                 .px_3()
                 .py(rems(0.4))
+                // A wide result's scrollbar gets its own lane below the
+                // row count, never over it (QA build 5, width check).
+                .when(wide, |d| d.pb(rems(1.2)))
                 .font_family(theme.mono_font_family.clone())
                 .text_size(theme.mono_font_size)
                 .line_height(result_h)
@@ -774,9 +800,16 @@ impl TerminalTab {
                         .track_scroll(&x)
                         .overflow_x_scroll()
                         .lock_scroll_axis()
-                        .child(content),
+                        .child(content)
+                        .test_support(),
                 )
-                .child(ScrollableMask::vertical_wheel(&x).id(("terminal-block-x-wheel", block_id as usize)))
+                // QA P20-10: one axis per gesture. A sideways gesture over a
+                // wide result is the grid's alone; an up-and-down one (or a
+                // plain wheel) scrolls the transcript; Shift+wheel sideways.
+                .when(wide, |d| {
+                    let x = x.clone();
+                    d.on_scroll(cx.listener(move |this, ev: &gpui_kit::ScrollEvent, window, cx| this.scroll_over_result(block_id, &x, ev, window, cx)))
+                })
                 .when(wide, |d| {
                     d.child(
                         div().absolute().inset_0().child(
@@ -798,18 +831,9 @@ impl TerminalTab {
         });
         // Under 90 columns the margin's lines become one meta line.
         let (margin, folded) = if narrow { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
-        // The write's side bar: ochre, rose once rolled back, red when it
-        // failed or can't commit; 3 px, the block's full height.
-        let side_bar = write_bar.map(|b| {
-            let color = match b {
-                block::WriteBar::Wrote => theme.warning,
-                block::WriteBar::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
-                block::WriteBar::Failed | block::WriteBar::Span(block::SpanTone::Failed) => theme.danger,
-                block::WriteBar::Span(block::SpanTone::Wrote) => theme.warning,
-                block::WriteBar::Span(block::SpanTone::RolledBack) => jnana_ui::Accent::RolledBack.color(cx),
-            };
-            div().absolute().left_0().top_0().bottom_0().w(rems(0.2)).bg(color)
-        });
+        // The transaction line (TL1–TL14): this block's piece of its
+        // transaction's one left line, replacing the per-block write bar.
+        let side_bar = seg.map(|s| crate::txn_line::piece(format!("terminal-txn-{block_id}"), &s, crate::txn_line::Place::BLOCK, cx));
         let shown = v_flex()
             // Rolled back: the statement and its result greyed.
             .when(rolled_back, |d| d.opacity(0.6))
@@ -826,6 +850,20 @@ impl TerminalTab {
             // The commit gate, under the transaction's last block (board
             // 6.2), never greyed with a rolled-back block (live QA 13 Dec).
             .children(gate);
+        // Phase 20 (EP6–EP8): arrived at from the Agent panel, the block
+        // lights in the agent tint with a 1 px agent outline over its
+        // selection fill, fading to the fill alone (steady under reduced
+        // motion).
+        let arrival = self.arrival_look().filter(|(id, _)| *id == block_id).map(|(_, look)| {
+            div()
+                .id(("terminal-arrival", block_id as usize))
+                .test_support()
+                .absolute()
+                .inset_0()
+                .bg(jnana_ui::tokens::agent_tint(cx).opacity(look.tint))
+                .border_1()
+                .border_color(jnana_ui::tokens::agent_line(cx).opacity(look.outline))
+        });
         h_flex()
             .id(("terminal-block", block_id as usize))
             .relative()
@@ -838,6 +876,7 @@ impl TerminalTab {
             .border_color(theme.border)
             .when(selected, |d| d.bg(theme.muted))
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .children(arrival)
             .children(side_bar)
             .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
@@ -1055,7 +1094,7 @@ impl TerminalTab {
         // type COMMIT; or ROLLBACK;.
         let waiting_agent = held.is_some() || self.commit_waiter.is_some();
         let failed = self.txn_shown(cx) == TxnShown::Failed;
-        let shown = commit_bar(waiting_agent, failed, self.txn(cx).is_some())?;
+        let shown = commit_bar(waiting_agent, failed, self.txn(cx).is_some() || self.simulated_txn())?;
         if shown == CommitBar::Failed {
             let txn = self.txn(cx);
             // QA pass 4 N5: "its UPDATE of 3 rows" only when a write is
@@ -1075,7 +1114,9 @@ impl TerminalTab {
         // An agent waiting (its held write, or its wait_transaction) gets
         // the bar, Confirm commits on or off: Commit or Roll back is what
         // frees it.
-        let txn = self.txn(cx)?;
+        // Headless tests stand in a one-write transaction for the server's.
+        let simulated = self.simulated_txn().then(|| super::TxnSummary { writes: 1, uncounted: false, rows: 1, first_write: None, pid: None, opened_at: std::time::Instant::now() });
+        let txn = self.txn(cx).or(simulated)?;
         let production = self.is_production(cx);
         // Always allow, named by whose writes the transaction holds (the
         // agent's or yours; both always ask, so neither is offered).
@@ -1158,8 +1199,20 @@ impl TerminalTab {
     /// gets a faint `❯` under the first, the pills' width kept blank. The
     /// last run's status and time sit at the right end of the first line;
     /// the input column ends where they begin.
-    fn render_prompt_line(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_prompt_line(&self, open_txn: Option<(usize, block::LineTone)>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        // TL: the open transaction's line runs on beside "txn 1" and fades.
+        let tail = open_txn.filter(|_| self.render_offline_lead(cx).is_none()).map(|(n, tone)| {
+            let label = match self.txn(cx) {
+                Some(t) => format!(
+                    "Transaction {n} open, {}, {}",
+                    if t.uncounted { "writes not counted".to_string() } else if t.writes == 1 { "1 write".to_string() } else { format!("{} writes", t.writes) },
+                    if t.rows == 1 { "1 row".to_string() } else { format!("{} rows", t.rows) }
+                ),
+                None => format!("Transaction {n} open"),
+            };
+            crate::txn_line::tail("terminal-txn-tail", tone, label, cx)
+        });
         let w = self.prompt_where(cx);
         // The margin has room for every pill's words (level 0).
         let pills = prompt::pills(&w, 0);
@@ -1172,9 +1225,22 @@ impl TerminalTab {
         // ochre ring). While a statement runs, its block shows the time and
         // how to stop it; otherwise the last run's status.
         let right: Option<AnyElement> = if self.ask().is_some() {
-            Some(margin_line(theme).child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you")).into_any_element())
+            Some(margin_line(theme).child(waiting_mark()).child(div().text_color(theme.warning).child("Waiting for you")).into_any_element())
+        } else if let Some(r) = self.running.as_ref() {
+            // ER5: the line's end ticks while it runs: the spinner and
+            // "running 3.2 s" in run time's steel blue, tabular figures.
+            let time = jnana_ui::Accent::RunTime.color(cx);
+            Some(
+                margin_line(theme)
+                    .id("terminal-prompt-running")
+                    .test_support()
+                    .aria_label(format!("Running · {}", prompt::clock(r.started.elapsed())))
+                    .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight())
+                    .child(div().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::running(r.started.elapsed())))
+                    .into_any_element(),
+            )
         } else {
-            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| last_status(mark, prompt::duration(elapsed), theme))
+            self.last_run.map(|(mark, elapsed, _)| last_status(mark, prompt::duration(elapsed), theme))
         };
         // 13 Dec (canvas Permissions, proposal B, the user's pick): the
         // Autocommit checkbox at the line's end, Confirm commits' opposite,
@@ -1247,6 +1313,7 @@ impl TerminalTab {
             .pb(rems(0.9333))
             .border_t_1()
             .border_color(theme.border)
+            .children(tail)
             .children(margin.map(|m| margin_column(theme).pt(rems(0.1333)).children(m)))
             .child(v_flex().flex_1().min_w_0().children(folded).child(
                 h_flex()
@@ -1596,7 +1663,8 @@ impl TerminalTab {
     pub(super) fn block_txn(&self, ix: usize, block: &Block, cx: &App) -> (Option<block::TxnState>, Option<block::WriteBar>) {
         let at = |j: usize| match self.blocks.get(j) {
             Some(next) => next.at.as_ref().map_or(TxnShown::Idle, |a| a.txn),
-            None => self.txn_shown(cx),
+            // As the line reads it (a headless test's simulated one too).
+            None => self.line_now(cx),
         };
         let mut after = at(ix + 1);
         // A write in a transaction that later failed can't commit (master
@@ -1617,6 +1685,13 @@ impl TerminalTab {
         block::txn_state(block, block.writes(self.engine), after)
     }
 
+    /// Every block's piece of the transaction line (TL1–TL14) and the open
+    /// transaction for the prompt's tail.
+    pub fn txn_lines(&self, cx: &App) -> block::TxnLines {
+        let states: Vec<_> = self.blocks.iter().enumerate().map(|(ix, b)| self.block_txn(ix, b, cx)).collect();
+        block::txn_lines(&self.blocks, &states, self.line_now(cx), self.engine)
+    }
+
     /// Phase 19 (board "Query statuses"): a block's margin holds only who,
     /// when and state, one 18 px line each.
     /// - Who, once an agent worked here (Jnana's own always): the You badge,
@@ -1628,7 +1703,13 @@ impl TerminalTab {
     ///
     /// The step line and the Dry run, Ran after your OK and Always allowed
     /// tags are gone: the line under the result says them.
-    fn block_margin(&self, ix: usize, block: &Block, by: RunBy, kinds: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+    ///
+    /// - Waiting (phase 18, 13 Dec, the user's call): a block with a
+    ///   pending card under it (`pending`: Run anyway, the Commit bar while
+    ///   an agent waits on your transaction) adds the two still ochre bars
+    ///   and "Waiting for you" after any status it has ("○ Uncommitted",
+    ///   then "Waiting for you"); never twice.
+    fn block_margin(&self, ix: usize, block: &Block, by: RunBy, kinds: bool, pending: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
         let mut out: Vec<AnyElement> = Vec::new();
         // 17i: the registered name the block was made under ("RaviBot").
@@ -1666,6 +1747,19 @@ impl TerminalTab {
         if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
         }
+        // Its status already is Waiting for you when the card asks about
+        // this very statement (it hasn't run): never the line twice.
+        let status_waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
+        if pending && !status_waits {
+            out.push(
+                margin_line(theme)
+                    .id(("terminal-block-waiting", block.id))
+                    .test_support()
+                    .aria_label("Waiting for you")
+                    .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).with_word("Waiting for you", theme.warning))
+                    .into_any_element(),
+            );
+        }
         out
     }
 
@@ -1696,47 +1790,88 @@ impl TerminalTab {
         h_flex().flex_none().gap(rems(0.4)).items_center().child(mark).child(name_el).into_any_element()
     }
 
-    /// The state line (phase 19): the spinner and time while it runs, the
-    /// ochre ring while it waits on you, ⊘ when refused, cancelled or not
-    /// run; otherwise its transaction state ([`block::txn_state`]):
-    /// ○ Uncommitted ochre, ✓ Committed or Autocommitted green, ↺ Rolled
-    /// back rose, × Failed and × Can't commit red, ○ In transaction with an
-    /// ochre ring and muted words.
+    /// A scroll event over block `block`'s wide result, after its own
+    /// sideways scroller took the horizontal part (QA P20-10). Each gesture
+    /// keeps the axis it started on: a sideways one (|dx| > |dy|, or
+    /// Shift+wheel) stops here, so the transcript doesn't drift up or down,
+    /// and at the grid's edge its leftover never turns into vertical
+    /// motion; an up-and-down one goes on to the transcript. A gesture ends
+    /// with a new one's start or 150 ms without events.
+    fn scroll_over_result(&mut self, block: u64, x: &gpui_kit::ScrollHandle, ev: &gpui_kit::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        const GAP: std::time::Duration = std::time::Duration::from_millis(150);
+        let d = ev.delta.pixel_delta(window.line_height());
+        let now = std::time::Instant::now();
+        // Shift+wheel: a wheel's only axis, sideways (macOS already sends
+        // it as dx).
+        let zero = gpui_kit::px(0.);
+        let shifted = ev.modifiers.shift && d.x == zero && d.y != zero;
+        let fresh = ev.touch_phase == gpui_kit::TouchPhase::Started || self.x_gesture.is_none_or(|(b, last, _)| b != block || now.duration_since(last) > GAP);
+        if fresh {
+            self.x_gesture = Some((block, now, shifted || d.x.abs() > d.y.abs()));
+        } else if let Some(g) = self.x_gesture.as_mut() {
+            g.1 = now;
+        }
+        let sideways = self.x_gesture.is_some_and(|(_, _, s)| s);
+        if shifted {
+            let (offset, max) = (x.offset(), x.max_offset());
+            let to = (offset.x + d.y).clamp(-max.x, gpui_kit::px(0.));
+            if to != offset.x {
+                x.set_offset(gpui_kit::point(to, offset.y));
+                cx.notify();
+            }
+        }
+        if sideways {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The state line (phase 19, ER5/ER6): the spinner and ticking time
+    /// while it runs, two ochre bars while it waits on you, ⊘ when refused,
+    /// cancelled or not run; otherwise its transaction state
+    /// ([`block::txn_state`]): ○ Uncommitted ochre, ✓✓ Committed or
+    /// Autocommitted, ↺ Rolled back rose, × Failed and × Can't commit red,
+    /// ○ In transaction with muted words. Marks from the shared
+    /// [`jnana_ui::StateMark`] map, each with its word.
     fn block_status(&self, ix: usize, block: &Block, cx: &Context<Self>) -> Option<AnyElement> {
         use block::TxnState;
+        use jnana_ui::{MarkKind, StateMark};
         let theme = cx.theme();
-        let glyph = |g: &'static str, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(g);
-        let words = |t: String, c: Hsla| div().flex_none().text_color(c).child(t);
         let waits = self.pending_confirm().is_some_and(|(id, ..)| id == block.id);
-        let line = margin_line(theme);
+        let line = margin_line(theme).id(("terminal-block-state", block.id)).test_support();
         let line = match block.mark {
-            _ if waits => line.child(waiting_ring(theme)).child(words("Waiting for you".into(), theme.warning)),
+            _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
             Mark::Running => {
+                // ER5: the one spinner and the ticking clock, steel blue,
+                // tabular; it becomes the end state's mark the frame it ends.
                 let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-                line.child(Spinner::new().xsmall().color(theme.foreground)).child(words(prompt::duration(elapsed), theme.foreground))
+                let time = jnana_ui::Accent::RunTime.color(cx);
+                line.aria_label(format!("Running · {}", prompt::clock(elapsed)))
+                    .child(StateMark::new(MarkKind::Running))
+                    .child(div().flex_none().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
             }
-            Mark::Refused => line.child(glyph("⊘", theme.warning)).child(words("Refused".into(), theme.warning)),
+            Mark::Refused => line.aria_label("Refused").child(StateMark::new(MarkKind::Refused).with_word("Refused", theme.warning)),
             Mark::Cancelled => {
                 let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
-                line.child(glyph("⊘", theme.muted_foreground)).child(words(if not_run { "Not run" } else { "Cancelled" }.into(), theme.muted_foreground))
+                let word = if not_run { "Not run" } else { "Cancelled" };
+                line.aria_label(word).child(StateMark::new(MarkKind::NotRun).with_word(word, theme.muted_foreground))
             }
             Mark::Ok | Mark::Error => {
                 let state = self.block_txn(ix, block, cx).0?;
-                let (g, w) = match state {
-                    TxnState::Uncommitted => (theme.warning, theme.warning),
-                    TxnState::Committed | TxnState::Autocommitted => (theme.success, theme.success),
-                    TxnState::RolledBack => {
-                        let rose = jnana_ui::Accent::RolledBack.color(cx);
-                        (rose, rose)
-                    }
-                    TxnState::Failed | TxnState::CantCommit => (theme.danger, theme.danger),
-                    TxnState::InTransaction => (theme.warning, theme.muted_foreground),
+                let ink = match state {
+                    TxnState::Uncommitted => theme.warning,
+                    TxnState::Committed | TxnState::Autocommitted => theme.success,
+                    TxnState::RolledBack => jnana_ui::Accent::RolledBack.color(cx),
+                    TxnState::Failed | TxnState::CantCommit => theme.danger,
+                    TxnState::InTransaction => theme.muted_foreground,
                 };
-                let line = match state {
-                    TxnState::Uncommitted | TxnState::InTransaction => line.child(waiting_ring(theme)),
-                    _ => line.child(glyph(state.glyph(), g)),
+                // The terminal names every state (the user's call, ER5/ER6):
+                // the commits are the shared ✓✓ pair and their word, always,
+                // no hover reveal. Heard with its time: "Committed · 3.4 s".
+                let said = match state {
+                    TxnState::Committed | TxnState::Autocommitted => format!("{} · {}", state.words(), prompt::duration(block.elapsed)),
+                    _ => state.words().to_string(),
                 };
-                line.child(words(state.words().into(), w))
+                line.aria_label(said).child(StateMark::new(txn_mark(state)).with_word(state.words(), ink))
             }
         };
         Some(line.into_any_element())
@@ -1775,7 +1910,13 @@ impl TerminalTab {
         // Phase 19: your statements show their name too, Jnana's generated
         // one unless you gave one; BEGIN, COMMIT and ROLLBACK are never named.
         let control = !block.statements.is_empty() && block.statements.iter().all(|s| crate::names::is_command(s));
-        let title = block.name.as_ref().filter(|_| !control).map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running());
+        // Jnana's COMMIT alone on its block (a read sat between it and the
+        // write) is named "Commit", as the Agent panel names it.
+        let title = if block.jnanas_commit() {
+            Some("Commit".to_string())
+        } else {
+            block.name.as_ref().filter(|_| !control).map(|n| n.text.clone()).filter(|_| agent.is_some() || !block.is_running())
+        };
         // The reason, unless it says the same as the name (board
         // TerminalRules); ran without asking, whose allowance it was.
         let mut reason = agent.map(|a| a.reason.clone()).filter(|r| !r.is_empty());
@@ -1827,7 +1968,7 @@ impl TerminalTab {
         margin_column(theme)
             .pt(rems(0.8))
             .child(margin_line(theme).child(self.agent_details(id.to_string(), name, AgentTrigger::MarkAndName, cx)))
-            .when(waits, |d| d.child(margin_line(theme).child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you"))))
+            .when(waits, |d| d.child(margin_line(theme).child(waiting_mark()).child(div().text_color(theme.warning).child("Waiting for you"))))
             .into_any_element()
     }
 
@@ -1836,7 +1977,7 @@ impl TerminalTab {
     fn render_agent_note(&self, ix: usize, block: &Block, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let text = block.agent.as_ref().map(|a| a.reason.clone()).unwrap_or_default();
-        let margin = self.block_margin(ix, block, RunBy::Agent, true, cx);
+        let margin = self.block_margin(ix, block, RunBy::Agent, true, false, cx);
         let (margin, folded) = if self.narrow() { (None, Some(fold_margin(margin, theme))) } else { (Some(margin), None) };
         h_flex()
             .id(("terminal-note", block.id as usize))
@@ -1901,7 +2042,7 @@ impl TerminalTab {
                 .pt(rems(0.1333))
                 .child(margin_line(theme).child(self.agent_details("terminal-line-agent", &name, AgentTrigger::MarkAndName, cx)))
                 .children(what.map(|w| margin_line(theme).child(w)))
-                .when(waits, |d| d.child(margin_line(theme).child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you"))))
+                .when(waits, |d| d.child(margin_line(theme).child(waiting_mark()).child(div().text_color(theme.warning).child("Waiting for you"))))
         });
         // Narrow: who and what on one meta line above the statement, from
         // the first frame.
@@ -1912,7 +2053,7 @@ impl TerminalTab {
                 .text_color(theme.muted_foreground)
                 .child(self.agent_details("terminal-line-agent", &name, AgentTrigger::MarkAndName, cx))
                 .children(what.map(|w| div().child(format!("· {w}"))))
-                .when(waits, |d| d.child(waiting_ring(theme)).child(div().text_color(theme.warning).child("Waiting for you")))
+                .when(waits, |d| d.child(waiting_mark()).child(div().text_color(theme.warning).child("Waiting for you")))
         });
         let _ = line_h;
         // Its title · reason, whole from the first frame (as the block's
@@ -2059,16 +2200,23 @@ impl TerminalTab {
         // Phase 18 (2): the run's state in words, after its glyph: the
         // spinner in ink while it runs, the ochre ring while it waits on
         // you.
-        let run_state = self.collab.code_run.as_ref().filter(|_| connected).map(|run| {
+        // MX1/TK2 (13 Dec, the user's call): while the run waits on you the
+        // strip says nothing of it; the block's margin carries Waiting for
+        // you, by the card.
+        let run_state = self.collab.code_run.as_ref().filter(|_| connected).filter(|run| {
             let (card, ask) = self.collab.code_run_waits(&run.run);
-            let state = h_flex().id("terminal-strip-run").flex_none().gap(rems(0.4)).items_center().whitespace_nowrap();
-            let state = if card || ask {
-                state.child(waiting_ring(theme)).child(div().text_color(theme.warning).child(format!("Waiting for your OK · code run {}", run.run)))
-            } else {
-                state.child(Spinner::new().xsmall().color(theme.foreground)).child(div().text_color(theme.foreground).child(format!("Running code · step {}", run.step)))
-            };
-            // Observed, so headless tests find the run's state on the strip.
-            state.test_support()
+            !(card || ask)
+        }).map(|run| {
+            h_flex()
+                .id("terminal-strip-run")
+                .flex_none()
+                .gap(rems(0.4))
+                .items_center()
+                .whitespace_nowrap()
+                .child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight())
+                .child(div().text_color(theme.foreground).child(format!("Running code · step {}", run.step)))
+                // Observed, so headless tests find the run's state on the strip.
+                .test_support()
         });
         let copy = super::last_agent::strip_copy(&name, connected);
         let access: Option<SharedString> = self.agent.as_ref().filter(|_| connected).map(|agent| {
@@ -2108,7 +2256,7 @@ impl TerminalTab {
                 .bg(theme.title_bar)
                 .font_family(theme.font_family.clone())
                 .text_size(rems(META_SIZE))
-                .when(copy.gone, |d| d.child(waiting_ring(theme).border_color(theme.muted_foreground)))
+                .when(copy.gone, |d| d.child(hollow_ring(theme).border_color(theme.muted_foreground)))
                 .children(mark.map(|m| div().flex_none().child(m)))
                 // Phase 19 (canvas P8, WR1): the agent's own Autocommit mode
                 // here, a quiet word next to its name.
@@ -2123,7 +2271,8 @@ impl TerminalTab {
                 // QA pass 4 (I08): the state, chips and buttons keep their
                 // width and the sentence gives way first; narrow, the
                 // access words go (the Agent page still says them).
-                .children(self.agent_chip.as_ref().filter(|_| connected && self.collab.code_run.is_none()).map(|c| div().flex_none().child(jnana_ui::agent_status::agent_chip(c, cx))))
+                // Not while it waits on you (MX1): the margin says that.
+                .children(self.agent_chip.as_ref().filter(|c| connected && self.collab.code_run.is_none() && c.tone != jnana_ui::agent_status::AgentTone::Waiting).map(|c| div().flex_none().child(jnana_ui::agent_status::agent_chip(c, cx))))
                 // What you always allow here: the agent's chip, then yours.
                 .children(if connected { self.render_allow_chips(cx).into_iter().map(|c| div().flex_none().child(c)).collect() } else { Vec::new() })
                 .children(access.filter(|_| !self.narrow()).map(|a| div().flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(a)))
@@ -2215,6 +2364,10 @@ impl Render for TerminalTab {
         if self.type_agent_line(cx) {
             window.request_animation_frame();
         }
+        // Phase 20: an arriving block's flash is drawn from the clock too.
+        if self.arrival_look().is_some_and(|(_, look)| look.moving) {
+            window.request_animation_frame();
+        }
         self.sync_quoted_ink(cx);
         self.keep_at_foot(rem);
         let area = window.viewport_size().width - rem * 3.;
@@ -2240,6 +2393,7 @@ impl Render for TerminalTab {
         };
         transcript.push(with_note(self.render_empty(cx).into_any_element(), self.render_rolled_back(None, line_h, cx)));
         let kinds = self.shows_run_kinds();
+        let txn_lines = self.txn_lines(cx);
         transcript.extend(self.render_answers(None, line_h, cx));
         for (ix, b) in self.blocks.iter().enumerate() {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
@@ -2250,7 +2404,8 @@ impl Render for TerminalTab {
                 transcript.extend(self.render_answers(Some(b.id), line_h, cx));
                 continue;
             }
-            transcript.push(with_note(self.render_block(ix, b, here, kinds, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
+            let seg = txn_lines.segs.get(ix).cloned().flatten();
+            transcript.push(with_note(self.render_block(ix, b, here, kinds, seg, cx), self.render_rolled_back(Some(b.id), line_h, cx)));
             transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
         if let Some(gate) = gate {
@@ -2260,7 +2415,7 @@ impl Render for TerminalTab {
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_approval(cx));
         transcript.extend(self.render_ask(line_h, cx));
-        transcript.push(self.render_prompt_line(cx));
+        transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
         if let Some(note) = self.render_offline_note(cx) {
@@ -2295,10 +2450,17 @@ impl Render for TerminalTab {
             .on_action(cx.listener(Self::on_copy_block))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::ResetSettings, window, cx| this.reset_settings(window, cx)))
+            // Phase 20 (EP7): a click anywhere ends a block's arrival (a
+            // click on a block selects it again right after).
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.end_arrival(cx)))
             .size_full()
             .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
+            // ER5: the one live status for assistive tech. Its words change
+            // once at a statement's start ("Running") and once at its end
+            // ("Committed · 3.4 s"), never per tick; nothing drawn.
+            .children(self.announced.last().map(|a| div().id("terminal-announce").test_support().aria_label(a.clone()).absolute().size_0().overflow_hidden()))
             .child(self.render_header(cx))
             .children(self.render_reconnect_strip(cx).or_else(|| self.render_agent_strip(cx)))
             .child(

@@ -268,7 +268,20 @@ pub fn txn_header(writes: usize, uncounted: bool, open: Duration) -> String {
 
 /// "running 12.4 s" while a statement runs.
 pub fn running(elapsed: Duration) -> String {
-    format!("running {:.1} s", elapsed.as_secs_f64())
+    format!("running {}", clock(elapsed))
+}
+
+/// The running clock (ST22, ER5): it ticks every 100 ms with one decimal,
+/// "0.3 s", "12.4 s", then "1 min 04 s" (seconds two digits, so it doesn't
+/// jump); tenths are cut, never rounded up, so it never reads ahead.
+pub fn clock(elapsed: Duration) -> String {
+    let tenths = elapsed.as_millis() / 100;
+    if tenths < 600 {
+        format!("{}.{} s", tenths / 10, tenths % 10)
+    } else {
+        let s = tenths / 10;
+        format!("{} min {:02} s", s / 60, s % 60)
+    }
 }
 
 #[cfg(test)]
@@ -385,5 +398,15 @@ mod tests {
         // Rounding up to 60.0 s would read wrong: it is a minute.
         assert_eq!(duration(Duration::from_millis(59_960)), "1 min 0 s");
         assert_eq!(duration(Duration::from_millis(125_000)), "2 min 5 s");
+    }
+
+    #[test]
+    fn the_running_clock_has_one_decimal_then_minutes() {
+        assert_eq!(clock(Duration::from_millis(40)), "0.0 s");
+        assert_eq!(clock(Duration::from_millis(3_250)), "3.2 s");
+        assert_eq!(clock(Duration::from_millis(59_990)), "59.9 s", "never ahead of itself");
+        assert_eq!(clock(Duration::from_millis(64_000)), "1 min 04 s");
+        assert_eq!(clock(Duration::from_millis(600_500)), "10 min 00 s");
+        assert_eq!(running(Duration::from_millis(3_200)), "running 3.2 s");
     }
 }

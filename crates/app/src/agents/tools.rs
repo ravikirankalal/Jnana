@@ -672,7 +672,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         show_tab(&tab, t, cx)?;
         let title = cx.update(|cx| format!("Took over {}", tab.read(cx).title()));
         // Working while it opens (live retest 4: "idle" during the call).
-        super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
+        let (step, _) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
         // A restored terminal opens when shown: wait_ms covers its
         // connecting too, as for a fresh one.
         cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
@@ -682,6 +682,9 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
             let mut out = terminal_answer(client, &tab, &profile, access, cx);
             mark_taken(&mut out, false, true);
             said_wait(&mut out, waited, &tab, cx);
+            if let Some(o) = out.as_object_mut() {
+                o.entry("step").or_insert(json!(step));
+            }
             let blocks = tab.read(cx).blocks();
             out["blocks"] = json!(blocks[blocks.len().saturating_sub(ADOPTED_BLOCKS)..].iter().map(|b| tab_block_json(tab.entity_id(), b, cx)).collect::<Vec<_>>());
             out
@@ -700,7 +703,7 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
         super::collab_tools::note_opened_now(tab.entity_id(), cx);
     });
     let title = cx.update(|cx| format!("Opened {}", tab.read(cx).title()));
-    super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
+    let (step, _) = super::collab_tools::begin_step(&tab, jnana_terminal::RunBy::Agent, &title, &reason, opening(&profile), cx);
     // Opened now, not when its window is next shown (live retest 5: a
     // fresh terminal stayed unopened through three 30 s waits).
     cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
@@ -709,6 +712,12 @@ async fn open_terminal_inner(client: ClientId, args: &Value, t: &Target, cx: &mu
     Ok(cx.update(|cx| {
         let mut out = terminal_answer(client, &tab, &profile, access, cx);
         said_wait(&mut out, waited, &tab, cx);
+        // Its step on the Agent page, as every other step's answer says it
+        // (QA P20-1: without it a code run's open_terminal step had no page
+        // step, and its row sat above the run's head).
+        if let Some(o) = out.as_object_mut() {
+            o.entry("step").or_insert(json!(step));
+        }
         out
     }))
 }
@@ -1304,6 +1313,8 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
             Some("committed_automatically") => "committed automatically",
             Some("committed") => "committed · Always allow",
             Some("waits_for_user") => "waits for your Commit",
+            // Not sent (build 6): a not-run step, with why.
+            Some("nothing_to_commit") => "not run: nothing to commit",
             _ => "not committed",
         };
         cx.update(|cx| crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx)));
@@ -1868,6 +1879,10 @@ async fn commit_now(tab: &Entity<TerminalTab>, commit: &str, agent: &str, since:
     if !started {
         let txn = cx.update(|cx| transaction_of(tab.read(cx).session_key(), connection, cx));
         let mut held = held_commit_answer(commit, txn);
+        // Nothing open: nothing to commit, and nothing to wait for (P20-7).
+        if held["commit"]["status"] != json!("waits_for_user") {
+            return held;
+        }
         held["commit"]["message"] = json!(format!(
             "Your commits are always allowed here, but this transaction can't commit by itself (it holds the user's writes too, or it failed), so your {commit} wasn't run: it waits for the user's Commit or Roll back. Call wait_transaction."
         ));
@@ -1989,8 +2004,13 @@ fn commit_in_middle(commit: &str, agent: &str) -> AgentError {
     .hint(format!("Send the statements before the COMMIT on their own, then call wait_transaction for the user's Commit (or the user can choose Always allow {agent}'s commits there)."))
 }
 
-/// The answer part for a COMMIT that Confirm commits held.
+/// The answer part for a COMMIT that Confirm commits held. With no
+/// transaction open (QA P20-7: Jnana's Autocommit had already committed
+/// the agent's write) there is nothing to wait for: it says so, and never
+/// sends the agent to wait_transaction on nothing.
 pub(super) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Value {
+    let Some(transaction) = transaction.filter(|t| t.get("open").and_then(Value::as_bool) != Some(false)) else { return nothing_to_commit(commit) };
+    let transaction = Some(transaction);
     let mut v = json!({
         "commit": {
             "status": "waits_for_user",
@@ -2003,6 +2023,20 @@ pub(super) fn held_commit_answer(commit: &str, transaction: Option<Value>) -> Va
         v["transaction"] = txn;
     }
     v
+}
+
+/// A COMMIT with no transaction open: nothing to commit, so Jnana didn't
+/// send it. What ran before already ended (Jnana's Autocommit committed
+/// it, or it was committed or rolled back); the blocks say which.
+pub(super) fn nothing_to_commit(commit: &str) -> Value {
+    json!({
+        "commit": {
+            "status": "nothing_to_commit",
+            "message": format!("No transaction is open on this connection, so there was nothing to commit and your {commit} wasn't sent. What you ran before already ended: on Autocommit, Jnana commits each write when it ends (its block and the Activity list say how it ended). There is nothing to wait for."),
+        },
+        "transaction": { "open": false },
+        "not_run": [commit],
+    })
 }
 
 /// The answer to a run that was only the agent's COMMIT under Confirm
@@ -2961,11 +2995,32 @@ mod tests {
         assert_eq!(hold_commit("update t set a = 1 where id = 4; end;", pg), HeldCommit::AtEnd { rest: "update t set a = 1 where id = 4;".into(), commit: "end".into() });
         assert_eq!(hold_commit("update t set a = 1 where id = 4; commit; select 1;", pg), HeldCommit::InMiddle("commit".into()));
         assert_eq!(hold_commit("update t set a = 1 where id = 4; rollback;", pg), HeldCommit::None);
-        let held = held_commit_answer("commit", None);
+        let held = held_commit_answer("commit", Some(json!({ "open": true, "writes": 1 })));
         assert_eq!(held["commit"]["status"], "waits_for_user");
         assert_eq!(held["not_run"], json!(["commit"]), "what didn't run is listed as not run");
         let e = commit_in_middle("commit", "Claude Code");
         assert!(e.message.contains("Nothing ran"), "{}", e.message);
+    }
+
+    /// QA P20-7: Jnana's Autocommit had already committed the agent's
+    /// write; its `commit;` then heard "the transaction waits for the
+    /// user's Commit … call wait_transaction" with no transaction open.
+    /// Now: nothing to commit, said so, and nothing to wait for.
+    #[test]
+    fn a_commit_with_no_transaction_open_says_nothing_to_commit() {
+        for txn in [None, Some(json!({ "open": false }))] {
+            let held = held_commit_answer("commit", txn.clone());
+            assert_eq!(held["commit"]["status"], "nothing_to_commit", "{txn:?}");
+            assert_eq!(held["transaction"]["open"], json!(false));
+            assert!(held["commit"].get("next").is_none(), "never sent to wait on nothing");
+            let said = held["commit"]["message"].as_str().unwrap_or_default();
+            assert!(said.contains("No transaction is open") && !said.contains("wait_transaction") && !said.contains("waits for the user"), "{said}");
+            assert_eq!(held["not_run"], json!(["commit"]), "it wasn't sent: listed as not run");
+            let only = commit_only_answer(held, Vec::new());
+            assert_eq!(only["status"], "not_run");
+            assert!(only.get("next").is_none(), "{only}");
+            assert!(only["message"].as_str().unwrap_or_default().contains("nothing to commit"));
+        }
     }
 
     /// Live QA C8: the agent's `commit;` on its own, held by Confirm

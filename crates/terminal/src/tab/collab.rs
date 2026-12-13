@@ -12,6 +12,88 @@ use jnana_db::{HistoryEntry, Runner};
 use super::TerminalTab;
 use crate::block::{BlockAgent, BlockName, CodeRunStep, RunBy};
 
+/// Phase 20 (EP6): how long an arriving block's flash holds at its
+/// brightest, then how long it fades (1 s in all).
+pub(crate) const FLASH_HOLD: Duration = Duration::from_millis(200);
+pub(crate) const FLASH_FADE: Duration = Duration::from_millis(800);
+
+/// A block arrived at from the Agent panel ([`TerminalTab::arrive_at_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Arrival {
+    pub block: u64,
+    pub start: Instant,
+    /// Reduced motion: no pulse, a steady outline.
+    pub steady: bool,
+}
+
+/// An arriving block's look: how much of the agent tint shows over the
+/// selection fill and how strong its 1 px agent outline is (0 to 1), and
+/// whether it still changes (the view asks for the next frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ArrivalLook {
+    pub tint: f32,
+    pub outline: f32,
+    pub moving: bool,
+}
+
+/// EP6–EP8: full tint and outline for [`FLASH_HOLD`], both fading to
+/// nothing over [`FLASH_FADE`], then the plain selection fill. Reduced
+/// motion: no tint, the outline at once and kept.
+pub(crate) fn arrival_look(elapsed: Duration, steady: bool) -> ArrivalLook {
+    if steady {
+        return ArrivalLook { tint: 0., outline: 1., moving: false };
+    }
+    if elapsed < FLASH_HOLD {
+        return ArrivalLook { tint: 1., outline: 1., moving: true };
+    }
+    let into = (elapsed - FLASH_HOLD).as_secs_f32() / FLASH_FADE.as_secs_f32();
+    if into >= 1. {
+        return ArrivalLook { tint: 0., outline: 0., moving: false };
+    }
+    let w = 1. - into;
+    ArrivalLook { tint: w, outline: w, moving: true }
+}
+
+/// A block's state as its margin says it (phase 19 statuses), for the
+/// Agent panel's rows (phase 20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarginStatus {
+    /// Running for this long.
+    Running(Duration),
+    /// Jnana's question on it waits for the user.
+    Waiting,
+    Refused,
+    NotRun,
+    Cancelled,
+    /// Its transaction state (✓ Committed, ○ Uncommitted, ↺ Rolled back, …).
+    Txn(crate::block::TxnState),
+    /// Ran, with no state to say.
+    Done,
+}
+
+/// A block as the Agent panel reads it ([`TerminalTab::block_facts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockFacts {
+    pub status: MarginStatus,
+    /// It changed data (the margin's write bar).
+    pub writes: bool,
+    pub run_time: Option<Duration>,
+    pub finished: Option<chrono::DateTime<chrono::Local>>,
+    /// Rows its writes changed, when they said.
+    pub rows: Option<u64>,
+    /// Its error's first line.
+    pub error: Option<String>,
+    pub txn_end: Option<crate::block::TxnEnd>,
+    /// Its query name (the agent's, the user's or Jnana's generated one).
+    pub name: Option<String>,
+    /// Its statements, only to name their kind; never shown.
+    pub statements: Vec<String>,
+    pub engine: jnana_db::Engine,
+    /// Its piece of its transaction's line (TL1–TL14, ST23), filled by
+    /// the reader from the tab's [`TerminalTab::txn_lines`].
+    pub txn: Option<crate::block::TxnSeg>,
+}
+
 /// The agent's side of a terminal.
 #[derive(Default)]
 pub(crate) struct Collab {
@@ -246,6 +328,80 @@ impl TerminalTab {
         if let Some(ix) = self.selected {
             self.aim_at_block(ix);
         }
+    }
+
+    /// Phase 20 (EP6–EP8): arriving at block `id` from the Agent panel
+    /// (Show in Terminal, ↵, double-click, the pill, a notification). The
+    /// block is selected and scrolled into view, and lights in the agent
+    /// tint with a 1 px agent outline: it holds [`FLASH_HOLD`], fades over
+    /// [`FLASH_FADE`], then keeps the selection fill until the user clicks
+    /// or types. Under reduced motion: the fill and outline at once, kept
+    /// until the same. False when the block is gone.
+    pub fn arrive_at_block(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(ix) = self.block_index(id) else { return false };
+        self.reveal_block(Some(ix), cx);
+        self.arrival = Some(Arrival { block: id, start: self.clock.now(), steady: cx.reduce_motion() });
+        cx.notify();
+        true
+    }
+
+    /// The block arrived at, and how it looks now (`None`: no arrival).
+    pub(crate) fn arrival_look(&self) -> Option<(u64, ArrivalLook)> {
+        let a = self.arrival.as_ref()?;
+        Some((a.block, arrival_look(self.clock.now().saturating_duration_since(a.start), a.steady)))
+    }
+
+    /// Phase 20: block `id` as the Agent panel says it, in the margin's own
+    /// terms (its state word, the write bar, the run time), and what its
+    /// detail's outcome sentence is made from. Never shown as SQL: the
+    /// statements only name its kind ("Update on orders").
+    pub fn block_facts(&self, id: u64, cx: &App) -> Option<BlockFacts> {
+        use crate::block::{Mark, TxnState};
+        let ix = self.block_index(id)?;
+        let block = &self.blocks[ix];
+        let waits = self.pending_confirm().is_some_and(|(b, ..)| b == id);
+        let (txn, bar) = self.block_txn(ix, block, cx);
+        let status = match block.mark {
+            _ if waits => MarginStatus::Waiting,
+            Mark::Running => MarginStatus::Running(self.running.as_ref().filter(|r| r.block == id).map(|r| r.started.elapsed()).unwrap_or_default()),
+            Mark::Refused => MarginStatus::Refused,
+            Mark::Cancelled if block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run")) => MarginStatus::NotRun,
+            Mark::Cancelled => MarginStatus::Cancelled,
+            Mark::Error => MarginStatus::Txn(txn.unwrap_or(TxnState::Failed)),
+            Mark::Ok => txn.map_or(MarginStatus::Done, MarginStatus::Txn),
+        };
+        let error = block.db_error.as_ref().map(|e| e.message.clone()).or_else(|| {
+            block.lines.iter().find(|l| matches!(l.kind, crate::block::LineKind::Error | crate::block::LineKind::Refused)).map(|l| l.text.clone())
+        });
+        Some(BlockFacts {
+            status,
+            writes: bar.is_some() || block.writes(self.engine),
+            run_time: Some(block.elapsed).filter(|d| !d.is_zero() && block.mark != Mark::Running),
+            finished: block.finished,
+            rows: block.rows_changed(),
+            error: error.map(|e| e.lines().next().unwrap_or_default().trim().to_string()).filter(|e| !e.is_empty()),
+            txn_end: block.txn_end.clone(),
+            name: block.name.as_ref().map(|n| n.text.clone()),
+            statements: block.statements.clone(),
+            engine: self.engine,
+            txn: None,
+        })
+    }
+
+    /// Block `id`'s piece of its transaction's line, out of `lines` (the
+    /// tab's [`Self::txn_lines`], read once for many blocks).
+    pub fn txn_seg(&self, id: u64, lines: &crate::block::TxnLines) -> Option<crate::block::TxnSeg> {
+        self.block_index(id).and_then(|ix| lines.segs.get(ix).cloned().flatten())
+    }
+
+    /// A click or a keystroke ends the arrival: the outline goes, and the
+    /// selection the arrival made with it.
+    pub fn end_arrival(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.arrival.take() else { return };
+        if self.selected.and_then(|ix| self.blocks.get(ix)).is_some_and(|b| b.id == a.block) {
+            self.selected = None;
+        }
+        cx.notify();
     }
 
     /// Agent mode of the connection, as the shell knows it (`None`: agents
@@ -664,6 +820,24 @@ fn declined_ask_line(name: &str, asked: &str, time: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Ask, AskOutcome, Collab, one_line};
+
+    /// Phase 20 (EP6–EP8): the flash holds 200 ms, fades over 800 ms and
+    /// leaves the plain selection; reduced motion is a steady outline.
+    #[test]
+    fn an_arriving_block_flashes_then_keeps_its_selection() {
+        use super::{ArrivalLook, arrival_look};
+        use std::time::Duration;
+        let at = |ms| arrival_look(Duration::from_millis(ms), false);
+        assert_eq!(at(0), ArrivalLook { tint: 1., outline: 1., moving: true });
+        assert_eq!(at(199), ArrivalLook { tint: 1., outline: 1., moving: true }, "holds");
+        let mid = at(600);
+        assert!((mid.tint - 0.5).abs() < 1e-3 && mid.moving, "halfway through the fade: {mid:?}");
+        assert_eq!(at(1000), ArrivalLook { tint: 0., outline: 0., moving: false }, "faded after 1 s");
+        assert_eq!(at(5000).moving, false);
+        for ms in [0, 600, 5000] {
+            assert_eq!(arrival_look(Duration::from_millis(ms), true), ArrivalLook { tint: 0., outline: 1., moving: false }, "reduced motion: steady from the start");
+        }
+    }
 
     #[test]
     fn a_declined_ask_says_what_was_not_run() {

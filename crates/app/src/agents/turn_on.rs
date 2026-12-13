@@ -100,6 +100,12 @@ impl Asks {
         }
     }
 
+    /// The questions up now, by key (phase 20: a notification while Jnana
+    /// is behind).
+    pub fn asking(&self) -> impl Iterator<Item = &str> {
+        self.asking.iter().map(String::as_str)
+    }
+
     /// The dialog went without an answer (the window closed): ask again.
     pub fn forget(&mut self, key: &str) {
         self.asking.remove(key);

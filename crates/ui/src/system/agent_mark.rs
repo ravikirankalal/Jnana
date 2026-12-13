@@ -1,19 +1,33 @@
-//! AgentMark and YouMark: who ran it, as a 16 px badge (master terminal
-//! canvas, phase 19). An agent is a bot face in the one agent colour, on a
-//! square badge; the user is a person on a round, neutral badge. No letter
-//! initials: the name beside the mark tells agents apart.
+//! AgentMark and YouMark: who ran it, as a bare glyph (phase 21 canvas, GL
+//! board, the user's rule): no box, badge, border or fill behind it. An
+//! agent is the bot glyph in the one agent colour (lapis), the user a
+//! person glyph in muted ink; the name beside the mark tells agents apart.
+//! Both default to 16 px and follow the icons around them with
+//! `.xsmall()` (12) or `.small()` (14).
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
-use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, InteractiveElement as _};
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, Size, Sizable, h_flex};
+use gpui_kit::{App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window};
 
 use super::Tone;
 use crate::AppIcon;
+
+/// The glyph's cell, as big as the glyph: 12, 14 or 16 px.
+fn cell(size: Size) -> gpui_kit::Div {
+    let d = h_flex().flex_none().justify_center().items_center();
+    match size {
+        Size::XSmall => d.size_3(),
+        Size::Small => d.size_3p5(),
+        Size::Size(px) => d.size(px),
+        _ => d.size_4(),
+    }
+}
 
 #[derive(IntoElement)]
 pub struct AgentMark {
     id: SharedString,
     agent: SharedString,
+    size: Size,
 }
 
 impl AgentMark {
@@ -21,66 +35,67 @@ impl AgentMark {
     /// EventRow and Legend derive it), never the agent's name alone, which
     /// two heads of one agent share.
     pub fn new(id: impl Into<SharedString>, agent: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), agent: agent.into() }
+        Self { id: id.into(), agent: agent.into(), size: Size::Medium }
+    }
+}
+
+impl Sizable for AgentMark {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
     }
 }
 
 impl RenderOnce for AgentMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        // The bare bot glyph in lapis: no square, border or fill.
         h_flex()
             .id(self.id.clone())
             .role(Role::Image)
             .aria_label(self.agent.clone())
             .test_support()
             .flex_none()
-            .size_4()
-            .justify_center()
-            .items_center()
-            .rounded(theme.radius * 0.5)
-            .border_1()
-            .border_color(Tone::Agent.line(cx))
-            .bg(Tone::Agent.faint(cx))
-            .child(Icon::new(AppIcon::Agent).xsmall().text_color(Tone::Agent.fg(cx)))
+            .child(cell(self.size).child(Icon::new(AppIcon::Agent).with_size(self.size).text_color(Tone::Agent.fg(cx))))
     }
 }
 
-/// The user's mark: a person on a round badge in neutral ink.
+/// The user's mark: the bare person glyph in muted ink.
 #[derive(IntoElement)]
 pub struct YouMark {
     id: SharedString,
+    size: Size,
 }
 
 impl YouMark {
     pub fn new(id: impl Into<SharedString>) -> Self {
-        Self { id: id.into() }
+        Self { id: id.into(), size: Size::Medium }
+    }
+}
+
+impl Sizable for YouMark {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
     }
 }
 
 impl RenderOnce for YouMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme().clone();
+        let ink = cx.theme().muted_foreground;
         h_flex()
             .id(self.id.clone())
             .role(Role::Image)
             .aria_label("You")
             .test_support()
             .flex_none()
-            .size_4()
-            .justify_center()
-            .items_center()
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .child(Icon::new(AppIcon::You).xsmall().text_color(theme.foreground))
+            .child(cell(self.size).child(Icon::new(AppIcon::You).with_size(self.size).text_color(ink)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, px};
 
     use super::*;
     use crate::system::harness;
@@ -103,6 +118,30 @@ mod tests {
             let mark = window.find("you-mark");
             assert_eq!(mark.label(), Some("You"));
             assert_eq!(mark.role(), Some(Role::Image));
+        });
+    }
+
+    /// The GL board: bare glyphs, as big as the icons around them (12, 14
+    /// and 16 px), the bot in lapis and the person in muted ink, so they
+    /// tell apart by glyph and colour at every size, never by a box.
+    #[gpui_kit::test]
+    fn both_marks_are_bare_glyphs_at_12_14_and_16(cx: &mut TestAppContext) {
+        let window = harness::mount(cx, |_, _| {
+            h_flex()
+                .child(AgentMark::new("a12", "Claude Code").xsmall())
+                .child(AgentMark::new("a14", "Claude Code").small())
+                .child(AgentMark::new("a16", "Claude Code"))
+                .child(YouMark::new("y12").xsmall())
+                .child(YouMark::new("y14").small())
+                .child(YouMark::new("y16"))
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, cx| {
+            for (id, side) in [("a12", 12.), ("a14", 14.), ("a16", 16.), ("y12", 12.), ("y14", 14.), ("y16", 16.)] {
+                let b = window.find(id).bounds();
+                assert_eq!((b.size.width, b.size.height), (px(side), px(side)), "{id}: the glyph's size, no padding or badge");
+            }
+            assert_ne!(Tone::Agent.fg(cx), cx.theme().muted_foreground, "lapis bot, muted person");
         });
     }
 }

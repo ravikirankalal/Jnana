@@ -60,7 +60,10 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
                 if let Ok(tab) = super::tools::readable_terminal(client, args, t, cx) {
                     cx.update(|cx| {
                         let connection = tab.read(cx).connection();
-                        AgentSteps::global(cx).update(cx, |s, cx| s.read(connection, &agent, Some(&tab), None, cx));
+                        AgentSteps::global(cx).update(cx, |s, cx| {
+                            s.read(connection, &agent, Some(&tab), None, cx);
+                            s.mark_code_step(connection, code_step(args), cx);
+                        });
                     });
                 }
             }
@@ -68,7 +71,10 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
                 if let Ok(file) = super::file_tools::readable_file(client, args, t, cx) {
                     cx.update(|cx| {
                         let Some(connection) = file.read(cx).connection(cx) else { return };
-                        AgentSteps::global(cx).update(cx, |s, cx| s.read(connection, &agent, None, Some(&file), cx));
+                        AgentSteps::global(cx).update(cx, |s, cx| {
+                            s.read(connection, &agent, None, Some(&file), cx);
+                            s.mark_code_step(connection, code_step(args), cx);
+                        });
                     });
                 }
             }
@@ -76,6 +82,12 @@ pub(super) async fn after_call(client: ClientId, tool: &str, args: &Value, resul
         }
     }
     cx.update(|cx| note_merged(&agent, &answer, cx));
+}
+
+/// The code run step a call came from (`_code_step`: "c135", 1).
+fn code_step(args: &Value) -> Option<(String, u32)> {
+    let code = args.get("_code_step")?;
+    Some((code.get("run")?.as_str()?.to_string(), code.get("n")?.as_u64()? as u32))
 }
 
 /// The answer each session got at once for its open requests, by request
@@ -133,6 +145,15 @@ fn tell_steps(agent: &str, mark: u64, answer: &Value, code: Option<Code>, inner:
 /// when that call is a request's run (`_request`), the step is that
 /// request's, and carries the answer the agent got for it at once.
 pub(super) fn claim(args: &Value, connection: Uuid, ix: usize, cx: &mut App) {
+    // QA P20-8: a code run's step is its run's from the moment it begins
+    // (its page step known now, not when it ends), so a running step sits
+    // under its run head and in its strip while it runs.
+    if let Some(code) = args.get("_code_step")
+        && let (Some(run), Some(n)) = (code.get("run").and_then(Value::as_str), code.get("n").and_then(Value::as_u64))
+        && let Some(page) = AgentSteps::try_global(cx).and_then(|s| s.read(cx).entries(connection).get(ix).and_then(|e| e.step))
+    {
+        super::code::link_page_step(run, n as u32, page, cx);
+    }
     let Some(id) = args.get("_request").and_then(Value::as_str) else { return };
     let first = cx.try_global::<AtOnce>().and_then(|a| a.0.get(id)).map(|(_, v)| v.clone());
     let Some(steps) = AgentSteps::try_global(cx) else { return };
