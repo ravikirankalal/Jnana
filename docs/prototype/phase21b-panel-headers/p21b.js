@@ -1,0 +1,515 @@
+/* Jnana phase 21b: panel headers. The boards, built on the phase 21 lib (lib/ is phase 21's own: window.P21 and window.TERM).
+   Content is what QA captured on 14 Dec (Maria, a MariaDB connection on Staging; agent Qa3Bot), so before and after compare
+   one to one with the shots in shots/. Every "before" is drawn from the code as built (workspace.rs render_sidebar,
+   scripts view.rs render_header, agent_status_ui.rs render_agent_header, header_ui.rs render_connection_header). */
+(function () {
+  var X = window.TERM, J = window.JN, S = X.S, c = X.c, row = X.row, P = window.P21;
+  var W1 = 1504, W2 = 732, W3 = 474;
+
+  /* Icons the app uses here that phase 21's set lacks (Lucide, 24 grid; crates/ui/src/icons.rs: Filter = ListFilter,
+     GroupSort = ArrowDownWideNarrow, Refresh = RotateCw, Hold = Link, NewGroup = FolderPlus). */
+  Object.assign(window.JNICONS, {
+    'list-filter': 'M3 6h18 M7 12h10 M10 18h4',
+    'rotate-cw': 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5',
+    'arrow-down-wide-narrow': 'M3 16l4 4 4-4 M7 20V4 M11 4h10 M11 8h7 M11 12h4',
+    'link': 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71',
+    'folder-plus': 'M12 10v6 M9 13h6 M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z'
+  });
+  /* The MariaDB seal (crates/ui/assets/icons/engines/mariadb.svg) in its engine colour (icons.rs engine_color). */
+  var SEAL = 'M23.157 4.412c-.676.284-.79.31-1.673.372-.65.045-.757.057-1.212.209-.75.246-1.395.75-2.02 1.59-.296.398-1.249 1.913-1.249 1.988 0 .057-.65.998-.915 1.32-.574.713-1.08 1.079-2.14 1.59-.77.36-1.224.524-4.102 1.477-1.073.353-2.133.738-2.367.864-.852.449-1.515 1.036-2.203 1.938-1.003 1.32-.972 1.313-3.042.947a12.264 12.264 0 00-.675-.063c-.644-.05-1.023.044-1.332.334L0 17.193l.177.088c.094.05.353.234.561.398.215.17.461.347.55.391.088.044.17.088.183.101.012.013-.089.17-.228.353-.435.581-.593.871-.574 1.048.019.164.032.17.43.17.517-.006.826-.056 1.261-.208.65-.233 2.058-.94 2.784-1.4.776-.5 1.717-.998 1.956-1.042.082-.02.354-.07.594-.114.58-.107 1.464-.095 2.587.05.108.013.373.045.6.064.227.025.43.057.454.076.026.012.474.037.998.056.934.026 1.104.007 1.3-.189.126-.133.385-.631.498-.985.209-.643.417-.921.366-.492-.113.966-.322 1.692-.713 2.411-.259.499-.663 1.092-.934 1.395-.322.347-.315.36.088.315.619-.063 1.471-.397 2.096-.82.827-.562 1.647-1.691 2.19-3.03.107-.27.22-.22.183.083-.013.094-.038.315-.057.498l-.031.328.353-.202c.833-.48 1.414-1.262 2.127-2.884.227-.518.877-2.922 1.073-3.976a9.64 9.64 0 01.271-1.042c.127-.429.196-.555.48-.858.183-.19.625-.555.978-.808.72-.505.953-.75 1.187-1.205.208-.417.284-1.13.132-1.357-.132-.202-.284-.196-.763.006Z';
+  function seal(t, size, s) { return { t: '', s: 'display: inline-block; flex: none; width: ' + size + 'px; height: ' + size + 'px; vertical-align: middle;' + (s || ''), svg: true, vb: '0 0 24 24', paths: [{ d: SEAL, f: t.dark ? '#D58C6E' : '#A9634A', st: 'none', sw: 0 }] }; }
+
+  /* ---------- the kit for one theme: the pieces every board draws with ---------- */
+  function K(t) {
+    var k = {};
+    var m12 = 'font: 400 12px/18px ' + t.sans + ';', m13 = 'font: 400 13px/20px ' + t.sans + ';';
+    var HOV = t.dark ? '#262A32' : '#E2E2DB';
+    k.m12 = m12;
+    k.txt = function (x, col, f) { return S(x, c(col || t.fg, (f || m12) + 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;')); };
+    k.fix = function (x, col, f) { return S(x, c(col || t.fg, (f || m12) + 'white-space: nowrap; flex: none;')); };
+    k.icon = function (n, size, col, s) { return P.ico(n, size, col || t.mutedFg, { s: 'flex: none;' + (s || '') }); };
+    /* A kit ghost small icon button (Button::new().ghost().small().icon(..)): 16 px glyph in a 26 px box. */
+    k.ib = function (n, col) { return P.ib(t, n, { size: 16, box: 26, col: col || t.fg }); };
+    /* A kit outline xsmall button. */
+    k.outline = function (label) { return S(label, 'display: inline-flex; flex: none; align-items: center; height: 24px; box-sizing: border-box; padding: 0 9px; border: 1px solid ' + t.border + '; border-radius: 6px; font: 500 12px/1 ' + t.sans + '; color: ' + t.fg + '; background: ' + t.bg + '; white-space: nowrap;'); };
+    /* The canvas's one bold mark: a repeat, tagged in place (dashed ring, numbered disc). Ink only, so it never reads as a state. */
+    k.rep = function (sp) { var x = Object.assign({}, sp); x.s = (x.s || '') + 'outline: 1.5px dashed ' + J.alpha(t.fg, 0.8) + '; outline-offset: 2px; border-radius: 3px;'; return x; };
+    k.tag = function (n) { return S(String(n), 'display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: ' + t.fg + '; color: ' + t.bg + '; font: 700 10px/16px ' + t.sans + '; margin-left: 2px;'); };
+    k.tagged = function (spans, n, on) { return on ? spans.map(k.rep).concat([k.tag(n)]) : spans; };
+
+    /* ---------- the connection header (header_ui.rs): the one place that names the connection ---------- */
+    /* st: { agent, wait, txn, down, failed, narrow, panelAgent (the after rule: the Agent panel is open, so line 2 leaves the agent to it) } */
+    k.header = function (st) {
+      st = st || {};
+      var nar = st.narrow;
+      var L1 = [seal(t, 16), k.txt('Maria', t.fg, 'font: 600 13px/20px ' + t.sans + ';'), k.fix(nar ? 'Stg' : 'Staging', t.ochre, 'font: 500 12px/20px ' + t.sans + ';')];
+      var R1 = [P.ib(t, 'chevron-down', { size: 14, box: 22, col: t.mutedFg })];
+      var L2 = [], R2 = [];
+      var agent = st.agent && !st.panelAgent;
+      var dot = S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';');
+      var who = function () { var a = [k.icon('bot', 14, t.primary)]; if (!nar) a.push(k.fix('Qa3Bot', t.primary, 'font: 600 12px/18px ' + t.sans + ';')); return a; };
+      if (st.down) { L2.push(S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid ' + t.mutedFg + ';'), k.txt('Not connected', t.mutedFg)); R2.push(k.outline('Connect')); }
+      else if (st.failed) { L2.push(k.icon('x', 12, t.red, ''), k.txt(nar ? 'Can’t connect' : 'Can’t connect: access denied', t.red)); R2.push(k.outline('Retry')); }
+      else if (st.wait) { var b = X.pause(t); b.s += 'margin-right: 0;'; L2.push(b, k.fix(nar ? 'Waiting' : 'Waiting for you', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
+      else if (st.txn) { L2.push(P.ring(t), k.fix(nar ? 'Txn open 2:14' : 'Transaction open 2:14', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')); if (agent) L2 = L2.concat(who()); }
+      else if (agent) { L2.push(dot, k.fix('Connected', t.mutedFg), k.fix('·', t.mutedFg)); L2 = L2.concat(who()); if (!nar) R2.push(k.fix('Release…', t.fg, 'font: 500 12px/18px ' + t.sans + ';')); }
+      else { L2.push(dot, k.txt('127.0.0.1:3306/shop', t.mutedFg)); }
+      return [row(L1, R1, 'display: flex; align-items: center; gap: 8px; overflow: hidden; min-width: 0;', '', 'align-items: center; padding: 10px 8px 0 14px;'),
+        row(L2, R2, 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; min-height: 24px; padding: 2px 10px 8px 14px; border-bottom: 1px solid ' + t.border + ';')];
+    };
+
+    /* ---------- panel rows ---------- */
+    var BAR = 'align-items: center; height: 32px; box-sizing: border-box; border-bottom: 1px solid ' + t.border + ';';
+    k.titleBar = function (L, R) { return row(L, R, 'display: flex; align-items: baseline; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center; gap: 0;', BAR + 'padding: 0 4px 0 12px; gap: 8px;'); };
+    /* The filter field (kit Input, small, cleanable, Filter icon prefix). */
+    k.field = function (ph, o) {
+      o = o || {};
+      /* o.xs: the kit Input's xsmall size (20 px), for the Agent panel's hold line. */
+      var hh = o.xs ? 20 : 24;
+      var f = S(o.val || ph, c(o.val ? t.fg : t.mutedFg, 'position: relative; display: inline-block; flex: 1; min-width: 0; height: ' + hh + 'px; box-sizing: border-box; padding: 0 8px 0 ' + (o.xs ? 24 : 27) + 'px; border: 1px solid ' + (o.focus ? t.primary : t.border) + '; border-radius: ' + (o.xs ? 5 : 6) + 'px; background: ' + (o.off ? 'transparent' : t.bg) + '; font: 400 ' + (o.xs ? '12px' : '12.5px') + '/' + (hh - 2) + 'px ' + t.sans + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' + (o.off ? 'opacity: 0.55;' : '')));
+      f.inner = P.ico('list-filter', o.xs ? 12 : 14, t.mutedFg, { s: 'position: absolute; left: ' + (o.xs ? 6 : 7) + 'px; top: ' + (o.xs ? 3 : 4) + 'px;' });
+      return f;
+    };
+    /* A filter row: the field, then the panel's own buttons (before: only Group and sort; after: every panel action). */
+    /* o.label (option A, chosen by the user, 14 Dec, with one change): the panel's name opens the row
+       and the filter rests as a Filter icon button, at every width. o.open (a string, '' for just
+       opened): the field shows over the name, focused; Esc or clearing it folds it back; while it holds
+       text it stays open, so a filtered list always shows its filter. o.off: the icon rests disabled. */
+    k.filterRow = function (ph, R, o) {
+      o = o || {};
+      var L = [], closed = o.label && o.open == null;
+      /* The name gives way last but can still end in "…" (Connections at 188 px, beside four buttons). */
+      /* o.head (H1, the user's comment, 14 Dec: "make it look like a header"): header treatment, not
+         an icon: the row on the chrome surface (title_bar, as the tab bar and the rail), the name a
+         step up (14 px 600, foreground), the hairline under it. */
+      if (closed) {
+        L.push(S(o.label, c(t.fg, 'flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: 600 ' + (o.head ? '14px' : '13px') + '/20px ' + t.sans + '; margin: 0 4px;')));
+        L.push(S('', 'flex: 1;'));
+        R = [k.ib('list-filter', o.off ? t.mutedFg : undefined)].concat(R || []);
+      /* The one blue-line rule (the user, 14 Dec): the kit Input's focus ring (primary border) shows only on a
+         filter field with keyboard focus; o.blur = the field holds text but focus is in the list (plain border). */
+      } else L.push(k.field(ph, o.label ? { val: o.open, focus: !o.blur } : o));
+      return row(L, R || [], 'display: flex; align-items: center; min-width: 0; overflow: ' + (closed ? 'hidden' : 'visible') + ';', 'display: flex; align-items: center; gap: 0;', BAR + 'padding: 0 4px 0 8px; gap: 4px;' + (o.head ? 'background: ' + t.chrome + ';' : '')); };
+    k.item = function (L, R, o) { o = o || {}; return row(L, R || [], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center; gap: 6px;', 'align-items: center; height: 26px; padding: 0 10px 0 ' + (o.pad || 8) + 'px; margin: 0 6px; border-radius: 6px;' + (o.sel ? 'background: ' + t.sel + ';' : '')); };
+    k.note = function (x, o) { o = o || {}; return row([S(x, c(o.col || t.mutedFg, (o.f || m12)))], o.r || [], 'white-space: normal;', 'display: flex; align-items: center; gap: 6px;', 'padding: ' + (o.pad || '8px 14px') + ';'); };
+
+    /* Database (workspace.rs render_sidebar + explorer lib.rs render). */
+    k.dbTree = function (o) {
+      o = o || {};
+      var pick = [k.fix('shop', t.mutedFg, 'font: 500 13px/20px ' + t.sans + ';'), k.icon('chevron-down', 12)];
+      var tabs = [['customers', '≈ 20k'], ['jnana_sessions', '≈ 2'], ['jnana_tt', '≈ 1'], ['orders', '≈ 100k']];
+      if (o.q) tabs = tabs.filter(function (x) { return x[0].indexOf(o.q) >= 0; });
+      var cnt = o.q ? (o.narrow ? tabs.length + '/4' : tabs.length + ' of 4') : (o.narrow ? '4' : '4 objects');
+      var rows = [row(k.tagged(pick.slice(0, 1), 2, o.tags).concat(pick.slice(1)), [k.fix(cnt, t.mutedFg)], 'display: flex; align-items: center; gap: 4px;', 'display: flex;', 'align-items: center; padding: 10px 12px 4px 14px;')];
+      tabs.forEach(function (x) {
+        /* o.leaf (the user's comment, 14 Dec: "Tables should not be expandable"): no caret; the
+           caret's 12 px column stays empty, as the tree draws a leaf, so the icons keep their place. */
+        rows.push(k.item([o.leaf ? S('', 'display: inline-block; flex: none; width: 12px;') : k.icon('chevron-right', 12), k.icon('table', 14), k.txt(x[0], t.fg, m13)], [k.fix(x[1], t.mutedFg)]));
+      });
+      return rows;
+    };
+    k.dbBefore = function (o) {
+      o = o || {};
+      var title = [k.fix('Database', t.fg, 'font: 500 14px/20px ' + t.sans + ';')].concat(k.tagged([seal(t, 12, 'align-self: center;'), k.txt('Maria', t.mutedFg)], 1, o.tags));
+      return [k.titleBar(title, [k.ib('rotate-cw')]), k.filterRow(o.narrow ? 'Filter, or ? to se…' : 'Filter, or ? to search', [k.ib('arrow-down-wide-narrow')])].concat(k.dbTree(o));
+    };
+    k.dbAfter = function (o) {
+      o = o || {};
+      return [k.filterRow(o.narrow ? 'Filter tables' : 'Filter, or ? to search', [k.ib('arrow-down-wide-narrow'), k.ib('rotate-cw')], { label: 'Database', open: o.open, blur: o.blur, head: o.head !== false })].concat(k.dbTree({ narrow: o.narrow, q: o.open, leaf: true }));
+    };
+
+    /* Scripts (scripts view.rs render_header, render_filter, render_root). */
+    k.scTree = function (o, after) {
+      o = o || {};
+      var lab = after ? 'q2docs' : 'Maria', path = after ? (o.narrow ? '…/p21' : '/private/tm…d/p21') : (o.narrow ? '…/q2docs' : '/private/tm…d/p21/q2docs');
+      var L = k.tagged([k.fix(lab, t.mutedFg, 'font: 500 13px/20px ' + t.sans + ';')], 3, o.tags && !after).concat([k.icon('chevron-down', 12)]);
+      var rows = [row(L, [k.txt(path, t.mutedFg)], 'display: flex; align-items: center; gap: 4px; flex: 1;', 'display: flex; flex: 0 1 auto; justify-content: flex-end; min-width: 0; overflow: hidden;', 'align-items: center; padding: 10px 12px 4px 14px;')];
+      rows.push(k.item([k.icon('chevron-right', 12), k.icon('file-text', 14, P.khue(t, 'file', true)), k.txt('Query 3.sql', t.fg, m13)], [S('', 'display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: ' + t.primary + ';')], { sel: true }));
+      return rows;
+    };
+    k.scBefore = function (o) {
+      o = o || {};
+      var title = [k.fix('Scripts', t.fg, 'font: 500 14px/20px ' + t.sans + ';')].concat(k.tagged([k.txt('Maria', t.mutedFg)], 1, o.tags));
+      return [k.titleBar(title, [k.ib('plus'), k.ib('rotate-cw')]), k.filterRow(o.narrow ? 'Filter files and q…' : 'Filter files and queries')].concat(k.scTree(o, false));
+    };
+    k.scAfter = function (o) {
+      o = o || {};
+      return [k.filterRow(o.narrow ? 'Filter scripts' : 'Filter files and queries', [k.ib('plus'), k.ib('rotate-cw')], { label: 'Scripts', open: o.open, blur: o.blur, head: true })].concat(k.scTree(o, true));
+    };
+
+    /* Connections (explorer connections.rs render_header, its filter, the Open and All sections). */
+    k.cnList = function (o) {
+      o = o || {};
+      var sec = function (x, n) { return row([k.fix(x, t.fg, 'font: 600 12px/18px ' + t.sans + ';')], [k.fix(n, t.mutedFg)], 'display: flex;', 'display: flex; align-items: center; gap: 2px;', 'align-items: center; padding: 10px 12px 4px 14px;'); };
+      var pg = P.ico('postgres', 14, P.PG(t)), orc = S('', 'display: inline-block; flex: none; width: 14px; height: 9px; box-sizing: border-box; border: 1.75px solid ' + t.red + '; border-radius: 50%;');
+      var dot = S('', 'display: inline-block; flex: none; width: 5px; height: 5px; border-radius: 50%; background: ' + t.green + ';');
+      var conn = function (mark, name, word, right, cur) { var L = [mark, k.txt(name, t.fg, m13)]; if (cur) L.unshift(dot); if (word) L.push(k.fix(word, t.ochre)); return k.item(L, right || [], { pad: 18 }); };
+      /* Filtered ("mar"): only the matching connection, under each section, the counts as "1 of 4". */
+      if (o.q) return [sec('Open', o.narrow ? '1/2' : '1 of 2'),
+        conn(seal(t, 14), 'Maria', o.narrow ? 'Stg' : 'Staging', o.narrow ? [k.fix('3', t.mutedFg)] : [k.fix('this tab', t.primary), k.fix('3 tabs', t.mutedFg)], true),
+        sec('All connections', o.narrow ? '1/4' : '1 of 4'), conn(seal(t, 14), 'Maria', o.narrow ? 'Stg' : 'Staging', [], true)];
+      return [sec('Open', o.narrow ? '5' : '5 tabs'),
+        conn(pg, 'Shop', null, [k.fix(o.narrow ? '2' : '2 tabs', t.mutedFg)]),
+        conn(seal(t, 14), 'Maria', o.narrow ? 'Stg' : 'Staging', o.narrow ? [k.fix('3', t.mutedFg)] : [k.fix('this tab', t.primary), k.fix('3 tabs', t.mutedFg)], true),
+        sec('All connections', '4'),
+        conn(pg, 'Shop'), conn(seal(t, 14), 'Maria', o.narrow ? 'Stg' : 'Staging', [], true), conn(orc, 'Orcl')];
+    };
+    k.cnBefore = function (o) {
+      o = o || {};
+      var title = [k.fix('Connections', t.fg, 'font: 600 14px/20px ' + t.sans + ';')].concat(k.tagged([k.fix('4', t.mutedFg)], 7, o.tags));
+      return [k.titleBar(title, [k.ib('plus'), k.ib('folder-plus'), k.ib('rotate-cw')]), k.filterRow(o.narrow ? 'Filter connecti…' : 'Filter connections and groups')].concat(k.cnList(o));
+    };
+    k.cnAfter = function (o) {
+      o = o || {};
+      return [k.filterRow(o.narrow ? 'Filter' : 'Filter connections and groups', [k.ib('plus'), k.ib('folder-plus'), k.ib('rotate-cw')], { label: 'Connections', open: o.open, blur: o.blur, head: true })].concat(k.cnList({ narrow: o.narrow, q: o.open }));
+    };
+
+    /* Agent (agent_status_ui.rs render_agent_header, agent_ui.rs render_agent_page). o: { wait, txn, narrow, tags, after } */
+    k.agent = function (o) {
+      o = o || {};
+      var A = o.after, tg = o.tags && !A, rows = [];
+      var name = [k.icon('bot', 16, t.primary), k.fix('Qa3Bot', t.fg, 'font: 600 14px/20px ' + t.sans + ';')];
+      var word;
+      if (o.wait) { var b = X.pause(t); b.s += 'margin-right: 0;'; word = A ? [] : k.tagged([b, k.fix(o.narrow ? 'Waiting' : 'Waiting for you', t.ochre, 'font: 500 12px/18px ' + t.sans + ';')], 4, tg); }
+      else word = [S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + ';'), k.fix('Active', t.fg)];
+      /* After (the user's comments, 14 Dec): the hold folds into the title, as a muted next line,
+         "since 16:02 · 1 terminal"; Release… moves into the title's ⋯ menu. No Holds row. */
+      var more = P.ib(t, 'ellipsis', { size: 16, box: 24, col: t.fg });
+      if (A && o.menuOpen) more.s += 'background: ' + HOV + '; border-radius: 5px;';
+      /* o.head: the H1 header treatment (chrome surface) over the title section, as the list panels. */
+      var HB = (A && o.head !== false) ?'background: ' + t.chrome + ';' : '';
+      rows.push(row(k.tagged(name, 3, tg).concat(word), [more], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; height: 34px; box-sizing: border-box; padding: 0 6px 0 12px;' + HB));
+      /* The hold, on the next line under the name (the user's comment, 14 Dec), muted. */
+      /* The list's Filter sits at the hold line's right end (the user's comment, 14 Dec: "a new line
+         is not required"): a 20 px ghost xsmall button (14 px icon), so the line stays 20 px. Open
+         (o.q, Filter or ⌘F): a 20 px xsmall field takes the hold text's place on the same line (the
+         hold text hides until Esc or clearing; with text it stays), and the line's end says how many
+         steps match, muted, where the button was. */
+      var fN = o.wait ? 4 : 3;
+      var evAll = [o.narrow ? 'Turn on agent mode' : 'Waiting for you to turn on agent mode', 'Qa3Bot connected', o.narrow ? 'QA: panel headers' : 'QA: panel headers with an agent'];
+      var fM = o.q ? evAll.filter(function (x) { return x.toLowerCase().indexOf(o.q.toLowerCase()) >= 0; }).length : 0;
+      var fBtn = P.ib(t, 'list-filter', { size: 14, box: 20, col: t.fg });
+      var holdL = o.q != null ? [k.field(o.narrow ? 'Filter steps' : 'Filter steps, SQL, status', { val: o.q, focus: !o.blur, xs: true })] : [S(o.narrow ? 'since 16:02' : 'since 16:02 · 1 terminal', c(t.mutedFg, m12 + 'line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;'))];
+      var holdR = o.q ? [k.fix(o.narrow ? fM + '/' + fN : fM + ' of ' + fN, t.mutedFg, m12 + 'line-height: 20px;')] : o.q != null ? [] : [fBtn];
+      if (A) rows.push(row(holdL, holdR, 'display: flex; align-items: center; flex: 1; min-width: 0; overflow: ' + (o.q != null ? 'visible' : 'hidden') + ';', 'display: flex; align-items: center; gap: 4px; margin-left: 6px;', 'align-items: center; height: 20px; box-sizing: content-box; padding: 0 8px ' + (o.txn ? '4px' : '6px') + ' 34px; margin-top: -6px;' + HB));
+      /* A transaction open: what it changed stays in the same section, one muted line under the name
+         (line 2 keeps how long: "Transaction open 2:14"). */
+      if (A && o.txn) rows.push(row([S('Holds a transaction open: UPDATE, 14 rows', c(t.ochre, m12 + 'white-space: normal; min-width: 0;'))], [], 'display: flex; min-width: 0;', 'display: none;', 'padding: 0 10px 8px 34px; margin-top: -6px;' + HB));
+      var subTxt = o.txn ? '1 terminal, a transaction open (UPDATE, 14 rows)' : '1 terminal';
+      if (!A) {
+        rows.push(row([k.icon('link', 14, t.mutedFg, 'margin: 0 4px 0 2px;')].concat(k.tagged([k.txt(o.narrow ? 'Holds Ma…' : 'Holds Maria', t.fg, m13 + 'font-size: 14px;')], 5, tg)), k.tagged([k.outline('Release…')], 6, tg), 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center; gap: 2px;', 'align-items: center; padding: 8px 10px 0 12px; border-top: 1px solid ' + t.border + '; margin: 0 8px 0 0;'));
+        rows.push(k.note('since 16:02 · ' + subTxt, { pad: '0 10px 10px 36px' }));
+      }
+      /* The run line goes in the after (the user, 14 Dec: Stop code run is not required here; the
+         words repeat line 2 and the tab's prompt). Before: the words tagged 8, Stop tagged 9. */
+      if (o.wait && !o.after) { var b2 = X.pause(t); b2.s += 'margin-right: 0;'; var rw = k.txt(o.narrow ? 'Your OK · c5' : 'Waiting for your OK · c5', t.ochre, 'font: 500 12px/18px ' + t.sans + ';'), rs = k.outline(o.narrow ? 'Stop' : 'Stop code run'); var t8 = k.tag(8); rows.push(row(o.tags ? [t8, b2, k.rep(rw)] : [b2, rw], o.tags ? [k.rep(rs), k.tag(9)] : [rs], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex; align-items: center;', 'align-items: center; height: 32px; box-sizing: border-box; padding: 0 10px 0 12px;')); }
+      var segs = [];
+      var pill = function (x, on, n, col) { var sp = S(x + (n ? '  ' : ''), c(on ? t.fg : t.mutedFg, m12 + 'font-weight: ' + (on ? 600 : 400) + '; flex: none; padding: 3px 8px; border-radius: 5px;' + (on ? 'background: ' + HOV + ';' : ''))); if (n) sp.inner = S(n, c(col || t.mutedFg, 'font-weight: 600;')); return sp; };
+      segs.push(pill('All', true, o.wait ? '4' : '3'), pill('Needs you', false, o.wait ? '1' : '', t.ochre));
+      if (o.narrow) segs.push(k.icon('chevron-down', 12)); else segs.push(pill('Changes'), pill('Problems'));
+      /* The filter tabs go in the after (the user's comment, 14 Dec: "no need for these filter tabs");
+         the list follows the title section under one hairline, always All. */
+      if (!A) rows.push(row(segs, [], 'display: flex; align-items: center; gap: 2px;', 'display: none;', 'align-items: center; padding: 6px 8px 8px 8px; border-top: 1px solid ' + t.border + '; border-bottom: 1px solid ' + t.border + ';'));
+      /* The list's filter lives on the hold line (above); the list follows under one hairline. */
+      var ev = function (icon, x, at, dim, first) { return row([icon, k.txt(x, dim ? t.mutedFg : t.fg, 'font: ' + (dim ? 400 : 600) + ' 13px/20px ' + t.sans + ';')], [k.fix(at, t.mutedFg)], 'display: flex; align-items: center; gap: 6px; overflow: hidden; min-width: 0;', 'display: flex;', 'align-items: center; padding: 8px 10px 8px 12px; border-bottom: 1px solid ' + t.border + ';' + (first ? 'border-top: 1px solid ' + t.border + ';' : '')); };
+      var evs = [[k.icon('bot', 14, t.primary), o.narrow ? 'Turn on agent mode' : 'Waiting for you to turn on agent mode', '16:02:42'],
+        [k.icon('bot', 14, t.primary), 'Qa3Bot connected', '16:02:54', true],
+        [X.codeMark(t, 14), o.narrow ? 'QA: panel headers' : 'QA: panel headers with an agent', '16:02:42']];
+      if (A && o.q) evs = evs.filter(function (e) { return e[1].toLowerCase().indexOf(o.q.toLowerCase()) >= 0; });
+      evs.forEach(function (e, i) { rows.push(ev(e[0], e[1], e[2], e[3], A && i === 0)); });
+      return rows;
+    };
+
+    /* Connection problems in the Database panel's body (explorer lib.rs render_body, render_connection_problem). */
+    k.dbDown = function (A) {
+      var rows = A ? [k.filterRow('Filter, or ? to search', [k.ib('arrow-down-wide-narrow', t.mutedFg)], { off: true, label: 'Database', head: true })] : [k.titleBar([k.fix('Database', t.fg, 'font: 500 14px/20px ' + t.sans + ';'), seal(t, 12, 'align-self: center;'), k.txt('Maria', t.mutedFg)], []), k.filterRow('Filter, or ? to search', [k.ib('arrow-down-wide-narrow')])];
+      if (A) rows.push(k.note('Tables show here once connected.', { pad: '12px 14px' }));
+      else { rows.push(k.note('Not connected', { pad: '12px 14px 6px', f: m13 })); rows.push(row([k.outline('Connect')], [], '', '', 'padding: 0 14px;')); }
+      return rows;
+    };
+    k.dbFailed = function (A) {
+      var rows = A ? [k.filterRow('Filter, or ? to search', [k.ib('arrow-down-wide-narrow', t.mutedFg)], { off: true, label: 'Database', head: true })] : [k.titleBar([k.fix('Database', t.fg, 'font: 500 14px/20px ' + t.sans + ';'), seal(t, 12, 'align-self: center;'), k.txt('Maria', t.mutedFg)], []), k.filterRow('Filter, or ? to search', [k.ib('arrow-down-wide-narrow')])];
+      if (!A) rows.push(row([S('', 'display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: ' + t.red + ';'), k.fix('Can’t connect', t.red, m13)], [], 'display: flex; align-items: center; gap: 8px;', '', 'padding: 12px 14px 2px;'));
+      rows.push(k.note('Access denied: the server refused the password.', { pad: (A ? '12px' : '4px') + ' 14px 2px', col: t.fg, f: m13 }));
+      rows.push(k.note('Tried 127.0.0.1:3306, 16:01', { pad: '0 14px 8px' }));
+      rows.push(row([k.outline('Try again'), k.outline('Enter password…')], [], 'display: flex; gap: 6px;', '', 'padding: 0 14px 6px;'));
+      rows.push(row([k.outline('Edit connection…')], [], 'display: flex;', '', 'padding: 0 14px 8px;'));
+      rows.push(k.note('Check the user’s password in the connection, or ask for a new one.', { pad: '0 14px 10px' }));
+      return rows;
+    };
+
+    /* ---------- a whole window: the one bar, the rail, the left panel under the header, the status bar ---------- */
+    k.tabs = function (o) {
+      o = o || {};
+      return [{ kind: 'scratch', title: 'Maria scratch', close: 'none', iconOnly: true, c: 'stg' },
+        { kind: 'file', title: 'Query 3.sql', c: 'stg', active: o.front !== 'term', tw: 120 },
+        { kind: 'terminal', title: 'Qa3Bot · Terminal', agent: true, c: 'stg', active: o.front === 'term', state: o.wait ? 'wait' : undefined, tw: 130, iconOnly: o.narrow && o.front !== 'term' }];
+    };
+    k.win = function (o) {
+      var TOP = 39, panW = o.panW || 320, SB = 26;
+      var top = [P.oneBar(t, k.tabs(o), { count: 3, compact: o.compact !== false })];
+      var icons = ['plug', 'database', 'file-text', 'bot'];
+      var rail = { s: 'position: absolute; left: 0; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: 44px; box-sizing: border-box; padding-top: 6px; background: ' + t.chrome + '; box-shadow: inset -1px 0 0 ' + t.border + ';',
+        rows: icons.map(function (n, i) { var on = i === o.railSel; return row([P.ico(n, 18, n === 'bot' ? t.primary : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
+      var pan = { s: 'position: absolute; left: 44px; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: ' + panW + 'px; box-sizing: border-box; background: ' + P.WASH(t) + '; border-right: 1px solid ' + t.border + '; overflow: hidden;', rows: k.header(o.st).concat(o.panel) };
+      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;', rows: [row([S('MariaDB · Maria · shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))], [], '', '', 'flex: 1;')] };
+      var M = 'font: 400 12.5px/21px ' + t.mono + '; white-space: pre;';
+      var body = (o.front === 'term'
+        ? [['maria> ', 'UPDATE orders SET status = \'shipped\''], ['    -> ', 'WHERE id IN (10482, 10485);'], ['', 'Query OK, 2 rows affected']]
+        : [['', 'SELECT id, status, total'], ['', 'FROM orders'], ['', 'WHERE status = \'pending\';']]).map(function (x) { return row([S(x[0], c(t.mutedFg, M)), S(x[1], c(t.fg, M))], [], 'display: flex;', 'display: none;', 'gap: 0;'); });
+      var items = [{ s: 'padding: 18px 20px 18px ' + (44 + panW + 22) + 'px;', ms: 'display: none;', m: [], bs: 'flex: 1;', rows: body }];
+      return X.frame(t, { w: o.w || W2, h: o.h || 470, noTab: true, cap: o.cap, note: o.note, top: top, items: items, ov: [rail, pan, sb] });
+    };
+    /* The left panel alone, magnified: the header and the panel's rows on the sidebar ground. */
+    k.zoom = function (o) {
+      var w = o.panW || 300, z = o.z || 1.45;
+      return X.sheet(t, { w: o.w || W3, h: o.h || 440, noTab: true, cap: o.cap, note: o.note, items: [{ s: 'padding: 16px;', ms: 'display: none;', m: [], bs: 'width: ' + w + 'px; zoom: ' + z + '; background: ' + P.WASH(t) + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: k.header(o.st).concat(o.panel) }] });
+    };
+    /* QA's 2× shot of today's app (scratchpad p21/shots5, 14 Dec), shown at 1× size. */
+    k.shot = function (name, o) {
+      o = o || {};
+      var file = 'shots/' + name + '-' + (t.dark ? 'dark' : 'light') + '.png';
+      if (o.darkOnly) file = 'shots/' + name + '-dark.png';
+      var img = S('', 'display: block; flex: none; width: 450px; height: 340px; background: url(' + file + ') 0 0 / 100% 100% no-repeat; border-radius: 6px; box-shadow: 0 0 0 1px ' + t.border + ';');
+      return X.sheet(t, { w: o.w || W3, h: o.h || 372, noTab: true, cap: o.cap, note: o.note, items: [{ s: 'padding: 16px 12px;', ms: 'display: none;', m: [], bs: '', rows: [row([img], [], 'display: flex;', 'display: none;', '')] }] });
+    };
+    return k;
+  }
+
+  /* ---------- boards ---------- */
+  var MAKE = {};
+
+  MAKE.plan = function (t) {
+    var k = K(t), hd = P.heading, pa = P.para;
+    var items = [
+      hd(t, 'The ask'),
+      pa(t, 'The user, 14 Dec: “Current connection details are getting repeated in the Database panel header and Files panel header too. The same thing is happening with the Agent activity panel. Much of the information at the top is redundant. Can we optimise? Collect the existing style and show before and after with mocks.”', { col: t.fg }),
+      pa(t, 'Phase 21 put a persistent connection header at the top of the left panel (PHASE21 decisions 5 and 18; boards PN1–PN8). Below it, each panel kept the header it had before phase 21, which named the connection because nothing else did. Now the top of every panel says the connection twice, and the Agent panel says the agent, its state and Release twice.'),
+      hd(t, 'The principle', { rule: true }),
+      pa(t, 'The connection header is the only place that names the current connection and its state. A panel’s top carries only what is the panel’s own: its filter, its actions, its counts, and for the Agent panel the agent it is about. Nothing a panel drops is lost: every action it had stays in the panel or is one click away in the header (EP board).', { col: t.fg }),
+      hd(t, 'Plan (frontend-design process)', { rule: true }),
+      pa(t, '• Colour: Jnana’s tokens only, as phase 21 (title_bar, sidebar, background; foreground and muted_foreground; border hairline). State colours keep their meanings: ochre waits and Staging, green connected, red errors, lapis the agent. No new colour.\n• Type: as built. Panel titles move from 14 px 500 on their own row to 14 px 600 at the start of the PanelBar row, on the chrome surface (H1, DB14); the header keeps 13 px 600; rows 13 px; meta 12 px.\n• Layout: one 32 px row at the top of Connections, Database and Scripts: the panel’s name, then at the row’s end a Filter button and the panel’s own buttons (New connection and New group; Group and sort; Add folder; Refresh). The filter field shows only when asked for (the user, 14 Dec): Filter or ⌘F opens it over the name, focused; Esc or clearing it folds it back; while it holds text it stays open, so a filtered list always shows its filter. Same at every width. The Agent panel keeps its title (the agent; its bot mark is the rail’s Agent icon, so it names the panel too), with the hold on the next line, and puts Release… in its ⋯. The panel is named in words (the user, 14 Dec), not only by the rail’s selected icon; the connection is not.\n• The one bold idea (this canvas only): every repeat is tagged where it sits in the before frames, a dashed ink ring and a numbered disc keyed to the inventory, so the redundancy reads at a glance; the after frames carry no tags or markers: they show the app as it will look. Restraint everywhere else: no new component styles, no new colours; one new shortcut scope, ⌘F in a left panel (below).\n• ⌘F, scoped (code of 14 Dec): today ⌘F is Find in results only while a result grid has focus (FindInResults, context QueryResults, crates/ui actions.rs), and the kit Input’s own Search wherever a kit Input has focus (the SQL editor’s find; gpui-base input state.rs). The terminal binds no ⌘F (its search is Ctrl+R). New: with focus anywhere in the Connections, Database, Scripts or Agent panel (contexts ConnectionsPage, ExplorerTree, ScriptsTree, and a new one for the Agent panel, which today takes its keys with on_key_down and has no key context), ⌘F opens that panel’s filter and focuses it; with the field already open, ⌘F selects its text (an app binding on the field, ahead of the kit Input’s Search). Everywhere else ⌘F keeps its meaning. No clash: none of those contexts binds ⌘F today.\n• The blue line, one rule (the user, 14 Dec): it is the kit Input’s focus ring (primary border) and shows only on a filter field with keyboard focus, just opened by Filter or ⌘F, or being typed in. A field that still holds text after focus moves to the list has the plain border; a closed filter (the name and the Filter button) never has one; the header row itself never carries a blue line. Lapis elsewhere is not a line: the agent’s bot mark, a selected row’s tint, “this tab”.'),
+      hd(t, 'Checked against the brief and against generic defaults', { rule: true }),
+      pa(t, '• Brief: inventory with the shots (IN); the principle (here); before and after for Database, Scripts, Agent and Connections (no repeat of the connection, but the same title-over-filter pattern, so it takes the same row), full window and the panel alone, dark and light, normal and narrow (DB, SC, AG, CN); what moves where (MV); entry points (EP); space saved (MV2).\n• Defaults avoided: no filter that hides a filtered list (a field holding text never folds), no hamburger for the panel actions, no second header style, no banner for the agent.\n• Data: QA’s capture of 14 Dec (Maria, Staging, Qa3Bot, shop), so each before matches its shot; transaction repeats from the code.\n• Decisions (the user, 14 Dec): the connection header stays over the panel only, beside the full-height rail; the panel’s name opens the PanelBar row (no title row of its own); the filter field behind a Filter button and ⌘F at every width; the row as a header (H1: chrome surface, 14 px 600 name, hairline, no icon) on every panel; tables and views as leaf rows; the Agent filter tabs go, a Filter button at the hold line’s end. Only the chosen designs are drawn.'),
+      hd(t, 'Waiting for review: pieces this adds to the design system', { rule: true }),
+      pa(t, '1. PanelBar (crates/ui: to build). The top row of a list panel, on the chrome surface (title_bar) with a hairline under it: the panel’s name (14 px 600 foreground, so which panel is open never rests on the rail icon alone; the user, 14 Dec), then kit ghost small icon buttons, Filter first. Filter or ⌘F shows a kit Input (small, cleanable, Filter prefix) over the name, focused; Esc or clearing it hides it; it stays shown while it holds text. Same at every width. Replaces two hand-made rows in each of Connections (connections.rs render_header + its filter), Database (workspace.rs sidebar-header + explorer filter row) and Scripts (render_header + render_filter). Props: name, placeholder, actions, open (with its text).\n2. HoldLine folds into the agent title (crates/ui: change; the user’s comment, 14 Dec). Today its own two-line row (“Holds Maria” over “since 16:02 · 1 terminal”, Release…); proposed: no row of its own; the title reads “Qa3Bot ● Active … ⋯” with “since 16:02 · 1 terminal” muted on the next line, a transaction adds one ochre line under that, and Release… is the first item in the title’s ⋯ menu, opening the same confirmation.\n3. Connection header line 2, a rule (behaviour, header_ui.rs): while the Agent panel is open, line 2 leaves the agent (bot, name, Release…) to the panel right below it, where Release… is in the title’s ⋯; with the Agent panel closed, line 2 shows the agent and Release… as today.\n4. The Agent panel’s list filter (the user, 14 Dec): the filter tabs (All · Needs you · Changes · Problems) go, and no line replaces them: PanelBar’s Filter button, xsmall (20 px), sits at the hold line’s end, and its field (kit Input, xsmall) opens over the hold text on the same line, filtering the list by text; the line’s end shows the match count while open.\n5. Explorer tree: tables and views as leaf rows (the user, 14 Dec; crates/explorer lib.rs, explorer-owner, not only the headers): no caret, the caret’s column left empty; schemas and groups still expand; columns move to Table details only, where each column has Copy name (button or right-click; inspector.rs), so nothing becomes unreachable.\n6. Name row as a header: H1, chosen (the user, 14 Dec: “follow the same for files, connections, queries and agent panel”; DB14): the PanelBar row on the chrome surface, the name at 14 px 600 foreground, the hairline, the bar’s 16 px buttons, the filter behind its button; on Database, Scripts (“files”; its named queries live inside it, no separate queries panel exists), Connections and the Agent title section; no panel icon before the name. Height unchanged.', { col: t.fg })
+    ];
+    var f = X.sheet(t, { w: W1, h: 1180, noTab: true, items: items });
+    return { kicker: 'Phase 21b · plan', title: 'Panel headers: one place names the connection', sub: 'Proposal, waiting for the user. Built on phase 21’s approved bar, header and rail (Jnana phase 21: tabs, PN boards). Boards: plan and principle (PL), inventory with today’s shots (IN), Database (DB), Scripts (SC), Agent (AG), Connections (CN), what moves where and space saved (MV), entry points (EP).', frames: [f] };
+  };
+
+  MAKE.inventory = function (t) {
+    var k = K(t);
+    var R = 'repeats the connection header', U = 'unique to this panel', RK = 'repeats, kept';
+    var st = function (x) { var col = x === R || /^removed/.test(x) ? t.ochre : x === U ? t.green : t.mutedFg; return [S(x, c(col, 'font: 500 13px/20px ' + t.sans + ';'))]; };
+    var tg = function (n, x) { var a = k.tag(n); a.s += 'margin: 0 8px 0 0;'; return [a, S(x, c(t.fg, 'font: 400 13px/20px ' + t.sans + ';'))]; };
+    var rows = [
+      ['Connection header', 'Line 1: MariaDB seal, Maria, Staging, ▾ (the switcher)', [S('the one place', c(t.fg, 'font: 600 13px/20px ' + t.sans + ';'))], 'Unchanged'],
+      ['Connection header', 'Line 2: “● 127.0.0.1:3306/shop”; with an agent “● Connected · Qa3Bot … Release…”; “Waiting for you · Qa3Bot”; “Transaction open 2:14”; “1 other needs you”', [S('the one place', c(t.fg, 'font: 600 13px/20px ' + t.sans + ';'))], 'Unchanged, except while the Agent panel is open: the agent and Release… are left to the panel'],
+      ['All panels', 'The panel’s title, 14 px 500 on the panel surface', st(U), 'Kept, as the H1 header (DB14, chosen by the user, 14 Dec): the row on chrome, the name 14 px 600 foreground, a hairline under it'],
+      ['Connections', '“Connections” title', st(U), 'Kept as a word opening the PanelBar row, as Database and Scripts'],
+      ['Connections', tg(7, 'The count “4” after the title'), st('repeats the list below'), 'Goes: it repeats the list’s own “All connections 4”'],
+      ['Connections', 'New connection (+), New group, Look for databases ⟳; filter field', st(U), 'One row: “Connections”, then Filter and the three buttons; the field shows after Filter or ⌘F'],
+      ['Connections', 'The list marks the current one (“● this tab”) under Open and All', st(U), 'Unchanged here. A wording note: “this tab” names the connection tab phase 21 removed (CN8)'],
+      ['Database', '“Database” title', st(U), 'Kept as a word, not a row: “Database” opens the PanelBar row (chosen)'],
+      ['Database', tg(1, 'MariaDB seal and “Maria” after the title'), st(R), 'Goes'],
+      ['Database', 'The state after the name (“Connecting…”, “Reconnecting…”, “Session lost”)', st(R), 'Goes: line 2 says it'],
+      ['Database', 'Refresh ⟳ (F5, ⌘R)', st(U), 'Moves into the filter row'],
+      ['Database', 'Filter field, Group and sort', st(U), 'Stay, one row; the field behind a Filter button (and ⌘F), shown while it holds text'],
+      ['Database', tg(2, '“shop ⌄ · 4 objects”'), st(RK), 'Kept: it repeats line 2’s /shop, but it is the database picker'],
+      ['Database', 'Body when down: “Not connected” + Connect; “Connecting…”; “● Can’t connect”', st(R), 'The state words go (line 2 has them, with Connect or Retry); the cause, Try again, Enter password… and Edit connection… stay'],
+      ['Scripts', '“Scripts” title', st(U), 'Kept as a word opening the PanelBar row, as Database'],
+      ['Scripts', tg(1, '“Maria” after the title'), st(R), 'Goes'],
+      ['Scripts', 'Add folder… (+), Refresh ⟳', st(U), 'Move into the filter row'],
+      ['Scripts', tg(3, 'The connection’s folder row “Maria ⌄ /private/tm…d/p21/q2docs”'), st(R), 'Named by the folder, as every added folder is: “q2docs ⌄ /private/tm…d/p21”'],
+      ['Agent', tg(3, 'Bot, “Qa3Bot”, “● Active”, ⋯'), st(RK), 'Kept: the panel is about the agent. Line 2 stops naming it while this panel is open'],
+      ['Agent', tg(4, 'Waiting: “Waiting for you” in the title (line 2 and the run line say it too)'), st(R), 'Goes from the title; line 2 says it once, the tab’s prompt says for what'],
+      ['Agent', tg(5, '“Holds Maria” / “since 16:02 · 1 terminal” (its own row)'), st(R), 'Folded into the title: a muted second line under “Qa3Bot ● Active”, “since 16:02 · 1 terminal”. No Holds row, no Release… button'],
+      ['Agent', tg(6, 'Release… button (line 2 has one too when nothing waits)'), st(R), 'One Release…: an item in the title’s ⋯ menu (with the panel closed, line 2’s, as today)'],
+      ['Agent', tg(8, 'Run line “Waiting for your OK · c5”'), st(R), 'Goes, the whole row: line 2 says “Waiting for you” (a click selects the waiting step), the tab shows the prompt itself'],
+      ['Agent', tg(9, 'Stop code run on the run line'), st('removed (the user, 14 Dec)'), 'Goes. Stop code run stays on the run’s own tab: the terminal strip (17c) and the query tab’s strip (17l)'],
+      ['Agent', 'Always allowed chip', st(U), 'Unchanged'],
+      ['Agent', 'Filter tabs All, Needs you, Changes, Problems (with counts)', st(U), 'Go (the user, 14 Dec); a Filter button at the hold line’s end filters the list by text, as the other panels'],
+      ['Agent', 'Transaction: line 2 “Transaction open 2:14”; the hold “a transaction open (UPDATE, 14 rows)”', st(RK), 'Kept both: how long against what it changed. The Commit bar is in the tab, not a panel'],
+      ['Agent', 'Empty state “What an agent does on Maria shows here”', st(R), '“…on this connection shows here”']
+    ];
+    var table = X.sheet(t, { w: W1, h: 1010 + 225, noTab: true, cap: 'Every item at the top of each left panel today (code, 14 Dec, and QA’s capture). The numbers are the tags on the before frames', items: P.table(t, [['Panel', 150], ['Today', 560], ['Status', 220], ['After', 534]], rows) });
+    var shots = [
+      k.shot('panel-database', { cap: 'Database today' }), k.shot('panel-scripts', { cap: 'Scripts today' }), k.shot('panel-connections', { cap: 'Connections today' }),
+      k.shot('panel-agent-idle', { cap: 'Agent today, active' }), k.shot('panel-agent-waiting', { cap: 'Agent today, waiting for you' })
+    ];
+    return { kicker: 'Phase 21b · inventory', title: 'What the top of each panel says today', sub: 'QA’s 2× captures of the running app (14 Dec), shown at 1×: Maria (MariaDB, Staging), agent Qa3Bot. Nothing repeats the environment, host, engine name or user; the name, the agent and Release do.', frames: [table].concat(shots) };
+  };
+
+  MAKE.database = function (t) {
+    var k = K(t);
+    var f = [
+      k.shot('panel-database', { cap: 'Today (QA’s shot)' }),
+      k.zoom({ cap: 'Before, drawn from the code, repeats tagged', st: {}, panel: k.dbBefore({ tags: true }) }),
+      k.zoom({ cap: 'After', st: {}, panel: k.dbAfter({ mark: true }), note: 'One row: the panel’s name, then Filter, Group and sort, Refresh. The field shows only when asked for (Filter or ⌘F; DB12, DB13). 33 px back for the tree.' }),
+      k.win({ railSel: 1, st: {}, panel: k.dbBefore({}), cap: 'Before, in the window' }),
+      k.win({ railSel: 1, st: {}, panel: k.dbAfter({}), cap: 'After, in the window' }),
+      k.win({ railSel: 1, panW: 188, narrow: true, st: { narrow: true }, panel: k.dbBefore({ narrow: true }), cap: 'Before, narrowest panel (188 px)' }),
+      k.win({ railSel: 1, panW: 188, narrow: true, st: { narrow: true }, panel: k.dbAfter({ narrow: true }), cap: 'After, narrowest panel: the same row, the name fits' }),
+      k.zoom({ w: W2, z: 1.3, h: 300, cap: 'Before: not connected (the body says the state again)', st: { down: true }, panel: k.dbDown(false) }),
+      k.zoom({ w: W2, z: 1.3, h: 300, cap: 'After: not connected', st: { down: true }, panel: k.dbDown(true), note: 'The state and Connect live in line 2 only; the panel says what it will show. The Filter button rests disabled.' })
+    ];
+    var fb = [k.zoom({ w: W2, z: 1.3, h: 470, cap: 'Before: can’t connect', st: { failed: true }, panel: k.dbFailed(false) }), k.zoom({ w: W2, z: 1.3, h: 470, cap: 'After: can’t connect', st: { failed: true }, panel: k.dbFailed(true), note: 'The “● Can’t connect” line goes (line 2 says it, with Retry). The cause, Try again, Enter password… and Edit connection… stay beside it.' })];
+    /* The user's choices, 14 Dec: the name in the PanelBar row, the field shown only after Filter (or ⌘F)
+       at every width, the row as a header (H1). Rejected variants are not drawn (the user, 14 Dec). */
+    var fv = [];
+    fv.push(k.win({ railSel: 1, st: {}, panel: k.dbAfter({ open: 'ord' }), cap: 'After, the filter open (Filter or ⌘F), holding “ord”, focused (typing): the field covers the name, the list shows what matches', note: 'Filter, or ⌘F with focus anywhere in the panel, opens the field over “Database”, focused. Esc, or clearing it, folds it back to the name and Filter. While it holds text it stays open, even when focus leaves, so a filtered list always shows its filter; the count says “1 of 4”.' }));
+    fv.push(k.win({ railSel: 1, panW: 188, narrow: true, st: { narrow: true }, panel: k.dbAfter({ open: 'ord', narrow: true, blur: true }), cap: 'After, narrowest panel, the filter holding “ord”, focus in the list: the plain border', note: 'Focus moved to the list (↓ or a click), so the field keeps its text and its plain border; the blue focus ring returns when the field is focused again. The rail’s selected icon names the panel while the field covers the name.' }));
+    fv.push(k.win({ railSel: 1, st: {}, panel: k.dbAfter({ head: true, mark: true }), cap: 'The header (H1, chosen by the user, 14 Dec), as on every after frame of Database, Scripts, Connections and Agent', note: 'The row on the chrome surface (title_bar, the tab bar’s and the rail’s token), so it reads as the panel’s own bar and not as a list row; the name a step up from the rows (14 px 600 foreground; rows are 13 px); the hairline under it; the bar’s 16 px icon buttons; the filter behind its button. Height unchanged: 32 px + hairline = 33 px.' }));
+    fb = fb.concat(fv);
+    return { kicker: 'Phase 21b · Database', title: 'Database: the filter row becomes the panel’s only row', sub: 'Before: a title row (“Database”, the seal, Maria, Refresh), then the filter row. After: one PanelBar row, the panel’s name “Database” then a Filter button and the panel’s buttons (chosen by the user, 14 Dec: which panel is open must not rest on the rail icon alone; the field shows only after Filter or ⌘F). The database picker (“shop ⌄ · 4 objects”) stays: it is how you change database. Tables and views are leaf rows in every after (the user, 14 Dec: “Tables should not be expandable”); their columns are in Table details. The row is the header (H1, chosen by the user, 14 Dec: chrome surface, 14 px 600 name, hairline) in every after frame here and on Scripts, Connections and Agent (DB14).', frames: f.concat(fb) };
+  };
+
+  MAKE.scripts = function (t) {
+    var k = K(t);
+    var f = [
+      k.shot('panel-scripts', { cap: 'Today (QA’s shot)' }),
+      k.zoom({ cap: 'Before, drawn from the code, repeats tagged', st: {}, panel: k.scBefore({ tags: true }), h: 372 }),
+      k.zoom({ cap: 'After', st: {}, panel: k.scAfter({ mark: true }), h: 372, note: 'One row: the panel’s name, then Filter, Add folder…, Refresh; the connection’s folder named by its folder.' }),
+      k.win({ railSel: 2, st: {}, panel: k.scBefore({}), cap: 'Before, in the window' }),
+      k.win({ railSel: 2, st: {}, panel: k.scAfter({}), cap: 'After, in the window' }),
+      k.win({ railSel: 2, panW: 188, narrow: true, st: { narrow: true }, panel: k.scBefore({ narrow: true }), cap: 'Before, narrowest panel (188 px)' }),
+      k.win({ railSel: 2, panW: 188, narrow: true, st: { narrow: true }, panel: k.scAfter({ narrow: true }), cap: 'After, narrowest panel' }),
+      k.win({ railSel: 2, st: {}, panel: k.scAfter({ open: 'query' }), cap: 'After, the filter open (Filter or ⌘F), holding “query”, focused (typing)', note: 'As Database: the field covers “Scripts” while open; Esc or clearing it folds it back; with text it stays.' }),
+      k.win({ railSel: 2, panW: 188, narrow: true, st: { narrow: true }, panel: k.scAfter({ open: '', narrow: true }), cap: 'After, narrowest panel, just opened (empty, focused)', note: 'Opened and still empty: Esc, or focus leaving, folds it back to “Scripts”.' })
+    ];
+    return { kicker: 'Phase 21b · Scripts', title: 'Scripts: no name twice, the actions beside the filter', sub: 'Before: “Scripts Maria + ⟳”, the filter row, then the connection’s folder labelled “Maria” again. After: one PanelBar row (“Scripts”, then Filter, Add folder…, Refresh; the field shows after Filter or ⌘F), and the folder row named by its folder. The row is the H1 header (DB14, chosen): chrome surface, 14 px 600 name, hairline. This is the user’s “files” and “queries”: a script’s named queries open under it in this tree (“Filter files and queries”); Jnana has no separate queries panel (the rail: Connections, Database, Scripts, Agent; History is a tab).', frames: f };
+  };
+
+  MAKE.agent = function (t) {
+    var k = K(t);
+    var f = [
+      k.shot('panel-agent-idle', { cap: 'Today, active (QA’s shot)' }),
+      k.zoom({ cap: 'Before, active, repeats tagged', st: { agent: true }, panel: k.agent({ tags: true }), h: 480 }),
+      k.zoom({ cap: 'After, active', st: { agent: true, panelAgent: true }, panel: k.agent({ after: true, mark: true }), h: 480, note: 'The agent and its state, then the hold on the next line, muted (“since 16:02 · 1 terminal”). Release… is in ⋯ (AG17). Line 2 shows the connection (host). No “Agent” word before the name: the title’s bot mark is the rail’s Agent icon and the row is the agent, so “Agent Qa3Bot” would read as a label on a label; with no agent the title says “No agent”.' }),
+      k.shot('panel-agent-waiting', { cap: 'Today, waiting for you (QA’s shot)' }),
+      k.zoom({ cap: 'Before, waiting, repeats tagged', st: { agent: true, wait: true }, panel: k.agent({ wait: true, tags: true }), h: 530 }),
+      k.zoom({ cap: 'After, waiting', st: { agent: true, wait: true, panelAgent: true }, panel: k.agent({ wait: true, after: true, mark: true }), h: 530, note: '“Waiting for you” once, in line 2 (as on every panel; a click selects the waiting step). The title row carries the hold; Release… is in ⋯. The run line and its Stop code run go: the tab shows the prompt and keeps its own Stop code run.' }),
+      k.win({ railSel: 3, front: 'term', wait: true, st: { agent: true, wait: true }, panel: k.agent({ wait: true }), h: 560, cap: 'Before, waiting, in the window' }),
+      k.win({ railSel: 3, front: 'term', wait: true, st: { agent: true, wait: true, panelAgent: true }, panel: k.agent({ wait: true, after: true }), h: 560, cap: 'After, waiting, in the window' }),
+      k.win({ railSel: 3, front: 'term', st: { agent: true }, panel: k.agent({}), h: 520, cap: 'Before, active, in the window' }),
+      k.win({ railSel: 3, front: 'term', st: { agent: true, panelAgent: true }, panel: k.agent({ after: true }), h: 520, cap: 'After, active, in the window' }),
+      k.win({ railSel: 3, front: 'term', wait: true, narrow: true, panW: 188, st: { agent: true, wait: true, narrow: true }, panel: k.agent({ wait: true, narrow: true }), h: 560, cap: 'Before, waiting, narrowest panel (188 px)' }),
+      k.win({ railSel: 3, front: 'term', wait: true, narrow: true, panW: 188, st: { agent: true, wait: true, narrow: true, panelAgent: true }, panel: k.agent({ wait: true, narrow: true, after: true }), h: 560, cap: 'After, waiting, narrowest panel' }),
+      k.zoom({ w: W2, z: 1.25, h: 330, cap: 'Before, a transaction open (from the code): line 2 has how long, the hold has what', st: { agent: true, txn: true }, panel: k.agent({ txn: true }).slice(0, 4) }),
+      k.zoom({ w: W2, z: 1.25, h: 330, cap: 'After, a transaction open: line 2 says how long, one ochre line under the name says what', st: { agent: true, txn: true, panelAgent: true }, panel: k.agent({ txn: true, after: true }).slice(0, 4), note: 'The transaction stays in the same section, under the title row; Release… (in ⋯) opens the same confirmation as today, which says what becomes yours.' }),
+      k.zoom({ w: W2, z: 1.25, h: 140, cap: 'Line 2 on any other panel (Database here), after: unchanged; with the Agent panel closed, Release… lives here (as today)', st: { agent: true }, panel: [] }),
+      k.zoom({ w: W2, z: 1.25, h: 140, cap: 'Line 2 while the Agent panel is open, after: the connection only; Release… is in the panel’s ⋯ only', st: { agent: true, panelAgent: true }, panel: [] })
+    ];
+    /* The title's ⋯, open (agent_status_ui.rs "agent-more": today one item, Close finished agent
+       terminals, disabled when none finished). Release… joins it, first. */
+    var mf = k.zoom({ w: W2, z: 1.25, h: 300, cap: 'After: the title’s ⋯, open. Release… is new in it; Close finished agent terminals is today’s item', st: { agent: true, panelAgent: true }, panel: k.agent({ after: true, menuOpen: true }).slice(0, 3), note: 'Release… opens today’s confirmation (ConfirmPopover), anchored to ⋯ instead of the old button. Close finished agent terminals stays disabled while none has finished.' });
+    mf.ov = [P.menu(t, [{ label: 'Release…' }, '-', { label: 'Close finished agent terminals', dim: true }], { pos: 'top: 132px; left: 96px; zoom: 1.25;', w: 250 })];
+    f.push(mf);
+    /* The user's comments, 14 Dec: the filter tabs go; a Filter button below the hold filters the list. */
+    f.push(k.win({ railSel: 3, front: 'term', st: { agent: true, panelAgent: true }, panel: k.agent({ after: true, q: 'panel' }), h: 520, cap: 'After, the list’s filter open (Filter or ⌘F), holding “panel”, focused (typing): the list shows what matches', note: 'Filter (at the hold line’s end), or ⌘F with focus anywhere in the Agent panel, opens a 20 px field on the hold line, focused; the hold text hides meanwhile and the line’s end says how many steps match (“1 of 3”, muted). It matches a step’s words, its SQL and its status words (waiting, failed, refused, didn’t run). Esc or ✕ restores the hold text and Filter; while it holds text it stays open, so a filtered list always shows its filter. No new line: the section keeps its height.' }));
+    f.push(k.win({ railSel: 3, front: 'term', wait: true, narrow: true, panW: 188, st: { agent: true, wait: true, narrow: true, panelAgent: true }, panel: k.agent({ wait: true, narrow: true, after: true, q: 'panel', blur: true }), h: 560, cap: 'After, waiting, narrowest panel, the filter holding “panel”, focus in the list: the plain border', note: 'The same at 188 px; the placeholder shortens to “Filter steps”, the count to “1/4”; focus in the list, no ring.' }));
+    f.push(k.win({ railSel: 3, front: 'term', st: { agent: true, panelAgent: true }, panel: k.agent({ after: true, head: true, mark: true }), h: 520, cap: 'H1 (DB14, chosen) on the Agent panel: the title section on the same header surface as the list panels’ name row (as every after Agent frame above)', note: 'Title and hold line on chrome (title_bar), the hairline under them, then the list. The title already uses 14 px 600; no icon change (its bot mark is the agent’s). Height unchanged: 54 px.' }));
+    return { kicker: 'Phase 21b · Agent', title: 'Agent: the agent once, Release once, waiting once', sub: 'Before: line 2 says “Connected · Qa3Bot … Release…”, then the panel says Qa3Bot and its state again, “Holds Maria” over two lines and Release… again; when it waits, “Waiting for you” three times. After: while the Agent panel is open, line 2 names the connection only; the panel names the agent with the hold muted on the next line (“since 16:02 · 1 terminal”), Release… in its ⋯ (the user’s comment, 14 Dec), and leaves “waiting” to line 2. The run line (“Waiting for your OK · c5”, Stop code run) goes: the user, 14 Dec, “Stop code run button is not required”; the run’s tab keeps its prompt and its own Stop code run. The filter tabs (All · Needs you · Changes · Problems) go (the user, 14 Dec); no new line takes their place: a Filter button at the hold line’s end (the user, 14 Dec) filters the list by text (AG18, AG19). The title section (title, hold line, any transaction line) is the H1 header in every after frame (DB14, chosen by the user, 14 Dec): chrome surface, hairline under it.', frames: f };
+  };
+
+  MAKE.connections = function (t) {
+    var k = K(t);
+    var f = [
+      k.shot('panel-connections', { cap: 'Today (QA’s shot)' }),
+      k.zoom({ cap: 'Before, drawn from the code, repeats tagged', st: {}, panel: k.cnBefore({ tags: true }), h: 500 }),
+      k.zoom({ cap: 'After', st: {}, panel: k.cnAfter({ mark: true }), h: 500, note: 'The same PanelBar as Database and Scripts: the panel’s name, then Filter, New connection, New group, Look for databases.' }),
+      k.win({ railSel: 0, st: {}, panel: k.cnBefore({}), cap: 'Before, in the window' }),
+      k.win({ railSel: 0, st: {}, panel: k.cnAfter({}), cap: 'After, in the window' }),
+      k.win({ railSel: 0, panW: 188, narrow: true, st: { narrow: true }, panel: k.cnBefore({ narrow: true }), cap: 'Before, narrowest panel (188 px)' }),
+      k.win({ railSel: 0, panW: 188, narrow: true, st: { narrow: true }, panel: k.cnAfter({ narrow: true }), cap: 'After, narrowest panel: rechecked, beside four buttons the name still ends in “…” (full name in its tooltip); at normal width it fits' }),
+      k.win({ railSel: 0, st: {}, panel: k.cnAfter({ open: 'mar' }), cap: 'After, the filter open (Filter or ⌘F), holding “mar”, focused (typing)', note: 'As Database: the field covers “Connections”; the sections count what matches (“1 of 4”).' }),
+      k.win({ railSel: 0, panW: 188, narrow: true, st: { narrow: true }, panel: k.cnAfter({ open: 'mar', narrow: true, blur: true }), cap: 'After, narrowest panel, the filter holding “mar”, focus in the list: the plain border' })
+    ];
+    var note = X.sheet(t, { w: W1, h: 64, noTab: true, cap: 'A wording note, outside this proposal', items: [P.para(t, 'The current row reads “this tab” under Open (and its dot repeats under All). Phase 21 removed connection tabs, so the words name something that no longer exists. Not changed here; for a later pass: “current”, under Open only.', { col: t.fg, pad: '16px 20px' })] });
+    return { kicker: 'Phase 21b · Connections', title: 'Connections: the same one row', sub: 'Nothing here names the current connection twice in its header, but its title row is the same two-row pattern: “Connections 4” (the 4 repeats the list’s “All connections 4”) over the filter. After: one PanelBar row, as Database and Scripts, so every list panel opens the same way, as the H1 header (DB14, chosen by the user, 14 Dec): chrome surface, 14 px 600 name, hairline.', frames: f.concat([note]) };
+  };
+
+  MAKE.moves = function (t) {
+    var mv = [
+      ['Database', 'Title row: “Database”, seal, Maria, state words', 'The row goes. The connection and its state: the header (line 1, line 2). The panel’s name: “Database” opens the filter row (and the rail’s selected icon, as today)'],
+      ['Database', 'Refresh ⟳ (title row)', 'Filter row, last button. F5, ⌘R and the palette’s “Refresh sidebar view” as today'],
+      ['Database', 'Body “Not connected” + Connect', 'Connect: line 2’s Connect button; the switcher’s Reconnect. The body says “Tables show here once connected.”'],
+      ['Database (tree, explorer)', 'Expanding a table or view: its columns inline (name, type, “PK”), loaded on expand; the caret and ←/→ on a table row; Copy name on a column row (explorer lib.rs: Node::Column, Columns)', 'Removed (the user, 14 Dec): tables and views are leaf rows; schemas and groups (Favorites, Often used, kind groups) still expand. Still reachable: columns, indexes, constraints and DDL in Table details (the row’s context menu “Table details”, ⌘I, the bar’s Table details button); rows in the table tab (double-click, Enter, Preview rows). Copy name on a column moves to Table details: each column row’s Copy name button, or its right-click menu (Copy name, Copy all names; explorer inspector.rs). Nothing becomes unreachable; only the columns of several tables side by side in the tree go'],
+      ['Database', 'Body “● Can’t connect” line', 'Line 2 (“Can’t connect: …”, Retry). The body keeps the cause, Try again, Enter password…, Edit connection…'],
+      ['Scripts', 'Title row: “Scripts”, Maria', 'The row goes, as Database; “Scripts” opens the filter row'],
+      ['All panels (Database, Scripts, Connections, Agent)', 'Title in 14 px 500 on the panel surface', 'The H1 header (DB14, the user, 14 Dec): the PanelBar row (Agent: its title section) on chrome (title_bar), name 14 px 600 foreground, hairline under it; no height change, nothing moves'],
+      ['All list panels, any width', 'The filter field, always shown', 'A Filter button at the row’s end; Filter or ⌘F (focus in the panel) shows the field over the name; Esc or clearing hides it; it stays shown while it holds text'],
+      ['Scripts', 'Add folder… (+), Refresh ⟳', 'Filter row, its two buttons. F5, ⌘R as today'],
+      ['Scripts', 'Folder row label “Maria”', 'The folder’s name (“q2docs”), its parent path as meta; tooltip “Jnana’s scripts for this connection”'],
+      ['Agent', 'Line 2’s bot, name and Release… (Agent panel open)', 'The panel below: its title (bot, name, state) and the title’s ⋯ › Release…. On every other panel (Agent panel closed) line 2 keeps them'],
+      ['Agent', 'The Holds row: “Holds Maria” / “since … · 1 terminal”, Release… button', 'The title’s muted second line, “since 16:02 · 1 terminal”; Release… in the title’s ⋯ menu, first item. A transaction open: one ochre line under the title, “Holds a transaction open: UPDATE, 14 rows”'],
+      ['Connections', 'Title row: “Connections 4”, New connection, New group, Look for databases', 'The PanelBar row: “Connections”, then Filter, +, New group, ⟳. The count: the list’s “All connections 4”'],
+      ['Agent', 'Title “Waiting for you”', 'Line 2’s “Waiting for you” (a click selects the waiting step)'],
+      ['Agent', 'Run line “Waiting for your OK · c5” (a click selects the waiting step)', 'Removed, the whole row. Line 2’s “Waiting for you” selects the same step; the run’s tab shows the prompt itself'],
+      ['Agent', 'Filter tabs All · Needs you · Changes · Problems, their counts, ←/→ on the list (agent_log.rs Filter; agent_ui.rs render_agent_filters)', 'Removed (the user, 14 Dec), row and all. A Filter button at the hold line’s end (“since 16:02 · 1 terminal … Filter”); Filter or ⌘F opens a text filter on that line (step words, SQL, status words), as on the other panels. What is lost: one-click kinds and their counts (Needs you’s ochre count). Still reachable: a waiting step, from line 2’s ochre “Waiting for you” (selects it) and the run’s tab, which shows the prompt; changes and problems, as rows in the list with their own marks, or by typing “failed”, “refused”, “UPDATE”… in the filter; every statement the agent ran, in Activity (⌘J)'],
+      ['Agent', 'Stop code run on the run line (the user, 14 Dec: not required here)', 'Removed from the panel. Still one click on the run’s own tab: the terminal strip’s Stop code run (terminal view.rs, 17c) and the query tab strip’s (query agent_ui.rs, 17l), both stop the whole run. A single statement: the step row’s hover Stop on the Agent page (ST22)'],
+      ['Agent', 'Run line while running, “Running code · c85 · step 11” + Stop code run', 'Not drawn here. The same rule: its Stop goes; the words stay only if nothing else says them (to settle with the build)']
+    ];
+    var a = X.sheet(t, { w: W1, h: 1010, noTab: true, cap: 'What moves where: nothing that acts is lost', items: P.table(t, [['Panel', 150], ['Removed from the panel’s top', 520], ['Where it is now', 794]], mv) });
+    var sp = [
+      ['Database', 'Title 32 + filter 32 + hairlines = 66 px', 'PanelBar row 33 px (open or not)', '−33 px', 'The name and the field share the row: no height. One more table row and a quarter at 26 px'],
+      ['Scripts', 'Title 32 + filter 32 + hairlines = 66 px', 'PanelBar row 33 px', '−33 px', 'As Database'],
+      ['Agent, active', 'Title 31 + hold 54 + filter tabs 33 = 118 px', 'Title 34 + hold line 20 (with Filter) = 54 px', '−64 px', 'The hold folded into the title as its next line; Release… in ⋯; Filter at the hold line’s end'],
+      ['Agent, waiting', 'Title 31 + hold 48 + run line 33 + filter tabs 33 = 145 px', 'Title 34 + hold line 20 (with Filter) = 54 px', '−91 px', '“Waiting” said once (line 2); no Holds row, no run line, no tabs'],
+      ['Agent, transaction open', 'Title 31 + hold 3 lines ≈ 70 + filter tabs 33 = 134 px', 'Title 34 + hold line 18 (with Filter) + ochre 20 = 72 px', '−62 px', 'How long in line 2, what in the panel'],
+      ['Agent, the tabs’ row alone', 'Tabs: py 6 + tab 20 + py 6 + hairline = 33 px; 57 px where the four wrap (the panel’s opening width, ~247 px)', 'None: Filter is a 20 px ghost xsmall button (14 px icon) on the hold line, and the open field the kit’s 20 px xsmall Input, so the line stays 20 px', '−33 px (−57 px wrapped)', 'agent_ui.rs render_agent_filters; included in the three rows above'],
+      ['Connections', 'Title 32 + filter 32 + hairlines = 66 px', 'PanelBar row 33 px', '−33 px', 'As Database'],
+      ['Connection header', '56 px', '56 px', '0', 'Unchanged'],
+      ['H1 header (DB14, chosen)', 'Panel surface', 'Chrome surface, name 14 px 600, hairline', '0', 'A surface and a type step, no height: every figure above holds']
+    ];
+    var b = X.sheet(t, { w: W1, h: 470, noTab: true, cap: 'Vertical space saved, measured on QA’s 2× shots (1× px) and the code (BAR_HEIGHT 32 px)', items: P.table(t, [['Panel', 180], ['Before', 380], ['After', 380], ['Saved', 120], ['', 404]], sp) });
+    return { kicker: 'Phase 21b · what moves where', title: 'Removed from the panels, and where it lives now', sub: 'Every action a panel’s top had stays in the panel or is one click away in the header.', frames: [a, b] };
+  };
+
+  MAKE.entry = function (t) {
+    var stc = function (x) { var col = x === 'new' ? t.primary : x === 'same' ? t.mutedFg : t.ochre; return [S(x, c(col, 'font: 600 13px/20px ' + t.sans + ';'))]; };
+    var rows = [
+      ['All panels', 'Rail icon; ⌘B; the palette’s sidebar views (opening a panel)', 'The same: the panel opens with its H1 header (DB14, chosen): chrome row, 14 px 600 name, hairline. No new action', stc('same')],
+      ['Database', 'Refresh ⟳ in the title row; F5; ⌘R; palette “Refresh sidebar view”', 'Refresh ⟳ at the filter row’s end; F5; ⌘R; palette', stc('moved')],
+      ['Database', 'Group and sort (filter row)', 'Same place', stc('same')],
+      ['Database', 'Filter field (“Filter, or ? to search”), always shown', 'Behind the row’s Filter button: it shows over “Database”, focused, and stays shown while it holds text; Esc or clearing hides it', stc('changed')],
+      ['Database, Scripts, Connections, Agent', '⌘F with focus in the panel: nothing', 'Opens the panel’s filter and focuses it (contexts ExplorerTree, ScriptsTree, ConnectionsPage; the Agent panel’s new one); in the open field, selects its text', stc('new')],
+      ['Database', 'Database picker “shop ⌄”', 'Same place', stc('same')],
+      ['Database (tree)', 'Table or view row: caret ▸ (columns inline), ←/→ to expand; column rows (Copy name)', 'Gone: tables and views are leaf rows. Columns: Table details (row menu, ⌘I, the bar’s button); a column’s Copy name: its button or right-click menu there', stc('removed')],
+      ['Database (tree)', 'Table or view row: click selects; double-click or Enter opens its table tab; menu Preview rows, Table details, New query on …, Copy name, Copy qualified name', 'Same', stc('same')],
+      ['Database', 'Connect (body, when not connected)', 'Line 2’s Connect; the switcher (▾) Reconnect', stc('moved')],
+      ['Database', 'Try again, Enter password…, Edit connection… (body, can’t connect)', 'Same place; Retry in line 2; Edit Maria… in the switcher', stc('same')],
+      ['Database', 'Reconnect (session ended notice)', 'Same place', stc('same')],
+      ['Scripts', 'Add folder… (+) in the title row', 'Filter row, first button', stc('moved')],
+      ['Scripts', 'Refresh ⟳ in the title row; F5; ⌘R', 'Filter row, last button; F5; ⌘R', stc('moved')],
+      ['Scripts', 'Filter field, always shown', 'Behind the Filter button and ⌘F, as Database', stc('changed')],
+      ['Scripts', 'Folder row menus (Refresh folder, ⋯)', 'Same place', stc('same')],
+      ['Agent', 'Release… in line 2 (when nothing waits)', 'Hidden while the Agent panel is open (Release… is in the panel’s ⋯). Panel closed: line 2’s, as today', stc('changed')],
+      ['Agent', 'Release… button in the Holds row', 'The title’s ⋯ menu, first item; opens the same confirmation', stc('moved')],
+      ['Agent', '⋯ (Close finished agent terminals)', 'Same place; now also holds Release…, first', stc('same')],
+      ['Agent', 'Waiting for you in line 2 (selects the waiting step)', 'Same', stc('same')],
+      ['Agent', 'Run line “Waiting for your OK · c5” (selects the waiting step)', 'Gone; line 2’s Waiting for you selects the same step', stc('removed')],
+      ['Agent', 'Stop code run on the panel’s run line', 'Gone from the panel. On the run’s tab: the terminal strip’s Stop code run (17c), the query tab strip’s (17l); a statement: the Agent page step row’s hover Stop (ST22)', stc('removed')],
+      ['Agent', 'Always allowed chip ▾, Revoke', 'Same', stc('same')],
+      ['Agent', 'Filter tabs All, Needs you, Changes, Problems; ←/→ on the list steps between them', 'Gone. Waiting: line 2’s Waiting for you and the run’s tab. Changes and problems: their rows in the list, or the text filter. Statements: Activity (⌘J). ←/→ on the list: free', stc('removed')],
+      ['Agent', 'Filter on the list: none', 'A Filter button at the hold line’s end (“since 16:02 · 1 terminal … Filter”); Filter or ⌘F with focus in the panel opens a text filter on that line; Esc or ✕ folds it; it stays while it holds text', stc('new')],
+      ['Connections', '+ New connection (⌘N), New group, Look for databases ⟳ in the title row', 'The filter row’s three buttons; ⌘N as today', stc('moved')],
+      ['Connections', 'Filter field, always shown', 'Behind the Filter button and ⌘F, as Database', stc('changed')],
+      ['Connections', 'The list’s rows (click to switch)', 'Same', stc('same')],
+      ['Header', 'Switcher ▾: Edit Maria…, New terminal here, Reconnect, End session keep tabs, Duplicate, Disconnect…', 'Same', stc('same')]
+    ];
+    var a = X.sheet(t, { w: W1, h: 1230, noTab: true, cap: 'Every action at the top of the left panels, today and after', items: P.table(t, [['Panel', 140], ['Today', 560], ['After', 640], ['Status', 124]], rows) });
+    var clash = X.sheet(t, { w: W1, h: 170, noTab: true, cap: 'New entry points and shortcuts', items: [P.para(t, 'New: ⌘F in a left panel (Connections, Database, Scripts, Agent) opens its filter; the Filter button is new in each PanelBar row and at the end of the agent’s hold line. The Agent panel needs a key context for it (today its list takes keys with on_key_down; ←/→, which stepped the removed tabs, become free). ⌘F today, checked in the code of 14 Dec: Find in results while a result grid has focus (FindInResults, context QueryResults, crates/ui actions.rs:209); the kit Input’s Search wherever a kit Input has focus, the SQL editor included (gpui-base input state.rs:336); the terminal binds none (Ctrl+R searches). No clash: the panel contexts (ExplorerTree, ScriptsTree, ConnectionsPage) bind no ⌘F, and the grid and editor keep theirs. One catch for the build: inside the open filter field the kit Input’s Search answers ⌘F first, so the field needs its own binding to select its text. F5 and ⌘R (RefreshSidebar) keep refreshing whichever panel is open. Status words: same = unchanged; moved = the same control in another row; changed = shown differently or in fewer places; removed = gone from the panel, still reachable where the row says; new = not there today.', { col: t.fg, pad: '16px 20px' })] });
+    return { kicker: 'Phase 21b · entry points', title: 'Every action in the panel headers, before and after', sub: 'Code as of 14 Dec: workspace.rs render_sidebar, explorer lib.rs, scripts view.rs, agent_status_ui.rs, header_ui.rs, connections.rs.', frames: [a, clash] };
+  };
+
+  var CODE = { plan: 'PL', inventory: 'IN', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP' };
+  var H = { plan: 1400, inventory: 2360, database: 4100, scripts: 2300, agent: 5380, connections: 2580, moves: 1800, entry: 1680 };
+  window.BOARDS21B = { make: function (name, t) {
+    var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name);
+    var b = fn(t); b.h = H[name];
+    (b.frames || []).forEach(function (f, i) { f.cap = CODE[name] + (i + 1) + (f.cap ? '  ·  ' + f.cap : ''); if (f.capS) f.capS = f.capS.replace('display: none;', ''); });
+    return b;
+  }, H: H };
+})();
