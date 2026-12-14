@@ -14,9 +14,8 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px, rems,
@@ -145,10 +144,7 @@ impl Workspace {
         let list = {
             let ws = ws.clone();
             let placeholder: SharedString = format!("Find a tab on {name}").into();
-            Button::new("tab-list")
-                .ghost()
-                .small()
-                .icon(Icon::new(AppIcon::TabList))
+            jnana_ui::bar_icon_button("tab-list", AppIcon::TabList)
                 .accessibility_label("Tab list")
                 .tooltip("Tab list")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
@@ -159,10 +155,7 @@ impl Workspace {
                     menu_search::searchable(menu, placeholder.clone(), fill, window, cx)
                 })
         };
-        let more = Button::new("tab-more")
-            .ghost()
-            .small()
-            .icon(Icon::new(AppIcon::More))
+        let more = jnana_ui::bar_icon_button("tab-more", AppIcon::More)
             .accessibility_label("More")
             .tooltip("More")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| pane_menu(menu, &ws, cx));

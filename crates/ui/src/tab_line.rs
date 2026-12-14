@@ -94,6 +94,40 @@ pub fn tab_kind_icon(icon: impl Into<gpui_kit::component::Icon>, kind: TabKind, 
     icon.into().size(TAB_ICON).text_color(kind.hue(front, cx))
 }
 
+/// Every command icon in the title bar / tab bar row (decision 12, boards
+/// PR and KD): 16 px like the kind icons, so Lucide's 2-unit stroke draws
+/// the same 1.33 px.
+pub const BAR_ICON: Pixels = px(16.);
+/// The "+"'s ▾ beside it (board PR: 12 px in an 18 px box).
+pub const BAR_CHEVRON: Pixels = px(12.);
+/// A tab's close ✕ (board PR, the new tab: 14 px).
+pub const TAB_CLOSE_ICON: Pixels = px(14.);
+
+/// A command in the title bar / tab bar row: ghost, the kit's small icon
+/// button's 24-unit hit box (1.5 rem, unchanged), its glyph at
+/// [`BAR_ICON`] (the kit sizes a button's icon to the button: 0.875 rem,
+/// 13 px at Jnana's 15 px rem, for small; 11 px for xsmall; a child icon
+/// keeps its own size). A button that had the xsmall hit box keeps it with
+/// `.size_5()`. The caller adds its label, tooltip, state and click as on
+/// any kit Button.
+pub fn bar_icon_button(id: impl Into<ElementId>, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    bar_glyph_button(id, icon.into().size(BAR_ICON)).size_6()
+}
+
+/// The "+"'s ▾: [`BAR_CHEVRON`] in the kit's xsmall hit box (1.25 rem).
+pub fn bar_chevron_button(id: impl Into<ElementId>, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    bar_glyph_button(id, icon.into().size(BAR_CHEVRON)).size_5()
+}
+
+/// A tab's close ✕: [`TAB_CLOSE_ICON`] in the kit's xsmall hit box.
+pub fn tab_close_button(button: Button, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    button.ghost().xsmall().child(icon.into().size(TAB_CLOSE_ICON)).size_5().p_0()
+}
+
+fn bar_glyph_button(id: impl Into<ElementId>, icon: gpui_kit::component::Icon) -> Button {
+    Button::new(id).ghost().small().child(icon).p_0()
+}
+
 /// The state slot after a tab's title, holding at most one mark.
 pub fn tab_state_slot(mark: Option<gpui_kit::AnyElement>) -> Div {
     div().flex().flex_none().items_center().justify_center().w(TAB_STATE_SLOT).ml_1().children(mark)

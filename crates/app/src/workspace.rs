@@ -1842,10 +1842,7 @@ impl Workspace {
         // bar's inset goes (see render) and the sidebar toggle centres on
         // the rail's axis; Back, Forward and the tabs follow it.
         let full_screen = window.is_fullscreen();
-        let toggle = Button::new("toggle-sidebar")
-            .ghost()
-            .small()
-            .icon(AppIcon::Sidebar)
+        let toggle = jnana_ui::bar_icon_button("toggle-sidebar", AppIcon::Sidebar)
             .accessibility_label(sidebar_label)
             .toggled(self.show_sidebar)
             .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
@@ -1864,20 +1861,14 @@ impl Workspace {
                 }
             })
             .child(
-                Button::new("navigate-back")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Back)
+                jnana_ui::bar_icon_button("navigate-back", AppIcon::Back)
                     .accessibility_label("Back")
                     .tooltip_with_action("Back to the previous tab", &NavigateBack, None)
                     .disabled(!self.nav.can_go_back())
                     .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
             )
             .child(
-                Button::new("navigate-forward")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Forward)
+                jnana_ui::bar_icon_button("navigate-forward", AppIcon::Forward)
                     .accessibility_label("Forward")
                     .tooltip_with_action("Forward to the next tab", &NavigateForward, None)
                     .disabled(!self.nav.can_go_forward())
@@ -1922,11 +1913,8 @@ impl Workspace {
             .children(self.render_bar_end(cx))
             .child(self.render_tab_bar_commands(cx))
             .child(
-                Button::new("preferences")
-                    .ghost()
-                    .small()
+                jnana_ui::bar_icon_button("preferences", AppIcon::Preferences)
                     .flex_none()
-                    .icon(AppIcon::Preferences)
                     .accessibility_label("Preferences")
                     .tooltip_with_action("Preferences…", &OpenPreferences, None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
@@ -2053,10 +2041,7 @@ impl Workspace {
             .gap_0p5()
             .px_2()
             .child(
-                Button::new("toggle-details")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Inspector)
+                jnana_ui::bar_icon_button("toggle-details", AppIcon::Inspector)
                     .accessibility_label("Table details")
                     .selected(self.show_inspector)
                     .toggled(self.show_inspector)
@@ -2081,10 +2066,8 @@ impl Workspace {
                 .items_center()
                 .px_1()
                 .child(
-                    Button::new("new-tab")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Add)
+                    jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
+                        .size_5()
                         .accessibility_label("Pick a connection")
                         .tooltip_with_action("Pick a connection", &NewConnection, None)
                         .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
@@ -2283,10 +2266,8 @@ impl Workspace {
             .ml_2()
             .px_1()
             .child(
-                Button::new("new-tab")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Add)
+                jnana_ui::bar_icon_button("new-tab", AppIcon::Add)
+                    .size_5()
                     .accessibility_label("New query tab")
                     .tooltip_with_action("New query tab", &NewTab, None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
@@ -2332,10 +2313,7 @@ impl Workspace {
     /// New terminal button (terminal discovery, A): Terminal is first.
     fn new_tab_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = cx.entity().downgrade();
-        Button::new("new-tab-menu")
-            .ghost()
-            .xsmall()
-            .icon(IconName::ChevronDown)
+        jnana_ui::bar_chevron_button("new-tab-menu", IconName::ChevronDown)
             .accessibility_label("New tab menu")
             .tooltip("New tab…")
             .dropdown_menu(move |menu, _, _| {
@@ -3821,7 +3799,7 @@ fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoEl
         .flex_none()
         .pr_1()
         .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
-        .child(button.ghost().xsmall().icon(AppIcon::Close))
+        .child(jnana_ui::tab_close_button(button, AppIcon::Close))
 }
 
 #[cfg(test)]
