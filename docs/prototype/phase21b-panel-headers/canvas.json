@@ -4,18 +4,17 @@
   "title": "Jnana phase 21b: panel headers",
   "launch": { "view": "canvas" },
   "pages": [],
-  "order": ["Plan.dc.html", "Inventory.dc.html", "Database.dc.html", "Scripts.dc.html", "Agent.dc.html", "Connections.dc.html", "Moves.dc.html", "EntryPoints.dc.html", "Board.dc.html"],
+  "order": ["Plan.dc.html", "Database.dc.html", "Scripts.dc.html", "Agent.dc.html", "Connections.dc.html", "Moves.dc.html", "EntryPoints.dc.html", "Board.dc.html"],
   "notes": {},
   "designSystems": [],
   "boards": {
     "Board.dc.html": { "x": 3400, "y": 0, "w": 1600, "h": 1400, "title": "Board renderer (imported by every board; shows the plan board alone)" },
-    "Plan.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 1400, "title": "PL · The ask, the principle, the plan, and what waits for review (dark | light)" },
-    "Inventory.dc.html": { "x": 0, "y": 1520, "w": 3280, "h": 2360, "title": "IN · What the top of each panel says today, repeats marked, with QA's shots (dark | light)" },
-    "Database.dc.html": { "x": 0, "y": 4000, "w": 3280, "h": 4100, "title": "DB · Database before and after: panel, window, narrow, not connected, can't connect; DB12, DB13 the filter open; DB14 the chosen header (dark | light)" },
-    "Scripts.dc.html": { "x": 0, "y": 8220, "w": 3280, "h": 2300, "title": "SC · Scripts (files and their named queries) before and after, with the chosen header: panel, window, narrow, the filter open (dark | light)" },
-    "Agent.dc.html": { "x": 0, "y": 10640, "w": 3280, "h": 5380, "title": "AG · Agent before and after, title section as the chosen header: active, waiting, narrow, transaction, line 2 rule, the title's ⋯ open, the list filter open (dark | light)" },
-    "Connections.dc.html": { "x": 0, "y": 16140, "w": 3280, "h": 2580, "title": "CN · Connections before and after, with the chosen header: the same one row, the filter open (dark | light)" },
-    "Moves.dc.html": { "x": 0, "y": 18840, "w": 3280, "h": 1800, "title": "MV · What moves where, and the vertical space saved (dark | light)" },
-    "EntryPoints.dc.html": { "x": 0, "y": 20760, "w": 3280, "h": 1680, "title": "EP · Every action at the top of the panels, before and after; new: the Filter buttons and ⌘F in a left panel (dark | light)" }
+    "Plan.dc.html": { "x": 0, "y": 0, "w": 3280, "h": 1400, "title": "PL · The ask, the principle, the plan, the decisions, and what waits for review (dark | light)" },
+    "Database.dc.html": { "x": 0, "y": 1520, "w": 3280, "h": 2560, "title": "DB · Database: panel, window, narrow, not connected, can't connect; DB6, DB7 the filter open; DB8 the chosen header (dark | light)" },
+    "Scripts.dc.html": { "x": 0, "y": 4200, "w": 3280, "h": 1880, "title": "SC · Scripts (files and their named queries), with the chosen header: panel, window, narrow, the filter open (dark | light)" },
+    "Agent.dc.html": { "x": 0, "y": 6200, "w": 3280, "h": 3700, "title": "AG · Agent, title section as the chosen header: active, waiting, narrow, transaction, line 2 rule, the title's ⋯ open, the list filter open (dark | light)" },
+    "Connections.dc.html": { "x": 0, "y": 10020, "w": 3280, "h": 2040, "title": "CN · Connections, with the chosen header: the same one row, the filter open (dark | light)" },
+    "Moves.dc.html": { "x": 0, "y": 12180, "w": 3280, "h": 1800, "title": "MV · What moves where, and the vertical space saved (dark | light)" },
+    "EntryPoints.dc.html": { "x": 0, "y": 14100, "w": 3280, "h": 1680, "title": "EP · Every action at the top of the panels, today and after; new: the Filter buttons and ⌘F in a left panel (dark | light)" }
   }
 }

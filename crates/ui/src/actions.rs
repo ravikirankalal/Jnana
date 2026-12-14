@@ -81,6 +81,10 @@ actions!(
         RefreshSidebar,
         /// Find in the result grid (⌘F while the grid has focus).
         FindInResults,
+        /// Phase 21b: open the left panel's filter and focus it (⌘F with
+        /// focus in Connections, Database, Scripts or the Agent panel; in
+        /// the open field, selects its text). The panel answers.
+        FocusPanelFilter,
         /// Turn the table tab's edit mode on or off (no default key).
         ToggleEditMode,
         /// The connection before (after) the current one in the switcher's
@@ -149,6 +153,14 @@ pub const RESULTS_CONTEXT: &str = "QueryResults";
 /// The SQL editor inside a query tab. Bindings here outrank the editor's own
 /// (``cmd-shift-f`` is the editor's Replace on macOS; Format SQL wins).
 const EDITOR_IN_QUERY: &str = "QueryTab > Input";
+
+/// Key context of the Agent panel (phase 21b: its ⌘F opens the list filter).
+pub const AGENT_PANEL_CONTEXT: &str = "AgentPanel";
+/// The left panels whose ⌘F opens their filter (phase 21b): Connections
+/// (explorer connections.rs), Database (explorer lib.rs), Scripts, Agent.
+const PANEL_FILTER_SCOPES: [&str; 4] = ["ConnectionsPage", "ExplorerTree", "ScriptsTree", AGENT_PANEL_CONTEXT];
+/// The open filter field: after the kit Input's own ⌘F (Search), so it wins.
+const PANEL_FILTER_FIELD: &str = "PanelFilter > Input";
 
 /// Builds a key binding from a key string that may use `secondary-` (⌘ on macOS,
 /// Ctrl elsewhere). `KeyBinding::new` does not accept `secondary-` and panics.
@@ -232,6 +244,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(EDITOR_IN_QUERY), cx),
     ];
     cx.bind_keys(bindings);
+    // Phase 21b: ⌘F in a left panel opens its filter; in the open field it
+    // selects the text. None of these contexts bound ⌘F before.
+    let panel_filters: Vec<KeyBinding> = PANEL_FILTER_SCOPES
+        .iter()
+        .chain([&PANEL_FILTER_FIELD])
+        .map(|scope| key_binding("secondary-f", Box::new(FocusPanelFilter), Some(scope), cx))
+        .collect();
+    cx.bind_keys(panel_filters);
     // ⌘1–⌘9 run statement 1–9 of the front tab.
     let statements: Vec<KeyBinding> = (1..=9)
         .map(|n| key_binding(&format!("secondary-{n}"), Box::new(RunStatementN(n)), Some(QUERY_CONTEXT), cx))

@@ -985,59 +985,21 @@ pub fn waiting_row(what: String, sentence: Option<String>, place: &str, reason: 
     }
 }
 
-/// The list's filters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Filter {
-    #[default]
-    All,
-    NeedsYou,
-    Changes,
-    Problems,
+/// Phase 21b: the Agent panel's text filter (it replaced the filter tabs).
+/// `query` is lowercase and trimmed; a line matches when its words do (what
+/// happened, its state, the word after it, why), or its SQL (`sql`).
+pub fn matches_text(line: &Line, sql: Option<&str>, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let row = &line.row;
+    let state = row.state.as_ref().map(State::word);
+    [Some(row.what.as_str()), state.as_deref(), row.state_label.as_deref(), row.also.as_deref(), Some(line.reason.as_str()), row.detail.reason.as_deref(), sql]
+        .into_iter()
+        .flatten()
+        .any(|text| text.to_lowercase().contains(query))
 }
 
-impl Filter {
-    pub const ALL: [Filter; 4] = [Filter::All, Filter::NeedsYou, Filter::Changes, Filter::Problems];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Filter::All => "All",
-            Filter::NeedsYou => "Needs you",
-            Filter::Changes => "Changes",
-            Filter::Problems => "Problems",
-        }
-    }
-
-    pub fn keeps(self, row: &Row) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::NeedsYou => row.kind == Kind::Waiting,
-            Filter::Changes => row.kind == Kind::Change,
-            Filter::Problems => row.kind == Kind::Problem,
-        }
-    }
-
-    /// ST14: an empty filter's title and line.
-    pub fn empty_words(self) -> (&'static str, &'static str) {
-        match self {
-            Filter::All => ("Nothing yet", "What an agent does here shows, one line per step."),
-            Filter::NeedsYou => ("Nothing waits for you", "When an agent waits for your OK or your Commit, it shows here."),
-            Filter::Changes => ("No changes", "Nothing changed data or a file. All shows every step."),
-            Filter::Problems => ("No problems", "Nothing failed, was refused or didn’t run. All shows every step."),
-        }
-    }
-
-    /// ←/→ on the filters: the one before or after, staying at the ends.
-    pub fn step(self, forward: bool) -> Filter {
-        let at = Filter::ALL.iter().position(|f| *f == self).unwrap_or(0);
-        let to = if forward { (at + 1).min(Filter::ALL.len() - 1) } else { at.saturating_sub(1) };
-        Filter::ALL[to]
-    }
-}
-
-/// Each filter's count, in [`Filter::ALL`] order.
-pub fn counts(lines: &[Line]) -> [usize; 4] {
-    Filter::ALL.map(|f| lines.iter().filter(|l| f.keeps(&l.row)).count())
-}
 
 /// "12 min later", "1 h later", "2 h 5 min later".
 pub fn later(secs: i64) -> String {
@@ -1064,13 +1026,13 @@ pub enum Item {
     Entry { ix: usize, in_run: bool },
 }
 
-/// The list under `filter`: every row in order, a break after 10 quiet
+/// The list (the lines the text filter keeps): every row in order, a break after 10 quiet
 /// minutes, each code run's head before its first step (`run_of` says a
 /// line's run). A run of more than [`MAX_STEPS`] steps folds to its last
 /// [`FOLDED_TAIL`] unless the user unfolded it, or a folded step is
 /// selected or failed.
-pub fn layout(lines: &[Line], filter: Filter, run_of: impl Fn(&Line) -> Option<u64>, unfolded: &HashSet<u64>, selected: Option<usize>) -> Vec<Item> {
-    let shown: Vec<&Line> = lines.iter().filter(|l| filter.keeps(&l.row)).collect();
+pub fn layout(lines: &[Line], run_of: impl Fn(&Line) -> Option<u64>, unfolded: &HashSet<u64>, selected: Option<usize>) -> Vec<Item> {
+    let shown: Vec<&Line> = lines.iter().collect();
     let runs: Vec<Option<u64>> = shown.iter().map(|l| run_of(l)).collect();
     // Each run's steps shown, in order, to fold the long ones.
     let mut hidden: HashSet<usize> = HashSet::new();
@@ -1380,7 +1342,7 @@ mod tests {
         assert_eq!(placed.get(&1), Some(&(112, 2)));
         assert_eq!(placed.get(&2), None, "not the run's");
         assert_eq!(placed.get(&3), Some(&(112, 3)), "the waiting step, step 3 of its run");
-        let items = layout(&lines, Filter::All, |l| placed.get(&l.ix).map(|(r, _)| *r), &HashSet::new(), None);
+        let items = layout(&lines, |l| placed.get(&l.ix).map(|(r, _)| *r), &HashSet::new(), None);
         assert_eq!(items.first(), Some(&Item::Head(112)));
         assert!(items.contains(&Item::Entry { ix: 3, in_run: true }), "under its head: {items:?}");
         // A waiting line that isn't in the list places nothing.
@@ -1469,24 +1431,22 @@ mod tests {
         let run = |l: &Line| (l.ix == 1 || l.ix == 2).then_some(85);
         let e = |ix, in_run| Item::Entry { ix, in_run };
         assert_eq!(
-            layout(&lines, Filter::All, run, &HashSet::new(), None),
+            layout(&lines, run, &HashSet::new(), None),
             [e(0, false), Item::Head(85), e(1, true), e(2, true), Item::Break("21 min later".into()), e(3, false)]
         );
-        assert_eq!(layout(&lines, Filter::Problems, run, &HashSet::new(), None), [Item::Head(85), e(1, true), Item::Break("21 min later".into()), e(3, false)]);
-        assert_eq!(counts(&lines), [4, 0, 0, 2]);
         // A run of 17 steps folds to its last 5, unless unfolded or a
         // folded step is selected.
         let long: Vec<Line> = (0..17).map(|i| line(i, Some(i as u32 + 1), at(17, 2, i as u32), None)).collect();
         let all = |_: &Line| Some(17u64);
-        let items = layout(&long, Filter::All, all, &HashSet::new(), None);
+        let items = layout(&long, all, &HashSet::new(), None);
         assert_eq!(items[..2], [Item::Head(17), Item::Fold { run: 17, n: 12 }]);
         assert_eq!(entries(&items), (12..17).collect::<Vec<_>>());
-        assert_eq!(entries(&layout(&long, Filter::All, all, &HashSet::from([17]), None)).len(), 17, "unfolded");
-        assert_eq!(entries(&layout(&long, Filter::All, all, &HashSet::new(), Some(3))).len(), 17, "a selected step keeps it open");
+        assert_eq!(entries(&layout(&long, all, &HashSet::from([17]), None)).len(), 17, "unfolded");
+        assert_eq!(entries(&layout(&long, all, &HashSet::new(), Some(3))).len(), 17, "a selected step keeps it open");
     }
 
     #[test]
-    fn keys_move_the_selection_and_the_filters() {
+    fn keys_move_the_selection() {
         let order = [2, 5, 9];
         assert_eq!(step_selection(&order, None, true), Some(2));
         assert_eq!(step_selection(&order, None, false), Some(9));
@@ -1494,10 +1454,6 @@ mod tests {
         assert_eq!(step_selection(&order, Some(9), true), Some(9), "stays at the end");
         assert_eq!(step_selection(&order, Some(2), false), Some(2));
         assert_eq!(step_selection(&[], Some(2), false), None);
-        assert_eq!(Filter::All.step(true), Filter::NeedsYou);
-        assert_eq!(Filter::Problems.step(true), Filter::Problems);
-        assert_eq!(Filter::All.step(false), Filter::All);
-        assert_eq!(Filter::Problems.empty_words().0, "No problems");
     }
 
     #[test]

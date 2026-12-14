@@ -440,7 +440,12 @@ impl Workspace {
         let waiting = if narrow { "Waiting" } else { "Waiting for you" };
         let words = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
         let row = || h_flex().min_w_0().gap(rems(0.375)).items_center();
-        let hold = crate::agents::hold_of(id, cx);
+        // Phase 21b (Plan item 3): while the Agent panel shows right below,
+        // line 2 leaves the agent and Release… to it (its title and ⋯).
+        let agent_panel_open = self.is_sidebar_visible()
+            && self.shown_sidebar_view(cx) == super::SidebarView::Agent
+            && crate::agent_mode::AgentMode::is_on(id, cx);
+        let hold = crate::agents::hold_of(id, cx).filter(|_| !agent_panel_open);
         let first: AnyElement;
         // Waiting or a transaction leads the line: the agent then follows
         // without its "·", and offers no Release (board ST).

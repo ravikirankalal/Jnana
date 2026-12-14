@@ -258,8 +258,11 @@ pub struct Workspace {
     /// open, the 1 s status tick and what it last drew.
     release_confirm: Option<Uuid>,
     /// Phase 20: the Agent panel's list takes the keys while focused (↑↓
-    /// select, ↵ show in terminal, Esc clear, ←/→ the filters).
+    /// select, ↵ show in terminal, Esc clear).
     agent_list_focus: gpui_kit::FocusHandle,
+    /// Phase 21b: the Agent panel's text filter (Filter on the hold line,
+    /// ⌘F in the panel); its input's words filter the list.
+    agent_filter: Entity<jnana_ui::PanelFilter>,
     /// QA P20-5: the user's own runs in an agent's terminal already in the
     /// Agent panel, by terminal and block.
     user_runs_seen: HashMap<gpui_kit::EntityId, std::collections::HashSet<u64>>,
@@ -409,9 +412,16 @@ impl Workspace {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
+        // Phase 21b: the Agent panel's text filter, on its hold line.
+        let agent_filter_input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Filter steps, SQL, status"));
+        let agent_filter = cx.new(|cx| jnana_ui::PanelFilter::new(agent_filter_input.clone(), window, cx));
+        let agent_list_focus = cx.focus_handle();
+        agent_filter.update(cx, |f, _| f.return_focus_to(agent_list_focus.clone()));
         let connections = ConnectionRegistry::global(cx);
         let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
         let subscriptions = vec![
+            // The Agent panel's filter: opened, folded or typed in.
+            cx.observe(&agent_filter, |_, _, cx| cx.notify()),
             // Any quit (the menu, ⌘Q, or the system asking, e.g. AppleScript's
             // quit, which skips the Quit action): write the session while its
             // transactions are still open, so the next launch says what the
@@ -611,7 +621,8 @@ impl Workspace {
             agent_activity_scroll: gpui_kit::ScrollHandle::new(),
             agent_activity_seen: std::cell::Cell::new(None),
             release_confirm: None,
-            agent_list_focus: cx.focus_handle(),
+            agent_list_focus,
+            agent_filter,
             user_runs_seen: HashMap::new(),
             agent_log: Default::default(),
             agent_ticker: None,
@@ -2751,113 +2762,13 @@ impl Workspace {
                 .child(self.scripts_view.clone())
                 .into_any_element();
         }
-        let connection = self.conns.active_id();
-        let name: Option<(SharedString, jnana_db::EngineMark)> = connection
-            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| (p.display_name().into(), p.mark())));
-        let refreshing = self.explorer.read(cx).is_refreshing(cx);
-        let state = connection.map(|id| self.connection_state(id, cx));
-        let down = state.as_ref().is_some_and(|s| s.is_down());
-        let note = state.as_ref().filter(|_| !down).and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
-        let header = h_flex()
-            .id("sidebar-header")
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.75))
-            .pr(rems(0.25))
-            .gap_2()
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                // The title and the buttons stay whole; the name and the
-                // state's words take what is left and truncate (clipped) in
-                // a narrow sidebar instead of running under the buttons.
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(rems(0.375))
-                    .items_baseline()
-                    .child(
-                        div()
-                            .id("sidebar-title")
-                            .test_support()
-                            .aria_label("Database")
-                            .flex_none()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child("Database"),
-                    )
-                    .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .gap(rems(0.375))
-                                .items_baseline()
-                                .children(name.map(|(n, mark)| {
-                                    // The database's mark before its name (phase 11f).
-                                    h_flex()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .items_center()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none().text_color(jnana_ui::engine_color(mark, theme.is_dark())))
-                                        .child(div().min_w_0().truncate().child(n))
-                                }))
-                    // The session's state in words, as on the tab and in the status bar.
-                    .children(note.map(|(note, color)| {
-                        div()
-                            .id("sidebar-connection-state")
-                            .test_support()
-                            .aria_label(note)
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(color)
-                            .child(note)
-                    })),
-                    ),
-            )
-            // Down: the header only names the connection; the panel below
-            // holds Try again and Edit connection… (phase 11f).
-            .when(connection.is_some() && !down, |this| {
-                if refreshing {
-                    // A primary arc that spins in the button's place, as drawn.
-                    this.child(
-                        div()
-                            .id("sidebar-refreshing")
-                            .test_support()
-                            .aria_label("Refreshing")
-                            .flex_none()
-                            .size(rems(1.5))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                gpui_kit::component::spinner::Spinner::new()
-                                    .icon(Icon::new(AppIcon::Refreshing))
-                                    .color(theme.primary)
-                                    .small(),
-                            ),
-                    )
-                } else {
-                    this.child(
-                        Button::new("sidebar-refresh")
-                            .ghost()
-                            .small()
-                            .icon(AppIcon::Refresh)
-                            .accessibility_label("Refresh")
-                            .tooltip_with_action("Refresh", &RefreshSidebar, None)
-                            .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
-                    )
-                }
-            });
+        // Phase 21b: the explorer draws its own PanelBar ("Database", Filter,
+        // Group and sort, Refresh); the connection header above names the
+        // connection and its state.
         v_flex()
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(header)
             .child(div().flex_1().min_h_0().child(self.explorer.clone()))
             .into_any_element()
     }

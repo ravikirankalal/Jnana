@@ -297,8 +297,9 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   first appears and otherwise collapses and filters like a schema folder. Its
   children are the favorites in the order they were added, each the same row
   as under its schema (schema after the name, muted, when the tree has several
-  schemas) with the same actions, menu and keys; it expands to its columns on
-  its own, from the columns its schema row also uses. Star or unstar from the
+  schemas) with the same actions, menu and keys. (Phase 21b: a favorite is a
+  leaf row like every table and view, with no caret and no inline columns;
+  its columns are in Table details.) Star or unstar from the
   row's star (always on a favorite, on hover otherwise), its menu, or
   `Ctrl/⌘+D` on the selected row. An object the loaded schema lacks stays
   listed, muted, "Not found in this connection", with nothing to open.
@@ -351,6 +352,23 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 * Dropped middle-dot meta strings in the status bar in favour of separate,
   divided segments.
 
+## Panel headers (phase 21b)
+
+Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel headers" (`docs/prototype/phase21b-panel-headers/`); the contract is in `docs/PHASE21.md` (21b). Built on 14 Dec (QA still to come).
+
+**The rule: the connection header is the only place naming the current connection and its state.** A left panel's top says only what is the panel's own: its name, its filter, its actions and counts; the Agent panel also says the agent it is about. Nothing a panel drops is lost; the entry-points board lists where each action went.
+
+- **PanelBar** (`crates/ui/src/system/panel_bar.rs`, in the design system, D25): the top row of the Connections, Database and Scripts panels, built once. `PanelBar::new(id, name, &filter)` takes a `PanelFilter`, which wraps the panel's own `InputState` and holds whether the field shows.
+  - 32 px high with its hairline (33 px in all), on the chrome surface (`title_bar`), the panel's name at the start in 14 px 600 `foreground` with no icon before it, and kit ghost small icon buttons (16 px icons) at the end, Filter first, then the panel's own (Connections: New connection, New group, Look for databases; Database: Group and sort, Refresh; Scripts: Add folder…, Refresh).
+  - Props: name, placeholder, actions, open (with its text). Tokens only; a screen passes meaning, never a style.
+  - The panel is named in words, not only by the rail's selected icon.
+  - The Agent panel's title section is its top instead (the bot mark, the agent, its state, ⋯); the hold folds into it as a muted line, and Release… is the first item of its ⋯.
+  - It replaces the panel's title row and its always-shown filter row, so it takes no more height than the one row it started from (33 px saved per panel).
+- **The filter is behind a button, at every width.** Filter (or ⌘F with focus in the panel) shows a kit Input (small, cleanable, Filter prefix) over the name, focused; Esc or clearing hides it; while it holds text it stays shown, so a filtered list always shows its filter. The Agent panel's Filter button sits at the end of its hold line, and its field (xsmall, 20 px) opens over the hold text on that line with the match count at its end, and matches a step's text, state words, reason and SQL. Release… from ⋯ opens a `ConfirmPopover::anchored`.
+- **The blue focus-ring rule.** The blue line is the kit Input's focus ring (the `primary` border). It shows only on a filter field with keyboard focus: just opened, or being typed in. A field that holds text but has lost focus has the plain border; a closed filter and the header row never carry a blue line. Lapis elsewhere is not a line: the agent's bot mark, a selected row's tint, "this tab".
+- **Colour and type.** No new colour. State colours keep their meanings: ochre waits and Staging, green connected, `danger` errors, lapis the agent.
+- **⌘F** (`FocusPanelFilter`, bound in the `ConnectionsPage`, `ExplorerTree`, `ScriptsTree` and `AgentPanel` contexts). Opens the panel's filter with focus in a left panel; selects its text when it is already open; keeps Find in results with a grid focused, and the SQL editor's find.
+- **Tree rows.** Tables and views are leaf rows: no caret, nothing to expand; schemas and groups still do. A table's columns are read in Table details, which is the place for columns and each column's Copy name.
 ## Connection tab bar
 
 (History: phase 21 replaced the connection tabs with the connection header

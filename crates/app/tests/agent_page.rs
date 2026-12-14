@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{Entity, Pixels, TestAppContext, Window, px};
+use gpui_kit::{Entity, TestAppContext, Window, px};
 use jnana::agent_steps::{AgentSteps, Entry, Told};
 use jnana_terminal::{RunBy, TerminalTab};
 use jnana_ui::{AgentTone, PaneLayout, Tone};
@@ -358,13 +358,14 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
         assert_eq!(w.find(format!("agent-entry-{rollback}")).label(), Some("Rolled back the open transaction"), "Jnana's rollback: {all:?}");
         assert!(has(w, "Rolled back"), "its state: {all:?}");
     });
-    // Both are changes.
-    ui.click(cx, "agent-filter-changes");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Changes");
+    // Phase 21b: the text filter keeps what its words say.
+    ui.click(cx, "agent-filter");
+    ui.type_text(cx, "rolled back");
     ui.look(cx, |w, _| {
-        assert!(w.try_find(format!("agent-entry-{commit}")).is_some() && w.try_find(format!("agent-entry-{rollback}")).is_some(), "Jnana's commit and rollback are changes: {:?}", labels(w));
+        assert!(w.try_find(format!("agent-entry-{rollback}")).is_some(), "Jnana's rollback matches: {:?}", labels(w));
+        assert!(w.try_find(format!("agent-entry-{commit}")).is_none(), "its commit doesn't: {:?}", labels(w));
     });
-    ui.click(cx, "agent-filter-all");
+    ui.press(cx, "escape");
     // The detail says who committed and why it didn't ask, and what the
     // agent was told.
     select(cx, commit);
@@ -377,18 +378,6 @@ fn jnanas_automatic_commit_and_rollback_are_its_own_rows(cx: &mut TestAppContext
     ui.look(cx, |w, _| {
         assert!(labels(w).iter().any(|l| l.contains("the connection's session ended: 3 row changes undone")), "why it rolled back: {:?}", labels(w));
     });
-}
-
-/// The four filters of the list (phase 20: segmented words), by their
-/// words, with their bounds.
-fn filter_bounds(w: &Window) -> Vec<(String, gpui_kit::Bounds<Pixels>)> {
-    ["all", "needs-you", "changes", "problems"]
-        .iter()
-        .map(|key| {
-            let f = w.find(format!("agent-filter-{key}"));
-            (f.label().unwrap_or_default().to_string(), f.bounds())
-        })
-        .collect()
 }
 
 /// 7. Narrow panels (QA at ~247 pt, the page as the panel opens, and ~370
@@ -440,29 +429,24 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
             for t in &times {
                 assert!(t.bounds().right() <= edge, "at {width}: a time ends inside the panel: {:?} vs {page:?}", t.bounds());
             }
-            // Counts: All's, and Problems' 1; none for the empty filters.
-            let filters = filter_bounds(w);
-            let said: Vec<&str> = filters.iter().map(|(l, _)| l.as_str()).collect();
-            assert_eq!(said, ["All, 6", "Needs you", "Changes", "Problems, 1"], "at {width}: All's count, then Problems'");
-            for (label, b) in &filters {
-                assert!(b.right() <= edge && b.left() >= page.left(), "at {width}: {label} shows whole: {b:?} vs {page:?}");
-            }
-            (width, filters)
+            // Phase 21b: the list's Filter (on the hold line) shows whole.
+            let b = w.find("agent-filter").bounds();
+            assert!(b.right() <= edge && b.left() >= page.left(), "at {width}: Filter shows whole: {b:?} vs {page:?}");
+            width
         })
     };
 
     // The panel as it opens (16.5 rem): the page is about 247 px wide.
-    let (narrow_width, narrow) = measure(&ui, cx);
+    let narrow_width = measure(&ui, cx);
     assert!((240. ..=255.).contains(&narrow_width), "the default page is QA's ~247: {narrow_width}");
-    // A click picks a filter: only the refused step under Problems.
-    ui.click(cx, "agent-filter-problems");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems");
+    // The text filter: only the refused step says "void".
+    ui.click(cx, "agent-filter");
+    ui.type_text(cx, "void");
     ui.look(cx, |w, _| {
-        assert_eq!(w.find("agent-filter-problems").selected(), Some(true), "Problems is in front");
         let shown_rows: Vec<usize> = (0..8).filter(|ix| w.try_find(format!("agent-entry-{ix}")).is_some()).collect();
         assert_eq!(shown_rows.len(), 1, "only the refused step: {shown_rows:?}");
     });
-    ui.click(cx, "agent-filter-all");
+    ui.press(cx, "escape");
 
     // A wider panel (~370 px page): a window opened with the sidebar the
     // user left wider (the split takes its width when it opens).
@@ -470,12 +454,8 @@ fn the_agent_page_fits_a_narrow_panel(cx: &mut TestAppContext) {
     // opens).
     cx.update(|cx| PaneLayout::update(cx, |l| l.set_sidebar_width(px(370.))));
     let wide = open_second_window(cx);
-    let (wide_width, wide_filters) = measure(&wide, cx);
+    let wide_width = measure(&wide, cx);
     assert!((365. ..=375.).contains(&wide_width), "the wider page is QA's ~370: {wide_width}");
-    // The filters keep their width at ~247 (words never cut).
-    for ((label, w370), (_, w247)) in wide_filters.iter().zip(&narrow) {
-        assert!((w370.size.width - w247.size.width).abs() < px(0.5), "{label} keeps its width: {w370:?} at {wide_width}, {w247:?} at {narrow_width}");
-    }
     cx.update(|cx| PaneLayout::update(cx, |l| *l = PaneLayout::default()));
 }
 

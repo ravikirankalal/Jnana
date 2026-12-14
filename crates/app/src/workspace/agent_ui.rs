@@ -16,7 +16,6 @@ use gpui_kit::AnimationExt as _;
 use gpui_kit::AppContext as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
@@ -28,7 +27,7 @@ use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, MarkKind, Stamp, StateMar
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
-use crate::agent_log::{self, Facts, Filter, Ink, Item, Line, State, Who};
+use crate::agent_log::{self, Facts, Ink, Item, Line, State, Who};
 use crate::agent_mode::AgentMode;
 use crate::agent_steps::{AgentSteps, Entry};
 use crate::agents::code::RunHeadFacts;
@@ -41,11 +40,10 @@ pub(super) enum Target {
     File(EntityId),
 }
 
-/// The panel's list state: the filter in front, the long runs the user
-/// unfolded, and an entry to bring into view on the next draw.
+/// The panel's list state: the long runs the user unfolded, and an entry
+/// to bring into view on the next draw.
 #[derive(Default)]
 pub(super) struct LogState {
-    pub filter: Filter,
     /// Code runs over 10 steps the user unfolded ("Show N more").
     pub runs_unfolded: HashSet<u64>,
     /// An entry to bring into view on the next draw (it was selected).
@@ -84,6 +82,8 @@ struct ListView {
     run_n: HashMap<usize, u32>,
     /// Each run's statements, in order: its head's step strip.
     strips: HashMap<u64, Vec<StripStep>>,
+    /// Phase 21b: the lines the text filter keeps (all of them without one).
+    matched: usize,
 }
 
 /// A statement of a run, as its head's strip shows it.
@@ -241,7 +241,7 @@ impl Workspace {
     pub(super) fn show_agent_step(&mut self, connection: Uuid, step: u32, window: &mut Window, cx: &mut Context<Self>) {
         let steps = AgentSteps::global(cx);
         let Some(ix) = steps.read(cx).step_entry(connection, step) else { return };
-        self.agent_log.filter = Filter::All;
+        self.show_every_agent_step(window, cx);
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         self.select_agent_entry(connection, ix, cx);
@@ -268,7 +268,7 @@ impl Workspace {
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
-            self.agent_log.filter = Filter::All;
+            self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
         }
         self.agent_list_focus.focus(window, cx);
@@ -285,7 +285,7 @@ impl Workspace {
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
-            self.agent_log.filter = Filter::All;
+            self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
             self.show_agent_entry_in_place(connection, ix, window, cx);
         }
@@ -373,16 +373,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The list's filter in front ("All", "Needs you", "Changes", "Problems").
-    pub fn agent_log_tab(&self) -> &'static str {
-        self.agent_log.filter.label()
+    /// A step brought forward from elsewhere (a strip, the pill, a
+    /// notification) must show: the panel's text filter clears.
+    pub(super) fn show_every_agent_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_filter.update(cx, |f, cx| f.clear(window, cx));
+    }
+
+    /// Phase 21b: the Agent panel's filter words, lowercase and trimmed.
+    pub(super) fn agent_filter_query(&self, cx: &App) -> String {
+        self.agent_filter.read(cx).input().read(cx).value().trim().to_lowercase()
     }
 
     /// The list for `connection`: each entry read once into its row, the
     /// waiting card's and the delete card's rows, the layout under the
     /// filter, and the runs' heads.
     fn agent_list(&self, connection: Uuid, cx: &App) -> ListView {
-        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new() } };
+        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new(), matched: 0 } };
         let (selected, entries) = {
             let record = steps.read(cx);
             (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
@@ -432,7 +438,14 @@ impl Workspace {
             },
             waiting.into_iter().chain(by_code),
         );
-        let items = agent_log::layout(&lines, self.agent_log.filter, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
+        // Phase 21b: the text filter (no tabs: always All).
+        let query = self.agent_filter_query(cx);
+        let shown: Vec<agent_log::Line> = if query.is_empty() {
+            lines.clone()
+        } else {
+            lines.iter().filter(|l| agent_log::matches_text(l, entries.get(l.ix).and_then(|e| e.sql.as_deref()), &query)).cloned().collect()
+        };
+        let items = agent_log::layout(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
         // Each run's statements in order, for its head's strip (ST21).
         let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
         for line in lines.iter().filter(|l| l.row.statement) {
@@ -444,7 +457,8 @@ impl Workspace {
             steps.sort_by_key(|s| (s.n, s.ix));
         }
         let run_n = placed.into_iter().map(|(ix, (_, n))| (ix, n)).collect();
-        ListView { lines, items, heads, extra, run_n, strips }
+        let matched = shown.len();
+        ListView { lines, items, heads, extra, run_n, strips, matched }
     }
 
     /// Each entry of the record, read once into what its row shows; the
@@ -598,7 +612,7 @@ impl Workspace {
     }
 
     /// A key on the focused list: ↑↓ select, ↵ show in terminal, Esc
-    /// clear, ←/→ the filter before or after.
+    /// clear.
     fn agent_list_key(&mut self, connection: Uuid, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         if e.keystroke.modifiers.modified() {
@@ -618,10 +632,7 @@ impl Workspace {
                 }
             }
             "escape" => self.clear_agent_selection(cx),
-            "left" | "right" => {
-                self.agent_log.filter = self.agent_log.filter.step(key == "right");
-                cx.notify();
-            }
+            // Phase 21b: ←/→ stepped the filter tabs, which went; free now.
             _ => return,
         }
         cx.stop_propagation();
@@ -639,10 +650,9 @@ impl Workspace {
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
-        let header = div().flex_none().child(self.render_agent_header(connection, &agent, cx));
-        let ListView { lines, items, heads, extra, run_n, strips } = self.agent_list(connection, cx);
-        let filter = self.agent_log.filter;
-        let counts = agent_log::counts(&lines);
+        let ListView { lines, items, heads, extra, run_n, strips, matched } = self.agent_list(connection, cx);
+        let query = self.agent_filter_query(cx);
+        let header = div().flex_none().child(self.render_agent_header(connection, &agent, (matched, lines.len()), cx));
 
         // Like a log: new rows come into view while the user is at the
         // bottom (or on first showing it); scrolled up to read, their
@@ -657,7 +667,6 @@ impl Workspace {
             scroll.scroll_to_item(row);
         }
 
-        let filters = self.render_agent_filters(filter, counts, cx);
         let (mut pieces, carries) = txn_pieces(&items, &lines);
         // ST27: the selected step's transaction lights in every run.
         if let Some(key) = selected.and_then(|ix| pieces.get(&ix)).and_then(|p| p.key.clone()) {
@@ -710,25 +719,29 @@ impl Workspace {
                 }
             }
         }
-        // ST9: only presence so far, or nothing; ST14: an empty filter.
+        // ST9: only presence so far, or nothing; 21b: nothing matches the
+        // filter's words.
         let only_quiet = lines.iter().all(|l| l.row.quiet);
-        let empty = if filter == Filter::All && only_quiet {
+        let empty = if query.is_empty() && only_quiet {
             Some(EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What an agent does on {name} shows here, one line per step.")))
         } else if rows.is_empty() {
-            let (title, text) = filter.empty_words();
-            Some(EmptyState::new("agent-none-here", AppIcon::Agent, title).description(text))
+            let typed = self.agent_filter.read(cx).input().read(cx).value().trim().to_string();
+            Some(EmptyState::new("agent-none-here", AppIcon::Agent, "Nothing matches").description(format!("No step matches “{typed}”. Esc clears the filter.")))
         } else {
             None
         };
         let me = cx.entity().downgrade();
+        let filter = self.agent_filter.clone();
         v_flex()
             .id("agent-page")
             .test_support()
+            // Phase 21b: ⌘F in the panel opens its filter.
+            .key_context(jnana_ui::actions::AGENT_PANEL_CONTEXT)
+            .on_action(move |_: &jnana_ui::actions::FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .child(filters)
             .child(
                 v_flex()
                     .id("agent-activity")
@@ -747,90 +760,6 @@ impl Workspace {
                     // panel's height.
                     .children(empty.map(|e| div().flex_none().w_full().pt_4().child(e))),
             )
-            .into_any_element()
-    }
-
-    /// All · Needs you · Changes · Problems as segmented words (canvas): the
-    /// front one on the selection fill, no blue; a count only above 0 (All
-    /// always), Needs you's in ochre.
-    fn render_agent_filters(&self, filter: Filter, counts: [usize; 4], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        // A narrow panel (phase 21, decision 16): All and Needs you stay,
-        // the others fold into a ▾ (which names the one in front, if it is
-        // folded).
-        let narrow = super::header_ui::narrow_panel(cx);
-        let shown = |f: Filter| !narrow || matches!(f, Filter::All | Filter::NeedsYou);
-        let folded: Vec<(Filter, usize)> = Filter::ALL.iter().copied().zip(counts).filter(|(f, _)| !shown(*f)).collect();
-        let more = (!folded.is_empty()).then(|| {
-            let ws = cx.entity().downgrade();
-            let front_folded = folded.iter().any(|(f, _)| *f == filter);
-            let folded = folded.clone();
-            Button::new("agent-filter-more")
-                .ghost()
-                .xsmall()
-                .when(front_folded, |b| b.label(filter.label()))
-                .dropdown_caret(true)
-                .accessibility_label("More filters")
-                .dropdown_menu(move |mut menu: gpui_kit::component::menu::PopupMenu, _, _| {
-                    for (f, n) in folded.iter().copied() {
-                        let ws = ws.clone();
-                        let label = if n > 0 { format!("{} {n}", f.label()) } else { f.label().to_string() };
-                        menu = menu.item(gpui_kit::component::menu::PopupMenuItem::new(label).checked(f == filter).on_click(move |_, _, cx| {
-                            _ = ws.update(cx, |this, cx| {
-                                this.agent_log.filter = f;
-                                cx.notify();
-                            });
-                        }));
-                    }
-                    menu
-                })
-        });
-        h_flex()
-            .id("agent-filter")
-            .test_support()
-            .flex_none()
-            .w_full()
-            // At the panel's opening width (~247 px) the four don't fit on
-            // one line: they wrap, whole, rather than run past the edge.
-            .flex_wrap()
-            .px_3()
-            .py_1p5()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(Filter::ALL.iter().zip(counts).filter(|(f, _)| shown(**f)).map(|(f, n)| {
-                let f = *f;
-                let front = f == filter;
-                let count = (n > 0 || f == Filter::All).then(|| {
-                    let ink = if f == Filter::NeedsYou && n > 0 { theme.warning } else { theme.muted_foreground };
-                    div().text_color(ink).child(n.to_string())
-                });
-                h_flex()
-                    .id(format!("agent-filter-{}", f.label().to_lowercase().replace(' ', "-")))
-                    .test_support()
-                    // "Problems, 1": the count is said too.
-                    .aria_label(match n {
-                        n if n > 0 || f == Filter::All => format!("{}, {n}", f.label()),
-                        _ => f.label().to_string(),
-                    })
-                    .aria_selected(front)
-                    .gap_1()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(if front { theme.foreground } else { theme.muted_foreground })
-                    .when(front, |d| d.bg(theme.muted).font_weight(FontWeight::MEDIUM))
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(f.label())
-                    .children(count)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.agent_log.filter = f;
-                        cx.notify();
-                    }))
-            }))
-            .children(more)
             .into_any_element()
     }
 

@@ -197,10 +197,6 @@ pub(crate) fn object_id(path: &[&str], name: &str) -> SharedString {
     format!("o{SEP}{}{SEP}{name}", joined(path)).into()
 }
 
-pub(crate) fn column_id(path: &[&str], table: &str, column: &str) -> SharedString {
-    format!("c{SEP}{}{SEP}{table}{SEP}{column}", joined(path)).into()
-}
-
 pub(crate) fn placeholder_id(parent: &str) -> SharedString {
     format!("p{SEP}{parent}").into()
 }
@@ -400,10 +396,8 @@ mod tests {
         // levels were declared (expansion, favorites and goldens keep).
         assert_eq!(container_id(&["shop"]).as_ref(), "s\u{1f}shop");
         assert_eq!(object_id(&["shop"], "orders").as_ref(), "o\u{1f}shop\u{1f}orders");
-        assert_eq!(column_id(&["shop"], "orders", "id").as_ref(), "c\u{1f}shop\u{1f}orders\u{1f}id");
         assert_ne!(container_id(&["a"]), object_id(&["a"], ""));
         assert_ne!(object_id(&["a.b"], "c"), object_id(&["a"], "b.c"));
-        assert_ne!(column_id(&["s"], "t", "c"), placeholder_id(&object_id(&["s"], "t")));
     }
 
     #[test]
@@ -417,25 +411,22 @@ mod tests {
         assert!(!is_often_node(&object_id(&["u"], "x")));
         assert_eq!(canonical_id(&often), table);
         assert_eq!(object_of(&often), Some(("shop".into(), "orders".into())));
-        assert_eq!(canonical_id(&often_id(&column_id(&["shop"], "orders", "id"))), column_id(&["shop"], "orders", "id"));
     }
 
     #[test]
     fn favorite_ids_are_their_own_and_map_back() {
         let table = object_id(&["shop"], "orders");
         let fav = favorite_id(&table);
-        let fav_column = favorite_id(&column_id(&["shop"], "orders", "id"));
         // Distinct from everything under the schema, and from the folder.
-        for other in [&table, &container_id(&["shop"]), &column_id(&["shop"], "orders", "id"), &favorites_id(), &container_id(&["f"])] {
+        for other in [&table, &container_id(&["shop"]), &favorites_id(), &container_id(&["f"])] {
             assert_ne!(&fav, other);
         }
-        assert!(is_favorite_node(&fav) && is_favorite_node(&fav_column));
+        assert!(is_favorite_node(&fav));
         assert!(!is_favorite_node(&table) && !is_favorite_node(&favorites_id()) && !is_favorite_node(&container_id(&["f"])));
         assert!(!is_favorite_node(&object_id(&["f"], "x")));
-        // Both map to the same columns cache key and object.
+        // Both map to the same object.
         assert_eq!(canonical_id(&fav), table);
         assert_eq!(canonical_id(&table), table);
-        assert_eq!(canonical_id(&fav_column), column_id(&["shop"], "orders", "id"));
         assert_eq!(object_of(&fav), Some(("shop".into(), "orders".into())));
         assert_eq!(object_of(&table), object_of(&fav));
         assert_eq!(object_of(&container_id(&["shop"])), None);

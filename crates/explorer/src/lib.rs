@@ -1,7 +1,8 @@
 //! The sidebar: the schema tree of the active connection in sections —
 //! Often used (the tables its queries use most, from History), Favorites
 //! (when it has favorites), then the schemas (or object types, per Group and sort) →
-//! tables and views → columns.
+//! tables and views. Tables and views are leaf rows (phase 21b): their
+//! columns are in Table details, where each has Copy name.
 //! Connections are tabs in the window's title bar; with none open the sidebar
 //! says where to open one.
 //!
@@ -25,9 +26,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     spinner::Spinner,
@@ -38,13 +39,12 @@ use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     EventEmitter, Global, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StyledText, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, relative, rems,
+    WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
-use jnana_db::{ColumnInfo, DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}};
+use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
+use jnana_ui::{AppIcon, AppPrefs, PanelBar, PanelFilter, Shortcut, actions::{FocusPanelFilter, OpenPalette, RefreshSidebar, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
-use jnana_db::MetaRequest;
 use uuid::Uuid;
 
 pub use inspector::{InspectedObject, Inspector};
@@ -68,6 +68,10 @@ actions!(
 
 /// Key context of the schema tree.
 pub const TREE_CONTEXT: &str = "ExplorerTree";
+
+/// The Database panel's body while its connection isn't connected (phase
+/// 21b): the state and Connect are the connection header's.
+pub const NOT_CONNECTED: &str = "Tables show here once connected.";
 
 /// Rows a preview query fetches.
 const PREVIEW_LIMIT: usize = 100;
@@ -94,12 +98,6 @@ pub fn init(cx: &mut App) {
     connections::bind_keys(cx);
 }
 
-enum Columns {
-    Loading(#[allow(dead_code)] Task<()>),
-    Ready(Arc<Vec<ColumnInfo>>),
-    Failed(SharedString),
-}
-
 /// What the explorer knows about one connection's schema.
 #[derive(Default)]
 struct SchemaView {
@@ -111,7 +109,6 @@ struct SchemaView {
     /// The catalog is reading the objects.
     loading: bool,
     error: Option<SharedString>,
-    columns: HashMap<SharedString, Columns>,
     expanded: HashSet<SharedString>,
     /// The session's current schema `groups` were built with (listed first).
     current_schema: Option<String>,
@@ -138,13 +135,14 @@ enum Node {
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
     /// not judged while loading.
     Absent { kind: ObjectKind, missing: bool },
-    Column { meta: SharedString, primary_key: bool },
-    Note { error: bool },
 }
 
 pub struct Explorer {
     connections: Entity<ConnectionRegistry>,
     filter: Entity<InputState>,
+    /// The PanelBar's filter (phase 21b): the field shows after Filter or
+    /// ⌘F, and while it holds text.
+    panel_filter: Entity<PanelFilter>,
     query: Query,
     tree: Entity<TreeState>,
     views: HashMap<Uuid, SchemaView>,
@@ -185,6 +183,13 @@ impl Explorer {
         let catalog = SchemaCatalog::global(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter, or ? to search"));
         let tree = cx.new(|cx| TreeState::new(cx));
+        // Esc in the field folds it and gives focus back to the tree.
+        let tree_weak = tree.downgrade();
+        let panel_filter = cx.new(|cx| {
+            let mut f = PanelFilter::new(filter.clone(), window, cx);
+            f.on_fold(move |window, cx| _ = tree_weak.update(cx, |t, cx| t.focus(window, cx)));
+            f
+        });
         let subscriptions = vec![
             cx.subscribe(&connections, Self::on_connections_event),
             cx.subscribe(&catalog, Self::on_catalog_event),
@@ -203,6 +208,8 @@ impl Explorer {
                 }
             }),
             cx.subscribe(&tree, Self::on_tree_event),
+            // The field opens or folds: the bar redraws.
+            cx.observe(&panel_filter, |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     // "?" in an empty filter hands over to the command palette,
@@ -228,6 +235,7 @@ impl Explorer {
         let mut this = Self {
             connections,
             filter,
+            panel_filter,
             query: Query::default(),
             tree,
             views: HashMap::new(),
@@ -439,14 +447,9 @@ impl Explorer {
                 }
                 cx.notify();
             }
-            RegistryEvent::ActiveChanged(id) => {
+            RegistryEvent::ActiveChanged(_) => {
                 self.ensure_loaded(cx);
                 self.rebuild(cx);
-                // Objects loaded while it was in the background dropped the
-                // columns of its open tables: read them again.
-                if let Some(id) = *id {
-                    self.reload_expanded_columns(id, cx);
-                }
             }
             // The session's schema leads the tree and opens.
             RegistryEvent::SessionSchemaChanged(id) => {
@@ -476,7 +479,6 @@ impl Explorer {
         self.sync_view(connection, cx);
         if self.active(cx) == Some(connection) {
             self.rebuild(cx);
-            self.reload_expanded_columns(connection, cx);
         }
         cx.notify();
     }
@@ -495,7 +497,7 @@ impl Explorer {
     }
 
     /// Takes `id`'s state from the catalog: loading, the error, and a new
-    /// snapshot (grouped again; the columns of open tables read again).
+    /// snapshot (grouped again).
     fn sync_view(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(server) = self.server(id, cx) else {
             if let Some(entry) = self.catalog.read(cx).get(id).cloned() {
@@ -524,8 +526,6 @@ impl Explorer {
         };
         match entry.snapshot {
             Some(snapshot) if !view.snapshot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &snapshot)) => {
-                // New objects: columns of open tables are read again.
-                view.columns.clear();
                 Self::apply_snapshot(view, snapshot, &server, current, prefs);
             }
             Some(_) => {}
@@ -598,27 +598,9 @@ impl Explorer {
         view.snapshot = Some(snapshot);
     }
 
-    /// After a reload, tables that were open fetch their columns again.
-    fn reload_expanded_columns(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(view) = self.views.get(&id) else { return };
-        let open: Vec<SharedString> = view
-            .expanded
-            .iter()
-            .filter(|node| matches!(self.nodes.get(*node), Some(Node::Object { .. })))
-            .filter(|node| !view.columns.contains_key(&model::canonical_id(node)))
-            .cloned()
-            .collect();
-        for node in open {
-            self.load_columns(node, cx);
-        }
-        if self.views.get(&id).is_some_and(|v| v.columns.values().any(|c| matches!(c, Columns::Loading(_)))) {
-            self.rebuild(cx);
-        }
-    }
-
     /// For headless tests: the tree's rows as listed, two spaces per level,
     /// a section with its count ("public · 2 objects"), a favorite the
-    /// schema lacks with " · missing", a column with its type.
+    /// schema lacks with " · missing".
     #[cfg(any(test, feature = "test-support"))]
     pub fn rows(&self, cx: &App) -> Vec<String> {
         let tree = self.tree.read(cx);
@@ -627,13 +609,9 @@ impl Explorer {
             .map(|e| {
                 let item = e.item();
                 let meta = match self.nodes.get(&item.id) {
-                    Some(
-                        Node::Schema { meta }
-                        | Node::KindGroup { meta }
-                        | Node::Favorites { meta }
-                        | Node::Often { meta }
-                        | Node::Column { meta, .. },
-                    ) => format!(" · {meta}"),
+                    Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta }) => {
+                        format!(" · {meta}")
+                    }
                     Some(Node::Absent { missing: true, .. }) => " · missing".into(),
                     _ => String::new(),
                 };
@@ -649,12 +627,23 @@ impl Explorer {
         (0..).map_while(|ix| tree.entry(ix)).find(|e| e.item().label.as_ref() == label).map(|e| e.item().id.clone())
     }
 
-    /// For headless tests: opens or closes the row `label`, as its caret does.
+    /// For headless tests: opens or closes the section `label`, as its
+    /// chevron does (tables and views are leaves: nothing happens).
     #[cfg(any(test, feature = "test-support"))]
     pub fn toggle_row(&mut self, label: &str, cx: &mut Context<Self>) {
         if let Some(node) = self.node_of(label, cx) {
             self.toggle(&node, cx);
         }
+    }
+
+    /// Whether there are tables to filter: the active connection is
+    /// connected, or lost with its tables kept. Filter and ⌘F work only
+    /// then.
+    fn filterable(&self, cx: &App) -> bool {
+        self.active(cx).is_some_and(|id| {
+            let status = self.connections.read(cx).status(id);
+            status == ConnStatus::Connected || (status == ConnStatus::Connecting && self.lost.contains(&id))
+        })
     }
 
     /// Whether the active connection's tables are loading (the sidebar's
@@ -663,12 +652,11 @@ impl Explorer {
         self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.loading)
     }
 
-    /// Reloads the active connection's tables and row estimates, and the
-    /// columns of open tables (the sidebar's refresh, ⌘R, F5).
+    /// Reloads the active connection's tables and row estimates (the
+    /// sidebar's refresh, ⌘R, F5).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.active(cx) else { return };
         if let Some(view) = self.views.get_mut(&id) {
-            view.columns.clear();
             view.error = None;
         }
         self.catalog.update(cx, |c, cx| c.reload(id, cx));
@@ -684,9 +672,6 @@ impl Explorer {
             TreeEvent::Expanded(node) => {
                 view.expanded.insert(node.clone());
                 view.collapsed_while_filtering.remove(node);
-                if matches!(self.nodes.get(node), Some(Node::Object { .. })) {
-                    self.load_columns(node.clone(), cx);
-                }
                 self.rebuild(cx);
             }
             TreeEvent::Collapsed(node) => {
@@ -699,12 +684,14 @@ impl Explorer {
         }
     }
 
-    /// Expands or collapses a node through the model (the tree's own toggle
-    /// is private), loading columns when a table opens.
+    /// Expands or collapses a section through the model (the tree's own
+    /// toggle is private). Tables and views are leaves: nothing to open.
     fn toggle(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let filtering = !self.query.is_empty();
-        let kind = self.nodes.get(node).cloned();
-        let is_schema = kind.as_ref().is_some_and(Node::is_section);
+        let Some(is_schema) = self.nodes.get(node).map(Node::is_section) else { return };
+        if !is_schema {
+            return;
+        }
         let Some(id) = self.active(cx) else { return };
         let Some(view) = self.views.get_mut(&id) else { return };
         let filtered_schema = filtering && is_schema;
@@ -713,7 +700,6 @@ impl Explorer {
         } else {
             view.expanded.contains(node)
         };
-        let mut load = false;
         if expanded {
             if filtered_schema {
                 view.collapsed_while_filtering.insert(node.clone());
@@ -723,10 +709,6 @@ impl Explorer {
         } else {
             view.expanded.insert(node.clone());
             view.collapsed_while_filtering.remove(node);
-            load = matches!(kind, Some(Node::Object { .. }));
-        }
-        if load {
-            self.load_columns(node.clone(), cx);
         }
         self.rebuild(cx);
     }
@@ -736,33 +718,6 @@ impl Explorer {
         let id = self.active(cx)?;
         let snapshot = self.views.get(&id)?.snapshot.as_ref()?;
         Some((id, snapshot.objects.get(*index)?.clone()))
-    }
-
-    fn load_columns(&mut self, node: SharedString, cx: &mut Context<Self>) {
-        let Some((id, obj)) = self.object(&node, cx) else { return };
-        // The metadata lane (a fake one in headless tests).
-        let Some(conn) = self.connections.read(cx).metadata(id) else { return };
-        let Some(view) = self.views.get_mut(&id) else { return };
-        // Shared by the object's rows under its schema and under Favorites.
-        let key = model::canonical_id(&node);
-        if matches!(view.columns.get(&key), Some(Columns::Ready(_) | Columns::Loading(_))) {
-            return;
-        }
-        let cache_key = key.clone();
-        let ticket = conn.list_columns(&obj.schema, &obj.name, MetaRequest::soon());
-        let task = cx.spawn(async move |this, cx| {
-            let result = ticket.await;
-            _ = this.update(cx, |this, cx| {
-                let Some(view) = this.views.get_mut(&id) else { return };
-                let state = match result {
-                    Ok(cols) => Columns::Ready(cols),
-                    Err(e) => Columns::Failed(format!("Couldn’t load columns: {e}").into()),
-                };
-                view.columns.insert(cache_key, state);
-                this.rebuild(cx);
-            });
-        });
-        view.columns.insert(key, Columns::Loading(task));
     }
 
     /// Rebuilds the tree items from the model. Runs on data, filter or
@@ -804,7 +759,7 @@ impl Explorer {
                 let meta: SharedString = model::object_count(hits.len(), group.objects.len(), filtering).into();
                 nodes.insert(sid.clone(), if group.kind.is_some() { Node::KindGroup { meta } } else { Node::Schema { meta } });
                 let children: Vec<TreeItem> = if expanded {
-                    hits.iter().map(|&ix| object_item(view, &objects[ix], ix, Place::Section, &mut nodes)).collect()
+                    hits.iter().map(|&ix| object_item(&objects[ix], ix, Place::Section, &mut nodes)).collect()
                 } else {
                     vec![collapsed_child(&sid)]
                 };
@@ -861,7 +816,7 @@ impl Explorer {
                     obj.name
                 }
             }
-            Some(Node::Schema { .. } | Node::Column { .. }) => node_label(node).unwrap_or_default(),
+            Some(Node::Schema { .. }) => node_label(node).unwrap_or_default(),
             _ => return,
         };
         if !text.is_empty() {
@@ -920,14 +875,13 @@ impl Explorer {
     }
 
     /// Why the active connection has no tables to show, with the way back
-    /// (board `ConnRefusedClean`): "Not answering" in ochre (red for a
-    /// refused password), the plain cause, what the system said with when
-    /// it was tried, then Try again and Edit connection….
+    /// (board `ConnRefusedClean`): the plain cause, what the system said
+    /// with when it was tried, then Try again and Edit connection…. The
+    /// state words ("Can't connect") are the connection header's line 2
+    /// (phase 21b).
     fn render_connection_problem(&self, id: Uuid, error: SharedString, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let state = jnana_ui::status::ConnState::Failed(error.to_string());
-        let color = state.text_color(cx);
         let trouble = failure::trouble_of(&error);
         let profile = self.connections.read(cx).profile(id).cloned();
         let target = profile.as_ref().and_then(|p| p.reach_target());
@@ -958,14 +912,6 @@ impl Explorer {
             .py_2()
             .gap_2()
             .items_start()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .child(div().flex_none().size(rems(0.5)).rounded_full().bg(color))
-                    .child(div().text_color(color).child(state.words())),
-            )
             .child(
                 v_flex()
                     .gap_1()
@@ -1047,34 +993,13 @@ impl Explorer {
         let Some(id) = connections.active() else {
             return self.render_no_connection(cx);
         };
+        // Not connected, or connecting: the connection header's line 2 says
+        // so and has Connect (phase 21b); the panel says what it will show.
         match connections.status(id) {
-            ConnStatus::Idle => {
-                let conns = self.connections.clone();
-                return v_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(message("Not connected".into()))
-                    .child(
-                        div().px_2().child(
-                            Button::new("explorer-connect")
-                                .outline()
-                                .small()
-                                .label("Connect")
-                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.set_active(id, cx))),
-                        ),
-                    )
-                    .into_any_element();
-            }
             // While a lost session reconnects, keep showing its tables.
             ConnStatus::Connecting if self.lost.contains(&id) => {}
-            ConnStatus::Connecting => {
-                return h_flex()
-                    .px_2()
-                    .py_2()
-                    .gap_2()
-                    .child(Spinner::new().xsmall())
-                    .child(div().text_sm().text_color(muted).child("Connecting…"))
-                    .into_any_element();
+            ConnStatus::Idle | ConnStatus::Connecting => {
+                return message(NOT_CONNECTED.into()).into_any_element();
             }
             ConnStatus::Failed(e) => return self.render_connection_problem(id, e.into(), cx),
             ConnStatus::Connected => {}
@@ -1144,9 +1069,18 @@ impl Explorer {
         let weak = cx.weak_entity();
         let tree = self.tree.clone();
         let menu_weak = weak.clone();
+        let filter = self.panel_filter.clone();
+        let filterable = weak.clone();
         div()
             .key_context(TREE_CONTEXT)
             .size_full()
+            // ⌘F in the tree opens the Database filter (phase 21b), as its
+            // Filter button does: not while that rests disabled.
+            .on_action(move |_: &FocusPanelFilter, window, cx| {
+                if filterable.upgrade().is_some_and(|e| e.read(cx).filterable(cx)) {
+                    filter.update(cx, |f, cx| f.show(window, cx));
+                }
+            })
             .on_action(cx.listener(Self::on_preview_rows))
             .on_action(cx.listener(Self::on_copy_name))
             .on_action(cx.listener(Self::on_copy_qualified))
@@ -1159,16 +1093,14 @@ impl Explorer {
             )
     }
 
-    /// The Group and sort menu beside the filter.
-    fn render_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Group and sort menu, in the PanelBar after Filter.
+    fn render_group_menu(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = Self::sidebar_prefs(cx);
         let weak = cx.weak_entity();
         let level = self.container_level(cx);
-        Button::new("explorer-group-sort")
-            .ghost()
-            .small()
-            .icon(AppIcon::GroupSort)
+        jnana_ui::bar_icon_button("explorer-group-sort", AppIcon::GroupSort)
             .tooltip("Group and sort")
+            .disabled(disabled)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let choice = |label: &'static str, checked: bool, edit: fn(&mut SidebarPrefs)| {
                     let weak = weak.clone();
@@ -1191,44 +1123,38 @@ impl Explorer {
 }
 
 impl Render for Explorer {
-    /// The schema tree of the active connection, under its filter. The
-    /// connections themselves are tabs in the window's title bar.
+    /// The panel's bar (phase 21b: "Database", then Filter, Group and sort,
+    /// Refresh; the connection header names the connection), then the
+    /// schema tree of the active connection.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active(cx);
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
-        let group_menu = active.is_some().then(|| self.render_group_menu(cx).into_any_element());
+        let connected = self.filterable(cx);
+        // Ids: explorer-name, explorer-filter (the button), explorer-field.
+        let mut bar = PanelBar::new("explorer", "Database", &self.panel_filter).filter_disabled(!connected);
+        if active.is_some() {
+            bar = bar.action(self.render_group_menu(!connected, cx));
+        }
+        // Refresh, as ⌘R and F5 (the workspace's RefreshSidebar); not while
+        // there is nothing to reload.
+        if connected {
+            let refreshing = self.is_refreshing(cx);
+            bar = bar.action(
+                jnana_ui::bar_icon_button("sidebar-refresh", AppIcon::Refresh)
+                    .tooltip_with_action("Refresh", &RefreshSidebar, None)
+                    .loading(refreshing)
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(RefreshSidebar), cx)),
+            );
+        }
         let theme = cx.theme();
         v_flex()
             .size_full()
             .min_h_0()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .when(active.is_some(), |this| {
-                this.child(
-                    // The height of the query-tab row beside it, with the same
-                    // hairline, so the two read as one header band.
-                    h_flex()
-                        .flex_none()
-                        .h(jnana_ui::BAR_HEIGHT)
-                        .gap_1()
-                        .pl(rems(0.5))
-                        .pr(rems(0.375))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.filter)
-                                    .id("explorer-filter")
-                                    .small()
-                                    .cleanable(true)
-                                    .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
-                            ),
-                        )
-                        .children(group_menu),
-                )
-            })
+            .child(bar)
             .children(notice)
             .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
     }
@@ -1262,53 +1188,22 @@ pub(crate) enum Place {
 }
 
 /// The tree item of a table or view, under its schema or under Favorites or
-/// Often used: there it has ids of its own (it expands and selects on its
-/// own) and reads the same columns cache.
-fn object_item(
-    view: &SchemaView,
-    obj: &DbObject,
-    index: usize,
-    under: Place,
-    nodes: &mut HashMap<SharedString, Node>,
-) -> TreeItem {
+/// Often used: there it has an id of its own (it selects on its own). A
+/// leaf (phase 21b): its columns are in Table details.
+fn object_item(obj: &DbObject, index: usize, under: Place, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
     let key = model::object_id(&[&obj.schema], &obj.name);
-    let place = |id: SharedString| match under {
-        Place::Section => id,
-        Place::Favorites => model::favorite_id(&id),
-        Place::Often(_) => model::often_id(&id),
+    let oid = match under {
+        Place::Section => key,
+        Place::Favorites => model::favorite_id(&key),
+        Place::Often(_) => model::often_id(&key),
     };
-    let oid = place(key.clone());
     let meta: SharedString = match (under, obj.kind) {
         (Place::Often(uses), _) => fmt::count(uses).into(),
         (_, ObjectKind::Table) => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
         (_, kind) => kind.label().into(),
     };
     nodes.insert(oid.clone(), Node::Object { index, kind: obj.kind, meta });
-    let expanded = view.expanded.contains(&oid);
-    let children: Vec<TreeItem> = if !expanded {
-        vec![collapsed_child(&oid)]
-    } else {
-        let note = |text: SharedString, error: bool, nodes: &mut HashMap<SharedString, Node>| {
-            let id = model::placeholder_id(&oid);
-            nodes.insert(id.clone(), Node::Note { error });
-            vec![TreeItem::new(id, text).disabled(true)]
-        };
-        match view.columns.get(&key) {
-            Some(Columns::Ready(cols)) if cols.is_empty() => note("No columns".into(), false, nodes),
-            Some(Columns::Ready(cols)) => cols
-                .iter()
-                .map(|c| {
-                    let id = place(model::column_id(&[&obj.schema], &obj.name, &c.name));
-                    let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
-                    nodes.insert(id.clone(), Node::Column { meta: meta.into(), primary_key: c.primary_key });
-                    TreeItem::new(id, c.name.clone())
-                })
-                .collect(),
-            Some(Columns::Failed(e)) => note(e.clone(), true, nodes),
-            Some(Columns::Loading(_)) | None => note("Loading columns…".into(), false, nodes),
-        }
-    };
-    TreeItem::new(oid, obj.name.clone()).expanded(expanded).children(children)
+    TreeItem::new(oid, obj.name.clone())
 }
 
 /// The label part of a node id, for nodes whose label is their name.
@@ -1433,8 +1328,8 @@ fn render_section(
         )
 }
 
-/// One row of the tree: a section header, a table or view (with its "⋯"
-/// menu on hover), a column, or a note.
+/// One row of the tree: a section header, or a table or view (a leaf, with
+/// its "⋯" menu on hover).
 fn render_row(
     explorer: &WeakEntity<Explorer>,
     tree: &Entity<TreeState>,
@@ -1461,9 +1356,8 @@ fn render_row(
         return render_section(explorer, entry, section, selected, cx);
     }
     let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
-    // Rows sit under their section header; columns one step further in.
+    // Rows sit under their section header.
     let depth = entry.depth().saturating_sub(1) as f32;
     let is_object = matches!(node, Some(Node::Object { .. }));
     // A favorite the loaded schema lacks: selectable, but nothing to open.
@@ -1476,54 +1370,34 @@ fn render_row(
         && (model::is_favorite_node(&item.id)
             || model::is_often_node(&item.id)
             || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
-    let toggle = explorer.clone();
-    let toggle_id = item.id.clone();
-    let caret = div()
-        .id(ElementId::Name(format!("explorer-caret-{}", item.id).into()))
-        .flex_none()
-        .w(rems(0.75))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(is_object, |this| {
-            // Tables expand from the caret (or the arrow keys); a click on the
-            // row only selects, so a double-click can preview without toggling.
-            this.on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                _ = toggle.update(cx, |this, cx| this.toggle(&toggle_id, cx));
-            })
-        })
-        .when(entry.is_folder(), |this| {
-            this.child(
-                Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .xsmall()
-                    .text_color(muted),
-            )
-        });
-    let (meta, is_column, error) = match &node {
+    // The caret's column: a chevron on a folder, left empty on a leaf (a
+    // table or view, phase 21b), so the icons keep their place.
+    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
+        this.child(
+            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                .xsmall()
+                .text_color(muted),
+        )
+    });
+    let meta = match &node {
         Some(
             Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta } | Node::Object { meta, .. },
-        ) => (Some(meta.clone()), false, false),
-        Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
-        Some(Node::Note { error }) => (None, false, *error),
-        Some(Node::Absent { .. }) | None => (None, false, false),
+        ) => Some(meta.clone()),
+        Some(Node::Absent { .. }) | None => None,
     };
-    // What the row is, at a glance. Columns carry a type name instead of an
-    // icon, so the only mark at that level is the key of a primary key.
+    // What the row is, at a glance.
     let kind_icon = match &node {
         Some(Node::Schema { .. }) if entry.is_expanded() => Some(AppIcon::SchemaOpen),
         Some(Node::Schema { .. }) => Some(AppIcon::Schema),
         Some(Node::Favorites { .. }) => Some(AppIcon::Favorited),
         Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
-        Some(Node::Column { primary_key: true, .. }) => Some(AppIcon::PrimaryKey),
-        Some(Node::Note { error: true }) => Some(AppIcon::Error),
         _ => None,
     };
     // A fixed slot the width of the icon: names stay on one spine per level
     // whether or not the row has an icon.
     let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(
         kind_icon,
-        |this, icon| this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted })),
+        |this, icon| this.child(Icon::new(icon).small().text_color(muted)),
     );
     // Names are often cut off at sidebar width: the tooltip has the full name
     // and what the row's trailing text abbreviates.
@@ -1535,7 +1409,6 @@ fn render_row(
             Some(format!("{label} · table · {meta} rows").into())
         }
         Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
-        Some(Node::Column { meta, .. }) => Some(format!("{label} · {meta}").into()),
         _ => None,
     };
     let group = SharedString::from(format!("explorer-row-{}", item.id));
@@ -1546,13 +1419,7 @@ fn render_row(
         div()
             .text_xs()
             .text_color(muted)
-            .map(|this| {
-                if is_column {
-                    this.flex_1().min_w_0().truncate().text_right().font_family(mono.clone())
-                } else {
-                    this.flex_none()
-                }
-            })
+            .flex_none()
             .when(more.is_some(), |this| {
                 this.when(menu_open, |this| this.opacity(0.)).group_hover(group.clone(), |s| s.opacity(0.))
             })
@@ -1604,12 +1471,8 @@ fn render_row(
                         })
                         .min_w_0()
                         .truncate()
-                        // A column keeps its name and lets a long type truncate
-                        // instead; tables and schemas truncate their name.
-                        .map(|this| if is_column { this.flex_none().max_w(relative(0.7)) } else { this.flex_1() })
-                        .when(is_column, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
-                        .when(error, |this| this.text_color(theme.danger))
-                        .when(missing || matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
+                        .flex_1()
+                        .when(missing, |this| this.text_color(muted))
                         .map(|this| {
                             if schema_hint {
                                 // One run of text, so a narrow sidebar cuts the
@@ -1764,7 +1627,6 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
                 None => menu,
             }
         }
-        Some(Node::Column { .. }) => menu.item(item("Copy name", |this, node, cx| this.copy(node, false, cx))),
         _ => menu,
     }
 }

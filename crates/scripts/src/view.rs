@@ -167,6 +167,8 @@ pub struct ScriptsView {
     scripts: Entity<Scripts>,
     connection: Option<Uuid>,
     filter: Entity<InputState>,
+    /// Whether the filter field shows in the PanelBar (phase 21b).
+    panel_filter: Entity<jnana_ui::PanelFilter>,
     query: String,
     tree: Entity<TreeState>,
     states: HashMap<Uuid, ConnState>,
@@ -217,7 +219,11 @@ impl ScriptsView {
         let scripts = Scripts::global(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files and queries"));
         let tree = cx.new(|cx| TreeState::new(cx));
+        let panel_filter = cx.new(|cx| jnana_ui::PanelFilter::new(filter.clone(), window, cx));
+        let tree_weak = tree.downgrade();
+        panel_filter.update(cx, |f, _| f.on_fold(move |window, cx| _ = tree_weak.update(cx, |t, cx| t.focus(window, cx))));
         let subscriptions = vec![
+            cx.observe(&panel_filter, |_, _, cx| cx.notify()),
             cx.subscribe(&scripts, Self::on_scripts_event),
             cx.subscribe(&tree, |this, _, event, cx| this.on_tree_event(event, cx)),
             cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
@@ -236,6 +242,7 @@ impl ScriptsView {
             scripts,
             connection,
             filter,
+            panel_filter,
             query: String::new(),
             tree,
             states: HashMap::new(),
@@ -415,9 +422,9 @@ impl ScriptsView {
         .detach();
     }
 
-    /// Focuses the filter.
+    /// Shows the filter field and focuses it (Filter, ⌘F).
     pub fn focus_filter(&self, window: &mut Window, cx: &mut App) {
-        self.filter.read(cx).focus_handle(cx).focus(window, cx);
+        self.panel_filter.update(cx, |f, cx| f.show(window, cx));
     }
 
     // ---------------------------------------------------------------------
@@ -568,16 +575,15 @@ impl ScriptsView {
         if let Some(conn) = self.connection {
             let scripts = self.scripts.read(cx);
             let folders = scripts.folders(conn);
-            let conn_name = scripts.connection_name(conn);
-            let root_meta: SharedString = paths::middle_ellipsis(&paths::display_path(&scripts.root()), ROOT_META_CHARS).into();
             let state = self.states.entry(conn).or_default();
             let filtering = !self.query.is_empty();
             for folder in folders {
                 let path = folder.path().to_path_buf();
                 let rid = root_id(&path);
-                let (label, meta): (SharedString, SharedString) = if folder.is_jnana() {
-                    (conn_name.clone().into(), root_meta.clone())
-                } else {
+                // Phase 21b: every folder group, Jnana's own included, by its
+                // folder name, its parent path as meta (the connection header
+                // names the connection).
+                let (label, meta): (SharedString, SharedString) = {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
                     let parent = path.parent().map(paths::display_path).unwrap_or_default();
                     (name.into(), paths::middle_ellipsis(&parent, ROOT_META_CHARS).into())
@@ -1082,72 +1088,26 @@ impl ScriptsView {
     // Rendering
     // ---------------------------------------------------------------------
 
+    /// Phase 21b: the PanelBar row: "Scripts", then Filter, Add folder…,
+    /// Refresh. The connection header above names the connection.
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let name = self.connection.map(|c| self.scripts.read(cx).connection_name(c));
         let has_conn = self.connection.is_some();
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .justify_between()
-            .gap_2()
-            .pl(rems(0.75))
-            .pr(rems(0.25))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .items_baseline()
-                    .gap(rems(0.375))
-                    .min_w_0()
-                    .child(div().flex_none().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Scripts"))
-                    .when_some(name, |this, name| {
-                        this.child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(name))
-                    }),
-            )
-            .when(has_conn, |this| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .gap(rems(0.125))
-                        .child(
-                            Button::new("scripts-add-folder")
-                                .ghost()
-                                .small()
-                                .icon(AppIcon::Add)
-                                .tooltip("Add folder…")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
-                        )
-                        .child(
-                            Button::new("scripts-refresh")
-                                .ghost()
-                                .small()
-                                .icon(AppIcon::Refresh)
-                                .loading(self.refreshing)
-                                .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                        ),
+        let mut bar = jnana_ui::PanelBar::new("scripts", "Scripts", &self.panel_filter).filter_disabled(!has_conn);
+        if has_conn {
+            bar = bar
+                .action(
+                    jnana_ui::bar_icon_button("scripts-add-folder", AppIcon::Add)
+                        .tooltip("Add folder…")
+                        .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
                 )
-            })
-    }
-
-    fn render_filter(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .px(rems(0.5))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.filter)
-                        .id("scripts-filter")
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
-                ),
-            )
+                .action(
+                    jnana_ui::bar_icon_button("scripts-refresh", AppIcon::Refresh)
+                        .loading(self.refreshing)
+                        .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                );
+        }
+        bar
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1220,7 +1180,6 @@ impl ScriptsView {
 impl Render for ScriptsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.render_header(cx).into_any_element();
-        let filter = self.connection.is_some().then(|| self.render_filter(cx).into_any_element());
         let body = self.render_body(cx);
         let theme = cx.theme();
         v_flex()
@@ -1228,8 +1187,13 @@ impl Render for ScriptsView {
             .min_h_0()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
+            // ⌘F in the tree (ScriptsTree) opens the filter.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::FocusPanelFilter, window, cx| {
+                if this.connection.is_some() {
+                    this.focus_filter(window, cx);
+                }
+            }))
             .child(header)
-            .children(filter)
             .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
     }
 }
@@ -1392,6 +1356,7 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
         }
         _ => (SharedString::default(), Target::Folder(PathBuf::new())),
     };
+    let jnana_root = matches!(target, Target::Root { jnana: true, .. });
     let group = SharedString::from(format!("scripts-row-{}", item.id));
     let refresh = {
         let view = view.clone();
@@ -1434,7 +1399,17 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
                 .gap_1()
                 // The name keeps at most two thirds of the row and truncates;
                 // the chevron follows it.
-                .child(div().flex_none().max_w(relative(0.66)).truncate().child(item.label.clone()))
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("scripts-root-name-{}", item.id).into()))
+                        .flex_none()
+                        .max_w(relative(0.66))
+                        .truncate()
+                        .when(jnana_root, |this| {
+                            this.tooltip(|window, cx| Tooltip::new("Jnana’s scripts for this connection").build(window, cx))
+                        })
+                        .child(item.label.clone()),
+                )
                 .child(
                     Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
                         .xsmall()

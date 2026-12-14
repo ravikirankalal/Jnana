@@ -42,7 +42,7 @@ pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
 pub use system::{
     AgentDetails, AgentMark, AgentTrigger, AllowChip, AnswerFacts, AnswerText, ConfirmPopover, DiffLine, DiffSign, Disclosure, EmptyState, EventRow,
-    Fact, FactList, FactLook, HoldLine, IconButton, Legend, LineDiff, LinkButton, NAME_RULE, NumberSetting, PointerRow, RAIL_SLOTS, RailHead,
+    Fact, FactList, FactLook, HoldLine, IconButton, PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button, Legend, LineDiff, LinkButton, NAME_RULE, NumberSetting, PointerRow, RAIL_SLOTS, RailHead,
     RunBand, RunHead, RunMark, RunPart, SLOT_SECS, SectionHeader, Stamp, StatusDot, MarkKind, MarkShape, StateMark, tabular_figures, StatusHeader, StepRail, Tone, YouMark, divider,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
