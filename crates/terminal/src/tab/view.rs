@@ -902,6 +902,9 @@ impl TerminalTab {
         let failed = self.failure_lines(cx);
         let (pid, held) = match (self.pid(cx), self.held) {
             (Some(p), _) => (format!("Own connection, {} {p}. ", pid_word(self.engine)), None),
+            (None, true) if self.held_for_password(cx) => {
+                (String::new(), Some("Its own connection opens when you choose Connect and give the password. Nothing runs until then."))
+            }
             (None, true) => (String::new(), Some("Its own connection opens when you choose Connect. Production: nothing runs until then.")),
             _ if !failed.is_empty() => (String::new(), None),
             (None, false) if self.is_opening() => ("Opening its own connection… ".to_string(), None),

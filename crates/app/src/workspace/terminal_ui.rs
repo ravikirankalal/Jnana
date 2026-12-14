@@ -444,7 +444,14 @@ impl Workspace {
             // Canvas terminal-offline: the prompt's Enter password… opens
             // the sidebar's password prompt; on OK the connection opens and
             // the terminal reopens with it.
-            TerminalEvent::EnterPassword { connection } => jnana_connections::password_prompt::enter_password(*connection, window, cx),
+            // Closed without connecting (Cancel, Esc): the terminal forgets
+            // its Connect, so a later connect elsewhere doesn't open it.
+            TerminalEvent::EnterPassword { connection } => {
+                let terminal = tab.downgrade();
+                jnana_connections::password_prompt::enter_password_or(*connection, window, cx, move |cx| {
+                    _ = terminal.update(cx, |t, _| t.forget_connect_choice());
+                });
+            }
             // Stop on the strip or the pill: the agent's attempts end at
             // once and it is told `stopped`.
             TerminalEvent::StopAgentReconnect => {

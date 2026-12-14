@@ -44,6 +44,13 @@ pub fn enter_password(id: Uuid, window: &mut Window, cx: &mut App) {
     ask_password(id, window, cx, move |window, cx| crate::doors::open_connection(id, window, cx));
 }
 
+/// [`enter_password`], and `closed` when the prompt goes away without a
+/// password taken (Cancel, Esc, the dialog dismissed): a terminal's
+/// Connect forgets its choice then.
+pub fn enter_password_or(id: Uuid, window: &mut Window, cx: &mut App, closed: impl FnOnce(&mut App) + 'static) {
+    ask(id, window, cx, Box::new(move |window, cx| crate::doors::open_connection(id, window, cx)), Some(Box::new(closed)));
+}
+
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 struct PasswordPrompt {
@@ -125,6 +132,10 @@ impl Render for PasswordPrompt {
 
 /// Asks for connection `id`'s password, then runs `then` (which opens it).
 pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    ask(id, window, cx, Box::new(then), None);
+}
+
+fn ask(id: Uuid, window: &mut Window, cx: &mut App, then: Then, closed: Option<Box<dyn FnOnce(&mut App)>>) {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
     let title: SharedString = format!("Sign in to {}", p.display_name()).into();
     let user = if p.user.is_empty() { p.engine.default_user().to_string() } else { p.user.clone() };
@@ -141,7 +152,16 @@ pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOn
         });
         // A password entered once is kept (the user's rule): ticked unless
         // the user unticks it.
-        PasswordPrompt { id, password, save: true, empty: false, focused: false, then: Some(Box::new(then)), _subscription: subscription }
+        // Gone without a password taken (`then` never ran): say so once.
+        if let Some(closed) = closed {
+            cx.on_release(move |this: &mut PasswordPrompt, cx| {
+                if this.then.is_some() {
+                    closed(cx);
+                }
+            })
+            .detach();
+        }
+        PasswordPrompt { id, password, save: true, empty: false, focused: false, then: Some(then), _subscription: subscription }
     });
     let width = rems(28.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, cx| {
