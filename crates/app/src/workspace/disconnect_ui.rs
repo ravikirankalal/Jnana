@@ -209,11 +209,34 @@ impl Workspace {
 
     fn disconnect_rolling_back(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
         let keys = connection::sessions_with_transaction(id, cx);
+        if keys.is_empty() {
+            // Nothing to roll back: close now, inside this update (the
+            // callback path below would update the Workspace re-entrantly).
+            self.close_connection(id, forget, window, cx);
+            return;
+        }
+        // Running statements stop first: a rollback waits for the
+        // session's running statement, which may never end on its own.
+        for q in self.conns.get(id).map(|c| c.strip()).unwrap_or_default() {
+            if q.read(cx).is_running() {
+                q.update(cx, |t, cx| t.cancel(cx));
+            }
+        }
+        for t in self.terminals_of(id) {
+            if t.read(cx).is_running() {
+                t.update(cx, |t, cx| t.cancel(cx));
+            }
+        }
         // Each terminal's writes before the rollback: said when it comes back (14l).
         self.watch_close_rollbacks(id, cx);
         let this = cx.entity().downgrade();
         jnana_query::txn::roll_back_each(keys, window, cx, move |window, cx| {
-            _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
+            // The rollbacks may answer at once (already ended), still
+            // inside this Workspace update: close once it has ended. A
+            // failed rollback never gets here, so its tabs stay open.
+            window.defer(cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
+            });
         });
     }
 }

@@ -1,7 +1,7 @@
-//! The title bar of canvas 7.13: the Preferences gear at the right end of
-//! the connection strip, with room to drag the window before it, and our own
-//! overflow menu listing the connections by name (the kit's lists
-//! `Tab::label`, which our 12px tabs leave empty). Its own test binary: it
+//! The title bar of canvas 7.13 as phase 21 made it (one tab bar): the
+//! Preferences gear at the right end, Table details beside it, with room to
+//! drag the window between the tabs' "+ ▾" and the bar's end; connections
+//! are picked in the header's switcher, by name. Its own test binary: it
 //! saves a dozen profiles the other suites shouldn't see.
 
 
@@ -18,14 +18,16 @@ fn the_gear_ends_the_title_bar_after_room_to_drag(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     ui.look(cx, |window, _| {
         let gear = window.find("preferences").bounds();
-        // The strip ends with its "+".
-        let strip = window.find("open-connection").bounds();
+        // The tabs end with "+" and its ▾; the bar's end (count, list, ⋯)
+        // comes after the room to drag.
+        let tabs_end = window.find("new-tab-menu").bounds();
+        let bar_end = window.find("bar-end").bounds();
         let details = window.find("toggle-details").bounds();
         let width = window.viewport_size().width;
-        assert!((gear.center().y - strip.center().y).abs() < gpui_kit::px(3.), "the gear is in the title bar row");
-        assert!(gear.left() - strip.right() >= gpui_kit::px(96.), "at least 96px to drag by: strip {strip:?}, gear {gear:?}");
+        assert!((gear.center().y - tabs_end.center().y).abs() < gpui_kit::px(3.), "the gear is in the title bar row");
+        assert!(bar_end.left() - tabs_end.right() >= gpui_kit::px(96.), "at least 96px to drag by: tabs end {tabs_end:?}, bar end {bar_end:?}");
         assert!(width - gear.right() < gpui_kit::px(24.), "at the right end: {gear:?} in {width:?}");
-        assert!(details.top() >= gear.bottom(), "the query-tab row below keeps only Table details");
+        assert!((details.center().y - gear.center().y).abs() < gpui_kit::px(3.) && details.right() <= gear.left(), "Table details just before the gear, in the title bar: {details:?}, {gear:?}");
     });
     // The gear opens Preferences.
     ui.click(cx, "preferences");
@@ -55,35 +57,36 @@ fn open_many(ui: &Ui, cx: &mut TestAppContext, n: usize) -> Vec<(Uuid, String)> 
 }
 
 #[gpui_kit::test]
-fn the_overflow_menu_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppContext) {
+fn the_switcher_lists_the_names_and_a_pick_brings_one_forward(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
-    // Too few tabs for the strip to overflow: no chevron.
-    ui.look(cx, |window, _| assert!(!shown(window, "more"), "no overflow menu with one connection"));
     let extra = open_many(&ui, cx, 14);
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(profile().id));
-    ui.look(cx, |window, cx| {
-        let open = jnana_connections::ConnectionRegistry::global(cx).read(cx).profiles().len();
-        let more: Vec<_> = window.find_all("more").iter().map(|e| (e.path().to_vec(), e.bounds(), e.visible())).collect();
-        let plus = window.find("open-connection").bounds();
-        let width = window.viewport_size().width;
-        assert!(
-            shown(window, "more"),
-            "the strip overflows and offers its menu: {open} profiles, viewport {width:?}, + at {plus:?}, more: {more:?}"
-        );
-        // Many tabs scroll; "+" and the gear stay in the window, 96px apart.
-        let gear = window.find("preferences").bounds();
-        assert!(plus.right() <= width && gear.right() <= width, "+ {plus:?} and gear {gear:?} in {width:?}");
-        assert!(gear.left() - plus.right() >= gpui_kit::px(96.), "room to drag: + {plus:?}, gear {gear:?}");
-    });
-    ui.click(cx, "more");
+    // Many connections never crowd the bar: "+ ▾" and the gear stay in the
+    // window, 96px of room between the tabs and the bar's end.
     ui.look(cx, |window, _| {
-        // Every connection by name; never the kit's "Unnamed".
-        assert!(!has_visible_label(window, "Unnamed"));
-        assert!(has_visible_label(window, PROFILE_NAME));
+        let width = window.viewport_size().width;
+        let tabs_end = window.find("new-tab-menu").bounds();
+        let bar_end = window.find("bar-end").bounds();
+        let gear = window.find("preferences").bounds();
+        assert!(tabs_end.right() <= width && gear.right() <= width, "+ ▾ {tabs_end:?} and gear {gear:?} in {width:?}");
+        assert!(bar_end.left() - tabs_end.right() >= gpui_kit::px(96.), "room to drag: {tabs_end:?}, {bar_end:?}");
     });
-    // The last one is off the end of the strip: only its menu item shows.
+    ui.click(cx, "connection-switcher");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.switcher_open()), "the header's ▾ opens the switcher");
+    ui.look(cx, |window, _| {
+        // Every open connection has its row, by name; never the kit's "Unnamed".
+        assert!(!has_visible_label(window, "Unnamed"));
+        for id in std::iter::once(profile().id).chain(extra.iter().map(|(id, _)| *id)) {
+            let row = window.try_find(format!("switcher-row-{id}"));
+            assert!(row.is_some(), "a row for {id}");
+        }
+        let first = window.find(format!("switcher-row-{}", profile().id));
+        assert!(first.label().is_some_and(|l| l.starts_with(PROFILE_NAME)), "named: {:?}", first.label());
+    });
+    // The last one, found by its name in the switcher's search.
     let (last_id, last_name) = extra.last().cloned().expect("connections");
-    ui.click_label(cx, &last_name);
+    ui.type_text(cx, &last_name);
+    ui.press(cx, "enter");
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(last_id), "the pick is in front");
 }

@@ -132,7 +132,7 @@ impl Workspace {
                 continue;
             };
             let entry = self.remembered.remove(ix);
-            self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
+            self.restore_connection(&entry.saved, entry.front, entry.ended, true, window, cx);
         }
         let Some(front) = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id()) else { return };
         self.conns.activate(front);
@@ -147,7 +147,14 @@ impl Workspace {
             self.release_held(front, cx);
         }
         self.sync_open_tables(cx);
-        self.focus_front(window, cx);
+        // A terminal in front opens its connection when focused, and only a
+        // Production one is held by the terminal itself: one waiting for
+        // its password stays unfocused until the header's Connect asked.
+        if waits && !is_production(front, cx) && self.front_terminal().is_some() {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.focus_front(window, cx);
+        }
         self.persist_session(cx);
         cx.notify();
     }
@@ -168,7 +175,7 @@ impl Workspace {
             for entry in &dropped {
                 forget_entry_except(entry, saved, cx);
             }
-            self.restore_connection(saved, None, Ended::Quit, window, cx);
+            self.restore_connection(saved, None, Ended::Quit, false, window, cx);
         }
         let front = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id());
         let Some(front) = front else { return };
@@ -195,7 +202,20 @@ impl Workspace {
     /// must be open. The one path for launch restore and for reopening a
     /// connection (14l). `front`: the tab to put in front, an index into
     /// `saved.tabs`. `ended`: how a transaction left open was rolled back.
-    pub(super) fn restore_connection(&mut self, saved: &SavedConnection, front: Option<usize>, ended: Ended, window: &mut Window, cx: &mut Context<Self>) {
+    /// `keep_drafts` (launch restore): an untitled tab's draft stays on
+    /// disk as that tab's until a durable replacement is written (the next
+    /// quit's draft, or closing its connection), so a crash before then
+    /// still brings the text back. Reopening a connection (14l) consumes
+    /// them as before.
+    pub(super) fn restore_connection(
+        &mut self,
+        saved: &SavedConnection,
+        front: Option<usize>,
+        ended: Ended,
+        keep_drafts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = saved.id;
         let was_restoring = std::mem::replace(&mut self.restoring, true);
         self.held.insert(id);
@@ -220,8 +240,13 @@ impl Workspace {
                 // An untitled tab's text comes back in an untitled tab.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
                     Ok(text) => {
-                        restore::drafts::remove(path, cx);
+                        if !keep_drafts {
+                            restore::drafts::remove(path, cx);
+                        }
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
+                        if keep_drafts {
+                            self.leave_drafts.insert(query.entity_id(), path.clone());
+                        }
                         Some(Made::Query(self.restore_query(id, query, window, cx)))
                     }
                     Err(_) => None,
@@ -322,7 +347,7 @@ impl Workspace {
             forget_entry(&entry, cx);
             return true;
         }
-        self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
+        self.restore_connection(&entry.saved, entry.front, entry.ended, false, window, cx);
         if !is_production(id, cx) {
             self.release_held(id, cx);
         }

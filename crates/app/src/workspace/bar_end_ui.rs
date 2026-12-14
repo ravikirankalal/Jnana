@@ -86,7 +86,9 @@ impl Workspace {
                 None
             };
             rows.push(ListRow {
-                title: self.terminal_title_of(&term),
+                // As the bar names it ("Rover · Terminal 2"), so the
+                // agent's name finds it.
+                title: self.terminal_bar_title(&term, cx),
                 icon: AppIcon::Terminal,
                 kind: TabKind::Terminal,
                 front: other_front == Some(term.entity_id().as_u64()),
@@ -209,10 +211,10 @@ fn tab_list_menu(
         let connection = w.conns.active_id();
         (w.bar_rows(cx), connection.map(|c| w.closed_on(c)).unwrap_or_default(), connection)
     };
-    if connection.is_none() {
-        return menu;
-    }
+    let Some(connection) = connection else { return menu };
     let rows: Vec<ListRow> = rows.into_iter().filter(|r| matches(&r.title, query)).collect();
+    // What ⌘⇧T reopens: the last closed here, before the search filters.
+    let newest = closed.first().map(|(ix, _)| *ix);
     let closed: Vec<(usize, Closed)> = closed.into_iter().filter(|(_, c)| matches(&c.title(), query)).collect();
     if rows.is_empty() && closed.is_empty() {
         return menu.item(PopupMenuItem::new(format!("No tab matches \u{201C}{query}\u{201D}")).disabled(true));
@@ -240,18 +242,23 @@ fn tab_list_menu(
     }
     if !closed.is_empty() {
         menu = menu.separator().label("Recently closed");
-        for (n, (ix, c)) in closed.into_iter().enumerate() {
+        for (ix, c) in closed {
             let ws = ws.clone();
             let icon = match &c {
                 Closed::Table { .. } => AppIcon::Table,
                 Closed::File(_) => AppIcon::Scripts,
                 Closed::Text(_) => AppIcon::Query,
             };
-            let item = PopupMenuItem::new(c.title()).icon(Icon::new(icon)).on_click(move |_, window, cx| {
-                _ = ws.update(cx, |ws, cx| ws.reopen_closed_at(ix, window, cx));
+            let title = c.title();
+            let entry = (connection, c);
+            // Found again on the click: ⌘⇧T may have reopened another
+            // since the list was built, moving the places after it.
+            let item = PopupMenuItem::new(title).icon(Icon::new(icon)).on_click(move |_, window, cx| {
+                let entry = entry.clone();
+                _ = ws.update(cx, |ws, cx| ws.reopen_closed(&entry, window, cx));
             });
-            // The last closed is what ⌘⇧T reopens: its key shows.
-            menu = menu.item(if n == 0 { item.action(Box::new(ReopenClosedTab)) } else { item });
+            // The last closed is what ⌘⇧T reopens: its key shows on it only.
+            menu = menu.item(if Some(ix) == newest { item.action(Box::new(ReopenClosedTab)) } else { item });
         }
     }
     menu

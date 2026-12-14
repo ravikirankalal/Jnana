@@ -37,12 +37,16 @@ use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
 use jnana_ui::status::{ConnState, StatusMark};
 use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
+use std::cell::RefCell;
+use std::rc::Rc;
 use uuid::Uuid;
 
 use super::{ShellCommand, Workspace, connection};
 
 /// How many saved connections the switcher lists under Recent.
 const RECENT: usize = 5;
+/// How often the open switcher looks for changed marks and tab counts.
+const SWITCHER_REFRESH_MS: u64 = 400;
 
 /// One connected connection as the switcher lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,17 +187,50 @@ impl Workspace {
             .map(|p| (p.id, p.display_name(), p.mark()))
             .collect();
         let focus = self.focus_handle.clone();
+        // The Connected rows as last shown, and the search field: the
+        // rows refill while the switcher is open when their live marks or
+        // tab counts change (decision 7).
+        let shown = Rc::new(RefCell::new(rows));
+        let field: Rc<RefCell<Option<Entity<InputState>>>> = Rc::new(RefCell::new(None));
+        let fill: super::menu_search::Fill = {
+            let (shown, field) = (shown.clone(), field.clone());
+            Rc::new(move |menu, search, query, _, cx| {
+                *field.borrow_mut() = Some(search.clone());
+                let rows = shown.borrow().clone();
+                switcher_menu(menu, search, query, ws.clone(), rows, recent.clone(), saved.clone(), current, cx)
+            })
+        };
+        let first_fill = fill.clone();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let rem = window.rem_size();
             let menu = menu.action_context(focus).min_w(rem * 22.).max_h(rem * 32.).scrollable(true);
             // Board BH f1: "Switch connection…" on top.
-            let fill: super::menu_search::Fill = std::rc::Rc::new(move |menu, search, query, _, cx| {
-                switcher_menu(menu, search, query, ws.clone(), rows.clone(), recent.clone(), saved.clone(), current, cx)
-            });
-            super::menu_search::searchable(menu, "Switch connection\u{2026}".into(), fill, window, cx)
+            super::menu_search::searchable(menu, "Switch connection\u{2026}".into(), first_fill, window, cx)
         });
+        let watched = menu.downgrade();
+        self.switcher_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(SWITCHER_REFRESH_MS)).await;
+                let Some(menu) = watched.upgrade() else { break };
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let rows = this.switcher_rows(cx);
+                    if rows == *shown.borrow() {
+                        return;
+                    }
+                    *shown.borrow_mut() = rows;
+                    let search = field.borrow().clone();
+                    if let Some(search) = search {
+                        super::menu_search::refill(&menu, &search, fill.clone(), window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.switcher = None;
+            this.switcher_refresh = None;
             this.focus_front(window, cx);
             cx.notify();
         });
@@ -203,6 +240,7 @@ impl Workspace {
     }
 
     pub(super) fn close_switcher(&mut self, cx: &mut Context<Self>) {
+        self.switcher_refresh = None;
         if self.switcher.take().is_some() {
             cx.notify();
         }
@@ -396,11 +434,13 @@ impl Workspace {
         let first: AnyElement;
         if waits.iter().any(|w| w.connection == id) || !txn::pending_sessions(id, cx).is_empty() {
             let ws = ws.clone();
-            first = row()
-                .id("connection-header-waiting")
-                .test_support()
-                .aria_label("Waiting for you")
-                .cursor_pointer()
+            // A kit text button: focusable, Enter and Space as a click.
+            first = Button::new("connection-header-waiting")
+                .text()
+                .xsmall()
+                .min_w_0()
+                .gap(rems(0.375))
+                .accessibility_label("Waiting for you")
                 .child(StateMark::new(MarkKind::Waiting).tight())
                 .child(words(waiting.into(), theme.warning))
                 .on_click(move |_, window, cx| {
@@ -496,15 +536,14 @@ impl Workspace {
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
             let text = others_words(others.len(), narrow);
-            h_flex()
-                .id("connection-header-others")
-                .test_support()
+            // A kit text button: focusable, Enter and Space as a click.
+            Button::new("connection-header-others")
+                .text()
+                .xsmall()
                 // Its full words for assistive technology, narrow or not.
-                .aria_label(SharedString::from(others_words(others.len(), false)))
+                .accessibility_label(SharedString::from(others_words(others.len(), false)))
                 .flex_none()
                 .gap(rems(0.25))
-                .items_center()
-                .cursor_pointer()
                 .child(StateMark::new(MarkKind::Waiting).tight())
                 .child(div().text_color(theme.warning).child(text))
                 .on_click(move |_, window, cx| {

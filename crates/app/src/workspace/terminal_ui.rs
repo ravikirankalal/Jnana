@@ -25,6 +25,21 @@ pub(crate) fn terminal_title(n: usize) -> SharedString {
     if n == 0 { "Terminal".into() } else { format!("Terminal {}", n + 1).into() }
 }
 
+/// The bar's title for the `n`th terminal on its connection: an agent's
+/// carries the agent's registered name (live QA 13 Dec: the strip showed
+/// the program's, "Claude Code · Terminal 5", while the Agent page said
+/// Qa19Bot).
+fn bar_title(tab: &Entity<TerminalTab>, n: usize, cx: &gpui_kit::App) -> SharedString {
+    let t = tab.read(cx);
+    match t.agent() {
+        Some(a) => {
+            let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
+            SharedString::from(format!("{name} · {}", terminal_title(n)))
+        }
+        None => terminal_title(n),
+    }
+}
+
 impl Workspace {
     /// Every terminal tab, on any connection, in the order they opened.
     pub fn terminal_tabs(&self) -> Vec<Entity<TerminalTab>> {
@@ -54,6 +69,14 @@ impl Workspace {
 
     fn find_terminal(&self, id: EntityId) -> Option<Entity<TerminalTab>> {
         self.terminals.iter().find(|(_, t)| t.entity_id() == id).map(|(_, t)| t.clone())
+    }
+
+    /// A terminal's title as the bar shows it: an agent's carries the
+    /// agent's name ("Rover · Terminal 2").
+    pub(super) fn terminal_bar_title(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
+        let Some((connection, _)) = self.terminals.iter().find(|(_, t)| t == tab) else { return terminal_title(0) };
+        let n = self.terminals_of(*connection).iter().position(|t| t == tab).unwrap_or(0);
+        bar_title(tab, n, cx)
     }
 
     /// A terminal's title in its strip.
@@ -459,14 +482,7 @@ impl Workspace {
                 // (live QA 13 Dec: the strip showed the program's, "Claude
                 // Code · Terminal 5", while the Agent page said Qa19Bot).
                 let is_agent = tab.read(cx).agent().is_some();
-                let title = match tab.read(cx).agent() {
-                    Some(a) => {
-                        let t = tab.read(cx);
-                        let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
-                        SharedString::from(format!("{name} · {}", terminal_title(n)))
-                    }
-                    None => terminal_title(n),
-                };
+                let title = bar_title(&tab, n, cx);
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
                 let (running, txn, pid) = {
                     let t = tab.read(cx);

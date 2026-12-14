@@ -1030,8 +1030,8 @@ impl Workspace {
         // line around the head's icons, and under a head that picks one
         // up, "Continues the transaction Run c143 began" (a click selects
         // where it began).
-        let stub_in = carry.as_ref().filter(|(c, _)| c.carry_in).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-in"), c.tone, false, "Picks up a transaction from an earlier run".into(), cx));
-        let stub_out = carry.as_ref().filter(|(c, _)| c.carry_out).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-out"), c.tone, true, "Leaves its transaction to a later run".into(), cx));
+        let stub_in = carry.as_ref().filter(|(c, _)| c.carry_in).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-in"), c.tone_in, false, "Picks up a transaction from an earlier run".into(), cx));
+        let stub_out = carry.as_ref().filter(|(c, _)| c.carry_out).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-out"), c.tone_out, true, "Leaves its transaction to a later run".into(), cx));
         let note = carry.filter(|(c, _)| c.carry_in).map(|(c, began)| {
             let words = match began {
                 Some(run) => format!("Continues the transaction Run {run} began"),
@@ -1291,7 +1291,11 @@ pub(crate) struct RunCarry {
     /// The row where the transaction began (its BEGIN, or first write):
     /// the note's click selects it.
     pub began_ix: Option<usize>,
-    pub tone: jnana_terminal::block::LineTone,
+    /// The tone of the transaction it picks up, and of the one it leaves
+    /// to a later run: two different ones when it ends one and begins
+    /// another (each stub keeps its own).
+    pub tone_in: jnana_terminal::block::LineTone,
+    pub tone_out: jnana_terminal::block::LineTone,
     pub carry_in: bool,
     pub carry_out: bool,
 }
@@ -1366,17 +1370,27 @@ fn txn_pieces(items: &[Item], lines: &[Line]) -> (HashMap<usize, Piece>, HashMap
                 let carry_out = !later && n < last;
                 if let Some(run) = run {
                     let began_in = lanes[first].0.filter(|_| n > first);
-                    let began_ix = lanes[first].1.iter().find(|(_, l)| key(l).as_ref() == Some(&k_now)).map(|(i, _)| *i);
-                    let c = runs.entry(*run).or_insert(RunCarry { began_in: None, began_ix: None, tone: s.tone, carry_in: false, carry_out: false });
+                    // Where it began among all its rows, folded ones too
+                    // (selecting a folded origin unfolds it); else the
+                    // first shown in its first lane.
+                    let began_ix = lines
+                        .iter()
+                        .filter(|l| key(l).as_ref() == Some(&k_now))
+                        .map(|l| l.ix)
+                        .min()
+                        .or_else(|| lanes[first].1.iter().find(|(_, l)| key(l).as_ref() == Some(&k_now)).map(|(i, _)| *i));
+                    let c = runs
+                        .entry(*run)
+                        .or_insert(RunCarry { began_in: None, began_ix: None, tone_in: s.tone, tone_out: s.tone, carry_in: false, carry_out: false });
                     c.carry_in |= carry_in;
                     c.carry_out |= carry_out;
                     if carry_in {
                         c.began_in = began_in.or(c.began_in);
                         c.began_ix = began_ix.or(c.began_ix);
-                        c.tone = s.tone;
+                        c.tone_in = s.tone;
                     }
                     if carry_out {
-                        c.tone = s.tone;
+                        c.tone_out = s.tone;
                     }
                 }
                 out.insert(*ix, Piece { seg, carry_in, carry_out, key: Some(k_now), lit: false });

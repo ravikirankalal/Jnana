@@ -610,7 +610,22 @@ impl Workspace {
     /// outcome shows, for a few seconds (phase 21: "The scratch tab stays
     /// open." for ⌘W on the scratch tab).
     pub fn show_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_save_status(SaveStatus { note: Some(note.to_string()), ..SaveStatus::default() }, window, cx);
+        // A failed save showing (its link to the tab, its error) comes back
+        // once the note has had its few seconds, with its full time again.
+        let failure = self.save_status.take().filter(|s| s.failed > 0 && s.note.is_none());
+        let Some(failure) = failure else {
+            self.set_save_status(SaveStatus { note: Some(note.to_string()), ..SaveStatus::default() }, window, cx);
+            return;
+        };
+        self.save_status = Some(SaveStatus { note: Some(note.to_string()), ..SaveStatus::default() });
+        self.save_status_clear = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(SAVE_STATUS_SECS)).await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.save_status = None;
+                this.set_save_status(failure, window, cx);
+            });
+        }));
+        cx.notify();
     }
 
     /// The status bar's note, for the headless tests.

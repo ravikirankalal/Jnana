@@ -81,6 +81,15 @@ impl Workspace {
         self.closed_tabs.iter().enumerate().rev().filter(|(_, (c, _))| *c == connection).map(|(ix, (_, closed))| (ix, closed.clone())).collect()
     }
 
+    /// Reopens the closed tab `entry` names (the latest closed with that
+    /// connection and content), in front; nothing when it was reopened
+    /// already.
+    pub(super) fn reopen_closed(&mut self, entry: &(Uuid, Closed), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.closed_tabs.iter().rposition(|e| e == entry) {
+            self.reopen_closed_at(ix, window, cx);
+        }
+    }
+
     /// Reopens the closed tab at `ix` of `closed_tabs`, in front.
     pub(super) fn reopen_closed_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.closed_tabs.len() {

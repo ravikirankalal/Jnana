@@ -455,6 +455,16 @@ pub fn txn_control_words(sql: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether `sql` is one transaction-control statement and nothing else
+/// (comment-only pieces aside): a batch that also writes is not.
+fn standalone_txn_control(sql: &str) -> bool {
+    let statements = sql
+        .split(';')
+        .filter(|piece| piece.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with("--")))
+        .count();
+    statements == 1 && txn_control_words(sql).is_some()
+}
+
 /// The name in a `-- jnana: …` comment right above the statement in
 /// `sql`, if it has one.
 pub fn name_above(sql: &str, engine: Engine) -> Option<String> {
@@ -703,7 +713,9 @@ pub fn row(f: &Facts) -> Row {
     };
     // A BEGIN, COMMIT or ROLLBACK step is no write, even when it joined
     // the write's block (QA: c143's Begin and Roll back drew thick).
-    let writes = block.is_some_and(|b| b.writes) && tag != "dry run" && tag != "explain" && txn_control_words(&f.sql).is_none();
+    // Only a standalone one: "begin; update …; commit;" sent as one run
+    // still is the write it carries.
+    let writes = block.is_some_and(|b| b.writes) && tag != "dry run" && tag != "explain" && !standalone_txn_control(&f.sql);
     let bar = match &state {
         Some(State::RolledBack) if writes => Some(Bar::Back),
         Some(State::Failed | State::CantCommit) if writes => Some(Bar::Fail),

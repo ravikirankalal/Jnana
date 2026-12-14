@@ -1088,12 +1088,17 @@ fn pump_until(cx: &mut TestAppContext, secs: u64, mut done: impl FnMut(&mut Test
 /// Postgres, Manual commit (its `begin;`, then a one-row write): the
 /// prompt's margin says "txn 1 · 1 write · 1 row", and the tail runs on
 /// from the write's block into the prompt. The real session, not the
-/// simulated one. Needs postgres/jnana@localhost:5432/shop; skipped
-/// without it. Rolled back at the end.
+/// simulated one. Needs postgres/jnana@localhost:5432/shop and
+/// `JNANA_LIVE_TESTS=1` (a live test, docs/testing/README.md); skipped
+/// otherwise. Rolled back at the end.
 #[cfg(unix)]
 #[gpui_kit::test]
 fn an_agents_open_transaction_on_a_real_session_runs_into_the_prompt(cx: &mut TestAppContext) {
     const SERVER: &str = "127.0.0.1:5432";
+    if !std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1") {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+        return;
+    }
     if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
         eprintln!("skipped: no local Postgres at {SERVER}");
         return;

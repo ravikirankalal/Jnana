@@ -290,6 +290,9 @@ pub struct Workspace {
     cursor: (usize, usize),
     /// Phase 21: the connection switcher while open, and its dismissal.
     switcher: Option<(Entity<PopupMenu>, Subscription)>,
+    /// While the switcher is open: refills its rows when their marks or
+    /// tab counts change.
+    switcher_refresh: Option<gpui_kit::Task<()>>,
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
     /// The pointer is on About Jnana at the rail's foot (its rows go ink).
@@ -623,6 +626,7 @@ impl Workspace {
             rename_subscription: None,
             cursor: (1, 1),
             switcher: None,
+            switcher_refresh: None,
             closed_tabs: Vec::new(),
             about_hovered: false,
             rail_header_open: false,
@@ -1244,9 +1248,10 @@ impl Workspace {
         }
         match self.active_tab().cloned() {
             Some(tab) => {
-                if let Some(front) = self.conns.active().map(|c| c.front) {
-                    self.query_tabs_scroll.scroll_to_item(front);
-                }
+                // The bar's render reveals it, in the scroll list's own
+                // indexes (after the pinned scratch, which never scrolls):
+                // forget what it last revealed, so it reveals it again.
+                self.query_tabs_shown.set(None);
                 // Now in front: seen, and the latest place Back returns from.
                 self.unseen.remove(&tab.entity_id());
                 self.nav.visit(tab.entity_id());
@@ -1284,7 +1289,11 @@ impl Workspace {
             ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
             // Phase 21: the palette's Tables scope; a pick opens its table tab.
             ShellCommand::NewTableTab => {
-                let open = self.palette_tabs();
+                // The "+ ▾" opens a tab on the connection in front: list
+                // only its tables (the general palette keeps every one).
+                let mut open = self.palette_tabs();
+                let active = open.active;
+                open.connections.retain(|c| Some(c.id) == active);
                 crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Tables, open, window, cx);
             }
             ShellCommand::OpenSwitcher => self.open_switcher(window, cx),
@@ -1663,6 +1672,56 @@ impl Workspace {
     }
 
     fn close_other_tabs_now(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // Each other tab with unsaved text asks first (Save, Don't save,
+        // Cancel), as closing it alone does.
+        let unsaved: Vec<Entity<QueryTab>> = self
+            .conns
+            .locate(tab)
+            .and_then(|(connection, _)| self.conns.get(connection))
+            .map(|c| c.strip())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|q| q != tab && !self.is_scratch_tab(q) && scripts::needs_close_prompt(q, cx))
+            .collect();
+        self.close_others_after_unsaved(tab.clone(), unsaved, window, cx);
+    }
+
+    fn close_others_after_unsaved(&mut self, tab: Entity<QueryTab>, mut unsaved: Vec<Entity<QueryTab>>, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab saved or closed meanwhile no longer asks.
+        unsaved.retain(|q| self.conns.locate(q).is_some() && scripts::needs_close_prompt(q, cx));
+        if unsaved.is_empty() {
+            self.remove_other_tabs(&tab, window, cx);
+            return;
+        }
+        let next = unsaved.remove(0);
+        self.conns.show_query(&next);
+        self.focus_front(window, cx);
+        cx.notify();
+        self.unsaved_prompt(
+            next,
+            window,
+            cx,
+            Box::new(move |this, go_on, window, cx| {
+                if go_on {
+                    this.close_others_after_unsaved(tab, unsaved, window, cx);
+                }
+            }),
+        );
+    }
+
+    fn remove_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // The kept tab comes back in front first (a prompt showed others).
+        self.conns.show_query(tab);
+        // ⌘⇧T can bring each back, as a single close can.
+        let others: Vec<Entity<QueryTab>> = self
+            .conns
+            .locate(tab)
+            .and_then(|(connection, _)| self.conns.get(connection))
+            .map(|c| c.queries.iter().filter(|q| *q != tab).cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for q in &others {
+            self.note_closed(q, cx);
+        }
         let removed = self.conns.remove_others(tab);
         if removed.is_empty() {
             return;

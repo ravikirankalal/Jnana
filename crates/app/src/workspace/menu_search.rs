@@ -43,6 +43,15 @@ pub(super) fn searchable(menu: PopupMenu, placeholder: SharedString, fill: Fill,
     fill(menu, &search, "", window, cx)
 }
 
+/// Fills `menu` again for the query its field holds now (rows whose data
+/// changed while it is open). The kit's rebuild clears the keyboard
+/// selection, so callers refill only when something shown changed.
+pub(super) fn refill(menu: &Entity<PopupMenu>, search: &Entity<InputState>, fill: Fill, window: &mut Window, cx: &mut gpui_kit::App) {
+    let query = search.read(cx).value().trim().to_string();
+    let search = search.clone();
+    menu.update(cx, |m, cx| m.rebuild(window, cx, move |menu, window, cx| fill(menu, &search, &query, window, cx)));
+}
+
 /// The search field, the menu's first row (not a pick itself).
 pub(super) fn search_field(state: &Entity<InputState>) -> PopupMenuItem {
     let state = state.clone();

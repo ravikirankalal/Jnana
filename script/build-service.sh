@@ -87,7 +87,8 @@ while true; do
   extra=""; test_logs=""
   # release -> the QA app: release-local profile for this Mac, bundled and
   # signed by script/bundle-macos.sh into dist/Jnana.app (and its zip).
-  if echo "$owners" | grep -qw release; then
+  # Exact token: grep -w would also match owners such as "qa-release".
+  if [[ " $owners " == *" release "* ]]; then
     v=${release_version:-$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-local}
     t=$(uname -m | sed 's/arm64/aarch64/')-apple-darwin
     { cargo build --profile release-local -p jnana --target "$t" && PROFILE=release-local script/bundle-macos.sh "$t" "$v"; } > "$B/release.log" 2>&1
