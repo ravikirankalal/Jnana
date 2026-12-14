@@ -30,7 +30,7 @@ use super::{SaveStatus, SidebarView, Workspace};
 use crate::scripts::{self, SaveNewMode};
 
 /// What the user chose in a prompt that can stop what was asked.
-type Then = Box<dyn FnOnce(&mut Workspace, bool, &mut Window, &mut Context<Workspace>)>;
+pub(super) type Then = Box<dyn FnOnce(&mut Workspace, bool, &mut Window, &mut Context<Workspace>)>;
 
 /// Why the script name dialog asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,7 +539,7 @@ impl Workspace {
     /// "Query 3 isn’t saved yet": Don’t save, Cancel, Save. `then` learns
     /// whether to go on (Don’t save, or saved) or stop (Cancel, or the save
     /// dialog cancelled).
-    fn unsaved_prompt(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+    pub(super) fn unsaved_prompt(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>, then: Then) {
         let title: SharedString = format!("{} isn’t saved yet", tab.read(cx).title()).into();
         let then = Rc::new(RefCell::new(Some(then)));
         let this = cx.entity().downgrade();
@@ -591,7 +591,7 @@ impl Workspace {
     /// Shows the outcome of a save in the status bar for a few seconds
     /// (nothing when nothing was written or failed).
     pub(super) fn set_save_status(&mut self, status: SaveStatus, window: &mut Window, cx: &mut Context<Self>) {
-        if status.saved == 0 && status.failed == 0 {
+        if status.saved == 0 && status.failed == 0 && status.note.is_none() {
             return;
         }
         let secs = if status.failed > 0 { SAVE_FAILED_SECS } else { SAVE_STATUS_SECS };
@@ -604,6 +604,19 @@ impl Workspace {
             });
         }));
         cx.notify();
+    }
+
+    /// A short note of the shell's in the status bar, where a save's
+    /// outcome shows, for a few seconds (phase 21: "The scratch tab stays
+    /// open." for ⌘W on the scratch tab).
+    pub fn show_note(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_save_status(SaveStatus { note: Some(note.to_string()), ..SaveStatus::default() }, window, cx);
+    }
+
+    /// The status bar's note, for the headless tests.
+    #[doc(hidden)]
+    pub fn status_note(&self) -> Option<String> {
+        self.save_status.as_ref().and_then(|s| s.note.clone())
     }
 
     /// Brings the tab a failed save names to the front.

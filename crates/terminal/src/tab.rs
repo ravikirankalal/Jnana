@@ -479,7 +479,11 @@ impl TerminalTab {
         if let Some(state) = saved.console.clone() {
             console.restore(state);
         }
-        let next_block = saved.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        // Past every id a restored block holds, its folded BEGIN and
+        // COMMIT / ROLLBACK included: a new block reusing a folded id
+        // resolved to the old block (QA build 10: c147's Begin read the
+        // 02:01 block, so its line split from its write's).
+        let next_block = saved.blocks.iter().flat_map(|b| std::iter::once(b.id).chain(b.folded.iter().copied())).max().unwrap_or(0) + 1;
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
             cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),

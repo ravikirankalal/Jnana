@@ -917,6 +917,22 @@ pub fn guard_each(
     guard(first, reason, window, cx, move |window, cx| guard_each(keys, reason, window, cx, then));
 }
 
+/// Rolls back the open transaction of each of `keys` in turn, without
+/// asking (phase 21: the Disconnect dialog already said "it rolls back"),
+/// then runs `then`. A rollback that fails stops there: `then` does not run,
+/// and the transaction's tab says what happened.
+pub fn roll_back_each(mut keys: Vec<SessionKey>, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    if keys.is_empty() {
+        then(window, cx);
+        return;
+    }
+    let first = keys.remove(0);
+    let transactions = Transactions::ensure(cx);
+    let txn = transactions.read(cx).open(first).map(|p| p.id());
+    let next: Box<dyn FnOnce(&mut Window, &mut App)> = Box::new(move |window, cx| roll_back_each(keys, window, cx, then));
+    finish_then(&transactions, first, txn, false, Some(next), window, cx);
+}
+
 /// Commits or rolls back `txn` on `connection`, then runs `then` once the
 /// session answered without error. A transaction that already ended, with
 /// none open since, needs no answer: `then` runs at once. If another one

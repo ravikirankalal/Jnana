@@ -31,6 +31,7 @@ const OWN: &[(&str, &[u8])] = &[
     // A filled stop square, as the Run file button draws it while a file runs.
     ("icons/jnana-stop.svg", include_bytes!("../assets/icons/jnana-stop.svg")),
     ("icons/jnana-power.svg", include_bytes!("../assets/icons/jnana-power.svg")),
+    ("icons/jnana-code-run.svg", include_bytes!("../assets/icons/jnana-code-run.svg")),
     // Database marks (phase 11f): sources and licences in engines/NOTICE.md.
     ("icons/engines/postgresql.svg", include_bytes!("../assets/icons/engines/postgresql.svg")),
     ("icons/engines/mysql.svg", include_bytes!("../assets/icons/engines/mysql.svg")),

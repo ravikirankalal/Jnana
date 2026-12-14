@@ -294,8 +294,10 @@ impl Workspace {
         if wait.connection.is_nil() || self.conns.get(wait.connection).is_none() {
             return;
         }
+        // Phase 21 (decision 20): its connection first, the bar swapping to
+        // its tabs, then the tab comes forward.
         if self.conns.active_id() != Some(wait.connection) {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(wait.connection, cx));
+            self.switch_connection(wait.connection, window, cx);
         }
         match wait.entry {
             Some(ix) => {

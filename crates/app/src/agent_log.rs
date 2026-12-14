@@ -701,7 +701,9 @@ pub fn row(f: &Facts) -> Row {
             (None, None) => None,
         }
     };
-    let writes = block.is_some_and(|b| b.writes) && tag != "dry run" && tag != "explain";
+    // A BEGIN, COMMIT or ROLLBACK step is no write, even when it joined
+    // the write's block (QA: c143's Begin and Roll back drew thick).
+    let writes = block.is_some_and(|b| b.writes) && tag != "dry run" && tag != "explain" && txn_control_words(&f.sql).is_none();
     let bar = match &state {
         Some(State::RolledBack) if writes => Some(Bar::Back),
         Some(State::Failed | State::CantCommit) if writes => Some(Bar::Fail),

@@ -146,11 +146,20 @@ pub struct BrandMark {
     id: ElementId,
     height: Pixels,
     loading: bool,
+    ink: Option<Hsla>,
 }
 
 impl BrandMark {
     pub fn new(id: impl Into<ElementId>, height: Pixels) -> Self {
-        Self { id: id.into(), height, loading: false }
+        Self { id: id.into(), height, loading: false, ink: None }
+    }
+
+    /// The rows' colour instead of `foreground` (phase 21, decision 13:
+    /// muted at rest at the rail's foot, ink on hover). The blue strip stays
+    /// full lapis.
+    pub fn ink(mut self, ink: Hsla) -> Self {
+        self.ink = Some(ink);
+        self
     }
 
     /// Animate it: the found part circles the cube.
@@ -167,7 +176,7 @@ impl BrandMark {
 
 impl RenderOnce for BrandMark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (ink, lit) = (cx.theme().foreground, cx.theme().primary);
+        let (ink, lit) = (self.ink.unwrap_or(cx.theme().foreground), cx.theme().primary);
         let h = self.height;
         let frame = div().flex_none().w(h * COS30).h(h);
         if !self.loading {

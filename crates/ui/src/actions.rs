@@ -59,8 +59,16 @@ actions!(
         SaveAll,
         /// Open a .sql file into a tab (⌘O).
         OpenScriptFile,
-        /// Show the sidebar's Connections page (⌘⇧O, phase 11f).
+        /// Show the sidebar's Connections page (⌘⇧O, phase 11f; the
+        /// switcher's "All connections…" since phase 21).
         ShowConnectionsView,
+        /// Phase 21: the connection switcher under the connection header
+        /// (its ▾, the palette's "Switch connection…"). No key yet.
+        OpenSwitcher,
+        /// Phase 21: a table or view of the connection in front, picked in
+        /// the palette's Tables scope, opens in a table tab (⌘⌥T, the "+"
+        /// menu's "Table or view…").
+        NewTableTab,
         /// Show the sidebar's Database view (⌘⇧D).
         ShowDatabaseView,
         /// Show the sidebar's Scripts view (⌘⇧E).
@@ -75,13 +83,18 @@ actions!(
         FindInResults,
         /// Turn the table tab's edit mode on or off (no default key).
         ToggleEditMode,
-        /// The connection tab before (after) the front one, wrapping (⌘[ / ⌘]).
+        /// The connection before (after) the current one in the switcher's
+        /// order, wrapping (phase 21: ⌃⌘[ / ⌃⌘], Ctrl+Alt+[ / ] elsewhere;
+        /// ⌘[ / ⌘] before). The name stays from the connection strip.
         PrevConnectionTab,
         NextConnectionTab,
-        /// The query tab before (after) the front one on the front
-        /// connection, wrapping (⌘⇧[ / ⌘⇧]).
+        /// The tab before (after) the front one in the bar, every kind,
+        /// wrapping (⌘⇧[ / ⌘⇧]).
         PrevQueryTab,
         NextQueryTab,
+        /// Phase 21: reopen the tab closed last on the current connection
+        /// (⌘⇧T), this session only.
+        ReopenClosedTab,
         /// "Show result history" (phase 7, decision 8): the result history
         /// tab of the statement at the cursor (a query tab) or of the
         /// selected block (a terminal). No key: menus and buttons reach it.
@@ -113,6 +126,16 @@ pub const SHOW_HISTORY_KEYS: &str = if cfg!(target_os = "macos") { "cmd-y" } els
 /// [`ShowAgentActivity`]: ⌘⇧A (Ctrl+Shift+A elsewhere), in every context
 /// (phase 20, EP4).
 pub const SHOW_AGENT_ACTIVITY_KEYS: &str = "secondary-shift-a";
+
+/// Phase 21: switch to connection `n` (1-based) in the switcher's order:
+/// ⌃⌘1–9 on macOS, Ctrl+Alt+1–9 elsewhere (⌃1–9 is Run statement N there).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = jnana, no_json)]
+pub struct SwitchToConnection(pub usize);
+
+/// The modifiers of the connection keys (phase 21): ⌃⌘ on macOS, Ctrl+Alt
+/// elsewhere.
+pub const CONNECTION_KEYS: &str = if cfg!(target_os = "macos") { "ctrl-cmd" } else { "ctrl-alt" };
 
 /// Run statement `n` (1-based) of the front tab: ⌘1–⌘9.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
@@ -172,6 +195,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-o", Box::new(OpenScriptFile), None, cx),
         // Sidebar views and refresh. F5 last: menus show the ⌘R binding first.
         key_binding("secondary-shift-o", Box::new(ShowConnectionsView), None, cx),
+        // Phase 21: the "+" menu's Table or view… (⌘⌥T was free: ⌘⌥E and
+        // ⌘⌥S are bound, T nowhere, the kit's inputs included).
+        key_binding("secondary-alt-t", Box::new(NewTableTab), None, cx),
         key_binding("secondary-shift-d", Box::new(ShowDatabaseView), None, cx),
         key_binding("secondary-shift-e", Box::new(ShowScriptsView), None, cx),
         // Phase 20 (EP4): the Agent panel. Free in every context (no other
@@ -211,22 +237,31 @@ pub(crate) fn bind_keys(cx: &mut App) {
         .map(|n| key_binding(&format!("secondary-{n}"), Box::new(RunStatementN(n)), Some(QUERY_CONTEXT), cx))
         .collect();
     cx.bind_keys(statements);
-    // Tab switching: ⌘[ / ⌘] connection tabs, ⌘⇧[ / ⌘⇧] query tabs of the
-    // front connection, both wrapping. Bound globally and again in the
-    // editor's own context (after the kit's bindings, so they win there):
-    // the editor's ⌘[ / ⌘] outdent and indent are gone; Tab and ⇧Tab indent.
-    // X11 and Wayland may report ⇧[ as "{", so both spellings are bound.
+    // Phase 21 shortcuts (docs/PHASE21.md): ⌘[ / ⌘] Back and Forward (the
+    // macOS convention), ⌃⌘[ / ⌃⌘] the previous and next connection (Ctrl+
+    // Alt elsewhere), ⌘⇧[ / ⌘⇧] the previous and next tab, all wrapping.
+    // Bound globally and again in the editor's own context (after the
+    // kit's bindings, so they win there): the editor's ⌘[ / ⌘] outdent and
+    // indent stay gone; Tab and ⇧Tab indent. X11 and Wayland may report ⇧[
+    // as "{", so both spellings are bound.
     let mut switching = Vec::new();
     for context in [None, Some("Input")] {
-        switching.push(key_binding("secondary-[", Box::new(PrevConnectionTab), context, cx));
-        switching.push(key_binding("secondary-]", Box::new(NextConnectionTab), context, cx));
+        switching.push(key_binding("secondary-[", Box::new(NavigateBack), context, cx));
+        switching.push(key_binding("secondary-]", Box::new(NavigateForward), context, cx));
+        switching.push(key_binding(&format!("{CONNECTION_KEYS}-["), Box::new(PrevConnectionTab), context, cx));
+        switching.push(key_binding(&format!("{CONNECTION_KEYS}-]"), Box::new(NextConnectionTab), context, cx));
         switching.push(key_binding("secondary-{", Box::new(PrevQueryTab), context, cx));
         switching.push(key_binding("secondary-}", Box::new(NextQueryTab), context, cx));
         switching.push(key_binding("secondary-shift-[", Box::new(PrevQueryTab), context, cx));
         switching.push(key_binding("secondary-shift-]", Box::new(NextQueryTab), context, cx));
+        // ⌃⌘1–9: connection N (⌃1–9 is Run statement N off macOS).
+        for n in 1..=9 {
+            switching.push(key_binding(&format!("{CONNECTION_KEYS}-{n}"), Box::new(SwitchToConnection(n)), context, cx));
+        }
     }
+    switching.push(key_binding("secondary-shift-t", Box::new(ReopenClosedTab), None, cx));
     cx.bind_keys(switching);
-    // Back and forward through the query tabs you visited: ⌃- and ⌃⇧- on
+    // Back and forward through the tabs you visited, also: ⌃- and ⌃⇧- on
     // macOS, as in Xcode and VS Code; Alt+← and Alt+→ elsewhere, as in
     // browsers and file managers.
     let (back, forward) =
@@ -253,6 +288,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Explain statement", Box::new(ExplainStatement), Some(QUERY_CONTEXT)),
         ("Explain analyze (runs the statement)", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT)),
         ("New query tab", Box::new(NewTab), None),
+        ("Open table or view…", Box::new(NewTableTab), None),
         ("Open script…", Box::new(OpenScriptFile), None),
         ("Save script", Box::new(SaveScript), None),
         ("Save script as…", Box::new(SaveScriptAs), None),
@@ -262,10 +298,12 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Queries", Box::new(ShowHistory), None),
         ("Show agent activity", Box::new(ShowAgentActivity), None),
         ("Rename tab", Box::new(RenameTab), None),
-        ("Previous connection tab", Box::new(PrevConnectionTab), None),
-        ("Next connection tab", Box::new(NextConnectionTab), None),
-        ("Previous query tab", Box::new(PrevQueryTab), None),
-        ("Next query tab", Box::new(NextQueryTab), None),
+        ("Previous connection", Box::new(PrevConnectionTab), None),
+        ("Next connection", Box::new(NextConnectionTab), None),
+        ("Switch to connection 1–9", Box::new(SwitchToConnection(1)), None),
+        ("Previous tab", Box::new(PrevQueryTab), None),
+        ("Next tab", Box::new(NextQueryTab), None),
+        ("Reopen closed tab", Box::new(ReopenClosedTab), None),
         ("Back to previous tab", Box::new(NavigateBack), None),
         ("Forward to next tab", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
@@ -325,8 +363,8 @@ mod tests {
                 ("secondary-n", Box::new(NewConnection)),
                 ("secondary-b", Box::new(ToggleSidebar)),
                 ("secondary-j", Box::new(ToggleActivity)),
-                ("secondary-[", Box::new(PrevConnectionTab)),
-                ("secondary-]", Box::new(NextConnectionTab)),
+                ("secondary-[", Box::new(NavigateBack)),
+                ("secondary-]", Box::new(NavigateForward)),
                 ("secondary-shift-[", Box::new(PrevQueryTab)),
                 ("secondary-shift-]", Box::new(NextQueryTab)),
                 (SHOW_HISTORY_KEYS, Box::new(ShowHistory)),

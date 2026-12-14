@@ -8,10 +8,10 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, Focusable as _, InteractiveElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_db::QueryKey;
@@ -153,6 +153,8 @@ impl Workspace {
     /// changes nothing.
     pub fn close_history(&mut self, tab: &Entity<HistoryTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.histories.iter().position(|(_, t)| t == tab) else { return };
+        // Build 12, lost tabs: every close says which tab went.
+        log::info!("tab closed: Result history tab (close_history)");
         self.histories.remove(ix);
         self.history_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
@@ -186,7 +188,6 @@ impl Workspace {
     /// `line` is the selected tab's line colour (canvas 6.15 A).
     pub(super) fn render_history_tabs(&self, connection: Uuid, line: gpui_kit::Hsla, cx: &mut Context<Self>) -> Vec<Tab> {
         let front = self.conns.front_other();
-        let theme = cx.theme().clone();
         self.histories_of(connection)
             .into_iter()
             .map(|tab| {
@@ -204,12 +205,10 @@ impl Workspace {
                     // "Result history: " and the full SQL, as the tooltip.
                     .aria_label(tip.clone())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .prefix(
-                        div()
-                            .pl_2()
-                            .mr(rems(-0.375))
-                            .child(Icon::new(AppIcon::ResultHistory).xsmall().text_color(theme.muted_foreground)),
-                    )
+                    // Its kind icon in ink (decision 10), and an empty state
+                    // slot so its title sits as the others' do.
+                    .child(jnana_ui::tab_state_slot(None))
+                    .prefix(jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::ResultHistory, jnana_ui::TabKind::History, is_front, cx)))
                     .suffix(jnana_ui::tab_suffix(
                         h_flex().items_center().child(tab_close(
                             group,

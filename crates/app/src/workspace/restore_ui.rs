@@ -77,7 +77,9 @@ impl Workspace {
         // What was open when Jnana quit, and what was closed before, is
         // remembered: each connection's tabs come back when it is opened
         // (14l).
+        let mut last_session = None;
         if let Some(file) = restore::load_file(cx) {
+            last_session = Some(file.session.clone());
             self.remembered = file.remembered_at_launch();
             // Drafts nothing remembers (a quit cut short, a crash) go: the
             // list first, then exactly those paths (connections' drafts
@@ -104,8 +106,50 @@ impl Workspace {
         if let Some(id) = started {
             connections.update(cx, |c, cx| c.disconnect(id, cx));
         }
-        // Relaunch always shows the start view (phase 11f): Jnana doesn't
-        // reopen connections by itself.
+        // Phase 21 (contract: restore after restart): the connections open
+        // at quit come back with their tabs and front tab, and the current
+        // one reconnects. This replaces 11f's start view for the current
+        // connection only: a Production one, or one whose password Jnana
+        // doesn't keep, waits for the header's Connect; the others wait,
+        // held, until they are switched to.
+        if let Some(session) = last_session.filter(|_| reopens_tabs(cx)) {
+            self.restore_at_launch(session, window, cx);
+        }
+    }
+
+    /// At launch: `session`'s connections and their tabs, held, in their
+    /// order; the one that was current in front, connecting unless it must
+    /// wait for a click.
+    fn restore_at_launch(&mut self, session: SavedSession, window: &mut Window, cx: &mut Context<Self>) {
+        let known: Vec<Uuid> = ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
+        for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
+            if !self.conns.open(saved.id) {
+                continue;
+            }
+            // What was remembered of it (its tabs, its front tab) comes back.
+            let Some(ix) = self.remembered.iter().position(|r| r.saved.id == saved.id) else {
+                self.ensure_scratch_tab(saved.id, true, window, cx);
+                continue;
+            };
+            let entry = self.remembered.remove(ix);
+            self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
+        }
+        let Some(front) = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id()) else { return };
+        self.conns.activate(front);
+        let waits = is_production(front, cx) || jnana_connections::password_prompt::needs_password(front, cx);
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_active(front, cx);
+            if waits {
+                c.disconnect(front, cx);
+            }
+        });
+        if !waits {
+            self.release_held(front, cx);
+        }
+        self.sync_open_tables(cx);
+        self.focus_front(window, cx);
+        self.persist_session(cx);
+        cx.notify();
     }
 
     /// Opens `session`'s connections and tabs, held: nothing connects. The

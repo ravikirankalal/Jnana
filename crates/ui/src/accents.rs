@@ -21,6 +21,13 @@ pub enum Accent {
     Schema,
     /// The Code block prompt.
     CodeBlock,
+    /// Phase 21 kind hues (decision 10, board KD): a tab's kind icon, the
+    /// second cue after its glyph. Terminal tabs: violet.
+    TabTerminal,
+    /// Query and SQL file tabs: magenta.
+    TabQuery,
+    /// Table and view tabs: olive.
+    TabTable,
 }
 
 impl Accent {
@@ -40,6 +47,12 @@ impl Accent {
             (Accent::Schema, false) => 0x6A44B5,
             (Accent::CodeBlock, true) => 0x67C6CF,
             (Accent::CodeBlock, false) => 0x0F7680,
+            (Accent::TabTerminal, true) => 0xC39BF0,
+            (Accent::TabTerminal, false) => 0x7444A6,
+            (Accent::TabQuery, true) => 0xE89AD8,
+            (Accent::TabQuery, false) => 0x962C84,
+            (Accent::TabTable, true) => 0xC3D17A,
+            (Accent::TabTable, false) => 0x5C6B10,
         };
         gpui_kit::rgb(hex).into()
     }

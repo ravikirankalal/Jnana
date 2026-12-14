@@ -8,11 +8,16 @@
 
 mod agent_status_ui;
 mod agent_ui;
+mod bar_end_ui;
 mod connection;
+mod disconnect_ui;
 mod files;
+mod header_ui;
 mod history_ui;
+mod menu_search;
 mod merge_ui;
 mod pool_ui;
+mod reopen_ui;
 mod restore_ui;
 mod scratch_ui;
 mod terminal_ui;
@@ -25,12 +30,12 @@ use std::rc::Rc;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
     input::{Input, InputEvent, InputState, Search},
     kbd::Kbd,
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     status_bar::StatusBar,
     tab::{Tab, TabBar},
@@ -39,7 +44,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity, EntityId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
@@ -51,7 +56,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
+    ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit, NewTableTab, OpenSwitcher,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -102,12 +107,14 @@ pub enum ShellCommand {
     CopySql,
     /// Closes every query tab of the connection in front but the front one.
     CloseOtherTabs,
-    /// The connection tab before (after) the front one, wrapping (⌘[ / ⌘]).
+    /// The connection before (after) the current one, wrapping (⌃⌘[ / ⌃⌘]).
     PrevConnectionTab,
     NextConnectionTab,
-    /// The query tab before (after) the front one, wrapping (⌘⇧[ / ⌘⇧]).
+    /// The tab before (after) the front one in the bar, wrapping (⌘⇧[ / ⌘⇧]).
     PrevQueryTab,
     NextQueryTab,
+    /// Phase 21: reopens the tab closed last on the current connection (⌘⇧T).
+    ReopenClosedTab,
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
@@ -128,6 +135,11 @@ pub enum ShellCommand {
     SaveAll,
     /// Opens a terminal tab on the connection in front (⌃`).
     NewTerminal,
+    /// Phase 21: a table or view picked in the palette's Tables scope, in
+    /// a table tab (⌘⌥T, the "+" menu's Table or view…).
+    NewTableTab,
+    /// Phase 21: the connection switcher under the connection header.
+    OpenSwitcher,
 }
 
 /// The view the sidebar shows: the schema tree or the connection's scripts.
@@ -153,15 +165,21 @@ pub(crate) struct SaveStatus {
     pub error: String,
     /// The connection whose tabs Save all saved.
     pub connection: Option<String>,
+    /// Phase 21: a short note of the shell's in the same place ("The
+    /// scratch tab stays open."), instead of a save's outcome.
+    pub note: Option<String>,
 }
 
 impl SaveStatus {
     fn failed(failed: usize, connection: Option<String>, tab: Option<EntityId>, error: String) -> Self {
-        Self { saved: 0, failed, failed_tab: tab, error, connection }
+        Self { saved: 0, failed, failed_tab: tab, error, connection, note: None }
     }
 
     /// "Saved 3 files in nfs-prod", or "Couldn’t save 1 file".
     pub fn message(&self) -> String {
+        if let Some(note) = &self.note {
+            return note.clone();
+        }
         let files = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
         if self.failed > 0 {
             return format!("Couldn’t save {}", files(self.failed));
@@ -173,38 +191,31 @@ impl SaveStatus {
     }
 }
 
-/// Connection tabs never get wider than this (room for a name, its role and
-/// the Uncommitted pill); a short name keeps its own width.
-/// The tab bar's terminal button and the empty state's: its name and tooltip.
+/// The "+" menu's terminal item and the empty state's: its name and tooltip.
 pub(crate) const NEW_TERMINAL: &str = "New terminal";
-const CONN_TAB_MAX_REMS: f32 = 20.;
-/// Below this width per tab the strip scrolls and offers its overflow menu.
-const CONN_TAB_MIN_REMS: f32 = 8.;
-/// Title-bar width that is not for tabs: the macOS window buttons, the "+",
-/// some empty bar left to drag the window by and the Preferences gear at the
-/// right end (canvas 7.13).
-const TITLE_BAR_RESERVED_REMS: f32 = 20.;
-/// The empty title bar always left before the Preferences gear, to drag the
-/// window by: 96px at the 15px base (canvas 7.13).
+/// Title-bar width that is not for tabs (phase 21, one bar): the macOS
+/// window buttons, sidebar and back/forward, the pinned scratch tab, the
+/// drag room, the tab count, tab list and ⋯ (board PL f2), Table details
+/// and the Preferences gear at the right end (canvas 7.13), and the title
+/// bar's own padding.
+const TITLE_BAR_RESERVED_REMS: f32 = 29.;
+/// The empty title bar always left before the right-end buttons, to drag
+/// the window by: 96px at the 15px base (canvas 7.13).
 const TITLE_BAR_DRAG_REMS: f32 = 6.4;
-/// What the strip's cap leaves besides [`TITLE_BAR_RESERVED_REMS`]: the
-/// overflow chevron, the title bar's own padding and the gap before the
-/// gear, which the tab-width share doesn't count. Without it 14 tabs pushed
-/// the gear 18px past the window's edge (title_bar.rs).
-const CONN_STRIP_SLACK_REMS: f32 = 2.;
 
-/// Query-tab row width that is not for tabs: the "+" after them and the
-/// Table details toggle at the end.
+/// The bar's width after the tabs that is not for them: the "+" and its ▾.
 const QUERY_TAB_BAR_RESERVED_REMS: f32 = 4.;
-/// A query tab's width besides its label: mark, padding, close button.
-const QUERY_TAB_CHROME_REMS: f32 = 4.25;
+/// A query tab's width besides its label (phase 21, board PR): the 12px
+/// inset, the 16px icon and 8px, the 16px state slot, the close's 34px
+/// slot and the kit's end padding: about 96px.
+const QUERY_TAB_CHROME_REMS: f32 = 6.4;
 /// The tab in front also shows its menu chevron.
 const QUERY_TAB_MENU_REMS: f32 = 1.35;
-/// Tabs behind the front one shrink no further than this (about 96px);
+/// Tabs behind the front one shrink no further than 120px (board PR);
 /// below it the row scrolls.
-const QUERY_TAB_MIN_REMS: f32 = 6.4;
-/// The tab in front keeps its whole title up to this width (about 300px).
-const QUERY_TAB_FRONT_MAX_REMS: f32 = 20.;
+const QUERY_TAB_MIN_REMS: f32 = 8.;
+/// The tab in front keeps its whole title up to 260px (board PR).
+const QUERY_TAB_FRONT_MAX_REMS: f32 = 260. / 15.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
@@ -277,11 +288,14 @@ pub struct Workspace {
     schema_hover: Rc<std::cell::RefCell<Option<SharedString>>>,
     rename_subscription: Option<Subscription>,
     cursor: (usize, usize),
-    /// The connection tab last right-clicked, for its context menu.
-    menu_target: Rc<Cell<Option<Uuid>>>,
-    /// The connection tab whose tooltip a press hid, until the pointer
-    /// leaves it.
-    tip_hushed: Rc<Cell<Option<Uuid>>>,
+    /// Phase 21: the connection switcher while open, and its dismissal.
+    switcher: Option<(Entity<PopupMenu>, Subscription)>,
+    /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
+    closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
+    /// The pointer is on About Jnana at the rail's foot (its rows go ink).
+    about_hovered: bool,
+    /// The header open as a popover from the rail (panel hidden, decision 15).
+    rail_header_open: bool,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -508,6 +522,7 @@ impl Workspace {
                 this.applied.retain(|id, _| known.contains(id));
                 if !removed.is_empty() {
                     for tab in removed {
+                        log::info!("connection closed with its tabs: its profile is gone ({})", tab.id);
                         this.drop_queries(&tab.strip(), cx);
                         this.drop_terminals(tab.id, false, cx);
                         this.recheck_holds(tab.id, cx);
@@ -607,8 +622,10 @@ impl Workspace {
             schema_hover: Rc::default(),
             rename_subscription: None,
             cursor: (1, 1),
-            menu_target: Rc::default(),
-            tip_hushed: Rc::default(),
+            switcher: None,
+            closed_tabs: Vec::new(),
+            about_hovered: false,
+            rail_header_open: false,
             sessions: Default::default(),
             applied: HashMap::new(),
             apply_pending: HashSet::new(),
@@ -817,58 +834,21 @@ impl Workspace {
         }
     }
 
-    /// Closes a connection tab, first asking when one of its query tabs is
-    /// running or its session has a transaction open.
+    /// Disconnect…: the Disconnect dialog, "Forget these tabs" unticked.
     pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.request_close(id, false, window, cx);
     }
 
-    /// The connection tab menu's "Close and forget tabs" (14l): closes as
-    /// Close connection does, and its tabs don't come back next time.
+    /// The Disconnect dialog with "Forget these tabs" ticked (14l's Close
+    /// and forget tabs): its tabs don't come back next time.
     pub fn request_close_and_forget(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         self.request_close(id, true, window, cx);
     }
 
+    /// Phase 21 (decision 19): one Disconnect question for the whole
+    /// connection, naming what is at stake (disconnect_ui.rs).
     fn request_close(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.conns.get(id) else { return };
-        let running: Vec<SharedString> =
-            tab.all().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
-        // A transaction open: Commit, Roll back or Cancel first.
-        if connection::has_open_transaction(id, cx) {
-            // Each terminal's writes before the question: a Roll back here
-            // is said when the terminal comes back (14l).
-            self.watch_close_rollbacks(id, cx);
-            let this = cx.entity().downgrade();
-            // Once per session with a transaction, in id order.
-            let keys = connection::sessions_with_transaction(id, cx);
-            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
-                _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
-            });
-            return;
-        }
-        let connections = ConnectionRegistry::global(cx).read(cx);
-        let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
-        let Some(description) = txn::closing_question(&running, false) else {
-            self.close_connection(id, forget, window, cx);
-            return;
-        };
-        let this = cx.entity().downgrade();
-        let title: SharedString = format!("Close “{name}”?").into();
-        let description: SharedString = description.into();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .confirm()
-                .title(title.clone())
-                .description(description.clone())
-                .ok_text("Close connection")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| this.close_connection(id, forget, window, cx));
-                    true
-                })
-        });
+        self.request_disconnect_dialog(id, forget, window, cx);
     }
 
     /// Closes the connection's tab and query tabs and ends its session. Its
@@ -877,6 +857,7 @@ impl Workspace {
     fn close_connection(&mut self, id: Uuid, forget: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Before anything closes: the terminals' open transactions count.
         let remember = !forget && restore_ui::reopens_tabs(cx);
+        log::info!("connection closed with its tabs ({id}): Disconnect, tabs {}", if remember { "remembered" } else { "forgotten" });
         self.remember_tabs(id, remember, cx);
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_queries(&tab.strip(), cx);
@@ -1217,7 +1198,14 @@ impl Workspace {
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         let connection = tab.read(cx).connection(cx);
+        // ⌘⇧T can bring it back (phase 21); the scratch tab never closes here.
+        let scratch = self.conns.tabs().iter().any(|c| c.is_scratch(tab));
+        if !scratch && self.conns.tabs().iter().any(|c| c.contains(tab)) {
+            self.note_closed(tab, cx);
+        }
         if let Some(removed) = self.conns.remove_query(tab) {
+            // Build 12, lost tabs: every close says which tab went.
+            log::info!("tab closed: query tab \u{201C}{}\u{201D} (close_query_tab)", tab.read(cx).title());
             self.drop_queries(&[removed], cx);
             if let Some(connection) = connection {
                 self.recheck_holds(connection, cx);
@@ -1294,13 +1282,27 @@ impl Workspace {
                 crate::palette::open_palette_for_terminal(cx.entity().downgrade(), open, window, cx);
             }
             ShellCommand::NewTerminal => self.open_terminal(None, window, cx),
+            // Phase 21: the palette's Tables scope; a pick opens its table tab.
+            ShellCommand::NewTableTab => {
+                let open = self.palette_tabs();
+                crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Tables, open, window, cx);
+            }
+            ShellCommand::OpenSwitcher => self.open_switcher(window, cx),
+            ShellCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             ShellCommand::CloseTab => {
+                log::info!("tab close asked: \u{2318}W / Close tab command (front tab)");
                 if let Some(terminal) = self.front_terminal() {
                     self.request_close_terminal(&terminal, window, cx);
                 } else if let Some(history) = self.front_history() {
                     self.close_history(&history, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
-                    self.request_close_query_tab(&tab, window, cx);
+                    // Phase 21: the scratch tab closes only with its
+                    // connection; ⌘W says so instead of doing nothing.
+                    if self.is_scratch_tab(&tab) {
+                        self.show_note("The scratch tab stays open.", window, cx);
+                    } else {
+                        self.request_close_query_tab(&tab, window, cx);
+                    }
                 }
             }
             ShellCommand::CloseConnection => {
@@ -1665,6 +1667,9 @@ impl Workspace {
         if removed.is_empty() {
             return;
         }
+        for q in &removed {
+            log::info!("tab closed: query tab \u{201C}{}\u{201D} (Close other tabs)", q.read(cx).title());
+        }
         self.drop_queries(&removed, cx);
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
@@ -1771,20 +1776,31 @@ impl Workspace {
     /// and their "+". The rest of the bar stays empty so it drags the window.
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sidebar_label = if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" };
+        // Full screen (phase 21, decision 17): no window buttons, so the
+        // bar's inset goes (see render) and the sidebar toggle centres on
+        // the rail's axis; Back, Forward and the tabs follow it.
+        let full_screen = window.is_fullscreen();
+        let toggle = Button::new("toggle-sidebar")
+            .ghost()
+            .small()
+            .icon(AppIcon::Sidebar)
+            .accessibility_label(sidebar_label)
+            .toggled(self.show_sidebar)
+            .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
+            .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx));
         let controls = h_flex()
             .flex_none()
             .gap_0p5()
             .pr_2()
-            .child(
-                Button::new("toggle-sidebar")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Sidebar)
-                    .accessibility_label(sidebar_label)
-                    .toggled(self.show_sidebar)
-                    .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
-                    .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx)),
-            )
+            .map(|this| {
+                if full_screen {
+                    // The kit pads a full-screen bar's content by 0.75rem;
+                    // taken back, the rail-wide box starts at the window edge.
+                    this.ml(rems(-0.75)).child(h_flex().flex_none().w(jnana_ui::RAIL_WIDTH).justify_center().child(toggle))
+                } else {
+                    this.child(toggle)
+                }
+            })
             .child(
                 Button::new("navigate-back")
                     .ghost()
@@ -1805,40 +1821,44 @@ impl Workspace {
                     .disabled(!self.nav.can_go_forward())
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
-        // The mark heads the rail's column: always there, it says which app
-        // this is. It opens About. The kit's title bar insets its content by
-        // 12px off macOS; the mark's box starts at the window edge instead, so
-        // it shares the rail's centre line. On macOS it follows the window
-        // buttons, which own that corner.
-        const TITLE_BAR_INSET: gpui_kit::Pixels = px(12.);
-        let mark = h_flex()
-            .flex_none()
-            .w(jnana_ui::RAIL_WIDTH)
+        // Phase 21 (decision 13): About Jnana moved to the rail's foot; the
+        // bar starts with the sidebar toggle after the window buttons.
+        // Phase 21 (decision 1): one bar. The current connection's tabs sit
+        // in the title bar, capped so the title bar's row (which the kit
+        // doesn't let shrink below its content) never grows past the
+        // window: the tabs scroll, and the drag room, Table details and the
+        // gear stay on screen.
+        let rem = window.rem_size();
+        let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
+        let tabs = div()
+            .id("tab-strip")
+            .flex()
+            .flex_initial()
+            .min_w_0()
+            .max_w(room.max(px(0.)))
             .h_full()
-            .justify_center()
-            .when(cfg!(not(target_os = "macos")), |this| this.ml(-TITLE_BAR_INSET))
-            .child(
-            Button::new("brand-mark")
-                .ghost()
-                .small()
-                .accessibility_label("About Jnana")
-                .tooltip("About Jnana")
-                .child(jnana_ui::BrandMark::new("brand-mark-glyph", px(18.)))
-                .on_click(|_, window, cx| crate::preferences::open_about(window, cx)),
-        );
+            // The tabs stand on the title bar's bottom hairline (canvas
+            // 6.16): bottom-aligned and lowered over its 1px row, so the
+            // front tab's line lies on that hairline flush.
+            .items_end()
+            .relative()
+            .top(px(1.))
+            .child(self.render_query_tabs(window, cx));
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .pr_2()
-            .child(mark)
             .child(controls)
-            .child(self.render_connection_tabs(window, cx))
+            .child(tabs)
             // Empty bar to drag the window by, never less than 96px: the
-            // strip shrinks (and scrolls its tabs) before this does.
+            // tabs shrink (and scroll) before this does.
             .child(div().flex_1().min_w(rems(TITLE_BAR_DRAG_REMS)).h_full())
-            // Preferences, pinned at the right end of the strip (canvas
-            // 7.13), as on the first-run title bar.
+            // The bar's right end (board PL f2): the tab count, the tab
+            // list and ⋯, a hairline, then Table details and Preferences
+            // (canvas 7.13).
+            .children(self.render_bar_end(cx))
+            .child(self.render_tab_bar_commands(cx))
             .child(
                 Button::new("preferences")
                     .ghost()
@@ -1849,290 +1869,6 @@ impl Workspace {
                     .tooltip_with_action("Preferences…", &OpenPreferences, None)
                     .on_click(self.listener_for(ShellCommand::Preferences, cx)),
             )
-            .into_any_element()
-    }
-
-    fn render_connection_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let rem = window.rem_size();
-        let count = self.conns.tabs().len().max(1) as f32;
-        let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
-        let (width, overflow) = tab_width(room / count, rem * CONN_TAB_MIN_REMS, rem * CONN_TAB_MAX_REMS);
-        let connections = ConnectionRegistry::global(cx).read(cx);
-        struct TabInfo {
-            id: Uuid,
-            name: SharedString,
-            environment: Option<jnana_db::Environment>,
-            state: ConnState,
-            uncommitted: bool,
-            note: Option<SharedString>,
-            tip: SharedString,
-            agent_mode: bool,
-            mark: jnana_db::EngineMark,
-        }
-        let infos: Vec<TabInfo> = self
-            .conns
-            .tabs()
-            .iter()
-            .filter_map(|t| {
-                let profile = connections.profile(t.id)?;
-                let state = crate::session::state_of(connections, t.id);
-                // The tooltip says everything the tab abbreviates, its state last.
-                let mut tip = format!("{}\n{} · {}", profile.display_name(), jnana_ui::engine_mark_label(profile.mark()), profile.target());
-                if let Some(env) = profile.environment {
-                    tip.push_str(&format!("\n{}", env.label()));
-                }
-                let production = profile.environment == Some(jnana_db::Environment::Production);
-                let words = if production && state == ConnState::Idle {
-                    "Production. Not connected; click to connect".to_string()
-                } else if connections.waits_for_keychain(t.id) {
-                    jnana_connections::KEYCHAIN_WAIT.to_string()
-                } else {
-                    state.tooltip(crate::session::latency_of(connections, t.id))
-                };
-                tip.push_str(&format!("\n{words}"));
-                // Any session of the connection with a pending commit, or
-                // an open transaction holding writes with Confirm commits
-                // off (Oracle saves those on a clean disconnect).
-                let uncommitted = !txn::pending_sessions(t.id, cx).is_empty() || !connection::uncommitted_sessions(t.id, cx).is_empty();
-                Some(TabInfo {
-                    id: t.id,
-                    name: profile.display_name().into(),
-                    environment: profile.environment,
-                    state,
-                    uncommitted,
-                    note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
-                    tip: tip.into(),
-                    agent_mode: crate::agent_mode::AgentMode::is_on(t.id, cx),
-                    mark: profile.mark(),
-                })
-            })
-            .collect();
-
-        let theme = cx.theme().clone();
-        let active_ix = self.conns.active_index();
-        // The active connection's line (canvas 6.16 v14): the same colour as
-        // the documents bar's, from the front connection's environment.
-        let line = self.active_tab_line_color(window, cx);
-        // Connections behind with a run that finished out of sight.
-        let unseen: HashSet<Uuid> = self
-            .conns
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter(|(ix, t)| *ix != active_ix && t.all().any(|q| self.unseen.contains(&q.entity_id())))
-            .map(|(_, t)| t.id)
-            .collect();
-        // Our overflow menu lists the names (the kit's lists `Tab::label`).
-        let entries: Vec<jnana_ui::TabMenuEntry> = infos
-            .iter()
-            .enumerate()
-            .map(|(ix, info)| jnana_ui::TabMenuEntry { name: info.name.clone(), selected: ix == active_ix, disabled: false })
-            .collect();
-        let tabs: Vec<Tab> = infos
-            .into_iter()
-            .enumerate()
-            .map(|(ix, info)| {
-                let id = info.id;
-                let target = self.menu_target.clone();
-                let hushed = self.tip_hushed.clone();
-                let tip = info.tip.clone();
-                // Every tab shows its session's state: a dot when connected,
-                // a ring when closed, a spinner while connecting, the error
-                // mark when it failed or the server dropped it. A tab that is
-                // down offers Reconnect right on the tab.
-                let down = info.state.is_down();
-                let marked = info.environment.filter(|e| e.is_marked());
-                let group: SharedString = format!("connection-tab-{id}").into();
-                Tab::new()
-                    .group(group.clone())
-                    // 12px, as a child: the kit's own label is always text_sm.
-                    .aria_label(info.name.clone())
-                    .child(jnana_ui::tab_label(info.name.clone()))
-                    // Its state after the name: a dot when connected, ochre
-                    // when not answering, the red cross for a refused sign-in.
-                    // Agent mode (phase 9): the bot in its place unless down.
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("connection-state-{id}").into()))
-                            .test_support()
-                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
-                            .ml_1()
-                            .map(|d| {
-                                if info.agent_mode && !down {
-                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(jnana_ui::Tone::Agent.fg(cx)))
-                                } else {
-                                    d.child(StatusMark::new(info.state.clone()))
-                                }
-                            }),
-                    )
-                    // Production and staging carry their role on the tab itself,
-                    // in words and colour, set right after the name.
-                    .when_some(marked, |tab, env| {
-                        let color = match env {
-                            jnana_db::Environment::Production => theme.danger,
-                            _ => theme.warning,
-                        };
-                        tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
-                    })
-                    // With sessions per tab, how many are open of the limit.
-                    // "Reconnect to apply" after the open connection was edited.
-                    .when_some(info.note.clone(), |tab, note| {
-                        tab.child(div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(note))
-                    })
-                    // A transaction waits for Commit or Roll back.
-                    .when(info.uncommitted, |tab| tab.child(txn::pending_badge(id, cx)))
-                    .when(unseen.contains(&id), |tab| tab.child(new_results_dot(ElementId::Name(format!("unseen-{id}").into()), &theme)))
-                    // The database's mark before the name (phase 11f), drawn
-                    // into the label's leading padding.
-                    .prefix(
-                        div()
-                            .id(ElementId::Name(format!("connection-mark-{id}").into()))
-                            .pl_2()
-                            .mr(rems(-0.375))
-                            .flex()
-                            .items_center()
-                            .child(
-                                // In its brand colour, in every state.
-                                jnana_ui::engine_mark(info.mark).size(rems(0.875)).text_color(jnana_ui::engine_color(info.mark, theme.is_dark())),
-                            ),
-                    )
-                    .suffix(jnana_ui::tab_suffix(
-                        h_flex()
-                            .items_center()
-                            // No reconnect icon on the tab (phase 11f): Try again
-                            // sits in the sidebar's panel; the mark says it's down.
-                            .child(tab_close(
-                                group,
-                                active_ix == ix,
-                                Button::new(ElementId::Name(format!("close-connection-{id}").into()))
-                                    .accessibility_label(format!("Close connection {}", info.name))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.request_close_connection(id, window, cx)
-                                    })),
-                            )),
-                        (active_ix == ix).then_some(line),
-                    ))
-                    // A press hides the tooltip until the pointer leaves the
-                    // tab: it neither lingers after a click nor covers the
-                    // context menu.
-                    .when(hushed.get() != Some(id), |tab| tab.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
-                    .on_hover({
-                        let hushed = hushed.clone();
-                        move |hovered, window, _| {
-                            if !*hovered && hushed.get() == Some(id) {
-                                hushed.set(None);
-                                window.refresh();
-                            }
-                        }
-                    })
-                    .on_any_mouse_down({
-                        let hushed = hushed.clone();
-                        move |_, window, _| {
-                            hushed.set(Some(id));
-                            window.refresh();
-                        }
-                    })
-                    // Remember which tab the context menu is for; the strip's
-                    // menu reads it when it opens.
-                    .on_mouse_down(MouseButton::Right, move |_, _, _| target.set(Some(id)))
-            })
-            .collect();
-
-        let menu_workspace = cx.entity().downgrade();
-        let menu_target = self.menu_target.clone();
-        let clear_target = self.menu_target.clone();
-        // The palette at Connections, as ⌘N; a dot while Jnana is still
-        // looking for databases (board ConnPlusScanning).
-        let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
-        let theme = cx.theme().clone();
-        let add = h_flex()
-            .relative()
-            .child(
-                Button::new("open-connection")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Add)
-                    .accessibility_label(if scanning { "Connections, still finding databases" } else { "Connections" })
-                    .tooltip_with_action("Connections", &NewConnection, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
-            )
-            .when(scanning, |plus| {
-                plus.child(
-                    div()
-                        .id("open-connection-dot")
-                        .test_support()
-                        // A badge on the icon's corner, ringed in the bar's
-                        // colour so it reads as part of the button.
-                        .absolute()
-                        .top(rems(0.125))
-                        .right(rems(0.125))
-                        .size_2()
-                        .rounded_full()
-                        .border_2()
-                        .border_color(theme.title_bar)
-                        .bg(theme.primary),
-                )
-            });
-
-        let scroll =
-            window.use_keyed_state("connection-tabs-scroll", cx, |_, _| gpui_kit::ScrollHandle::new()).read(cx).clone();
-        let pick = cx.entity().downgrade();
-        let menu = overflow.then(|| {
-            jnana_ui::tab_overflow_menu(
-                "more",
-                entries,
-                scroll.clone(),
-                Rc::new(move |ix, window, cx| {
-                    _ = pick.update(cx, |this, cx| {
-                        if let Some(id) = this.conns.tabs().get(ix).map(|t| t.id) {
-                            this.select_connection(id, window, cx);
-                        }
-                    });
-                }),
-            )
-        });
-
-        // The same tab style as the query tabs below: one tab look for the app.
-        let bar = TabBar::new("connection-tabs")
-            .flex_initial()
-            .min_w_0()
-            .max_width(width)
-            .track_scroll(&scroll)
-            .when(!self.conns.is_empty(), |bar| bar.selected_index(self.conns.active_index()))
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                if let Some(id) = this.conns.tabs().get(*ix).map(|t| t.id) {
-                    this.select_connection(id, window, cx);
-                }
-            }))
-            .children(tabs)
-            // Where the kit draws its overflow chevron: right after the tabs.
-            .suffix(h_flex().children(menu).child(h_flex().px_1().child(add)));
-
-        div()
-            .id("connection-strip")
-            .flex()
-            .flex_initial()
-            .min_w_0()
-            // Capped, so the title bar (whose own row the kit doesn't let
-            // shrink below its content) never grows past the window with
-            // many tabs: the tabs scroll and the chevron, "+" and the gear
-            // stay on screen (module sweep, title_bar.rs).
-            .max_w((room - rem * CONN_STRIP_SLACK_REMS).max(px(0.)))
-            .h_full()
-            // The tabs stand on the title bar's bottom hairline (canvas 6.16):
-            // bottom-aligned and lowered over its 1px row, so the selected
-            // tab's line lies on that hairline flush, with no half-pixel seam.
-            .items_end()
-            .relative()
-            .top(px(1.))
-            // A right-click outside any tab (on the "+") opens no menu.
-            .capture_any_mouse_down(move |event, _, _| {
-                if event.button == MouseButton::Right {
-                    clear_target.set(None);
-                }
-            })
-            .child(bar)
-            .context_menu(move |menu, _, cx| connection_tab_menu(menu, menu_target.get(), &menu_workspace, cx))
             .into_any_element()
     }
 
@@ -2274,10 +2010,24 @@ impl Workspace {
     /// others share what is left, down to a minimum width, shortened in the
     /// middle; every tab's tooltip has its whole name.
     fn render_query_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let commands = self.render_tab_bar_commands(cx);
         let Some(conn) = self.conns.active() else {
-            // No connection: nothing to run; Table details stays at hand.
-            return TabBar::new("documents").suffix(commands).into_any_element();
+            // No connection (first run, board BH f9): no tabs and no
+            // scratch; the + opens the connection picker, as the header asks.
+            return h_flex()
+                .id("no-tabs")
+                .h_full()
+                .items_center()
+                .px_1()
+                .child(
+                    Button::new("new-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(AppIcon::Add)
+                        .accessibility_label("Pick a connection")
+                        .tooltip_with_action("Pick a connection", &NewConnection, None)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
+                )
+                .into_any_element();
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
         let labels = self.tab_labels(&titles, conn.front, window, cx);
@@ -2318,43 +2068,57 @@ impl Workspace {
                 // A pin while a transaction or session state keeps its
                 // connection with it.
                 let pin = self.render_tab_pin(tab.entity_id(), conn.id, cx);
+                // The kind icon always, in its hue (decisions 9, 10): a table
+                // mark on a table tab, a file mark on a file tab.
+                let (icon, kind) = if scratch {
+                    (AppIcon::Scratch, jnana_ui::TabKind::Scratch)
+                } else if let Some(object) = table_kind {
+                    (AppIcon::for_object(object), jnana_ui::TabKind::Table)
+                } else if table.is_some() {
+                    (AppIcon::Table, jnana_ui::TabKind::Table)
+                } else if has_file {
+                    (AppIcon::Scripts, jnana_ui::TabKind::File)
+                } else {
+                    (AppIcon::Query, jnana_ui::TabKind::Query)
+                };
+                let kind_icon = jnana_ui::tab_kind_icon(icon, kind, front, cx);
+                // Its one state mark, in the slot after the title: the
+                // spinner while it runs, else the pin, else unsaved, else
+                // new results unseen.
+                let mark: Option<AnyElement> = if running {
+                    Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element())
+                } else if pin.is_some() {
+                    pin
+                } else if unsaved {
+                    Some(unsaved_dot(ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                } else if unseen {
+                    Some(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme).into_any_element())
+                } else {
+                    None
+                };
                 Tab::new()
                     .group(group.clone())
-                    // 12px, as a child: the kit's own label is always text_sm.
-                    .child(jnana_ui::tab_label(label))
-                    .children(pin)
+                    // Phase 21: the scratch tab is its icon alone (the kit's
+                    // icon-only tab), pinned first; a running scratch shows
+                    // its spinner in place of the icon.
+                    // 13px titles, as a child: the kit's own label is always
+                    // text_sm.
+                    .map(|t| {
+                        if scratch {
+                            t.icon(kind_icon)
+                        } else {
+                            t.prefix(jnana_ui::tab_prefix(kind_icon)).child(jnana_ui::tab_label(label)).child(jnana_ui::tab_state_slot(mark))
+                        }
+                    })
                     .aria_label(title)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .when(unseen, |t| {
-                        t.child(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme))
-                    })
-                    .when(unsaved, |t| t.child(unsaved_dot(ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into()), &theme)))
-                    // A table mark on a table tab, a file mark on a query tab;
-                    // a spinner while it runs.
-                    .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
-                        if running {
-                            this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
-                        } else {
-                            let icon = if scratch {
-                                AppIcon::Scratch
-                            } else if let Some(kind) = table_kind {
-                                AppIcon::for_object(kind)
-                            } else if table.is_some() {
-                                AppIcon::Table
-                            } else if has_file {
-                                AppIcon::Scripts
-                            } else {
-                                AppIcon::Query
-                            };
-                            this.child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
-                        }
-                    }))
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
                             // The tab in front has a menu of its own: rename,
-                            // duplicate, move, copy, close others.
-                            .when(front, |row| {
+                            // duplicate, move, copy, close others. Not the
+                            // scratch tab: its icon alone (phase 21).
+                            .when(front && !scratch, |row| {
                                 row.child(
                                     Button::new(("tab-menu", tab.entity_id().as_u64()))
                                         .ghost()
@@ -2375,14 +2139,32 @@ impl Workspace {
                                     Button::new(("close-tab", tab.entity_id().as_u64()))
                                         .accessibility_label("Close tab")
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            log::info!("tab close asked: the query tab's \u{00D7} button");
                                             this.request_close_query_tab(&close, window, cx)
                                         })),
                                 ))
+                            })
+                            // The scratch tab's hairline after it (board PL).
+                            // Its spinner, the scratch tab's one state mark,
+                            // beside its icon.
+                            .when(scratch && running, |row| {
+                                row.child(jnana_ui::tab_state_slot(Some(
+                                    jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element(),
+                                )))
+                            })
+                            .when(scratch, |row| {
+                                row.child(div().id("scratch-hairline").ml_2().w(px(1.)).h(rems(1.)).bg(theme.border))
                             }),
                         front.then_some(line),
                     ))
             })
-            .collect();
+            .collect::<Vec<Tab>>();
+        // The scratch tab is pinned (board PL; build 9: it scrolled away
+        // with 13 tabs open): first, outside the bar's scrolling list, so it
+        // is always in sight. The bar's own indexes start after it.
+        let mut tabs = tabs;
+        let pinned_scratch = conn.scratch.is_some().then(|| tabs.remove(0));
+        let offset = usize::from(pinned_scratch.is_some());
         // Terminal tabs after the query tabs (decision 1), history tabs after
         // the terminals (phase 7).
         let queries = conn.len();
@@ -2409,13 +2191,34 @@ impl Workspace {
         // terminal in front was scrolled out, the strip showing a lone "T").
         // Again when the strip's width changes (the window narrowed).
         let strip_width = self.query_tabs_scroll.bounds().size.width;
-        if let Some(ix) = selected
+        // Build 9: with the tabs fitting, an early scroll (before the strip
+        // had its place after the title bar's controls) left them scrolled
+        // by that place's x, under the controls. Tabs that fit never scroll.
+        if !overflows && self.query_tabs_scroll.offset().x != px(0.) {
+            self.query_tabs_scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+        }
+        // In the bar's own indexes (after the pinned scratch tab).
+        let scratch_front = offset == 1 && selected == Some(0);
+        let bar_selected = selected.and_then(|ix| ix.checked_sub(offset));
+        if let Some(ix) = bar_selected
+            && overflows
+            && strip_width > px(0.)
             && self.query_tabs_shown.get() != Some((conn_id, ix, strip_width))
         {
             self.query_tabs_shown.set(Some((conn_id, ix, strip_width)));
             self.query_tabs_scroll.scroll_to_item(ix);
         }
+        let pinned_scratch = pinned_scratch.map(|tab| {
+            let ws = cx.entity().downgrade();
+            div().id("scratch-tab").flex_none().h_full().child(tab.large().selected(scratch_front).on_click(move |_, window, cx| {
+                _ = ws.update(cx, |this, cx| this.select_query_tab(0, window, cx));
+            }))
+        });
+        // Phase 21: "+" opens a query tab; its ▾ offers every kind (Terminal,
+        // Query, Table or view…), each with its key. A gap after the last
+        // tab (board PL; build 9 had it tight against it).
         let new_buttons = h_flex()
+            .ml_2()
             .px_1()
             .child(
                 Button::new("new-tab")
@@ -2426,18 +2229,23 @@ impl Workspace {
                     .tooltip_with_action("New query tab", &NewTab, None)
                     .on_click(self.listener_for(ShellCommand::NewTab, cx)),
             )
-            // Terminal discovery, A: a terminal is a tab too. Its icon is the
-            // terminal tab's, and it stays beside + after the last tab.
-            .child(self.new_terminal_button(cx));
+            .child(self.new_tab_menu_button(cx));
+        // The kit draws `last_empty_space` only when the bar has a suffix
+        // (build 12: "+ ▾" was gone), so the bar always gets one, empty when
+        // the buttons sit after the last tab.
         let (after_tabs, commands) = if overflows {
-            (None, h_flex().flex_none().child(new_buttons).child(commands).into_any_element())
+            (None, h_flex().flex_none().child(new_buttons).into_any_element())
         } else {
-            (Some(new_buttons), commands)
+            (Some(new_buttons), div().into_any_element())
         };
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
+            // Large tabs: 36px in the 38px bar (decision 9).
+            .large()
             .track_scroll(&self.query_tabs_scroll)
-            .when_some(selected, |bar, ix| bar.selected_index(ix))
+            .when_some(pinned_scratch, |bar, scratch| bar.prefix(scratch))
+            .when_some(bar_selected, |bar, ix| bar.selected_index(ix))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
+                let ix = &(*ix + offset);
                 if *ix < queries {
                     this.select_query_tab(*ix, window, cx);
                 } else if *ix < queries + n_terminals {
@@ -2457,17 +2265,29 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The tab bar's New terminal button, beside + (terminal discovery,
-    /// option A): the terminal tab's icon, ghost and extra small like +, with
-    /// its key in the tooltip. It opens a terminal on the front connection.
-    fn new_terminal_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("new-terminal")
+    /// The "+"'s ▾ (phase 21, board PL): every kind of tab with its key,
+    /// opened on the connection in front. It replaces the bar's separate
+    /// New terminal button (terminal discovery, A): Terminal is first.
+    fn new_tab_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = cx.entity().downgrade();
+        Button::new("new-tab-menu")
             .ghost()
             .xsmall()
-            .icon(AppIcon::Terminal)
-            .accessibility_label(NEW_TERMINAL)
-            .tooltip_with_action(NEW_TERMINAL, &jnana_terminal::OpenTerminal, None)
-            .on_click(self.listener_for(ShellCommand::NewTerminal, cx))
+            .icon(IconName::ChevronDown)
+            .accessibility_label("New tab menu")
+            .tooltip("New tab…")
+            .dropdown_menu(move |menu, _, _| {
+                let (terminal, query, table) = (ws.clone(), ws.clone(), ws.clone());
+                menu.item(PopupMenuItem::new("Terminal").icon(AppIcon::Terminal).action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
+                    _ = terminal.update(cx, |ws, cx| ws.run_command(ShellCommand::NewTerminal, window, cx));
+                }))
+                .item(PopupMenuItem::new("Query").icon(AppIcon::Query).action(Box::new(NewTab)).on_click(move |_, window, cx| {
+                    _ = query.update(cx, |ws, cx| ws.run_command(ShellCommand::NewTab, window, cx));
+                }))
+                .item(PopupMenuItem::new("Table or view…").icon(AppIcon::Table).action(Box::new(NewTableTab)).on_click(move |_, window, cx| {
+                    _ = table.update(cx, |ws, cx| ws.run_command(ShellCommand::NewTableTab, window, cx));
+                }))
+            })
     }
 
     /// Each query tab's label: whole titles while they fit the row; else the
@@ -2482,13 +2302,9 @@ impl Workspace {
         let width = |text: &str| {
             text.chars().map(|c| window.text_system().layout_width(font_id, size, c)).fold(px(0.), |a, b| a + b)
         };
-        let sidebar = if self.show_sidebar {
-            PaneLayout::global(cx).sidebar_width().unwrap_or(rems(16.5).to_pixels(rem))
-        } else {
-            px(0.)
-        };
-        // The view rail is always there.
-        let room = window.viewport_size().width - sidebar - jnana_ui::RAIL_WIDTH - rem * QUERY_TAB_BAR_RESERVED_REMS;
+        // Phase 21: the tabs are in the title bar, across the window; what
+        // the title bar keeps for itself, and the "+" and its ▾, aren't theirs.
+        let room = window.viewport_size().width - rem * (TITLE_BAR_RESERVED_REMS + QUERY_TAB_BAR_RESERVED_REMS);
         let chrome = rem * QUERY_TAB_CHROME_REMS;
         let front_extra = rem * QUERY_TAB_MENU_REMS;
         let front_max = rem * QUERY_TAB_FRONT_MAX_REMS;
@@ -2721,9 +2537,9 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
-        let tabs = self.render_query_tabs(window, cx);
+        // Phase 21: the tabs are in the title bar (one bar).
         let Some(_) = self.conns.active() else {
-            return v_flex().size_full().min_w_0().child(tabs).child(div().flex_1().min_h_0().child(body)).into_any_element();
+            return v_flex().size_full().min_w_0().child(div().flex_1().min_h_0().child(body)).into_any_element();
         };
         // Under the query tab bar, all of it the front tab's: the path bar,
         // editor and output on the left, the inspector at the right edge
@@ -2746,7 +2562,6 @@ impl Workspace {
         v_flex()
             .size_full()
             .min_w_0()
-            .child(tabs)
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("tab-split")
@@ -2781,16 +2596,49 @@ impl Workspace {
     fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let shown = self.shown_sidebar_view(cx);
+        // With the panel hidden (⌘B), the rail's top keeps the connection's
+        // engine mark, its state dot overlapping (decision 15); a click
+        // opens the header as a popover.
+        let connection_mark = if self.show_sidebar { None } else { self.render_rail_connection(cx) };
+        // Phase 21 (decision 12): 18px icons in 36px buttons, on the rail's
+        // centre line.
+        let rail_icon = |icon: AppIcon| Icon::new(icon).size(jnana_ui::RAIL_ICON);
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
             let selected = self.show_sidebar && shown == view;
             Button::new(id)
                 .ghost()
-                .icon(icon)
+                .w(jnana_ui::RAIL_BUTTON)
+                .h(jnana_ui::RAIL_BUTTON)
+                .icon(rail_icon(icon))
                 .accessibility_label(label)
                 .selected(selected)
                 .tooltip_with_action(label, action.as_ref(), None)
                 .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
         };
+        // About Jnana at the rail's foot (decision 13): the bare brand glyph
+        // at 24px in a 36px button, its rows muted at rest and ink on
+        // hover, the blue strip always lapis.
+        let about_ink = if self.about_hovered { theme.foreground } else { theme.muted_foreground };
+        let about = div()
+            .id("rail-about-hover")
+            .flex_none()
+            .mb(px(12.))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.about_hovered != *hovered {
+                    this.about_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(
+                Button::new("brand-mark")
+                    .ghost()
+                    .w(jnana_ui::RAIL_BUTTON)
+                    .h(jnana_ui::RAIL_BUTTON)
+                    .accessibility_label("About Jnana")
+                    .tooltip("About Jnana")
+                    .child(jnana_ui::BrandMark::new("brand-mark-glyph", px(24.)).ink(about_ink))
+                    .on_click(|_, window, cx| crate::preferences::open_about(window, cx)),
+            );
         v_flex()
             .id("sidebar-rail")
             .test_support()
@@ -2803,6 +2651,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .children(connection_mark)
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
@@ -2811,10 +2660,12 @@ impl Workspace {
                 let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
-                let icon = Icon::new(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
+                let icon = rail_icon(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
                 d.child(
                     Button::new("rail-agent")
                         .ghost()
+                        .w(jnana_ui::RAIL_BUTTON)
+                        .h(jnana_ui::RAIL_BUTTON)
                         .icon(icon)
                         .accessibility_label("Agent")
                         .selected(selected)
@@ -2822,6 +2673,8 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
                 )
             })
+            .child(div().flex_1())
+            .child(about)
             .into_any_element()
     }
 
@@ -3510,13 +3363,6 @@ impl FitBar {
     }
 }
 
-/// The width each connection tab may take, and whether the strip overflows:
-/// tabs share the room up to `max`, and below `min` they stop shrinking and
-/// the strip scrolls instead.
-fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
-    if share < min { (min, true) } else { (share.min(max), false) }
-}
-
 /// The session whose open transaction the status bar's "Transaction open"
 /// names (QA Run 3, D10): the front terminal's (yours) when a terminal is in
 /// front, else the front tab's session `front`, else any terminal of yours
@@ -3569,52 +3415,6 @@ fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> Strin
     (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
 }
 
-
-/// The context menu of a connection tab.
-fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
-    let Some(id) = id else { return menu };
-    let connections = ConnectionRegistry::global(cx).read(cx);
-    let status = connections.status(id);
-    // Reconnect works from any state: it replaces a live session too.
-    let can_reconnect = status != ConnStatus::Connecting;
-    let can_disconnect = status == ConnStatus::Connected;
-    let ws = workspace.clone();
-    let reconnect_ws = workspace.clone();
-    menu.when(can_reconnect, |menu| {
-        menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, window, cx| {
-            _ = reconnect_ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx));
-        }))
-    })
-    .when(can_disconnect, |menu| {
-        let ws = workspace.clone();
-        menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.request_disconnect(id, window, cx));
-        }))
-    })
-    .separator()
-    .item({
-        let ws = workspace.clone();
-        PopupMenuItem::new("New terminal").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx));
-        })
-    })
-    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
-        crate::dialogs::edit_connection(id, crate::dialogs::EditSection::Connection, window, cx)
-    }))
-    .item(PopupMenuItem::new("Duplicate connection…").on_click(move |_, window, cx| {
-        crate::dialogs::duplicate_connection(id, window, cx)
-    }))
-    .separator()
-    .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
-        _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
-    }))
-    .item({
-        let ws = workspace.clone();
-        PopupMenuItem::new("Close and forget tabs").on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx));
-        })
-    })
-}
 
 /// The small dot on a tab whose run finished while you were elsewhere.
 fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
@@ -3766,6 +3566,7 @@ impl Render for Workspace {
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(window, cx);
         let rail = self.render_rail(cx);
+        let header = self.render_connection_header(window, cx);
         let sidebar = self.render_sidebar(cx);
 
         v_flex()
@@ -3862,6 +3663,14 @@ impl Render for Workspace {
                 let handle = this.connections_page.read(cx).focus_handle(cx);
                 handle.focus(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &NewTableTab, window, cx| this.run_command(ShellCommand::NewTableTab, window, cx)))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::ReopenClosedTab, window, cx| {
+                this.run_command(ShellCommand::ReopenClosedTab, window, cx)
+            }))
+            .on_action(cx.listener(|this, action: &jnana_ui::actions::SwitchToConnection, window, cx| {
+                this.switch_to_connection_n(action.0, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenSwitcher, window, cx| this.run_command(ShellCommand::OpenSwitcher, window, cx)))
             .on_action(cx.listener(|this, _: &ShowDatabaseView, window, cx| {
                 this.run_command(ShellCommand::ShowDatabaseView, window, cx)
             }))
@@ -3899,9 +3708,22 @@ impl Render for Workspace {
                 }));
             }))
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
-            // The title bar keeps its plain hairline in every environment; the
-            // environment shows in the active tabs' lines (canvas 6.16 v14).
-            .child(TitleBar::new().child(title_bar))
+            // Phase 21 (decision PR): Production marks the one bar with a
+            // 2 px red top edge and a red hairline under it, besides the red
+            // front line (canvas 6.16 v14); never a red background. Other
+            // environments keep the plain hairline.
+            .child(
+                TitleBar::new()
+                    // One 38px bar of large tabs (decision 9).
+                    .h(jnana_ui::TITLE_BAR_HEIGHT)
+                    // Full screen: the window buttons' 80px inset goes
+                    // (decision 17); only the inset changes.
+                    .when(window.is_fullscreen(), |bar| bar.pl(px(0.)))
+                    .when(self.front_environment(cx) == Some(jnana_db::Environment::Production), |bar| {
+                        bar.border_t(px(2.)).border_color(theme.danger)
+                    })
+                    .child(title_bar),
+            )
             .child(
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")
@@ -3917,7 +3739,9 @@ impl Render for Workspace {
                                 .size(sidebar_width)
                                 .size_range(sidebar_min..sidebar_max)
                                 .fixed()
-                                .child(sidebar),
+                                // Phase 21: the connection header above every
+                                // panel's view.
+                                .child(v_flex().size_full().bg(theme.sidebar).child(header).child(div().flex_1().min_h_0().child(sidebar))),
                         )
                         .child(resizable_panel().child(documents)),
                 )),
@@ -3990,14 +3814,6 @@ mod tests {
         assert_eq!(EngineFit::choose(px(200.), chrome, full, name), EngineFit::Full);
         assert_eq!(EngineFit::choose(px(120.), chrome, full, name), EngineFit::Name, "the version goes first");
         assert_eq!(EngineFit::choose(px(60.), chrome, full, name), EngineFit::Mark, "then the name");
-    }
-
-    #[test]
-    fn tabs_share_the_bar_between_their_limits() {
-        let (min, max) = (px(128.), px(240.));
-        assert_eq!(tab_width(px(400.), min, max), (max, false));
-        assert_eq!(tab_width(px(170.), min, max), (px(170.), false));
-        assert_eq!(tab_width(px(100.), min, max), (min, true));
     }
 
     #[test]

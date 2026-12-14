@@ -588,6 +588,25 @@ fn a_run_head_lists_its_statements_as_icons_in_order(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(w.try_find("agent-run-c85-step-1-word").is_none(), "no word for a dot"));
 }
 
+/// ST24 (14 Dec): a run head carries the code-mode mark (braces and play,
+/// "Code run"), not the agent mark; its steps' rows keep the agent's.
+#[gpui_kit::test]
+fn a_run_head_shows_the_code_mark_not_the_agent_mark(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    agent_on(cx);
+    code_run(cx, 86, "Rebuild the daily totals", &[1, 2], Some("completed"));
+    push(cx, vec![step_with(1, "1 row"), step_with(2, "committed automatically")]);
+    ui.look(cx, |w, _| {
+        let all = labels(w);
+        let mark = w.try_find("agent-run-c86-code-mark").unwrap_or_else(|| panic!("the code mark on the head: {all:?}"));
+        assert_eq!(mark.label(), Some("Code run"));
+        assert!(mark.bounds().size.width > px(0.), "drawn: {:?}", mark.bounds());
+        assert!(w.try_find("agent-run-c86-mark").is_none(), "no agent mark on the head");
+        let head = w.find("agent-run-c86").bounds();
+        assert!(mark.bounds().left() >= head.left() && mark.bounds().right() <= head.right(), "in the head");
+    });
+}
+
 /// ST21: over 12 statements, "+N" then the last 11; a run that ended
 /// early says so after the strip.
 #[gpui_kit::test]
@@ -1049,4 +1068,107 @@ fn your_own_runs_in_an_agent_terminal_show_as_they_start(cx: &mut TestAppContext
         assert!(w.try_find(format!("agent-entry-{yours}-mark")).is_some(), "with the You badge");
         assert!(w.try_find(format!("agent-entry-{yours}-state")).is_some(), "and its state (running): {:?}", labels(w));
     });
+}
+
+/// Advances the clock and pumps real I/O until `done` (at most `secs`).
+fn pump_until(cx: &mut TestAppContext, secs: u64, mut done: impl FnMut(&mut TestAppContext) -> bool) -> bool {
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < std::time::Duration::from_secs(secs) {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        if done(cx) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
+}
+
+/// Build 8 live (QA): the agent's own transaction on the real local
+/// Postgres, Manual commit (its `begin;`, then a one-row write): the
+/// prompt's margin says "txn 1 · 1 write · 1 row", and the tail runs on
+/// from the write's block into the prompt. The real session, not the
+/// simulated one. Needs postgres/jnana@localhost:5432/shop; skipped
+/// without it. Rolled back at the end.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_open_transaction_on_a_real_session_runs_into_the_prompt(cx: &mut TestAppContext) {
+    const SERVER: &str = "127.0.0.1:5432";
+    if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
+        eprintln!("skipped: no local Postgres at {SERVER}");
+        return;
+    }
+    let ui = boot(cx);
+    let mut p = profile().clone();
+    p.id = uuid::Uuid::new_v4();
+    p.name = "Shop live tail".into();
+    p.host = "127.0.0.1".into();
+    p.port = 5432;
+    p.database = "shop".into();
+    p.user = "postgres".into();
+    p.password = "jnana".into();
+    p.confirm_commits = true;
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    let connected = pump_until(cx, 30, |cx| cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).status(id)) == jnana_connections::ConnStatus::Connected);
+    assert!(connected, "connects to the local Postgres");
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx)));
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal");
+    let t = terminal.clone();
+    assert!(pump_until(cx, 30, move |cx| t.read_with(cx, |t, _| t.session_key().is_some())), "the terminal's session opens");
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::give_terminal_for_test(&terminal, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(id, AGENT, cx);
+            s.arrive(id, cx);
+        });
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    cx.run_until_parked();
+    for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
+        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent(sql, why, Some(step), window, cx)));
+        let t = terminal.clone();
+        let done = pump_until(cx, 20, move |cx| t.read_with(cx, |t, _| !t.is_running()));
+        assert!(done, "{sql} finishes");
+    }
+    let facts = terminal.read_with(cx, |t, cx| {
+        let lines = t.txn_lines(cx);
+        format!(
+            "txn {:?} shown {:?} approval {} holds {} open {:?} next {} segs {:?} blocks {:?}",
+            t.txn(cx).map(|x| (x.writes, x.rows)),
+            t.txn_shown(cx),
+            t.awaits_approval(),
+            t.holds_write(),
+            lines.open,
+            lines.next,
+            lines.segs.iter().map(|s| s.as_ref().map(|s| (s.label.clone(), s.open, s.end))).collect::<Vec<_>>(),
+            t.blocks().iter().map(|b| b.input.clone()).collect::<Vec<_>>()
+        )
+    });
+    eprintln!("live facts: {facts}");
+    let last = terminal.read_with(cx, |t, _| t.blocks().last().map(|b| b.id)).expect("a block");
+    let name = |s: String| gpui_kit::ElementId::Name(s.into());
+    let seen = ui.look(cx, |w, _| {
+        let count = w.try_find("terminal-txn-count").map(|e| e.bounds());
+        let tail = w.try_find("terminal-txn-tail").map(|e| (e.label().map(str::to_string), e.bounds()));
+        let piece = w.try_find(name(format!("terminal-txn-{last}"))).map(|e| (e.label().map(str::to_string), e.bounds()));
+        let prompt = w.try_find("terminal-prompt-line").map(|e| e.bounds());
+        (count, tail, piece, prompt)
+    });
+    eprintln!("live look: count {:?} tail {:?} piece {:?} prompt {:?}", seen.0, seen.1, seen.2, seen.3);
+    // Rolled back, whatever the asserts say.
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
+    let t = terminal.clone();
+    pump_until(cx, 10, move |cx| t.read_with(cx, |t, cx| t.txn(cx).is_none()));
+    let (_, tail, piece, prompt) = seen;
+    assert!(seen.0.is_some(), "the prompt's margin counts the transaction: {facts}");
+    let (label, t) = tail.unwrap_or_else(|| panic!("the tail into the prompt: {facts}"));
+    assert!(label.is_some_and(|l| l.starts_with("Transaction 1 open, 1 write, 1 row")), "{facts}");
+    let (_, p) = piece.expect("the write's piece");
+    assert!(t.size.height > px(20.), "drawn: {t:?}");
+    assert!((t.origin.y - (p.origin.y + p.size.height)).abs() <= px(2.) || prompt.is_some_and(|b| (b.origin.y - t.origin.y).abs() <= px(2.)), "on from the block: {t:?} after {p:?}, prompt {prompt:?}");
 }
