@@ -59,6 +59,9 @@ pub enum AppIcon {
     Search,
     /// Narrow the list in place.
     Filter,
+    /// The bar end's tab list (phase 21, board KD): every tab of the
+    /// connection, and Recently closed.
+    TabList,
     /// Pin a result column at the grid's left edge; marks a pinned column.
     Pin,
     /// Copy to the clipboard.
@@ -193,7 +196,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 88] = [
+    pub const ALL: [AppIcon; 89] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -217,6 +220,7 @@ impl AppIcon {
         Self::Export,
         Self::Search,
         Self::Filter,
+        Self::TabList,
         Self::Pin,
         Self::Copy,
         Self::Insert,
@@ -378,6 +382,7 @@ impl IconNamed for AppIcon {
             Self::Export => Lucide::Download,
             Self::Search => Lucide::Search,
             Self::Filter => Lucide::ListFilter,
+            Self::TabList => Lucide::List,
             Self::Pin => Lucide::Pin,
             Self::Copy => Lucide::Copy,
             Self::Insert => Lucide::CornerDownLeft,

@@ -20,7 +20,10 @@ gpui_kit::assets::icon_assets!(
      // Agent activity (canvas "Jnana: shared components", 11 Dec 2026).
      Link, MessageCircleQuestionMark, GitMerge, Ban, FlaskConical, LogOut,
      // What the agent was told (phase 17 told buttons).
-     MessageSquareText]
+     MessageSquareText,
+     // The bar end's tab list (phase 21): not embedded by the kit, so it
+     // drew nothing ("could not find asset at path icons/list.svg").
+     List]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

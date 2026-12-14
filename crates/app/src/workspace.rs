@@ -293,6 +293,8 @@ pub struct Workspace {
     /// While the switcher is open: refills its rows when their marks or
     /// tab counts change.
     switcher_refresh: Option<gpui_kit::Task<()>>,
+    /// The header's ▾: Esc closing the switcher gives it focus back.
+    switcher_trigger: FocusHandle,
     /// Query tabs closed this session, oldest first, for ⌘⇧T (phase 21).
     closed_tabs: Vec<(Uuid, reopen_ui::Closed)>,
     /// The pointer is on About Jnana at the rail's foot (its rows go ink).
@@ -627,6 +629,7 @@ impl Workspace {
             cursor: (1, 1),
             switcher: None,
             switcher_refresh: None,
+            switcher_trigger: cx.focus_handle(),
             closed_tabs: Vec::new(),
             about_hovered: false,
             rail_header_open: false,

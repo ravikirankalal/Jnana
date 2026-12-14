@@ -231,7 +231,15 @@ impl Workspace {
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.switcher = None;
             this.switcher_refresh = None;
-            this.focus_front(window, cx);
+            // Esc (or a click outside) closed it without a pick: focus goes
+            // back to the ▾ that opened it, not to the editor, so a stray
+            // Tab or Enter doesn't type there. A pick closes it first and
+            // puts the picked connection's tab in front.
+            if this.show_sidebar {
+                this.switcher_trigger.focus(window, cx);
+            } else {
+                this.focus_front(window, cx);
+            }
             cx.notify();
         });
         menu.focus_handle(cx).focus(window, cx);
@@ -349,6 +357,7 @@ impl Workspace {
                 .child(div().id("connection-header-name").test_support().aria_label("No connection").text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("No connection")),
         };
         let trigger = Button::new("connection-switcher")
+            .track_focus(&self.switcher_trigger)
             .ghost()
             .small()
             .w_full()
@@ -431,35 +440,44 @@ impl Workspace {
         let waiting = if narrow { "Waiting" } else { "Waiting for you" };
         let words = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
         let row = || h_flex().min_w_0().gap(rems(0.375)).items_center();
+        let hold = crate::agents::hold_of(id, cx);
         let first: AnyElement;
+        // Waiting or a transaction leads the line: the agent then follows
+        // without its "·", and offers no Release (board ST).
+        let mut busy = true;
         if waits.iter().any(|w| w.connection == id) || !txn::pending_sessions(id, cx).is_empty() {
             let ws = ws.clone();
+            let activate: Activate = Rc::new(move |window, cx| {
+                _ = ws.update(cx, |ws, cx| {
+                    if !txn::pending_sessions(id, cx).is_empty() {
+                        ws.focus_front(window, cx);
+                    } else {
+                        ws.open_agent_waiting(id, window, cx);
+                    }
+                });
+            });
             // A kit text button: focusable, Enter and Space as a click.
-            first = Button::new("connection-header-waiting")
+            let button = Button::new("connection-header-waiting")
                 .text()
                 .xsmall()
                 .min_w_0()
                 .gap(rems(0.375))
                 .accessibility_label("Waiting for you")
                 .child(StateMark::new(MarkKind::Waiting).tight())
-                .child(words(waiting.into(), theme.warning))
-                .on_click(move |_, window, cx| {
-                    _ = ws.update(cx, |ws, cx| {
-                        if !txn::pending_sessions(id, cx).is_empty() {
-                            ws.focus_front(window, cx);
-                        } else {
-                            ws.open_agent_waiting(id, window, cx);
-                        }
-                    });
-                })
-                .into_any_element();
+                .child(words(waiting.into(), theme.warning));
+            first = keyboard_button(button, activate).min_w_0().into_any_element();
         } else if connection::has_open_transaction(id, cx) {
             let registry = ConnectionRegistry::global(cx).read(cx);
             let now = std::time::Instant::now();
-            let left = connection::sessions_with_transaction(id, cx).into_iter().filter_map(|k| registry.txn(k)?.remaining(now)).min();
-            let text = match left {
-                Some(left) if narrow => format!("Txn open {}", clock(left)),
-                Some(left) => format!("Transaction open {}", clock(left)),
+            // How long it has been open (board ST5), the oldest one's; the
+            // countdown to its automatic rollback stays on the Commit bar.
+            let open_for = connection::sessions_with_transaction(id, cx)
+                .into_iter()
+                .filter_map(|k| Some(now.saturating_duration_since(registry.txn(k)?.opened_at)))
+                .max();
+            let text = match open_for {
+                Some(open) if narrow => format!("Txn open {}", clock(open)),
+                Some(open) => format!("Transaction open {}", clock(open)),
                 None if narrow => "Txn open".to_string(),
                 None => "Transaction open".to_string(),
             };
@@ -471,29 +489,13 @@ impl Workspace {
                 // A time never ellipsizes (decision 16).
                 .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text))
                 .into_any_element();
-        } else if let Some(hold) = crate::agents::hold_of(id, cx) {
-            let agent = crate::agents::shown_name(Some(id), &hold.agent, cx);
-            let release = others.is_empty().then(|| {
-                let ws = ws.clone();
-                Button::new("connection-header-release")
-                    .ghost()
-                    .xsmall()
-                    .label("Release…")
-                    .on_click(move |_, window, cx| {
-                        _ = ws.update(cx, |ws, cx| ws.request_release(id, window, cx));
-                    })
-            });
-            first = row()
-                .id("connection-header-agent")
-                .test_support()
-                .aria_label(SharedString::from(format!("{agent} holds this connection")))
-                .child(AgentMark::new("connection-header-agent-mark", agent.clone()))
-                .child(words(agent, theme.foreground))
-                .children(release)
-                .into_any_element();
         } else {
+            busy = false;
             let (text, action): (String, Option<(&'static str, bool)>) = match &state {
                 ConnState::Connected if self.apply_pending.contains(&id) => ("Reconnect to apply".into(), Some(("Reconnect", true))),
+                // Board ST6: with the agent (or others) after it, just
+                // "Connected".
+                ConnState::Connected if hold.is_some() || !others.is_empty() => ("Connected".into(), None),
                 ConnState::Connected => (profile.target(), None),
                 ConnState::Connecting | ConnState::Reconnecting => (format!("Connecting to {}…", profile.host), None),
                 ConnState::Failed(message) => (format!("Can\u{2019}t connect: {message}"), Some(("Retry", true))),
@@ -533,22 +535,50 @@ impl Workspace {
                 .children(button)
                 .into_any_element();
         }
+        // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
+        // name drops when narrow; with others waiting too, narrow, the
+        // agent gives way to "1 other".
+        let agent = hold.filter(|_| !(narrow && !others.is_empty())).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
+        let release = agent.as_ref().filter(|_| !busy && !narrow && others.is_empty()).map(|_| {
+            let ws = ws.clone();
+            Button::new("connection-header-release")
+                .ghost()
+                .xsmall()
+                .label("Release…")
+                .on_click(move |_, window, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.request_release(id, window, cx));
+                })
+        });
+        let lapis = jnana_ui::Tone::Agent.fg(cx);
+        let agent_part = agent.map(|agent| {
+            h_flex()
+                .id("connection-header-agent")
+                .test_support()
+                .aria_label(SharedString::from(format!("{agent} holds this connection")))
+                .flex_none()
+                .items_center()
+                .gap(rems(0.25))
+                .pl(if busy { rems(0.375) } else { rems(0.) })
+                .when(!busy, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
+                .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(agent)))
+        });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
             let text = others_words(others.len(), narrow);
             // A kit text button: focusable, Enter and Space as a click.
-            Button::new("connection-header-others")
+            let activate: Activate = Rc::new(move |window, cx| {
+                _ = ws.update(cx, |ws, cx| ws.switch_connection(to, window, cx));
+            });
+            let button = Button::new("connection-header-others")
                 .text()
                 .xsmall()
                 // Its full words for assistive technology, narrow or not.
                 .accessibility_label(SharedString::from(others_words(others.len(), false)))
-                .flex_none()
                 .gap(rems(0.25))
                 .child(StateMark::new(MarkKind::Waiting).tight())
-                .child(div().text_color(theme.warning).child(text))
-                .on_click(move |_, window, cx| {
-                    _ = ws.update(cx, |ws, cx| ws.switch_connection(to, window, cx));
-                })
+                .child(div().text_color(theme.warning).child(text));
+            keyboard_button(button, activate).flex_none()
         });
         h_flex()
             .w_full()
@@ -556,10 +586,33 @@ impl Workspace {
             .gap_2()
             .justify_between()
             .text_xs()
-            .child(div().flex_1().min_w_0().child(first))
+            .child(h_flex().flex_1().min_w_0().items_center().child(div().min_w_0().child(first)).children(agent_part))
+            .children(release)
             .children(others_button)
             .into_any_element()
     }
+}
+
+type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A header action: a click, and Enter or Space while it has focus, run
+/// `activate`. Taken on key down, as the switcher's trigger is, so a key
+/// press alone acts (GPUI's own keyboard click waits for the key up) and
+/// never twice (the key down is stopped before the button sees it).
+fn keyboard_button(button: Button, activate: Activate) -> gpui_kit::Div {
+    let on_key = activate.clone();
+    div()
+        .capture_key_down(move |e: &gpui_kit::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if (k.key == "enter" || k.key == "space") && !k.modifiers.modified() {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !e.is_held {
+                    on_key(window, cx);
+                }
+            }
+        })
+        .child(button.on_click(move |_, window, cx| activate(window, cx)))
 }
 
 /// The switcher (board BH1): Connected, Recent, All connections… and New

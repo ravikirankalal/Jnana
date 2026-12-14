@@ -148,7 +148,7 @@ impl Workspace {
             Button::new("tab-list")
                 .ghost()
                 .small()
-                .icon(Icon::new(gpui_kit::assets::IconName::List))
+                .icon(Icon::new(AppIcon::TabList))
                 .accessibility_label("Tab list")
                 .tooltip("Tab list")
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
