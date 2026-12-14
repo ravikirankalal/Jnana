@@ -98,10 +98,12 @@ pub fn tab_kind_icon(icon: impl Into<gpui_kit::component::Icon>, kind: TabKind, 
 /// PR and KD): 16 px like the kind icons, so Lucide's 2-unit stroke draws
 /// the same 1.33 px.
 pub const BAR_ICON: Pixels = px(16.);
-/// The "+"'s ▾ beside it (board PR: 12 px in an 18 px box).
-pub const BAR_CHEVRON: Pixels = px(12.);
-/// A tab's close ✕ (board PR, the new tab: 14 px).
-pub const TAB_CLOSE_ICON: Pixels = px(14.);
+/// The "+"'s ▾ beside it: 16 px like every icon in the row (the user's
+/// decision, 14 Dec 2026), in the kit's xsmall box (1.25 rem, 18.75 px).
+pub const BAR_CHEVRON: Pixels = px(16.);
+/// A tab's close ✕: 16 px like every icon in the row (the user's decision,
+/// 14 Dec 2026), in the kit's xsmall box.
+pub const TAB_CLOSE_ICON: Pixels = px(16.);
 
 /// A command in the title bar / tab bar row: ghost, the kit's small icon
 /// button's 24-unit hit box (1.5 rem, unchanged), its glyph at
