@@ -2165,10 +2165,7 @@ impl Workspace {
                             // scratch tab: its icon alone (phase 21).
                             .when(front && !scratch, |row| {
                                 row.child(
-                                    Button::new(("tab-menu", tab.entity_id().as_u64()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::ChevronDown)
+                                    jnana_ui::bar_chevron_button(("tab-menu", tab.entity_id().as_u64()), IconName::ChevronDown)
                                         .accessibility_label("Tab menu")
                                         .tooltip("Tab menu")
                                         .dropdown_menu(move |menu, window, cx| {

@@ -91,7 +91,10 @@ pub fn tab_prefix(icon: impl IntoElement) -> Div {
 
 /// A kind icon at [`TAB_ICON`] in its [`TabKind::hue`].
 pub fn tab_kind_icon(icon: impl Into<gpui_kit::component::Icon>, kind: TabKind, front: bool, cx: &App) -> gpui_kit::component::Icon {
-    icon.into().size(TAB_ICON).text_color(kind.hue(front, cx))
+    // As the icon's own size, not only its style: the kit's icon-only tab
+    // (the pinned scratch tab) restyles its icon to 1 rem, 15 px; the
+    // icon's size is applied after that and wins.
+    icon.into().size(TAB_ICON).with_size(gpui_kit::component::Size::Size(TAB_ICON)).text_color(kind.hue(front, cx))
 }
 
 /// Every command icon in the title bar / tab bar row (decision 12, boards
