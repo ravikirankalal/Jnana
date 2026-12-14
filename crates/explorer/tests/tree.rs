@@ -214,7 +214,9 @@ fn question_mark_in_the_filter_opens_the_palette(cx: &mut TestAppContext) {
     let tree = boot(cx, Engine::Postgres, shop());
     let opened = Rc::new(std::cell::Cell::new(0));
     let count = opened.clone();
-    cx.update(|cx| cx.on_action(move |_: &jnana_ui::actions::OpenPalette, _| count.set(count.get() + 1)));
+    cx.update(|cx| {
+        cx.on_action(move |_: &jnana_ui::actions::OpenPalette, _| count.set(count.get() + 1));
+    });
     fn field(tree: &Tree, cx: &mut TestAppContext) -> Option<String> {
         let mut value = None;
         tree.act(cx, |window, _| value = window.find("explorer-field").value().map(str::to_string));
