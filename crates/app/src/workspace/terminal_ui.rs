@@ -34,7 +34,9 @@ fn bar_title(tab: &Entity<TerminalTab>, n: usize, cx: &gpui_kit::App) -> SharedS
     match t.agent() {
         Some(a) => {
             let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
-            SharedString::from(format!("{name} · {}", terminal_title(n)))
+            // Always numbered, as the terminal's own title and its settings
+            // say (Run 5 E2: "Qa21Bot · Terminal 1", never "· Terminal").
+            SharedString::from(format!("{name} · Terminal {}", n + 1))
         }
         None => terminal_title(n),
     }

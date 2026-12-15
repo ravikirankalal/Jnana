@@ -77,6 +77,35 @@ pub(super) async fn pump(client: ClientId, id: CodeRunId, mut rx: mpsc::Unbounde
     }
 }
 
+/// A step's reason as its rows show it: the run's, then the step's own,
+/// said once (Run 5: the same words joined by " · " read twice). When
+/// one holds the other, the longer alone.
+fn joined_reason(run: &str, step: Option<&str>) -> String {
+    let (run, step) = (run.trim(), step.map(str::trim).unwrap_or_default());
+    if step.is_empty() || run.contains(step) {
+        run.to_string()
+    } else if run.is_empty() || step.contains(run) {
+        step.to_string()
+    } else {
+        format!("{run} · {step}")
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::joined_reason;
+
+    #[test]
+    fn a_reason_is_said_once() {
+        assert_eq!(joined_reason("Check the late orders", None), "Check the late orders");
+        assert_eq!(joined_reason("Check the late orders", Some("Check the late orders")), "Check the late orders");
+        assert_eq!(joined_reason("Check the late orders", Some("late orders")), "Check the late orders");
+        assert_eq!(joined_reason("Check", Some("Check the late orders")), "Check the late orders");
+        assert_eq!(joined_reason("", Some("Count them")), "Count them");
+        assert_eq!(joined_reason("Check the late orders", Some("Count them")), "Check the late orders · Count them");
+    }
+}
+
 async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args: Value, saved: Option<String>, t: &Target, cx: &mut AsyncApp) -> Result<Value, HostError> {
     if !args.is_object() {
         args = json!({});
@@ -88,10 +117,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             .and_then(|r| r.read(cx).get(id).map(|r| (r.reason.clone(), r.limits_whole_run, saved_sha(r, saved.as_deref()))))
             .unwrap_or_default()
     });
-    args["reason"] = json!(match &step_reason {
-        Some(s) if !s.trim().is_empty() && s.trim() != run_reason => format!("{run_reason} · {}", s.trim()),
-        _ => run_reason.clone(),
-    });
+    args["reason"] = json!(joined_reason(&run_reason, step_reason.as_deref()));
     if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
         args["wait_ms"] = json!(whole_run.as_millis() as u64);
     }

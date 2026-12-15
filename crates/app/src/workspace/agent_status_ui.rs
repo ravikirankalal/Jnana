@@ -78,11 +78,18 @@ fn yours_words(terminals: &[String], files: &[String]) -> String {
     }
 }
 
-/// The open transaction among the holder's tabs: where, and its words
-/// ("DELETE, 3 rows").
+/// The agent's own open transaction among the holder's tabs: where, and
+/// its words ("DELETE, 3 rows"). In a terminal only one the agent began
+/// (its BEGIN, or its write with its Autocommit off: `agent_own_txn`, the
+/// answers' opened_by "agent"); the user's transaction in the agent's
+/// terminal is the user's, not the agent's hold (Run 5 D1–D10).
 fn open_txn(hold: &Hold, cx: &App) -> Option<(String, Vec<String>, Option<u64>)> {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    let terminals = hold.terminals.iter().filter_map(|t| Some((t.read(cx).title().to_string(), t.read(cx).session_key()?)));
+    let terminals = hold
+        .terminals
+        .iter()
+        .filter(|t| t.read(cx).agent_own_txn().is_some())
+        .filter_map(|t| Some((t.read(cx).title().to_string(), t.read(cx).session_key()?)));
     let files = hold.files.iter().filter_map(|f| Some((file_name(f, cx), f.read(cx).session_key(cx)?)));
     terminals.chain(files).find_map(|(at, key)| {
         let txn = registry.txn(key)?;

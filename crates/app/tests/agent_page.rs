@@ -1157,3 +1157,89 @@ fn an_agents_open_transaction_on_a_real_session_runs_into_the_prompt(cx: &mut Te
     assert!(t.size.height > px(20.), "drawn: {t:?}");
     assert!((t.origin.y - (p.origin.y + p.size.height)).abs() <= px(2.) || prompt.is_some_and(|b| (b.origin.y - t.origin.y).abs() <= px(2.)), "on from the block: {t:?} after {p:?}, prompt {prompt:?}");
 }
+
+/// Run 5 E2: the agent's first terminal on a connection is numbered, as
+/// its settings and app_state say ("Claude Code · Terminal 1").
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_agents_first_terminal_is_numbered(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let _terminal = agent_with_terminal(&ui, cx);
+    let all = ui.look(cx, |w, _| labels(w));
+    assert!(all.iter().any(|l| l.contains(&format!("{AGENT} · Terminal 1"))), "numbered: {all:?}");
+    assert!(!all.iter().any(|l| l.ends_with(&format!("{AGENT} · Terminal"))), "never unnumbered: {all:?}");
+}
+
+/// Run 5 (D1–D10): the user's own transaction in the agent's terminal is
+/// the user's, not the agent's hold: no "Holds a transaction open" line
+/// (the agent's answers say opened_by "user"). The agent's own (its
+/// `begin;`, its write) is its hold. Live, as above; rolled back.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn only_the_agents_own_transaction_is_its_hold(cx: &mut TestAppContext) {
+    const SERVER: &str = "127.0.0.1:5432";
+    if !std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1") {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+        return;
+    }
+    if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
+        eprintln!("skipped: no local Postgres at {SERVER}");
+        return;
+    }
+    let ui = boot(cx);
+    let mut p = profile().clone();
+    p.id = uuid::Uuid::new_v4();
+    p.name = "Shop live hold".into();
+    p.host = "127.0.0.1".into();
+    p.port = 5432;
+    p.database = "shop".into();
+    p.user = "postgres".into();
+    p.password = "jnana".into();
+    p.confirm_commits = true;
+    let id = p.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx)));
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(id, window, cx)));
+    let connected = pump_until(cx, 30, |cx| cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).status(id)) == jnana_connections::ConnStatus::Connected);
+    assert!(connected, "connects to the local Postgres");
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_terminal(Some(id), window, cx)));
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("a terminal");
+    let t = terminal.clone();
+    assert!(pump_until(cx, 30, move |cx| t.read_with(cx, |t, _| t.session_key().is_some())), "the terminal's session opens");
+    cx.update(|cx| {
+        jnana::agents::hold_for_test(AGENT, id, cx);
+        jnana::agents::give_terminal_for_test(&terminal, cx);
+        AgentSteps::global(cx).update(cx, |s, cx| {
+            s.set_agent(id, AGENT, cx);
+            s.arrive(id, cx);
+        });
+        jnana::agent_mode::AgentMode::set(id, true, cx);
+    });
+    cx.run_until_parked();
+    let holds = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| labels(w).into_iter().filter(|l| l.contains("Holds a transaction open")).collect::<Vec<_>>());
+    let settle = |terminal: &Entity<TerminalTab>, cx: &mut TestAppContext| {
+        let t = terminal.clone();
+        assert!(pump_until(cx, 20, move |cx| t.read_with(cx, |t, _| !t.is_running())), "it finishes");
+    };
+
+    // The user's transaction.
+    for sql in ["begin;", "update customers set full_name = full_name where id = 1;"] {
+        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit(sql, window, cx)));
+        settle(&terminal, cx);
+    }
+    let users = holds(&ui, cx);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
+    settle(&terminal, cx);
+    assert!(users.is_empty(), "the user's transaction isn't the agent's hold: {users:?}");
+
+    // The agent's own.
+    for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
+        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent(sql, why, Some(step), window, cx)));
+        settle(&terminal, cx);
+    }
+    let agents = holds(&ui, cx);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
+    settle(&terminal, cx);
+    assert!(!agents.is_empty(), "the agent's own transaction is its hold");
+}

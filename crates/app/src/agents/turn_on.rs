@@ -397,9 +397,11 @@ fn render_dialog(copy: &DialogCopy, ticked: &Rc<Cell<bool>>, cx: &gpui_kit::App)
 /// Records the user's answer: agent mode (and Always allow when the box is
 /// ticked) on a yes, the answer for the agent, and the Activity entry.
 #[allow(clippy::too_many_arguments)]
-fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &str, program: &str, cx: &mut gpui_kit::App) {
+fn record(yes: bool, always: bool, id: uuid::Uuid, ix: usize, key: &str, name: &str, said: &str, program: &str, cx: &mut gpui_kit::App) {
     if yes {
-        AgentMode::turn_on_by(id, crate::agent_mode::TurnedOnBy::UserYes { agent: name.to_string() }, cx);
+        // Said as the dialog says it: the registered name (Run 5: "answering
+        // yes to Qa21Bot's request", not the program's "Claude Code").
+        AgentMode::turn_on_by(id, crate::agent_mode::TurnedOnBy::UserYes { agent: said.to_string() }, cx);
         if always {
             let (name, program) = (name.to_string(), program.to_string());
             AppPrefs::update(cx, move |p| {
@@ -441,6 +443,7 @@ fn show(
 ) -> Result<(), AgentError> {
     let (name, conn, reason, id) = (agent.to_string(), profile.display_name(), reason.trim().to_string(), profile.id);
     let program = program.to_string();
+    let said = shown.to_string();
     // The dialog says the registered name ("RaviBot wants to work on …",
     // QA); the program's name stays the key the answer is kept under.
     let copy = Rc::new(dialog_copy(shown, &program, &reason, &conn, profile.environment, access, allow));
@@ -471,10 +474,10 @@ fn show(
         window.open_dialog(cx, move |dialog, _, cx| {
             // Each way of answering records once: a button, Esc or ↵.
             let answer = |yes: bool| {
-                let (key, ticked, name, program) = (key.clone(), ticked.clone(), name.clone(), program.clone());
+                let (key, ticked, name, said, program) = (key.clone(), ticked.clone(), name.clone(), said.clone(), program.clone());
                 move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                     let _ = window;
-                    record(yes, yes && ticked.get() && !allow.production, id, ix, &key, &name, &program, cx);
+                    record(yes, yes && ticked.get() && !allow.production, id, ix, &key, &name, &said, &program, cx);
                 }
             };
             let (no, yes) = (answer(false), answer(true));
@@ -588,6 +591,19 @@ mod tests {
             assert!(!turn_on_if_always(true, "Claude Code", &off, cx), "the user turned it off this run");
             let steps = AgentSteps::global(cx);
             assert_eq!(steps.read(cx).entries(local.id).len(), 1, "one Activity line");
+        });
+    }
+
+    /// Run 5: the user's yes is recorded with the agent's registered name,
+    /// as the dialog says it, so open_terminal's agent_mode message names
+    /// Qa21Bot, not the program.
+    #[gpui_kit::test]
+    fn the_users_yes_names_the_registered_agent(cx: &mut gpui_kit::TestAppContext) {
+        let id = uuid::Uuid::new_v4();
+        cx.update(|cx| {
+            record(true, false, id, 0, "agent_mode:test", "Claude Code", "Qa21Bot", "", cx);
+            let (by, at) = AgentMode::turned_on(id, cx).expect("recorded");
+            assert!(by.sentence(at).ends_with("answering yes to Qa21Bot's request"), "{}", by.sentence(at));
         });
     }
 
