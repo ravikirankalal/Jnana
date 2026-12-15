@@ -242,9 +242,9 @@ Build 8 (phase 20 follow-up on phase20/followup, zip sha e41f05bd…):
 | Bare marks | ✓ the agent mark is a bare lapis bot in the margin, strip and panel; no box |
 | Open tail | ✓ (corrected) present but faint: at full zoom a 1.5 px line at 55 % ochre runs beside "pg 16 … 1 write · 1 row" and fades out (c145). The earlier ✗ on builds 6–8 came from looking at reduced-scale screenshots and from an accessibility check that can't see it (a plain div has no AX role; fixed for the next build by giving the line pieces the Image role). Whether it should be stronger is a design question for the user. |
 
-## Run 5: 15 Dec 2026, debug build of 2e36177 (same code as 0.1.0-alpha.15), partial
+## Run 5: 15 Dec 2026, debug build of 2e36177 (same code as 0.1.0-alpha.15)
 
-Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST. `jnana_tt` no longer existed, so it was created with rows 1–3 in the `postgres` database (psql, outside the app) and dropped at the end. Development agent access was set to Ask before writes for the run, so the Edit card could show. Stopped at 16:34 when the screen locked: C2–C11 and D1–D10 not run yet.
+Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST (A, B, C1, E) and 18:36–18:49 IST (C2–D10, after the screen had locked). `jnana_tt` no longer existed, so each part created it with rows 1–3 in the `postgres` database (psql, outside the app) and dropped it at the end. Development agent access was set to Ask before writes for the run, so the Edit card could show (C3 and C7 ran for the first time).
 
 | # | Result |
 |---|---|
@@ -255,15 +255,34 @@ Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST. `jnana_tt` 
 | B8 | ✓ |
 | B9 | ✓ "rolls back in 0:52" at 4 min 8 s; at 16:33:48 `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 16:33:48` joined the write, output `UPDATE 1` / `ROLLBACK` |
 | C1 | ✓ ran at once, name and reason kept (answer only; the screen had locked) |
-| C2–C11 | not run (screen locked) |
-| D1–D10 | not run (screen locked) |
+| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". ✗ (or by design?) with your Autocommit ticked the faded `COMMIT;  -- committed by Jnana · Autocommit` line doesn't show; with it unticked it does (D6) |
+| C3 | ✓ first time: struck through, "Not run · you chose Deny · 18:40", name kept; the agent heard `declined` with `not_run` |
+| C4 | ✓ red Delete card; Allow → `DELETE 0` |
+| C5 | ✓ violet Schema change card; Deny → `declined`, no table created |
+| C6 | ✓ cyan Code block card, "Code blocks ask every time", no Always allow; Allow ran it |
+| C7 | ✓ first time: Always allow ran it ("since 18:42"); the next edit ran with no card (`by: "always_allow"`). Nit: no visible "Always allowed" mark on that block, only in the answer |
+| C8 | ✓ no COMMIT added, no bar, margin `txn 1 · 1 write · 1 row`; the agent's `commit;` joins one block (`begin;` and `commit;` `-- sent by Qa21Bot`), Committed, `{open: false, ended: "committed"}` |
+| C9 | ✓ "Turned Autocommit off (manual commit)" with its reason; strip "Manual commit"; `opened_by: "agent"`, `waits_for_user: false`, `next: "COMMIT"`, no bar |
+| C10 | ✓ one block `update …; commit;  -- sent by Qa21Bot · 18:43:13`, Committed. Nit: the `commit;` isn't highlighted here (it is in C8) |
+| C11 | ✓ refused, `transaction_open` |
+| D1 | ✓ no bar, Uncommitted, margin `txn 1` |
+| D2 | ✓ no card; bar "Qa21Bot is waiting for your Commit or Roll back · Bump row 3", Roll back with its timer, Commit; `waits_for: "user_transaction"`. Nit: the status bar says "waiting for your OK" |
+| D3 | as Run 2 found, by design: a second code run is refused (`busy`), and a read in the same run waits its turn behind the held write (it ran right after the write resolved). The row needs rewording |
+| D4 | ✓ `COMMIT;  -- your Commit · 18:44:51` joined; then the agent's Edit card (Deny) |
+| D5 | ✓ `ROLLBACK;  -- your Roll back · 18:45:29`, Rolled back; then the card |
+| D6 | ✓ with Always allow edits, after Commit the held write ran at once, `COMMIT;  -- committed by Jnana · Autocommit · 18:46:14` |
+| D7 | ✓ the bar went; `Qa21Bot's "Bump row 3" not run: its code run ended · 18:46` |
+| D8 | ✓ `ROLLBACK;  -- your Roll back · 18:47:11`; the agent heard `rolled_back`, `ended_by: "user"` |
+| D9 | ✓ `COMMIT;  -- your Commit · 18:47:36`; `committed`, `ended_by: "user"` |
+| D10 | ✓ from Shop's scratch tab, "Transaction open" brings the terminal forward, focused at its prompt. From another connection (phase 21) the status bar has no "Transaction open"; that connection's header says "1 other needs you", and clicking it switches to Shop with the terminal in front |
 | E1 | ✓ |
 | E2 | ✗ the first agent terminal on a connection reads "Qa21Bot · Terminal" (no number; the second is "Terminal 2"), while Terminal settings and `app_state` say "Terminal 1" |
 | E3 | ✓ first time: on hover the copy split button shows; ▾ lists TSV, CSV, Markdown table, JSON, SQL INSERT, Plain text and a checked Include header row. The "Copy format" AX node has no Press action |
 | E4 | ✓ Production: no Autocommit checkbox, red "prod" pill in the margin, status bar "Confirm commits" |
 
 Seen in Run 5 (phase 21):
-- ✗ With only your own transaction open and no agent waiting, the connection header's line 2 reads "Waiting for you · Qa21Bot" with a pause mark; it clears on COMMIT or ROLLBACK. Another connection's header meanwhile says "1 other needs you".
+- ✗ With only your own transaction open and no agent waiting, the connection header's line 2 reads "Waiting for you · Qa21Bot" with a pause mark; it clears on COMMIT or ROLLBACK. It reads the same while an agent really waits (D2), during a card (C2) and after the agent stopped (D7), so it can't tell them apart. Another connection's header meanwhile says "1 other needs you".
+- ✗ The Agent panel says Qa21Bot "Holds a transaction open: UPDATE, 1 row" when the open transaction is yours (D1, D2, D7, D8, D10); the agent's answers rightly say `opened_by: "user"`. Right only in C8–C9.
 - ✗ `open_terminal`'s `agent_mode.message` says the user answered yes to "Claude Code's request"; the dialog and everything else say Qa21Bot.
 - Nit: the relay's reason and the run's reason are joined with " · ", so the reason shows twice.
 
