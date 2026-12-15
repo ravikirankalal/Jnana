@@ -34,11 +34,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, h_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, rems,
 };
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::tooltip::Tooltip;
 
 use crate::AppIcon;
 use crate::actions::FocusPanelFilter;
@@ -62,7 +63,8 @@ impl PanelFilter {
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, input, event: &InputEvent, window, cx| match event {
             // Focus left an empty field: it folds. With text it stays.
             InputEvent::Blur if input.read(cx).value().is_empty() => this.set_open(false, cx),
-            // Cleared (the field's ✕) with focus elsewhere: it folds.
+            // Emptied with focus elsewhere (a panel cleared it): it folds.
+            // The field's own ✕ folds through `fold` (PanelFilterField).
             InputEvent::Change if input.read(cx).value().is_empty() && !input.read(cx).focus_handle(cx).is_focused(window) => {
                 this.set_open(false, cx)
             }
@@ -110,6 +112,14 @@ impl PanelFilter {
             self.input.update(cx, |i, cx| i.clean(window, cx));
         }
         self.set_open(false, cx);
+        if let Some(focus) = self.return_focus.clone() {
+            focus(window, cx);
+        }
+    }
+
+    /// A click on the bar's name: focus goes to the panel's list, so the
+    /// panel's keys (⌘F) keep working.
+    pub fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(focus) = self.return_focus.clone() {
             focus(window, cx);
         }
@@ -183,21 +193,34 @@ impl RenderOnce for PanelBar {
                     row.child(div().flex_1().min_w_0().child(PanelFilterField::new(format!("{}-field", self.id), &self.filter)))
                 } else {
                     let name = self.name.clone();
+                    let tip = name.clone();
+                    let focus = self.filter.clone();
+                    // The name and the space after it: a click there keeps
+                    // focus in the panel (its list), so ⌘F still answers.
                     row.child(
-                        div()
-                            .id(SharedString::from(format!("{}-name", self.id)))
-                            .test_support()
-                            .aria_label(name.clone())
-                            .flex_initial()
+                        h_flex()
+                            .flex_1()
                             .min_w_0()
-                            .mx(rems(0.25))
-                            .truncate()
-                            .text_size(rems(14. / 15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(name),
+                            .h_full()
+                            .items_center()
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.update(cx, |f, cx| f.focus_panel(window, cx)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("{}-name", self.id)))
+                                    .test_support()
+                                    .aria_label(name.clone())
+                                    .flex_initial()
+                                    .min_w_0()
+                                    .mx(rems(0.25))
+                                    .truncate()
+                                    .text_size(rems(14. / 15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    // The whole name when it truncates ("Connecti…").
+                                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                                    .child(name),
+                            ),
                     )
-                    .child(div().flex_1())
                     .child(panel_filter_button(format!("{}-filter", self.id), &self.filter, Size::Small).disabled(self.disabled))
                 }
             })
@@ -216,12 +239,13 @@ pub fn panel_filter_button(id: impl Into<SharedString>, filter: &Entity<PanelFil
         _ => crate::bar_icon_button(id, AppIcon::Filter),
     };
     button
+        .accessibility_label("Filter")
         .tooltip_with_action("Filter", &FocusPanelFilter, None)
         .on_click(move |_, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
 }
 
-/// The open field: the kit Input (cleanable, a Filter prefix); Esc folds
-/// it, ⌘F selects its text.
+/// The open field: the kit Input with a Filter prefix and, while it holds
+/// text, a ✕ that folds it like Esc; ⌘F selects its text.
 #[derive(IntoElement)]
 pub struct PanelFilterField {
     id: SharedString,
@@ -246,11 +270,22 @@ impl RenderOnce for PanelFilterField {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let input = self.filter.read(cx).input().clone();
-        let (on_esc, on_find) = (self.filter.clone(), self.filter.clone());
+        let (on_esc, on_find, on_clear) = (self.filter.clone(), self.filter.clone(), self.filter.clone());
         let prefix = match self.size {
             Size::XSmall => Icon::new(AppIcon::Filter).xsmall(),
             _ => Icon::new(AppIcon::Filter).small(),
         };
+        // Its own ✕ in place of the kit's (which only empties the field):
+        // clearing folds it like Esc and gives the list the focus back.
+        let clear = (!input.read(cx).value().is_empty()).then(|| {
+            Button::new(SharedString::from(format!("{}-clear", self.id)))
+                .ghost()
+                .xsmall()
+                .icon(AppIcon::Close)
+                .accessibility_label("Clear")
+                .tooltip("Clear")
+                .on_click(move |_, window, cx| on_clear.update(cx, |f, cx| f.fold(window, cx)))
+        });
         div()
             .key_context(PANEL_FILTER_CONTEXT)
             .w_full()
@@ -263,6 +298,6 @@ impl RenderOnce for PanelFilterField {
                 }
             })
             .on_action(move |_: &FocusPanelFilter, window, cx| on_find.update(cx, |f, cx| f.show(window, cx)))
-            .child(Input::new(&input).id(self.id).with_size(self.size).cleanable(true).prefix(prefix.text_color(muted)))
+            .child(Input::new(&input).id(self.id).with_size(self.size).prefix(prefix.text_color(muted)).when_some(clear, |field, clear| field.suffix(clear)))
     }
 }

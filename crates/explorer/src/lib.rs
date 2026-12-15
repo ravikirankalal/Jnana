@@ -1100,6 +1100,7 @@ impl Explorer {
         let level = self.container_level(cx);
         jnana_ui::bar_icon_button("explorer-group-sort", AppIcon::GroupSort)
             .tooltip("Group and sort")
+            .accessibility_label("Group and sort")
             .disabled(disabled)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let choice = |label: &'static str, checked: bool, edit: fn(&mut SidebarPrefs)| {
@@ -1144,6 +1145,7 @@ impl Render for Explorer {
             bar = bar.action(
                 jnana_ui::bar_icon_button("sidebar-refresh", AppIcon::Refresh)
                     .tooltip_with_action("Refresh", &RefreshSidebar, None)
+                    .accessibility_label("Refresh")
                     .loading(refreshing)
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(RefreshSidebar), cx)),
             );

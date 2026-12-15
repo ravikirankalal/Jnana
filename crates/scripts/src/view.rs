@@ -1097,12 +1097,14 @@ impl ScriptsView {
             bar = bar
                 .action(
                     jnana_ui::bar_icon_button("scripts-add-folder", AppIcon::Add)
+                        .accessibility_label("Add folder…")
                         .tooltip("Add folder…")
                         .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
                 )
                 .action(
                     jnana_ui::bar_icon_button("scripts-refresh", AppIcon::Refresh)
                         .loading(self.refreshing)
+                        .accessibility_label("Refresh")
                         .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 );
