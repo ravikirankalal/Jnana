@@ -169,7 +169,8 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
             title: format!("{agent} is waiting for {on}"),
             detail: with_step(&what),
             chip: chip(AgentTone::Waiting, "Waiting for you".into()),
-            pill: format!("{agent} is waiting for {on} on {connection}"),
+            // Board LN4: the status bar says what the Commit bar says.
+            pill: format!("{agent} is waiting for {} on {connection}", if on == "your Commit" { "your Commit or Roll back" } else { on }),
             show_it: true,
             rail_label: format!("Waiting {}", span(waited)),
             rail_aria: steps_aria,
@@ -470,7 +471,7 @@ mod tests {
         let s = status(&f, &HoldFacts { held: true, left: None }, "Local Postgres", at(15, 1, 10));
         assert!(s.show_it);
         assert_eq!(s.title, "Claude Code is waiting for your Commit");
-        assert_eq!(s.pill, "Claude Code is waiting for your Commit on Local Postgres");
+        assert_eq!(s.pill, "Claude Code is waiting for your Commit or Roll back on Local Postgres");
         assert_eq!(s.rail_label, "Waiting 1 min 10 s");
     }
 

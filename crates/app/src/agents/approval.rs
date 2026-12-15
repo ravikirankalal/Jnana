@@ -436,7 +436,8 @@ pub(super) async fn approve(
         None => false,
     };
     let wanted = if held { format!("It waits for your Commit or Roll back in {title}") } else { format!("It wants to write in {title}") };
-    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    // Board LN4: a held write waits for a Commit, not an OK.
+    set_state(tab, if held { AgentState::WaitingCommit(title.to_string()) } else { AgentState::WaitingOk(wanted.clone()) }, cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     match answer(tab, args, cx).await {
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
@@ -501,7 +502,8 @@ async fn hold_for_user_txn(
         tab.update(cx, |tab, cx| tab.hold_write(sql, sent, cx));
     });
     let wanted = format!("It waits for your Commit or Roll back in {title}");
-    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    // Board LN4: a Commit it waits for, not an OK.
+    set_state(tab, AgentState::WaitingCommit(title.to_string()), cx);
     call_user(t, key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
     let begun = Instant::now();

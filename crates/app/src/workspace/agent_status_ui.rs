@@ -24,7 +24,7 @@ use super::{SidebarView, Workspace};
 use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, rail, status, write_verbs};
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::release::{Hold, Released};
-use crate::agents::wait_notify::{self, Wait};
+use crate::agents::wait_notify::{self, Wait, WaitKind};
 
 /// What the Agent page and the strips show for one connection, read once.
 pub(super) struct AgentView {
@@ -145,7 +145,9 @@ impl Workspace {
         if !matches!(facts.state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_))
             && let Some(held) = self.terminals_of(connection).into_iter().find(|t| t.read(cx).holds_write())
         {
-            facts.state = AgentState::WaitingOk(format!("It waits for your Commit or Roll back in {}", held.read(cx).title()));
+            // Board LN4: it waits for a Commit, not an OK (the status bar
+            // said "your OK" here).
+            facts.state = AgentState::WaitingCommit(held.read(cx).title().to_string());
         }
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
@@ -261,7 +263,7 @@ impl Workspace {
                 let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
                 let (title, body) = wait_notify::ok_words(&agent, &what, w.step, dry, &conn, &place);
                 let step = w.step.map(|s| s.to_string()).unwrap_or_else(|| what.clone());
-                out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body });
+                out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Ok, agent: Some(agent.clone()) });
             }
             if let Some(waiter) = t.commit_waiter().map(|a| a.to_string()).or_else(|| t.holds_write().then(|| agent.clone())) {
                 let writes = t.session_key().and_then(|k| registry.txn(k)).filter(|x| !x.uncounted()).map(|x| x.writes.to_vec().len());
@@ -270,7 +272,7 @@ impl Workspace {
                     let s = s.read(cx);
                     s.entries(connection).iter().rposition(|e| e.title == crate::agent_log::WAITS_FOR_COMMIT && e.outcome.is_none())
                 });
-                out.push(Wait { key: format!("commit:{}@{since}", tab.entity_id()), connection, entry, title, body });
+                out.push(Wait { key: format!("commit:{}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Commit, agent: Some(crate::agents::shown_name(Some(connection), &waiter, cx)) });
             }
         }
         if let Some(asks) = cx.try_global::<crate::agents::turn_on::Asks>() {
@@ -279,11 +281,11 @@ impl Workspace {
                     let conn = registry.profile(id).map(|p| p.display_name()).unwrap_or_default();
                     let agent = connected_agent(id, cx).unwrap_or_else(|| "An agent".to_string());
                     let (title, body) = wait_notify::agent_mode_words(&agent, &conn);
-                    out.push(Wait { key: key.to_string(), connection: id, entry: None, title, body });
+                    out.push(Wait { key: key.to_string(), connection: id, entry: None, title, body, kind: WaitKind::Dialog, agent: Some(agent) });
                 } else if let Some(rest) = key.strip_prefix("client:") {
                     let client = rest.split('\n').next().unwrap_or_default();
                     let (title, body) = wait_notify::client_words(client);
-                    out.push(Wait { key: key.replace('\n', " "), connection: Uuid::nil(), entry: None, title, body });
+                    out.push(Wait { key: key.replace('\n', " "), connection: Uuid::nil(), entry: None, title, body, kind: WaitKind::Dialog, agent: None });
                 }
             }
         }

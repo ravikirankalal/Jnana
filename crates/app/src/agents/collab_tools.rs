@@ -253,7 +253,8 @@ pub(super) fn keep_held_wait(connection: uuid::Uuid, state: AgentState, cx: &gpu
     }
     let held = super::hold_of(connection, cx).and_then(|h| h.terminals.iter().find(|t| t.read(cx).holds_write()).map(|t| t.read(cx).title().to_string()));
     match held {
-        Some(title) => AgentState::WaitingOk(format!("It waits for your Commit or Roll back in {title}")),
+        // Board LN4: a Commit it waits for, as the Commit bar says.
+        Some(title) => AgentState::WaitingCommit(title),
         None => state,
     }
 }

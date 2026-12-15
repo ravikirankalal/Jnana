@@ -1177,19 +1177,52 @@ fn an_agents_first_terminal_is_numbered(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui_kit::test]
 fn only_the_agents_own_transaction_is_its_hold(cx: &mut TestAppContext) {
+    let Some((ui, terminal)) = live_agent_terminal(cx, "Shop live hold") else { return };
+    let holds = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| labels(w).into_iter().filter(|l| l.contains("Holds a transaction open")).collect::<Vec<_>>());
+    let settle = |terminal: &Entity<TerminalTab>, cx: &mut TestAppContext| {
+        let t = terminal.clone();
+        assert!(pump_until(cx, 20, move |cx| t.read_with(cx, |t, _| !t.is_running())), "it finishes");
+    };
+
+    // The user's transaction.
+    for sql in ["begin;", "update customers set full_name = full_name where id = 1;"] {
+        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit(sql, window, cx)));
+        settle(&terminal, cx);
+    }
+    let users = holds(&ui, cx);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
+    settle(&terminal, cx);
+    assert!(users.is_empty(), "the user's transaction isn't the agent's hold: {users:?}");
+
+    // The agent's own.
+    for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
+        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent(sql, why, Some(step), window, cx)));
+        settle(&terminal, cx);
+    }
+    let agents = holds(&ui, cx);
+    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
+    settle(&terminal, cx);
+    assert!(!agents.is_empty(), "the agent's own transaction is its hold");
+}
+
+/// Live tests (`JNANA_LIVE_TESTS=1`, postgres/jnana@localhost:5432/shop):
+/// a new connection `name` to the local Postgres, connected and current,
+/// with a terminal on its own session that `AGENT` holds as its own;
+/// `None` (skipped) otherwise.
+fn live_agent_terminal(cx: &mut TestAppContext, name: &str) -> Option<(Ui, Entity<TerminalTab>)> {
     const SERVER: &str = "127.0.0.1:5432";
     if !std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1") {
         eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
-        return;
+        return None;
     }
     if std::net::TcpStream::connect_timeout(&SERVER.parse().expect("an address"), std::time::Duration::from_millis(300)).is_err() {
         eprintln!("skipped: no local Postgres at {SERVER}");
-        return;
+        return None;
     }
     let ui = boot(cx);
     let mut p = profile().clone();
     p.id = uuid::Uuid::new_v4();
-    p.name = "Shop live hold".into();
+    p.name = name.into();
     p.host = "127.0.0.1".into();
     p.port = 5432;
     p.database = "shop".into();
@@ -1217,29 +1250,104 @@ fn only_the_agents_own_transaction_is_its_hold(cx: &mut TestAppContext) {
         jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
-    let holds = |ui: &Ui, cx: &mut TestAppContext| ui.look(cx, |w, _| labels(w).into_iter().filter(|l| l.contains("Holds a transaction open")).collect::<Vec<_>>());
-    let settle = |terminal: &Entity<TerminalTab>, cx: &mut TestAppContext| {
-        let t = terminal.clone();
-        assert!(pump_until(cx, 20, move |cx| t.read_with(cx, |t, _| !t.is_running())), "it finishes");
-    };
+    Some((ui, terminal))
+}
 
-    // The user's transaction.
-    for sql in ["begin;", "update customers set full_name = full_name where id = 1;"] {
-        ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit(sql, window, cx)));
-        settle(&terminal, cx);
-    }
-    let users = holds(&ui, cx);
-    ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
-    settle(&terminal, cx);
-    assert!(users.is_empty(), "the user's transaction isn't the agent's hold: {users:?}");
+/// Header line 2's lead element, by id: its full words.
+fn line2(ui: &Ui, cx: &mut TestAppContext, id: &str) -> Option<String> {
+    ui.look(cx, |w, _| w.try_find(id.to_string()).map(|e| e.label().unwrap_or_default().to_string()))
+}
 
-    // The agent's own.
+/// The terminal in front of the current connection.
+fn front_terminal(ui: &Ui, cx: &mut TestAppContext) -> Option<gpui_kit::EntityId> {
+    ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).map(|t| t.entity_id())
+}
+
+/// Board LN3: an agent's write card waits for Allow or Deny: line 2 says
+/// who waits for your OK, with the pause mark; a click opens the waiting
+/// step in the Agent panel. Narrow, "Waiting" and the bot.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn line_2_names_the_agent_waiting_for_your_ok(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    ui.act(cx, |window, cx| {
+        terminal
+            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, None, window, cx))
+            .expect("the card waits");
+    });
+    let words = line2(&ui, cx, "connection-header-waiting").expect("line 2 says who waits");
+    assert!(words.ends_with(" waits for your OK"), "{words:?}");
+    assert!(line2(&ui, cx, "connection-header-txn").is_none(), "no ring");
+    ui.look(cx, |w, _| assert!(w.within("connection-header-waiting").try_find("state-mark-waiting").is_some(), "the pause mark"));
+    ui.click(cx, "connection-header-waiting");
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), jnana::workspace::SidebarView::Agent, "the waiting step's panel");
+    // Narrow: the mark, "Waiting", the bot; the full words stay for
+    // assistive technology.
+    cx.update(|cx| PaneLayout::update(cx, |l| l.set_sidebar_width(px(200.))));
+    ui.look(cx, |w, _| {
+        let lead = w.find("connection-header-waiting");
+        assert!(lead.label().is_some_and(|l| l.ends_with(" waits for your OK")), "{:?}", lead.label());
+        assert!(w.within("connection-header-waiting").try_find("connection-header-wait-mark").is_some(), "the bot");
+    });
+}
+
+/// Board LN4: an agent waits for your Commit or Roll back: line 2 says
+/// so; a click brings the terminal with the Commit bar forward.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn line_2_names_the_agent_waiting_for_your_commit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let terminal = agent_with_terminal(&ui, cx);
+    your_named_write(&ui, cx, &terminal);
+    ui.act(cx, |_, cx| terminal.update(cx, |t, cx| t.set_commit_waiter(Some(AGENT.into()), cx)));
+    let words = line2(&ui, cx, "connection-header-waiting").expect("line 2 says who waits");
+    assert!(words.ends_with(" waits for your Commit"), "{words:?}");
+    // Another terminal in front; the click brings the waiting one back.
+    let other = open_terminal(&ui, cx);
+    assert_eq!(front_terminal(&ui, cx), Some(other.entity_id()));
+    ui.click(cx, "connection-header-waiting");
+    assert_eq!(front_terminal(&ui, cx), Some(terminal.entity_id()), "the terminal with the Commit bar");
+}
+
+/// Board LN6: the agent's own open transaction, nobody waiting: the ring,
+/// the agent and "Transaction open"; a click brings its terminal forward.
+/// Narrow: "Txn", no name. The status bar: "… has a transaction open on
+/// …". Live (the agent's own transaction needs a real session, as the
+/// hold test above); rolled back.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn line_2_shows_the_agents_own_transaction(cx: &mut TestAppContext) {
+    let Some((ui, terminal)) = live_agent_terminal(cx, "Shop live line 2") else { return };
     for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
         ui.act(cx, |window, cx| terminal.update(cx, |t, cx| _ = t.run_for_agent(sql, why, Some(step), window, cx)));
-        settle(&terminal, cx);
+        let t = terminal.clone();
+        assert!(pump_until(cx, 20, move |cx| t.read_with(cx, |t, _| !t.is_running())), "{sql} finishes");
     }
-    let agents = holds(&ui, cx);
+    let own = terminal.read_with(cx, |t, _| t.agent_own_txn().is_some());
+    let words = line2(&ui, cx, "connection-header-agent-txn");
+    let waiting = line2(&ui, cx, "connection-header-waiting");
+    let pill = ui.look(cx, |w, _| labels(w).into_iter().find(|l| l.contains(" has a transaction open on ")));
+    let other = open_terminal(&ui, cx);
+    let before = front_terminal(&ui, cx);
+    if words.is_some() {
+        ui.click(cx, "connection-header-agent-txn");
+    }
+    let after = front_terminal(&ui, cx);
+    cx.update(|cx| PaneLayout::update(cx, |l| l.set_sidebar_width(px(200.))));
+    let narrow = ui.look(cx, |w, _| w.try_find("connection-header-agent-txn").map(|e| (e.label().map(str::to_string), w.within("connection-header-agent-txn").try_find("connection-header-txn-mark").is_some())));
+    // Rolled back, whatever the asserts say.
     ui.act(cx, |window, cx| terminal.update(cx, |t, cx| t.submit("rollback;", window, cx)));
-    settle(&terminal, cx);
-    assert!(!agents.is_empty(), "the agent's own transaction is its hold");
+    let t = terminal.clone();
+    pump_until(cx, 10, move |cx| t.read_with(cx, |t, _| !t.is_running()));
+    assert!(own, "the agent's own transaction");
+    let words = words.expect("line 2 shows it");
+    assert!(words.contains(" · Transaction open"), "{words:?}");
+    assert!(waiting.is_none(), "nobody waits: no pause mark");
+    assert!(pill.is_some(), "the status bar says the agent has a transaction open");
+    assert_eq!(before, Some(other.entity_id()));
+    assert_eq!(after, Some(terminal.entity_id()), "the agent's terminal");
+    let (label, bot) = narrow.expect("narrow, still shown");
+    assert!(label.is_some_and(|l| l.contains(" · Transaction open")), "full words for assistive technology");
+    assert!(bot, "the bot");
 }

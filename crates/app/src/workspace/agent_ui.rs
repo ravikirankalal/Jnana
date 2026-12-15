@@ -295,17 +295,30 @@ impl Workspace {
     /// The status bar's agent pill (EP4): the connection whose agent waits
     /// for the user's OK or Commit, else the front connection's agent.
     pub(super) fn open_agent_from_pill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let waiting = AgentSteps::try_global(cx).and_then(|s| {
-            let s = s.read(cx);
-            s.waiting_ok().map(|(c, _, _)| c).or_else(|| s.waiting_commit().map(|(c, _)| c))
-        });
-        let Some(connection) = waiting.or_else(|| self.front_connection()) else { return };
+        // Board LN9: the same place as line 2's click: the waiting step
+        // for an OK, the Commit bar's terminal for a Commit, the agent's
+        // terminal for its own transaction.
+        let (ok, commit) = AgentSteps::try_global(cx)
+            .map(|s| {
+                let s = s.read(cx);
+                (s.waiting_ok().map(|(c, _, _)| c), s.waiting_commit().map(|(c, _)| c))
+            })
+            .unwrap_or_default();
+        let Some(connection) = ok.or(commit).or_else(|| self.front_connection()) else { return };
         if self.conns.active_id() != Some(connection) && self.conns.get(connection).is_some() {
             // Phase 21 decision 20: switch the whole bar first (the
             // switcher's path), then bring the waiting step forward.
             self.switch_connection(connection, window, cx);
         }
-        self.open_agent_waiting(connection, window, cx);
+        if ok.is_none() && commit == Some(connection) {
+            self.show_commit_waiter(connection, window, cx);
+        } else if ok.is_none() && commit.is_none()
+            && let Some((tab, _, _)) = self.agent_own_txns(connection, cx).into_iter().next()
+        {
+            self.show_terminal_txn(tab, window, cx);
+        } else {
+            self.open_agent_waiting(connection, window, cx);
+        }
     }
 
     /// The step waiting for the user on `connection`, else none.

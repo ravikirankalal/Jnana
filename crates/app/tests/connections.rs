@@ -464,3 +464,42 @@ fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
         assert_eq!(jnana_ui::tab_line_env_color(None, cx), cx.theme().primary);
     });
 }
+
+/// Board LN2: your own transaction, nobody waiting: header line 2 shows
+/// the ring and "Transaction open 0:00 · 1 write", no pause mark, no
+/// agent; narrow "Txn open"; a click brings its tab forward (the status
+/// bar's "Transaction open" path).
+#[gpui_kit::test]
+fn line_2_shows_your_transaction_without_a_pause_mark(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    ui.act(cx, |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    push(cx, id, vec![SessionEvent::State(snap(0, None))]);
+    open_txn(cx, id, &tab, vec![1]);
+    let lead = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| {
+            (
+                w.try_find("connection-header-txn").map(|e| e.label().unwrap_or_default().to_string()),
+                w.try_find("connection-header-waiting").is_some(),
+                w.try_find("connection-header-agent").is_some(),
+            )
+        })
+    };
+    let (words, waiting, agent) = lead(&ui, cx);
+    let words = words.expect("line 2 shows your transaction");
+    assert!(words.starts_with("Transaction open ") && words.ends_with(" · 1 write"), "{words:?}");
+    assert!(!waiting, "nobody waits: no pause mark");
+    assert!(!agent, "no agent on your transaction");
+    ui.look(cx, |w, _| assert!(w.within("connection-header-txn").try_find("state-mark-uncommitted").is_some(), "the ring"));
+    // Another tab in front; the click brings the transaction's tab back.
+    ui.press(cx, "secondary-t");
+    assert_ne!(ui.front(cx).entity_id(), tab.entity_id());
+    ui.click(cx, "connection-header-txn");
+    assert_eq!(ui.front(cx).entity_id(), tab.entity_id(), "its tab, with its Commit bar");
+    // Narrow: "Txn open" and the time; the full words stay its label.
+    cx.update(|cx| jnana_ui::PaneLayout::update(cx, |l| l.set_sidebar_width(gpui_kit::px(200.))));
+    let (words, _, _) = lead(&ui, cx);
+    assert!(words.is_some_and(|w| w.ends_with(" · 1 write")), "full words for assistive technology");
+}

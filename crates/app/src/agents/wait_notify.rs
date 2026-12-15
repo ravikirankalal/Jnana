@@ -29,6 +29,22 @@ pub struct Wait {
     pub entry: Option<usize>,
     pub title: String,
     pub body: String,
+    /// What it waits for (header line 2 says it, board LN).
+    pub kind: WaitKind,
+    /// The agent that waits, by its shown name (none for a client).
+    pub agent: Option<String>,
+}
+
+/// What an agent waits on the user for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaitKind {
+    /// Allow or Deny a write (its card).
+    Ok,
+    /// Commit or Roll back (the Commit bar).
+    Commit,
+    /// A dialog: agent mode, a client asking to connect.
+    #[default]
+    Dialog,
 }
 
 impl Wait {
@@ -124,7 +140,7 @@ mod tests {
     use super::*;
 
     fn wait(key: &str) -> Wait {
-        Wait { key: key.into(), connection: Uuid::nil(), entry: Some(3), title: "RaviBot is waiting for your OK".into(), body: "b".into() }
+        Wait { key: key.into(), connection: Uuid::nil(), entry: Some(3), title: "RaviBot is waiting for your OK".into(), body: "b".into(), kind: WaitKind::Ok, agent: Some("RaviBot".into()) }
     }
 
     #[test]

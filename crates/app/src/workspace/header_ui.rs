@@ -31,7 +31,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
     rems,
 };
-use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use crate::agents::wait_notify::{Wait, WaitKind};
+use gpui_kit::EntityId;
+use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore, SessionKey};
+use std::time::Duration;
 use jnana_db::Environment;
 use jnana_query::txn;
 use jnana_ui::actions::{NewConnection, ShowConnectionsView};
@@ -111,7 +114,151 @@ fn clock(left: std::time::Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// What leads line 2 (board LN): the pause mark only when someone waits
+/// for your decision, the ring for a transaction nobody waits on.
+enum Lead {
+    /// An agent waits for your OK (LN3), your Commit (LN4), or a dialog.
+    Waits { kind: WaitKind, agent: String },
+    /// Your own transaction (LN2, LN5): its session, how long it has been
+    /// open, its writes ("1 write").
+    Yours { key: Option<SessionKey>, open: Option<Duration>, writes: Option<String> },
+    /// The agent's own transaction in its terminal (LN6).
+    AgentTxn { tab: EntityId, agent: String, open: Option<Duration> },
+}
+
+/// A wait's words (LN3, LN4, LN7): the agent's name (none when narrow or
+/// beside "1 other"), the words after it, and the full words for
+/// assistive technology. Narrow says "Waiting", the bot after it.
+fn wait_words(kind: WaitKind, agent: &str, narrow: bool, short: bool) -> (Option<String>, String, String) {
+    // The same words as the place a click lands: the card's Allow is your
+    // OK, the Commit bar's Commit or Roll back is your Commit.
+    let what = match kind {
+        WaitKind::Ok => "your OK",
+        WaitKind::Commit => "your Commit",
+        WaitKind::Dialog => "you",
+    };
+    let aria = format!("{agent} waits for {what}");
+    if narrow {
+        (None, "Waiting".into(), aria)
+    } else if short {
+        (None, format!("Waits for {what}"), aria)
+    } else {
+        (Some(agent.to_string()), format!("waits for {what}"), aria)
+    }
+}
+
+/// Your transaction's words (LN2): "Transaction open 2:14 · 1 write",
+/// narrow "Txn open 2:14"; and the full words.
+fn own_txn_words(open: Option<Duration>, writes: Option<&str>, narrow: bool) -> (String, String) {
+    let time = open.map(|o| format!(" {}", clock(o))).unwrap_or_default();
+    let full = match writes {
+        Some(w) => format!("Transaction open{time} · {w}"),
+        None => format!("Transaction open{time}"),
+    };
+    let shown = if narrow { format!("Txn open{time}") } else { full.clone() };
+    (shown, full)
+}
+
+/// The agent's own transaction's words (LN6): its name and "Transaction
+/// open 0:12", narrow no name and "Txn 0:12"; and the full words.
+fn agent_txn_words(agent: &str, open: Option<Duration>, narrow: bool) -> (Option<String>, String, String) {
+    let time = open.map(|o| format!(" {}", clock(o))).unwrap_or_default();
+    let full = format!("Transaction open{time}");
+    let aria = format!("{agent} \u{00B7} {full}");
+    if narrow {
+        let short = if open.is_some() { format!("Txn{time}") } else { "Txn open".to_string() };
+        (None, short, aria)
+    } else {
+        (Some(agent.to_string()), full, aria)
+    }
+}
+
 impl Workspace {
+    /// What leads line 2 for `id` (board LN): an agent's wait, else your
+    /// own transaction, else the agent's own; `None`: the connection's
+    /// state.
+    fn line2_lead(&self, id: Uuid, waits: &[Wait], cx: &App) -> Option<Lead> {
+        let rank = |k: WaitKind| match k {
+            WaitKind::Ok => 0,
+            WaitKind::Commit => 1,
+            WaitKind::Dialog => 2,
+        };
+        if let Some(w) = waits.iter().filter(|w| w.connection == id).min_by_key(|w| rank(w.kind)) {
+            return Some(Lead::Waits { kind: w.kind, agent: w.agent.clone().unwrap_or_else(|| "An agent".to_string()) });
+        }
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let now = std::time::Instant::now();
+        let opened = |k: SessionKey| registry.txn(k).map(|x| now.saturating_duration_since(x.opened_at));
+        // The agent's own (its BEGIN, its write under its Autocommit off):
+        // not yours, whatever terminal it is in.
+        let agents = self.agent_own_txns(id, cx);
+        let theirs: Vec<SessionKey> = agents.iter().filter_map(|(_, key, _)| *key).collect();
+        let yours: Vec<SessionKey> = connection::sessions_with_transaction(id, cx).into_iter().filter(|k| !theirs.contains(k)).collect();
+        if !yours.is_empty() {
+            // The oldest one's time (board ST5).
+            let key = yours.iter().copied().max_by_key(|k| opened(*k));
+            let writes = key.and_then(|k| registry.txn(k)).and_then(|x| {
+                if x.uncounted() {
+                    Some(jnana_terminal::prompt::writes_text(0, true))
+                } else {
+                    let n = x.writes.to_vec().len();
+                    (n > 0).then(|| jnana_terminal::prompt::writes_text(n, false))
+                }
+            });
+            return Some(Lead::Yours { key, open: key.and_then(opened), writes });
+        }
+        agents.into_iter().next().map(|(tab, key, agent)| Lead::AgentTxn { tab, agent, open: key.and_then(opened) })
+    }
+
+    /// The agent's own open transactions on `id` (board LN6): its
+    /// terminal, that terminal's session, and the agent by its shown name.
+    pub(super) fn agent_own_txns(&self, id: Uuid, cx: &App) -> Vec<(EntityId, Option<SessionKey>, String)> {
+        self.terminals_of(id)
+            .into_iter()
+            .filter_map(|t| {
+                let tab = t.read(cx);
+                let agent = tab.agent_own_txn()?;
+                Some((t.entity_id(), tab.session_key(), crate::agents::shown_name(Some(id), &agent, cx)))
+            })
+            .collect()
+    }
+
+    /// The status bar's words for the agent's own open transaction on the
+    /// front connection (board LN6): "Qa21Bot has a transaction open on
+    /// Shop".
+    pub(super) fn agent_txn_pill(&self, cx: &App) -> Option<String> {
+        let id = self.front_connection()?;
+        let (_, _, agent) = self.agent_own_txns(id, cx).into_iter().next()?;
+        let conn = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+        Some(format!("{agent} has a transaction open on {conn}"))
+    }
+
+    /// Board LN6: the terminal `tab` in front at its prompt, where its
+    /// transaction shows.
+    pub(super) fn show_terminal_txn(&mut self, tab: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.terminal_tabs().into_iter().find(|t| t.entity_id() == tab) {
+            self.select_terminal(&terminal, window, cx);
+            terminal.update(cx, |t, cx| t.show_transaction(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Board LN4: the terminal whose Commit bar waits for the user, in
+    /// front at its prompt; else the waiting step.
+    pub(super) fn show_commit_waiter(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = self.terminals_of(id).into_iter().find(|t| {
+            let t = t.read(cx);
+            t.commit_waiter().is_some() || t.holds_write()
+        });
+        let Some(terminal) = waiting else {
+            self.open_agent_waiting(id, window, cx);
+            return;
+        };
+        self.select_terminal(&terminal, window, cx);
+        terminal.update(cx, |t, cx| t.show_transaction(window, cx));
+        cx.notify();
+    }
+
     /// Whether `id` waits for the user: an agent's write or Commit, an
     /// agent-mode or allow-client question, or a Commit bar.
     fn needs_you(&self, id: Uuid, waits: &[crate::agents::wait_notify::Wait], cx: &App) -> bool {
@@ -437,7 +584,6 @@ impl Workspace {
         let others = self.others_needing_you(cx);
         let state = self.connection_state(id, cx);
         let narrow = narrow_panel(cx);
-        let waiting = if narrow { "Waiting" } else { "Waiting for you" };
         let words = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
         let row = || h_flex().min_w_0().gap(rems(0.375)).items_center();
         // Phase 21b (Plan item 3): while the Agent panel shows right below,
@@ -446,56 +592,89 @@ impl Workspace {
             && self.shown_sidebar_view(cx) == super::SidebarView::Agent
             && crate::agent_mode::AgentMode::is_on(id, cx);
         let hold = crate::agents::hold_of(id, cx).filter(|_| !agent_panel_open);
-        let first: AnyElement;
-        // Waiting or a transaction leads the line: the agent then follows
-        // without its "·", and offers no Release (board ST).
+        let mut first: AnyElement = div().into_any_element();
+        // Board LN: a wait leads the line, then your transaction, then the
+        // agent's own; each names who and what, so no agent follows them
+        // and none offers Release (Waiting > Running > Uncommitted, ST).
+        let lead = self.line2_lead(id, &waits, cx);
+        // Beside "1 other", a named wait drops the agent's name (LN7).
+        let short = !others.is_empty();
+        let lapis = jnana_ui::Tone::Agent.fg(cx);
+        let name_el = |name: String| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(name);
+        let bot = |id: &'static str, agent: &str| AgentMark::new(id, agent.to_string()).small();
         let mut busy = true;
-        if waits.iter().any(|w| w.connection == id) || !txn::pending_sessions(id, cx).is_empty() {
-            let ws = ws.clone();
-            let activate: Activate = Rc::new(move |window, cx| {
-                _ = ws.update(cx, |ws, cx| {
-                    if !txn::pending_sessions(id, cx).is_empty() {
-                        ws.focus_front(window, cx);
-                    } else {
-                        ws.open_agent_waiting(id, window, cx);
-                    }
+        // A named wait or the agent's transaction on the left: the right
+        // end says just "1 other" (LN7).
+        let named = matches!(lead, Some(Lead::Waits { .. } | Lead::AgentTxn { .. }));
+        match lead {
+            Some(Lead::Waits { kind, agent }) => {
+                let (name, text, aria) = wait_words(kind, &agent, narrow, short);
+                let ws = ws.clone();
+                let activate: Activate = Rc::new(move |window, cx| {
+                    _ = ws.update(cx, |ws, cx| match kind {
+                        // LN4: the terminal with the Commit bar.
+                        WaitKind::Commit => ws.show_commit_waiter(id, window, cx),
+                        // LN3: the waiting step, its card in front.
+                        _ => ws.open_agent_waiting(id, window, cx),
+                    });
                 });
-            });
-            // A kit text button: focusable, Enter and Space as a click.
-            let button = Button::new("connection-header-waiting")
-                .text()
-                .xsmall()
-                .min_w_0()
-                .gap(rems(0.375))
-                .accessibility_label("Waiting for you")
-                .child(StateMark::new(MarkKind::Waiting).tight())
-                .child(words(waiting.into(), theme.warning));
-            first = keyboard_button(button, activate).min_w_0().into_any_element();
-        } else if connection::has_open_transaction(id, cx) {
-            let registry = ConnectionRegistry::global(cx).read(cx);
-            let now = std::time::Instant::now();
-            // How long it has been open (board ST5), the oldest one's; the
-            // countdown to its automatic rollback stays on the Commit bar.
-            let open_for = connection::sessions_with_transaction(id, cx)
-                .into_iter()
-                .filter_map(|k| Some(now.saturating_duration_since(registry.txn(k)?.opened_at)))
-                .max();
-            let text = match open_for {
-                Some(open) if narrow => format!("Txn open {}", clock(open)),
-                Some(open) => format!("Transaction open {}", clock(open)),
-                None if narrow => "Txn open".to_string(),
-                None => "Transaction open".to_string(),
-            };
-            first = row()
-                .id("connection-header-txn")
-                .test_support()
-                .aria_label(SharedString::from(text.clone()))
-                .child(StateMark::new(MarkKind::Uncommitted).tight())
-                // A time never ellipsizes (decision 16).
-                .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text))
-                .into_any_element();
-        } else {
-            busy = false;
+                // A kit text button: focusable, Enter and Space as a click.
+                let button = Button::new("connection-header-waiting")
+                    .text()
+                    .xsmall()
+                    .min_w_0()
+                    .gap(rems(0.25))
+                    .accessibility_label(SharedString::from(aria))
+                    .child(div().pr(rems(0.125)).child(StateMark::new(MarkKind::Waiting).tight()))
+                    // Narrow: "Waiting", then the bare bot (LN3, LN4).
+                    .when(narrow, |b| b.child(words(text.clone(), theme.warning)).child(div().pl(rems(0.25)).child(bot("connection-header-wait-mark", &agent))))
+                    .when(!narrow, |b| b.child(bot("connection-header-wait-mark", &agent)).children(name.map(name_el)).child(words(text.clone(), theme.warning)));
+                first = keyboard_button(button, activate).min_w_0().into_any_element();
+            }
+            Some(Lead::Yours { key, open, writes }) => {
+                let (text, aria) = own_txn_words(open, writes.as_deref(), narrow);
+                let ws = ws.clone();
+                // LN2, LN5: your terminal at its prompt (or the query tab's
+                // Commit bar), as the status bar's "Transaction open" does.
+                let activate: Activate = Rc::new(move |window, cx| {
+                    _ = ws.update(cx, |ws, cx| match key {
+                        Some(key) => ws.open_commit_bar(key, window, cx),
+                        None => ws.focus_front(window, cx),
+                    });
+                });
+                let button = Button::new("connection-header-txn")
+                    .text()
+                    .xsmall()
+                    .min_w_0()
+                    .gap(rems(0.375))
+                    .accessibility_label(SharedString::from(aria))
+                    .child(StateMark::new(MarkKind::Uncommitted).tight())
+                    // A time never ellipsizes (decision 16).
+                    .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                first = keyboard_button(button, activate).min_w_0().into_any_element();
+            }
+            Some(Lead::AgentTxn { tab, agent, open }) => {
+                let (name, text, aria) = agent_txn_words(&agent, open, narrow);
+                let ws = ws.clone();
+                // LN6: the agent's terminal, where the transaction is.
+                let activate: Activate = Rc::new(move |window, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.show_terminal_txn(tab, window, cx));
+                });
+                let button = Button::new("connection-header-agent-txn")
+                    .text()
+                    .xsmall()
+                    .min_w_0()
+                    .gap(rems(0.25))
+                    .accessibility_label(SharedString::from(aria))
+                    .child(div().pr(rems(0.125)).child(StateMark::new(MarkKind::Uncommitted).tight()))
+                    .child(bot("connection-header-txn-mark", &agent))
+                    .when_some(name, |b, name| b.child(name_el(name)).child(div().px(rems(0.125)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                    .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text));
+                first = keyboard_button(button, activate).min_w_0().into_any_element();
+            }
+            None => busy = false,
+        }
+        if !busy {
             let (text, action): (String, Option<(&'static str, bool)>) = match &state {
                 ConnState::Connected if self.apply_pending.contains(&id) => ("Reconnect to apply".into(), Some(("Reconnect", true))),
                 // Board ST6: with the agent (or others) after it, just
@@ -542,8 +721,9 @@ impl Workspace {
         }
         // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
         // name drops when narrow; with others waiting too, narrow, the
-        // agent gives way to "1 other".
-        let agent = hold.filter(|_| !(narrow && !others.is_empty())).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
+        // agent gives way to "1 other". Board LN: never after a wait or a
+        // transaction, whose words already say who (none on yours).
+        let agent = hold.filter(|_| !busy && !(narrow && !others.is_empty())).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
         let release = agent.as_ref().filter(|_| !busy && !narrow && others.is_empty()).map(|_| {
             let ws = ws.clone();
             Button::new("connection-header-release")
@@ -554,7 +734,6 @@ impl Workspace {
                     _ = ws.update(cx, |ws, cx| ws.request_release(id, window, cx));
                 })
         });
-        let lapis = jnana_ui::Tone::Agent.fg(cx);
         let agent_part = agent.map(|agent| {
             h_flex()
                 .id("connection-header-agent")
@@ -570,7 +749,9 @@ impl Workspace {
         });
         let others_button = others.first().copied().map(|to| {
             let ws = ws.clone();
-            let text = others_words(others.len(), narrow);
+            // Beside a named wait or the agent's transaction, "1 other" at
+            // every width, so the left keeps its words (LN7).
+            let text = others_words(others.len(), narrow || named);
             // A kit text button: focusable, Enter and Space as a click.
             let activate: Activate = Rc::new(move |window, cx| {
                 _ = ws.update(cx, |ws, cx| ws.switch_connection(to, window, cx));
@@ -785,4 +966,46 @@ fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Wo
             ws.request_close_connection(id, window, cx);
         });
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Board LN3, LN4, LN7: who waits, and for what; narrow keeps
+    /// "Waiting" (the bot follows); beside "1 other" the name drops.
+    #[test]
+    fn a_wait_names_who_and_what() {
+        let words = |k, n, s| wait_words(k, "Qa21Bot", n, s);
+        assert_eq!(words(WaitKind::Ok, false, false), (Some("Qa21Bot".into()), "waits for your OK".into(), "Qa21Bot waits for your OK".into()));
+        assert_eq!(words(WaitKind::Commit, false, false), (Some("Qa21Bot".into()), "waits for your Commit".into(), "Qa21Bot waits for your Commit".into()));
+        assert_eq!(words(WaitKind::Ok, true, false), (None, "Waiting".into(), "Qa21Bot waits for your OK".into()));
+        assert_eq!(words(WaitKind::Commit, true, true), (None, "Waiting".into(), "Qa21Bot waits for your Commit".into()));
+        assert_eq!(words(WaitKind::Commit, false, true), (None, "Waits for your Commit".into(), "Qa21Bot waits for your Commit".into()));
+    }
+
+    /// Board LN2, LN5: your transaction, no agent, no pause mark.
+    #[test]
+    fn your_transaction_says_how_long_and_its_writes() {
+        let t = Some(Duration::from_secs(134));
+        assert_eq!(own_txn_words(t, Some("1 write"), false), ("Transaction open 2:14 · 1 write".into(), "Transaction open 2:14 · 1 write".into()));
+        assert_eq!(own_txn_words(t, Some("1 write"), true), ("Txn open 2:14".into(), "Transaction open 2:14 · 1 write".into()));
+        assert_eq!(own_txn_words(t, None, false).0, "Transaction open 2:14");
+        assert_eq!(own_txn_words(None, None, true).0, "Txn open");
+    }
+
+    /// Board LN6: the agent's own transaction.
+    #[test]
+    fn the_agents_transaction_names_it() {
+        let t = Some(Duration::from_secs(12));
+        assert_eq!(agent_txn_words("Qa21Bot", t, false), (Some("Qa21Bot".into()), "Transaction open 0:12".into(), "Qa21Bot · Transaction open 0:12".into()));
+        assert_eq!(agent_txn_words("Qa21Bot", t, true), (None, "Txn 0:12".into(), "Qa21Bot · Transaction open 0:12".into()));
+    }
+
+    /// Board LN7: "1 other" beside a named wait, at every width.
+    #[test]
+    fn beside_a_named_wait_the_others_shorten() {
+        assert_eq!(others_words(1, false), "1 other needs you");
+        assert_eq!(others_words(1, true), "1 other");
+    }
 }

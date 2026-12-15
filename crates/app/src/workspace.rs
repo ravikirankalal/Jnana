@@ -3158,7 +3158,7 @@ impl Workspace {
         // "<agent> · running 3.6 s" for its statement; the plain segment
         // below is for the user's own.
         let pill_runs = pill_words.as_ref().is_some_and(|(w, _)| w.contains(" · running "));
-        if let Some(pill) = crate::agents::status_pill(pill_words, open_pill, cx) {
+        if let Some(pill) = crate::agents::status_pill(pill_words, self.agent_txn_pill(cx), open_pill, cx) {
             bar = bar.right(pill);
             // While an agent is connected the bar's top line is the accent
             // colour: Jnana is being worked in (the user asked for it).

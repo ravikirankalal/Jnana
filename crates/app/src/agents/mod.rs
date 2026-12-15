@@ -53,6 +53,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -1786,7 +1787,14 @@ pub fn any_connected(cx: &App) -> bool {
 /// agent-status: "Claude Code · active on Local Postgres", "… not
 /// connected · holds Local Postgres"), which the pill says when given. A
 /// session that left still holding shows the pill without Disconnect.
-pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, open: impl Fn(&mut gpui_kit::Window, &mut App) + 'static, cx: &App) -> Option<AnyElement> {
+/// `agent_txn`: "Qa21Bot has a transaction open on Shop" while the front
+/// connection's agent has its own transaction open (board LN6).
+pub fn status_pill(
+    session: Option<(String, jnana_ui::AgentTone)>,
+    agent_txn: Option<String>,
+    open: impl Fn(&mut gpui_kit::Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<AnyElement> {
     let hub = Hub::try_global(cx)?;
     // 17g: the agents by their registered names.
     let names = hub.read(cx).connected_labels();
@@ -1821,9 +1829,13 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, open: impl Fn
         crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_commit()).map(|(id, agent)| {
             let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
             let agent = if agent.is_empty() { first.clone() } else { shown_name(Some(id), &agent, cx) };
-            format!("{agent} is waiting for your Commit on {conn}")
+            // Board LN4: the Commit bar's words.
+            format!("{agent} is waiting for your Commit or Roll back on {conn}")
         })
     });
+    // Board LN6: else the agent's own open transaction on the front
+    // connection, nobody waiting: the ring, muted words.
+    let txn = agent_txn.filter(|_| waiting.is_none());
     // A waiting OK or Commit anywhere comes first; else the front
     // connection's session status.
     let tone = match (&waiting, &session) {
@@ -1831,13 +1843,17 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, open: impl Fn
         (None, Some((_, tone))) => *tone,
         (None, None) => jnana_ui::AgentTone::Active,
     };
-    let text: SharedString = match (&waiting, &session, names.len()) {
+    let text: SharedString = match (waiting.as_ref().or(txn.as_ref()), &session, names.len()) {
         (Some(w), _, _) => w.clone().into(),
         (None, Some((s, _)), 1) => s.clone().into(),
         (None, _, 1) => format!("{first} connected").into(),
         (None, _, n) => format!("{n} agents connected").into(),
     };
-    let dot = jnana_ui::agent_status::agent_dot(tone, 0.375, cx);
+    let dot = match &txn {
+        Some(_) => jnana_ui::StateMark::new(jnana_ui::MarkKind::Uncommitted).tight().into_any_element(),
+        None => jnana_ui::agent_status::agent_dot(tone, 0.375, cx).into_any_element(),
+    };
+    let muted = cx.theme().muted_foreground;
     // 17g (entry points board): the agent's mark in the pill opens its
     // AgentDetails, when the pill speaks of one agent.
     let details = (names.len() == 1).then(|| jnana_ui::agent_details("agent-pill", &first, cx).trigger(jnana_ui::AgentTrigger::Mark));
@@ -1858,11 +1874,13 @@ pub fn status_pill(session: Option<(String, jnana_ui::AgentTone)>, open: impl Fn
             .child(
                 h_flex()
                     .id("agent-status-open")
+                    .test_support()
+                    .aria_label(text.clone())
                     .gap_1p5()
                     .items_center()
                     .cursor_pointer()
                     .child(dot)
-                    .child(text.clone())
+                    .child(div().when(txn.is_some(), |d| d.text_color(muted)).child(text.clone()))
                     .on_click(move |_, window, cx| open(window, cx)),
             )
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
