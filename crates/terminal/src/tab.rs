@@ -1097,6 +1097,13 @@ impl TerminalTab {
 
     /// Who and where the prompt stands now, for its pills (variant D): the
     /// session's user, database and (when not the default) schema.
+    /// Whether the terminal's session commits each statement by itself:
+    /// its connection's Autocommit is ticked (Confirm commits off, and not
+    /// Production).
+    pub fn session_autocommits(&self, cx: &App) -> bool {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| !p.confirms_commits())
+    }
+
     pub fn block_at(&self, cx: &App) -> BlockAt {
         let state = self.prompt_state(cx);
         let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
@@ -2018,6 +2025,7 @@ impl TerminalTab {
         block.from_settings = from_settings;
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
+        block.autocommit = self.session_autocommits(cx);
         let mut queued: VecDeque<Queued> = steps.into_iter().zip(plan.names).map(|(s, n)| Queued::named(s, n)).collect();
         // Several statements in one go: one block each, with its own name;
         // the rest wait for the block before them.
@@ -2055,6 +2063,7 @@ impl TerminalTab {
         block.agent = next.agent;
         block.name = next.name;
         block.at = Some(self.block_at(cx));
+        block.autocommit = self.session_autocommits(cx);
         self.blocks.push(block);
         self.selected = None;
         self.run_queued(id, next.steps, window, cx);
@@ -2073,6 +2082,7 @@ impl TerminalTab {
         let mut block = Block::new(id, self.native_prompt(cx), input);
         self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
+        block.autocommit = self.session_autocommits(cx);
         self.blocks.push(block);
         self.selected = None;
         self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);

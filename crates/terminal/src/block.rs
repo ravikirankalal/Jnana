@@ -443,6 +443,12 @@ pub struct Block {
     /// ([`Block::since`]), so the run that ended it answers with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<u64>,
+    /// It ran with the terminal's Autocommit ticked: the session committed
+    /// each statement by itself, and Jnana sent no COMMIT. A write that
+    /// ends so draws [`Block::autocommit_note`] under its query. False in
+    /// blocks saved before it (they get no such line).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autocommit: bool,
 }
 
 /// A transaction-control line folded into a one-write block: its SQL as
@@ -1552,6 +1558,7 @@ impl Block {
             denied: false,
             joined: Vec::new(),
             folded: Vec::new(),
+            autocommit: false,
         }
     }
 
@@ -1597,6 +1604,33 @@ impl Block {
             _ => what.to_string(),
         };
         Some(LineNote { note, by: LineBy::Jnana })
+    }
+
+    /// The comment-only end line of a write the session autocommitted
+    /// (the terminal's Autocommit ticked, so no COMMIT was sent):
+    /// "-- committed by Autocommit · 18:40:12", at its finish time. Drawn
+    /// faded under the query where a joined COMMIT would be, for your
+    /// writes and an agent's alike; never part of its SQL (Copy, the
+    /// agent's answers). `state` and `writes` as the margin has them
+    /// ([`txn_state`], [`Block::writes`]). None for reads, failures, a
+    /// transaction someone ended (its own end line), a dry run, and blocks
+    /// saved before the flag.
+    pub fn autocommit_note(&self, state: Option<TxnState>, writes: bool) -> Option<String> {
+        let jnana_lines = self.agent.as_ref().is_some_and(|a| a.dry_run || !a.added.is_empty());
+        let shows = self.autocommit
+            && writes
+            && self.mark == Mark::Ok
+            && state == Some(TxnState::Autocommitted)
+            && self.txn_end.is_none()
+            && self.joined.is_empty()
+            && !jnana_lines;
+        if !shows {
+            return None;
+        }
+        Some(match self.finished {
+            Some(at) => format!("-- committed by Autocommit · {}", at.format("%H:%M:%S")),
+            None => "-- committed by Autocommit".to_string(),
+        })
     }
 
     /// The input as the block draws it: each noted line followed by its
@@ -2476,6 +2510,45 @@ mod tests {
         // The last block takes the terminal's transaction now; old blocks have none.
         let old = Block::new(6, String::new(), String::new());
         assert_eq!(rails(&[old], open), [(TxnShown::Idle, open)]);
+    }
+
+    /// C2 (the user's call): with Autocommit ticked, a write (yours or an
+    /// agent's) ends with "-- committed by Autocommit · its time"; reads,
+    /// failures, a transaction someone ended and old blocks get none, and
+    /// the line is never part of the block's SQL.
+    #[test]
+    fn an_autocommitted_write_ends_with_its_comment_line() {
+        const PG: jnana_db::Engine = jnana_db::Engine::Postgres;
+        let at = chrono::Local::now();
+        let mk = |sql: &str, mark: Mark| {
+            let mut b = Block::new(1, String::new(), sql.into());
+            b.statements = sql.split_inclusive(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            b.mark = mark;
+            b.finished = Some(at);
+            b.autocommit = true;
+            b
+        };
+        let state = |b: &Block| txn_state(b, b.writes(PG), TxnShown::Idle).0;
+        let line = format!("-- committed by Autocommit · {}", at.format("%H:%M:%S"));
+        let update = mk("update t set a = 1 where id = 1;", Mark::Ok);
+        assert_eq!(update.autocommit_note(state(&update), update.writes(PG)), Some(line.clone()), "your write");
+        let mut agent = update.clone();
+        agent.run_by = RunBy::Agent;
+        agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None, autocommit: None });
+        assert_eq!(agent.autocommit_note(state(&agent), agent.writes(PG)), Some(line.clone()), "the agent's write alike");
+        let several = mk("select 1; update t set a = 2; select 2;", Mark::Ok);
+        assert_eq!(several.autocommit_note(state(&several), several.writes(PG)), Some(line.clone()), "one line for an entry with a write");
+        let select = mk("select 1;", Mark::Ok);
+        assert_eq!(select.autocommit_note(state(&select), select.writes(PG)), None, "a read: none");
+        let failed = mk("update t set a = 1;", Mark::Error);
+        assert_eq!(failed.autocommit_note(state(&failed), failed.writes(PG)), None, "a failed write: none");
+        let mut old = update.clone();
+        old.autocommit = false;
+        assert_eq!(old.autocommit_note(state(&old), old.writes(PG)), None, "Autocommit unticked, or saved before: none");
+        let open = TxnShown::Open { writes: 1, uncounted: false };
+        assert_eq!(update.autocommit_note(txn_state(&update, true, open).0, true), None, "in an open transaction: none");
+        // Never SQL: Copy statement is the input as sent.
+        assert_eq!(update.copy(CopyPart::Statement), "update t set a = 1 where id = 1;");
     }
 
     #[test]

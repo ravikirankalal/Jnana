@@ -546,7 +546,7 @@ impl TerminalTab {
         let narrow = self.narrow();
         let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
-        let (_, write_bar) = self.block_txn(ix, block, cx);
+        let (txn, write_bar) = self.block_txn(ix, block, cx);
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
         let rolled_back = block::fades(block, write_bar);
@@ -601,7 +601,20 @@ impl TerminalTab {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
                 .into_any_element()
         }));
-        let statement = statement.w_full();
+        // C2 (the user's call): a write the session autocommitted ends with
+        // a faded comment-only line where a joined COMMIT would be: no
+        // COMMIT was sent, so only the comment shows. Not in its SQL.
+        let autocommitted = block.autocommit_note(txn, block.writes(self.engine)).map(|note| {
+            h_flex()
+                .id(("terminal-autocommit-note", block.id as usize))
+                .test_support()
+                .h(query_h)
+                .whitespace_nowrap()
+                .text_color(rule_color(theme))
+                .child(lead(lines.len()))
+                .child(note)
+        });
+        let statement = statement.children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the margin: no second
@@ -2680,17 +2693,70 @@ mod ui_tests {
 
     #[gpui_kit::test]
     fn the_margin_s_step_button_shows_its_step(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).expect("create a temp folder");
-        // SAFETY: set before this test's App reads them; the crate's only
-        // headless test.
-        unsafe {
-            std::env::set_var("JNANA_CONFIG_DIR", &dir);
-            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
-            std::env::set_var("JNANA_NO_SESSION", "1");
-            std::env::set_var("JNANA_NO_DISCOVERY", "1");
-            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
-        }
+        let (window, tab) = open_tab(cx);
+        steps_test(cx, window, tab);
+    }
+
+    /// C2 (the user's call): with Autocommit ticked, a write's block ends
+    /// with the faded "-- committed by Autocommit · its time" line (no
+    /// COMMIT was sent); a read's block has none; Copy keeps only the SQL.
+    #[gpui_kit::test]
+    fn an_autocommitted_write_shows_its_commit_comment(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let at = chrono::Local::now();
+        let mk = |id: u64, sql: &str| {
+            let mut b = Block::new(id, "shop=#".into(), sql.into());
+            b.statements = vec![sql.into()];
+            b.mark = Mark::Ok;
+            b.finished = Some(at);
+            b.at = Some(crate::block::BlockAt::default());
+            b.autocommit = true;
+            b
+        };
+        let update = "update orders set status = 'paid' where id = 7;";
+        tab.update(cx, |t, cx| {
+            t.blocks.push(mk(1, update));
+            t.blocks.push(mk(2, "select count(*) from orders;"));
+            t.next_block = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let line = format!("-- committed by Autocommit · {}", at.format("%H:%M:%S"));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from(("terminal-autocommit-note", 1usize))).is_some(), "the write ends with its line");
+            assert!(window.try_find(ElementId::from(("terminal-autocommit-note", 2usize))).is_none(), "the read has none");
+        })
+        .expect("the test window is open");
+        // The line's words, as the view draws them for that block.
+        let drawn = tab.read_with(cx, |t, cx| {
+            let (state, _) = t.block_txn(0, &t.blocks[0], cx);
+            t.blocks[0].autocommit_note(state, t.blocks[0].writes(t.engine))
+        });
+        assert_eq!(drawn.as_deref(), Some(line.as_str()));
+        let copied = tab.read_with(cx, |t, _| t.blocks[0].copy(crate::block::CopyPart::Statement));
+        assert_eq!(copied, update, "never part of its SQL");
+    }
+
+    /// A restored terminal on no saved connection, in a window of its own
+    /// (nothing opens, no server): the kit, Jnana and its files set up in a
+    /// temp folder.
+    fn open_tab(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalTab>) {
+        static CONFIG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let config = CONFIG.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).expect("create a temp folder");
+            // SAFETY: set once, before any App of this process reads them.
+            unsafe {
+                std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+                std::env::set_var("JNANA_NO_SESSION", "1");
+                std::env::set_var("JNANA_NO_DISCOVERY", "1");
+                std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
+            }
+            dir
+        });
+        let dir = config.join(format!("tab-{}", Uuid::new_v4().simple()));
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -2709,7 +2775,10 @@ mod ui_tests {
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)))
                 .expect("open the test window")
         });
-        let window: gpui_kit::AnyWindowHandle = window.into();
+        (window.into(), tab)
+    }
+
+    fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: gpui_kit::Entity<TerminalTab>) {
         let shown = Rc::new(RefCell::new(Vec::new()));
         let seen = shown.clone();
         let _watch = cx.update(|cx| {
