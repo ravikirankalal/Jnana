@@ -1244,19 +1244,28 @@ impl Workspace {
 
     /// Focuses the query tab in front and shows its cursor in the status bar.
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // An open dialog or sheet (Preferences, a confirmation) keeps the
+        // keyboard: what comes forward behind it (an agent's terminal, a
+        // switched tab) is brought forward but not focused, so nothing can
+        // be typed or run behind it. Closing it hands focus back.
+        let behind = overlay_open(window, cx);
         // A terminal in front takes the keyboard at its prompt; focusing it
         // reopens its connection when that was closed (decision 8).
         if let Some(terminal) = self.front_terminal() {
             self.cursor = (1, 1);
             // Back and forward visit terminals too.
             self.nav.visit(terminal.entity_id());
-            terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
+            if !behind {
+                terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
+            }
             self.sync_table_context(cx);
             return;
         }
         if let Some(history) = self.front_history() {
             self.nav.visit(history.entity_id());
-            self.focus_history(&history, window, cx);
+            if !behind {
+                self.focus_history(&history, window, cx);
+            }
             self.sync_table_context(cx);
             return;
         }
@@ -1271,11 +1280,15 @@ impl Workspace {
                 self.nav.visit(tab.entity_id());
                 let p = tab.read(cx).editor().read(cx).cursor_position();
                 self.cursor = (p.line as usize + 1, p.character as usize + 1);
-                tab.focus_handle(cx).focus(window, cx);
+                if !behind {
+                    tab.focus_handle(cx).focus(window, cx);
+                }
             }
             None => {
                 self.cursor = (1, 1);
-                self.focus_handle.focus(window, cx);
+                if !behind {
+                    self.focus_handle.focus(window, cx);
+                }
             }
         }
         self.sync_table_context(cx);
@@ -3456,6 +3469,13 @@ fn short_version(version: &str) -> String {
     head.trim().to_string()
 }
 
+/// A kit dialog or sheet is open in `window`: it holds the keyboard, and
+/// nothing behind it may take focus (no typing or running behind
+/// Preferences or a confirmation).
+pub(crate) fn overlay_open(window: &mut Window, cx: &mut App) -> bool {
+    window.has_active_dialog(cx) || window.has_active_sheet(cx)
+}
+
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -3477,31 +3497,60 @@ impl Render for Workspace {
         // the find bar, a sheet's field) is outside for one render: it gets
         // that frame's grace, and focus counts as lost only when it is still
         // outside at the next render (one more frame is asked for).
-        let outside = window.focused(cx).is_some()
-            && !self.focus_handle.contains_focused(window, cx)
-            && !window.has_active_dialog(cx)
-            && !window.has_active_sheet(cx);
-        let lost = window.focused(cx).is_none() || (outside && self.focus_outside);
+        // Never while a dialog or sheet is open (the user, 15 Dec: nothing
+        // could be typed or run behind Preferences): focus lost inside one
+        // stays its business (Preferences keeps its own), and the tab
+        // behind gets it back only once it closes.
+        let behind = overlay_open(window, cx);
+        let outside = window.focused(cx).is_some() && !self.focus_handle.contains_focused(window, cx) && !behind;
+        let lost = !behind && (window.focused(cx).is_none() || (outside && self.focus_outside));
         self.focus_outside = outside && !lost;
         if self.focus_outside {
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
+        // Focus that got behind an open dialog anyway (something focused the
+        // editor or a prompt under it) is taken back: blurred, the dialog
+        // (Preferences) refocuses itself, and the editor gets no keys.
+        if behind && self.focus_handle.contains_focused(window, cx) {
+            cx.defer_in(window, |this, window, cx| {
+                if overlay_open(window, cx) && this.focus_handle.contains_focused(window, cx) {
+                    window.blur(cx);
+                }
+            });
+        }
+        // Checked again when it runs: a dialog may open in between.
         if lost
             && let Some(tab) = self.active_tab().cloned()
         {
-            cx.defer_in(window, move |_, window, cx| tab.focus_handle(cx).focus(window, cx));
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    tab.focus_handle(cx).focus(window, cx);
+                }
+            });
         } else if lost
             && let Some(terminal) = self.front_terminal()
         {
-            cx.defer_in(window, move |_, window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
+                }
+            });
         } else if lost
             && let Some(history) = self.front_history()
         {
-            cx.defer_in(window, move |_, window, cx| history.focus_handle(cx).focus(window, cx));
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    history.focus_handle(cx).focus(window, cx);
+                }
+            });
         } else if lost && self.conns.active_id().is_none() {
             // The start view: its find field, so ⌘K and typing work at once.
             let start = self.start_view.clone();
-            cx.defer_in(window, move |_, window, cx| start.focus_handle(cx).focus(window, cx));
+            cx.defer_in(window, move |_, window, cx| {
+                if !overlay_open(window, cx) {
+                    start.focus_handle(cx).focus(window, cx);
+                }
+            });
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();

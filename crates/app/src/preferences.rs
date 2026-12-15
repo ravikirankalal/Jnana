@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
+use gpui_kit::base::TestSupportExt as _;
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,10 @@ struct PreferencesView {
     history: Entity<history::HistoryPane>,
     /// Preferences › Terminal (phase 6, decision 14).
     terminal: Entity<terminal::TerminalPane>,
+    /// The dialog's own focus: where the keyboard stays when a focused
+    /// field goes away (switching section), so it never falls to the tab
+    /// behind (the user, 15 Dec).
+    focus: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,7 +159,7 @@ impl PreferencesView {
         ];
         let history = cx.new(|cx| history::HistoryPane::new(window, cx));
         let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
-        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, _subscriptions: subscriptions }
+        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -214,7 +219,7 @@ impl PreferencesView {
                             .description(
                                 "Jnana stops fetching here and asks the server to cancel the rest, so a big SELECT never floods memory.",
                             )
-                            .child(div().w(rems(10.)).child(NumberInput::new(&self.row_limit))),
+                            .child(div().id("pref-row-limit").test_support().w(rems(10.)).child(NumberInput::new(&self.row_limit))),
                     )
                     .child(
                         Field::new().label("Appearance").child(
@@ -546,7 +551,19 @@ impl Render for PreferencesView {
         };
         // 712 px tall as drawn, less in a short window.
         let height = rems(47.5).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.85);
+        // A focused field that went away (another section) leaves nothing
+        // focused: the dialog keeps the keyboard.
+        if window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                if window.focused(cx).is_none() {
+                    focus.focus(window, cx);
+                }
+            });
+        }
         h_flex()
+            .id("preferences-view")
+            .track_focus(&self.focus)
             .items_stretch()
             .h(height)
             .child(self.render_nav(cx))
