@@ -242,6 +242,31 @@ Build 8 (phase 20 follow-up on phase20/followup, zip sha e41f05bd…):
 | Bare marks | ✓ the agent mark is a bare lapis bot in the margin, strip and panel; no box |
 | Open tail | ✓ (corrected) present but faint: at full zoom a 1.5 px line at 55 % ochre runs beside "pg 16 … 1 write · 1 row" and fades out (c145). The earlier ✗ on builds 6–8 came from looking at reduced-scale screenshots and from an accessibility check that can't see it (a plain div has no AX role; fixed for the next build by giving the line pieces the Image role). Whether it should be stronger is a design question for the user. |
 
+## Run 5: 15 Dec 2026, debug build of 2e36177 (same code as 0.1.0-alpha.15), partial
+
+Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST. `jnana_tt` no longer existed, so it was created with rows 1–3 in the `postgres` database (psql, outside the app) and dropped at the end. Development agent access was set to Ask before writes for the run, so the Edit card could show. Stopped at 16:34 when the screen locked: C2–C11 and D1–D10 not run yet.
+
+| # | Result |
+|---|---|
+| A1–A3 | ✓ |
+| B1 | ✓ no banner; strip "Manual commit", status bar "Confirm commits" |
+| B2–B6 | ✓ (B5: `ROLLBACK;  -- typed by you · 16:28:05`, output `UPDATE 1` / `ROLLBACK`) |
+| B7 | ✓ Can't commit, margin `aborted`, red "1 write · can’t commit", no bar; header "Transaction aborted" |
+| B8 | ✓ |
+| B9 | ✓ "rolls back in 0:52" at 4 min 8 s; at 16:33:48 `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 16:33:48` joined the write, output `UPDATE 1` / `ROLLBACK` |
+| C1 | ✓ ran at once, name and reason kept (answer only; the screen had locked) |
+| C2–C11 | not run (screen locked) |
+| D1–D10 | not run (screen locked) |
+| E1 | ✓ |
+| E2 | ✗ the first agent terminal on a connection reads "Qa21Bot · Terminal" (no number; the second is "Terminal 2"), while Terminal settings and `app_state` say "Terminal 1" |
+| E3 | ✓ first time: on hover the copy split button shows; ▾ lists TSV, CSV, Markdown table, JSON, SQL INSERT, Plain text and a checked Include header row. The "Copy format" AX node has no Press action |
+| E4 | ✓ Production: no Autocommit checkbox, red "prod" pill in the margin, status bar "Confirm commits" |
+
+Seen in Run 5 (phase 21):
+- ✗ With only your own transaction open and no agent waiting, the connection header's line 2 reads "Waiting for you · Qa21Bot" with a pause mark; it clears on COMMIT or ROLLBACK. Another connection's header meanwhile says "1 other needs you".
+- ✗ `open_terminal`'s `agent_mode.message` says the user answered yes to "Claude Code's request"; the dialog and everything else say Qa21Bot.
+- Nit: the relay's reason and the run's reason are joined with " · ", so the reason shows twice.
+
 Seen on the way, not bugs:
 - C1's read says Autocommitted (as A1 does): a read outside a transaction under Autocommit.
 
