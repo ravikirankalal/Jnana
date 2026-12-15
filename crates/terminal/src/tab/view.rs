@@ -2840,19 +2840,20 @@ mod ui_tests {
         })
         .expect("the test window is open");
         let left = tab.read_with(cx, |t, _| t.agent_line_typing_left());
-        assert!(left >= std::time::Duration::from_secs(2) && left <= std::time::Duration::from_millis(2_100), "the run waits for its 2 s of typing: {left:?}");
-        cx.executor().advance_clock(std::time::Duration::from_millis(1_000));
+        // One line: 1 s (2 s is only the ceiling, for 5 lines and more).
+        assert!(left >= std::time::Duration::from_secs(1) && left <= std::time::Duration::from_millis(1_100), "the run waits for its 1 s of typing: {left:?}");
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let part = painted(window).expect("the agent's statement is painted");
-            assert!(!part.is_empty() && part.len() < sql.len() && sql.starts_with(&part), "1 s: part of it, unchanged: {part:?}");
-            assert_eq!(part.len(), sql.len() / 2, "1 s: half of it");
+            assert!(!part.is_empty() && part.len() < sql.len() && sql.starts_with(&part), "500 ms: part of it, unchanged: {part:?}");
+            assert_eq!(part.len(), sql.len() / 2, "500 ms: half of it");
         })
         .expect("the test window is open");
-        cx.executor().advance_clock(std::time::Duration::from_millis(1_100));
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(painted(window).as_deref(), Some(sql), "past 2 s: all of it");
+            assert_eq!(painted(window).as_deref(), Some(sql), "past 1 s: all of it");
         })
         .expect("the test window is open");
         assert_eq!(tab.read_with(cx, |t, _| t.agent_line_typing_left()), std::time::Duration::ZERO);
