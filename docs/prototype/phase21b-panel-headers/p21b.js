@@ -435,6 +435,8 @@
   var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP' };
   var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680 };
   window.BOARDS21B = { make: function (name, t) {
+    /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
+    if (name === 'line2') return window.BOARDS.make('line2', t);
     var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name);
     var b = fn(t); b.h = H[name];
     (b.frames || []).forEach(function (f, i) { f.cap = CODE[name] + (i + 1) + (f.cap ? '  ·  ' + f.cap : ''); if (f.capS) f.capS = f.capS.replace('display: none;', ''); });
