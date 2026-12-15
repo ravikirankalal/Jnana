@@ -41,7 +41,7 @@ update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 
 | # | Who | Statement (name) | Expect |
 |---|---|---|---|
 | C1 | Agent | `select * from jnana_tt order by id;` ("Test rows") | Runs at once, no card; name and reason above the query |
-| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → ✓ Autocommitted; strip says "Autocommit". With your Autocommit unticked, Jnana adds `COMMIT;  -- committed by Jnana · Autocommit · time`, faded, in one block; ticked, the session commits by itself and no COMMIT line shows (Jnana sent none) |
+| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → ✓ Autocommitted; strip says "Autocommit". With your Autocommit unticked, Jnana adds `COMMIT;  -- committed by Jnana · Autocommit · time`, faded, in one block; ticked, the session commits by itself, so Jnana sends no COMMIT: the block ends with a faded `-- committed by Autocommit · time` (a comment, no COMMIT keyword), on writes only, yours and the agent's; a read gets no line |
 | C3 | Agent | same as C2 ("Bump row 1") | Deny → struck-through block, "Not run" margin, name kept, red "you chose Deny"; the agent hears `declined` |
 | C4 | Agent | `delete from jnana_tt where id = 99;` ("Delete nothing") | Red Delete card |
 | C5 | Agent | `create table jnana_tt_tmp (id int);` ("Temp table") | Violet Schema change card (Deny it) |
@@ -255,7 +255,7 @@ Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST (A, B, C1, E
 | B8 | ✓ |
 | B9 | ✓ "rolls back in 0:52" at 4 min 8 s; at 16:33:48 `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 16:33:48` joined the write, output `UPDATE 1` / `ROLLBACK` |
 | C1 | ✓ ran at once, name and reason kept (answer only; the screen had locked) |
-| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". with your Autocommit ticked no COMMIT line shows, by design (the session commits by itself; `approval.rs` `jnana_commits`); unticked, it does (D6). The row now says so |
+| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". ✗ with your Autocommit ticked no end line shows (the session commits by itself, so Jnana sends no COMMIT; unticked, Jnana's COMMIT line shows, D6). The user (15 Dec): a write under Autocommit gets an end line too, writes only; now a comment-only `-- committed by Autocommit · time` |
 | C3 | ✓ first time: struck through, "Not run · you chose Deny · 18:40", name kept; the agent heard `declined` with `not_run` |
 | C4 | ✓ red Delete card; Allow → `DELETE 0` |
 | C5 | ✓ violet Schema change card; Deny → `declined`, no table created |
