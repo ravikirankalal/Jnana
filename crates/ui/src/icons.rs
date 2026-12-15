@@ -59,6 +59,9 @@ pub enum AppIcon {
     Search,
     /// Narrow the list in place.
     Filter,
+    /// The bar end's tab list (phase 21, board KD): every tab of the
+    /// connection, and Recently closed.
+    TabList,
     /// Pin a result column at the grid's left edge; marks a pinned column.
     Pin,
     /// Copy to the clipboard.
@@ -123,6 +126,9 @@ pub enum AppIcon {
     /// A connection that is not connected and waits for a click (the
     /// Restore card's power mark).
     Power,
+    /// Phase 20 (ST24): a code run, the braces-and-play glyph drawn on
+    /// Lucide's grid; only on the Agent panel's run heads, in code cyan.
+    CodeRun,
     /// A connection's scratch file and its tab.
     Scratch,
     /// Switch to the light theme.
@@ -190,7 +196,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 87] = [
+    pub const ALL: [AppIcon; 89] = [
         Self::Brand,
         Self::Connections,
         Self::Release,
@@ -214,6 +220,7 @@ impl AppIcon {
         Self::Export,
         Self::Search,
         Self::Filter,
+        Self::TabList,
         Self::Pin,
         Self::Copy,
         Self::Insert,
@@ -249,6 +256,7 @@ impl AppIcon {
         Self::Refreshing,
         Self::StopFile,
         Self::Power,
+        Self::CodeRun,
         Self::Scratch,
         Self::Sun,
         Self::Moon,
@@ -374,6 +382,7 @@ impl IconNamed for AppIcon {
             Self::Export => Lucide::Download,
             Self::Search => Lucide::Search,
             Self::Filter => Lucide::ListFilter,
+            Self::TabList => Lucide::List,
             Self::Pin => Lucide::Pin,
             Self::Copy => Lucide::Copy,
             Self::Insert => Lucide::CornerDownLeft,
@@ -412,6 +421,7 @@ impl IconNamed for AppIcon {
             Self::Refreshing => Lucide::LoaderCircle,
             Self::StopFile => return "icons/jnana-stop.svg".into(),
             Self::Power => return "icons/jnana-power.svg".into(),
+            Self::CodeRun => return "icons/jnana-code-run.svg".into(),
             Self::Scratch => Lucide::NotebookPen,
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
@@ -482,7 +492,7 @@ mod tests {
 
     #[test]
     fn own_glyphs_match_the_lucide_stroke() {
-        for path in ["icons/jnana-mark.svg", "icons/jnana-materialized-view.svg", "icons/jnana-power.svg"] {
+        for path in ["icons/jnana-mark.svg", "icons/jnana-materialized-view.svg", "icons/jnana-power.svg", "icons/jnana-code-run.svg"] {
             let bytes = JnanaAssets.load(path).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
             for attribute in [r#"fill="none""#, r#"stroke-width="2""#, r#"stroke-linecap="round""#, r#"stroke-linejoin="round""#] {

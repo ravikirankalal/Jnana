@@ -70,18 +70,29 @@ Documented terminal hairlines and sizes (phase 6, decision 16):
 - the mysql `+---+` and SQL*Plus dash rows, drawn at half the line height;
 - the gutter's transaction rail and status dot.
 
-Documented tab-strip sizes (phase 6, decision 17):
-- **The active tab's line** (`jnana_ui::ACTIVE_TAB_LINE`, 2px) on both the documents tab bar and the connection strip:
-  - It lies on the bar's 1px bottom hairline under the selected tab.
-  - Both lines take the front connection's environment: `danger` on Production, `warning` on Staging, `primary` otherwise, and `muted_foreground` in an inactive window.
-  - There is no window-wide Production rule; the title bar keeps its plain 1px hairline.
-- **The connection strip** sits 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
-- **`jnana_ui::TAB_HEIGHT`** (32px) is the kit's fixed `TabVariant::Tab` height.
-- **Tab labels are 12px** (`jnana_ui::TAB_LABEL_SIZE`, 0.8rem) in both strips: connection, query, terminal and Result history tabs (canvas 7.13). The environment word and notes on connection tabs stay at text_xs.
-  - The kit's Tab forces text_sm, so labels are children (`jnana_ui::tab_label`, with the tab's `aria_label`); the overflow menu is ours (`jnana_ui::tab_overflow_menu`), the kit's look, listing the names.
-- **The Preferences gear** sits at the right end of the connection strip in the title bar (canvas 7.13), as on the first-run title bar.
-  - At least 96px of empty bar stays before it for dragging the window.
-  - The tabs, the overflow chevron and "+" shrink or scroll before the gear moves; the query-tab row ends with the Table details toggle only.
+Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
+- **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table, terminal and Result history). There is no connection strip and no second documents strip.
+  - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar.
+  - "+" opens a query tab; its ▾ offers Terminal (⌃\`), Query (⌘T) and Table or view… (⌘⌥T).
+  - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail's foot in phase 21).
+  - The right end (phase 21, board PL f2, f3): the tab count (faint, how many tabs the connection has), the tab list (a search field "Find a tab on {connection}", every tab with its kind icon and live mark, the front one checked, then Recently closed, what ⌘⇧T reopens) and ⋯ (one menu for the front tab of any kind: Rename tab… F2, Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right, Close tab ⌘W; what doesn't apply is disabled), a hairline, then Table details and the Preferences gear (canvas 7.13). Split and Pop out are not built.
+  - The switcher opens with a search field, "Switch connection…": typing keeps the matching connected rows and every matching saved connection (under Saved), the first match selected; ↑↓ move, ↵ switches, Esc closes.
+  - Restore after restart (phase 21): the connections open at quit come back with their tabs and front tab, and the one that was current reconnects. This replaces 11f's "Jnana never reconnects by itself" for the current connection only: a Production connection, or one whose password Jnana doesn't keep, shows its tabs and waits for the header's Connect (which asks for the password); the other connections stay held until switched to. With Preferences › General › Reopen a connection's tabs off, launch shows the start view as before.
+  - The right end, before phase 21: Table details, then the Preferences gear (canvas 7.13). At least 96px of empty bar stays before them for dragging the window; the tabs shrink or scroll first.
+  - Connections are switched in the connection header at the top of the left panel (its ▾ is the switcher: Connected with tab counts and live marks, Recent, All connections…, New connection…, then the current connection's Edit, New terminal here, Reconnect, End session, keep tabs, Duplicate, Disconnect…). A row whose connection an agent holds shows the bare lapis bot. Disconnect… asks once for the whole connection: "Disconnect {name}?", "Its N tabs close." and a line per stake (an open transaction rolls back, a tab isn't saved, a statement stops, an agent loses the connection), a "Forget these tabs" box (formerly Close and forget tabs), and Cancel, Review tabs (fronts the first tab at stake), Disconnect. Disconnect first asks Save / Don't save / Cancel for each unsaved tab, then rolls the transactions back, then closes; a Cancel or a failed rollback stops it. With no connection (first run) the bar holds only a + that opens the connection picker, and the header says "Pick a connection, or add one (⌘N). The + opens the same picker." A connection left with only its scratch tab stays connected. Line 2 says the one thing to know (waiting, an open transaction, the agent holding it with Release…, or the session's state with Retry or Connect), and "1 other needs you" switches to another connection that waits.
+- **Narrow panel** (phase 21, decision 16): below 220px (the panel's minimum is 188px) the header shortens, never hides: Production reads Prod and Staging Stg; line 2 reads "Waiting", "Txn open 2:14" and "1 other" (their accessible names keep the full words). Only long names ellipsize, never marks or times.
+- **Full screen** (decision 17): the bar's 80px window-button inset goes, and the sidebar toggle sits in a rail-wide box at the window edge, centred on the rail's axis; Back, Forward and the tabs follow. Only the inset changes; macOS's menu bar slides over the bar without reflowing it.
+- **Shortcuts** (phase 21; `jnana_ui::actions`): ⌘[ / ⌘] Back and Forward; ⌃⌘[ / ⌃⌘] previous and next connection; ⌃⌘1–9 connection N in the switcher's order (the switcher shows each row's key); ⌘⇧[ / ⌘⇧] previous and next tab across the whole bar; ⌘⇧T reopens the query, file or table tab closed last on the connection, this session only (terminals aren't reopened: their blocks go when they close). Off macOS the connection keys are Ctrl+Alt+[ / ] and Ctrl+Alt+1–9 (Ctrl+1–9 is Run statement N there); checked free in Jnana, the kit's input and the terminal prompt.
+- **The active tab's line** (`jnana_ui::ACTIVE_TAB_LINE`, 2px) lies on the bar's 1px bottom hairline under the front tab.
+  - It takes the current connection's environment: `danger` on Production, `warning` on Staging, `primary` otherwise, and `muted_foreground` in an inactive window.
+  - Production also gives the bar a 2px `danger` top edge and a `danger` hairline under it; never a red background.
+- **The tabs** sit 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
+- **The bar is 38px** (`jnana_ui::TITLE_BAR_HEIGHT`, phase 21 decision 9) and holds the kit's large tabs, **`jnana_ui::TAB_HEIGHT`** (36px, the kit's fixed large `TabVariant::Tab` height).
+- **A tab** (board PR): 12px inset (`TAB_INSET`), the 16px kind icon (`TAB_ICON`; Lucide's stroke draws 1.33px at that size), 8px, the 13px title (`TAB_LABEL_SIZE`), the 16px state slot (`TAB_STATE_SLOT`), the close button. Behind the front tab they shrink to 120px, then the bar scrolls; the front tab keeps up to 260px. The scratch tab is the kit's icon-only tab and sits outside the scrolling list, so it never scrolls away.
+  - The kit's Tab forces text_sm, so titles are children (`jnana_ui::tab_label`, with the tab's `aria_label`).
+- **Kind hues** (decision 10; `jnana_ui::TabKind::hue`, fixed accents `Accent::TabTerminal`, `TabQuery`, `TabTable`): the kind icon only. Terminal violet, Query and SQL file magenta, Table or view olive; scratch and Result history ink. A back tab's icon mixes 18 % toward `title_bar`.
+- **The state slot** holds the tab's one mark: the spinner while it runs, else the pin (transaction or held session), else the unsaved dot, else the unseen-results dot. The kind icon never changes. An agent's terminal adds the bare lapis bot after its violet icon.
+- **The rail** (decision 12): 44px (`RAIL_WIDTH`), 36px buttons (`RAIL_BUTTON`) holding 18px icons (`RAIL_ICON`), all on the centre line. About Jnana sits at its foot, 12px above the status bar: the brand glyph at 24px, rows `muted_foreground` at rest and `foreground` on hover, the strip always `primary`. With the panel hidden (⌘B) the rail's top shows the current connection's engine mark with its state dot over the corner; a click opens the connection header as a popover.
 
 ## Icons
 
@@ -131,6 +142,7 @@ there, together.
 | Raw text view | `braces` | query tab, palette |
 | Reconnect | `refresh-cw` | a failed, dropped or closed connection |
 | A connection waiting for a click | `jnana-power` | the Restore card |
+| A code run (braces and play, in Code block cyan; not an actor) | `jnana-code-run` | the Agent panel's run heads only |
 | Sidebar · Inspector · Output panel · Dock right | `panel-left` · `panel-right` · `panel-bottom` · `columns-2` | window toggles, palette |
 | Activity | `activity` | palette |
 | Maximize · restore | `maximize-2` · `minimize-2` | panes, Result history |
@@ -191,7 +203,7 @@ then comes back round. Nothing else moves.
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
 Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
-title bar's left end above the rail, 18 px, opening About; the first-run
+rail's foot, 24 px, opening About (phase 21; its rows muted at rest, ink on hover); the first-run
 screen, 56 px above the heading; "No connection open", 36 px above the
 heading; Preferences › About, 48 px at the top. Not in empty query tabs,
 results, menus, dialogs or the status bar.
@@ -285,8 +297,9 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   first appears and otherwise collapses and filters like a schema folder. Its
   children are the favorites in the order they were added, each the same row
   as under its schema (schema after the name, muted, when the tree has several
-  schemas) with the same actions, menu and keys; it expands to its columns on
-  its own, from the columns its schema row also uses. Star or unstar from the
+  schemas) with the same actions, menu and keys. (Phase 21b: a favorite is a
+  leaf row like every table and view, with no caret and no inline columns;
+  its columns are in Table details.) Star or unstar from the
   row's star (always on a favorite, on hover otherwise), its menu, or
   `Ctrl/⌘+D` on the selected row. An object the loaded schema lacks stays
   listed, muted, "Not found in this connection", with nothing to open.
@@ -339,7 +352,28 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 * Dropped middle-dot meta strings in the status bar in favour of separate,
   divided segments.
 
+## Panel headers (phase 21b)
+
+Approved by the user on 14 Dec 2026 on the canvas "Jnana phase 21b: panel headers" (`docs/prototype/phase21b-panel-headers/`); the contract is in `docs/PHASE21.md` (21b). Built on 14 Dec (QA still to come).
+
+**The rule: the connection header is the only place naming the current connection and its state.** A left panel's top says only what is the panel's own: its name, its filter, its actions and counts; the Agent panel also says the agent it is about. Nothing a panel drops is lost; the entry-points board lists where each action went.
+
+- **PanelBar** (`crates/ui/src/system/panel_bar.rs`, in the design system, D25): the top row of the Connections, Database and Scripts panels, built once. `PanelBar::new(id, name, &filter)` takes a `PanelFilter`, which wraps the panel's own `InputState` and holds whether the field shows.
+  - 32 px high with its hairline (33 px in all), on the chrome surface (`title_bar`), the panel's name at the start in 14 px 600 `foreground` with no icon before it, and kit ghost small icon buttons (16 px icons) at the end, Filter first, then the panel's own (Connections: New connection, New group, Look for databases; Database: Group and sort, Refresh; Scripts: Add folder…, Refresh).
+  - Props: name, placeholder, actions, open (with its text). Tokens only; a screen passes meaning, never a style.
+  - The panel is named in words, not only by the rail's selected icon.
+  - The Agent panel's title section is its top instead (the bot mark, the agent, its state, ⋯); the hold folds into it as a muted line, and Release… is the first item of its ⋯.
+  - It replaces the panel's title row and its always-shown filter row, so it takes no more height than the one row it started from (33 px saved per panel).
+- **The filter is behind a button, at every width.** Filter (or ⌘F with focus in the panel) shows a kit Input (small, cleanable, Filter prefix) over the name, focused; Esc or clearing hides it; while it holds text it stays shown, so a filtered list always shows its filter. The Agent panel's Filter button sits at the end of its hold line, and its field (xsmall, 20 px) opens over the hold text on that line with the match count at its end, and matches a step's text, state words, reason and SQL. Release… from ⋯ opens a `ConfirmPopover::anchored`.
+- **The blue focus-ring rule.** The blue line is the kit Input's focus ring (the `primary` border). It shows only on a filter field with keyboard focus: just opened, or being typed in. A field that holds text but has lost focus has the plain border; a closed filter and the header row never carry a blue line. Lapis elsewhere is not a line: the agent's bot mark, a selected row's tint, "this tab".
+- **Colour and type.** No new colour. State colours keep their meanings: ochre waits and Staging, green connected, `danger` errors, lapis the agent.
+- **⌘F** (`FocusPanelFilter`, bound in the `ConnectionsPage`, `ExplorerTree`, `ScriptsTree` and `AgentPanel` contexts). Opens the panel's filter with focus in a left panel; selects its text when it is already open; keeps Find in results with a grid focused, and the SQL editor's find.
+- **Tree rows.** Tables and views are leaf rows: no caret, nothing to expand; schemas and groups still do. A table's columns are read in Table details, which is the place for columns and each column's Copy name.
 ## Connection tab bar
+
+(History: phase 21 replaced the connection tabs with the connection header
+and one tab bar; see "Documented tab-strip sizes" above. What follows is how
+the strip was designed.)
 
 The connection tabs answer one question at a glance: *which database am I on,
 and does it matter?* Running a statement on the wrong database is the costliest
@@ -392,7 +426,7 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Inspector pane at the right edge (⌘I, toolbar toggle): Columns · Indexes · Constraints · DDL; follows the tree selection while open; resizable, 340px default.
 - Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
 - Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Toggle activity.
-- Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor).
+- Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor). Phase 21: ⌘[ / ⌘] are Back / Forward (the editor's indent keys were already taken back), ⌃- / ⌃⇧- stay as aliases.
 - Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab.
 - A run finishing out of sight puts a primary dot on its query tab (and connection tab) until seen.
 - Status row over results for multi-statement runs or warnings; opens to one line per statement.

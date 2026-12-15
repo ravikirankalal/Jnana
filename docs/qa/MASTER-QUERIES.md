@@ -235,6 +235,13 @@ Build 7 (zip sha c03c6bf1…):
 | Transaction line | ✓ ring at BEGIN, thin through BEGIN, thick ochre on the uncommitted write |
 | Open tail | ✗ still none: the agent's open transaction (txn 1, 1 write) ends at the block's foot; the offscreen shot shows it but the live window doesn't |
 
+Build 8 (phase 20 follow-up on phase20/followup, zip sha e41f05bd…):
+
+| Check | Result |
+|---|---|
+| Bare marks | ✓ the agent mark is a bare lapis bot in the margin, strip and panel; no box |
+| Open tail | ✓ (corrected) present but faint: at full zoom a 1.5 px line at 55 % ochre runs beside "pg 16 … 1 write · 1 row" and fades out (c145). The earlier ✗ on builds 6–8 came from looking at reduced-scale screenshots and from an accessibility check that can't see it (a plain div has no AX role; fixed for the next build by giving the line pieces the Image role). Whether it should be stronger is a design question for the user. |
+
 Seen on the way, not bugs:
 - C1's read says Autocommitted (as A1 does): a read outside a transaction under Autocommit.
 

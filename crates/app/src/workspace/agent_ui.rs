@@ -27,7 +27,7 @@ use jnana_ui::{Accent, AgentMark, AppIcon, EmptyState, MarkKind, Stamp, StateMar
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
-use crate::agent_log::{self, Facts, Filter, Ink, Item, Line, State, Who};
+use crate::agent_log::{self, Facts, Ink, Item, Line, State, Who};
 use crate::agent_mode::AgentMode;
 use crate::agent_steps::{AgentSteps, Entry};
 use crate::agents::code::RunHeadFacts;
@@ -40,11 +40,10 @@ pub(super) enum Target {
     File(EntityId),
 }
 
-/// The panel's list state: the filter in front, the long runs the user
-/// unfolded, and an entry to bring into view on the next draw.
+/// The panel's list state: the long runs the user unfolded, and an entry
+/// to bring into view on the next draw.
 #[derive(Default)]
 pub(super) struct LogState {
-    pub filter: Filter,
     /// Code runs over 10 steps the user unfolded ("Show N more").
     pub runs_unfolded: HashSet<u64>,
     /// An entry to bring into view on the next draw (it was selected).
@@ -83,6 +82,8 @@ struct ListView {
     run_n: HashMap<usize, u32>,
     /// Each run's statements, in order: its head's step strip.
     strips: HashMap<u64, Vec<StripStep>>,
+    /// Phase 21b: the lines the text filter keeps (all of them without one).
+    matched: usize,
 }
 
 /// A statement of a run, as its head's strip shows it.
@@ -240,7 +241,7 @@ impl Workspace {
     pub(super) fn show_agent_step(&mut self, connection: Uuid, step: u32, window: &mut Window, cx: &mut Context<Self>) {
         let steps = AgentSteps::global(cx);
         let Some(ix) = steps.read(cx).step_entry(connection, step) else { return };
-        self.agent_log.filter = Filter::All;
+        self.show_every_agent_step(window, cx);
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         self.select_agent_entry(connection, ix, cx);
@@ -267,7 +268,7 @@ impl Workspace {
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
-            self.agent_log.filter = Filter::All;
+            self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
         }
         self.agent_list_focus.focus(window, cx);
@@ -284,7 +285,7 @@ impl Workspace {
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
-            self.agent_log.filter = Filter::All;
+            self.show_every_agent_step(window, cx);
             self.select_agent_entry(connection, ix, cx);
             self.show_agent_entry_in_place(connection, ix, window, cx);
         }
@@ -300,7 +301,9 @@ impl Workspace {
         });
         let Some(connection) = waiting.or_else(|| self.front_connection()) else { return };
         if self.conns.active_id() != Some(connection) && self.conns.get(connection).is_some() {
-            jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+            // Phase 21 decision 20: switch the whole bar first (the
+            // switcher's path), then bring the waiting step forward.
+            self.switch_connection(connection, window, cx);
         }
         self.open_agent_waiting(connection, window, cx);
     }
@@ -370,16 +373,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The list's filter in front ("All", "Needs you", "Changes", "Problems").
-    pub fn agent_log_tab(&self) -> &'static str {
-        self.agent_log.filter.label()
+    /// A step brought forward from elsewhere (a strip, the pill, a
+    /// notification) must show: the panel's text filter clears.
+    pub(super) fn show_every_agent_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_filter.update(cx, |f, cx| f.clear(window, cx));
+    }
+
+    /// Phase 21b: the Agent panel's filter words, lowercase and trimmed.
+    pub(super) fn agent_filter_query(&self, cx: &App) -> String {
+        self.agent_filter.read(cx).input().read(cx).value().trim().to_lowercase()
     }
 
     /// The list for `connection`: each entry read once into its row, the
     /// waiting card's and the delete card's rows, the layout under the
     /// filter, and the runs' heads.
     fn agent_list(&self, connection: Uuid, cx: &App) -> ListView {
-        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new() } };
+        let Some(steps) = AgentSteps::try_global(cx) else { return ListView { lines: Vec::new(), items: Vec::new(), heads: HashMap::new(), extra: 0, run_n: HashMap::new(), strips: HashMap::new(), matched: 0 } };
         let (selected, entries) = {
             let record = steps.read(cx);
             (record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix), record.entries(connection).to_vec())
@@ -429,7 +438,14 @@ impl Workspace {
             },
             waiting.into_iter().chain(by_code),
         );
-        let items = agent_log::layout(&lines, self.agent_log.filter, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
+        // Phase 21b: the text filter (no tabs: always All).
+        let query = self.agent_filter_query(cx);
+        let shown: Vec<agent_log::Line> = if query.is_empty() {
+            lines.clone()
+        } else {
+            lines.iter().filter(|l| agent_log::matches_text(l, entries.get(l.ix).and_then(|e| e.sql.as_deref()), &query)).cloned().collect()
+        };
+        let items = agent_log::layout(&shown, |l| placed.get(&l.ix).map(|(run, _)| *run), &self.agent_log.runs_unfolded, selected);
         // Each run's statements in order, for its head's strip (ST21).
         let mut strips: HashMap<u64, Vec<StripStep>> = HashMap::new();
         for line in lines.iter().filter(|l| l.row.statement) {
@@ -441,7 +457,8 @@ impl Workspace {
             steps.sort_by_key(|s| (s.n, s.ix));
         }
         let run_n = placed.into_iter().map(|(ix, (_, n))| (ix, n)).collect();
-        ListView { lines, items, heads, extra, run_n, strips }
+        let matched = shown.len();
+        ListView { lines, items, heads, extra, run_n, strips, matched }
     }
 
     /// Each entry of the record, read once into what its row shows; the
@@ -595,7 +612,7 @@ impl Workspace {
     }
 
     /// A key on the focused list: ↑↓ select, ↵ show in terminal, Esc
-    /// clear, ←/→ the filter before or after.
+    /// clear.
     fn agent_list_key(&mut self, connection: Uuid, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         if e.keystroke.modifiers.modified() {
@@ -615,10 +632,7 @@ impl Workspace {
                 }
             }
             "escape" => self.clear_agent_selection(cx),
-            "left" | "right" => {
-                self.agent_log.filter = self.agent_log.filter.step(key == "right");
-                cx.notify();
-            }
+            // Phase 21b: ←/→ stepped the filter tabs, which went; free now.
             _ => return,
         }
         cx.stop_propagation();
@@ -636,10 +650,9 @@ impl Workspace {
         let name = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
         let agent_name = super::agent_status_ui::connected_agent(connection, cx);
         let agent = agent_name.clone().unwrap_or_else(|| "Agent".to_string());
-        let header = div().flex_none().child(self.render_agent_header(connection, &agent, cx));
-        let ListView { lines, items, heads, extra, run_n, strips } = self.agent_list(connection, cx);
-        let filter = self.agent_log.filter;
-        let counts = agent_log::counts(&lines);
+        let ListView { lines, items, heads, extra, run_n, strips, matched } = self.agent_list(connection, cx);
+        let query = self.agent_filter_query(cx);
+        let header = div().flex_none().child(self.render_agent_header(connection, &agent, (matched, lines.len()), cx));
 
         // Like a log: new rows come into view while the user is at the
         // bottom (or on first showing it); scrolled up to read, their
@@ -654,8 +667,13 @@ impl Workspace {
             scroll.scroll_to_item(row);
         }
 
-        let filters = self.render_agent_filters(filter, counts, cx);
-        let pieces = txn_pieces(&items, &lines);
+        let (mut pieces, carries) = txn_pieces(&items, &lines);
+        // ST27: the selected step's transaction lights in every run.
+        if let Some(key) = selected.and_then(|ix| pieces.get(&ix)).and_then(|p| p.key.clone()) {
+            for p in pieces.values_mut().filter(|p| p.key.as_ref() == Some(&key)) {
+                p.lit = true;
+            }
+        }
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut top = 0usize;
         for (at, item) in items.iter().enumerate() {
@@ -664,7 +682,10 @@ impl Workspace {
                 Item::Head(run) => {
                     let Some(head) = heads.get(run) else { continue };
                     let strip = strips.get(run).map(Vec::as_slice).unwrap_or_default();
-                    rows.push(self.render_run_head(connection, head, strip, selected, top > 0, cx));
+                    // ST26/ST29: a run that picks up or leaves a transaction
+                    // another run began or ends.
+                    let carry = carries.get(run).map(|c| (c, c.began_in.and_then(|r| heads.get(&r)).map(|h| h.id.to_string())));
+                    rows.push(self.render_run_head(connection, head, strip, carry, selected, top > 0, cx));
                     top += 1;
                 }
                 Item::Fold { run, n } => {
@@ -698,25 +719,29 @@ impl Workspace {
                 }
             }
         }
-        // ST9: only presence so far, or nothing; ST14: an empty filter.
+        // ST9: only presence so far, or nothing; 21b: nothing matches the
+        // filter's words.
         let only_quiet = lines.iter().all(|l| l.row.quiet);
-        let empty = if filter == Filter::All && only_quiet {
+        let empty = if query.is_empty() && only_quiet {
             Some(EmptyState::new("agent-empty", AppIcon::Agent, "Nothing yet").description(format!("What an agent does on {name} shows here, one line per step.")))
         } else if rows.is_empty() {
-            let (title, text) = filter.empty_words();
-            Some(EmptyState::new("agent-none-here", AppIcon::Agent, title).description(text))
+            let typed = self.agent_filter.read(cx).input().read(cx).value().trim().to_string();
+            Some(EmptyState::new("agent-none-here", AppIcon::Agent, "Nothing matches").description(format!("No step matches “{typed}”. Esc clears the filter.")))
         } else {
             None
         };
         let me = cx.entity().downgrade();
+        let filter = self.agent_filter.clone();
         v_flex()
             .id("agent-page")
             .test_support()
+            // Phase 21b: ⌘F in the panel opens its filter.
+            .key_context(jnana_ui::actions::AGENT_PANEL_CONTEXT)
+            .on_action(move |_: &jnana_ui::actions::FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .child(filters)
             .child(
                 v_flex()
                     .id("agent-activity")
@@ -738,66 +763,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// All · Needs you · Changes · Problems as segmented words (canvas): the
-    /// front one on the selection fill, no blue; a count only above 0 (All
-    /// always), Needs you's in ochre.
-    fn render_agent_filters(&self, filter: Filter, counts: [usize; 4], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        h_flex()
-            .id("agent-filter")
-            .test_support()
-            .flex_none()
-            .w_full()
-            // At the panel's opening width (~247 px) the four don't fit on
-            // one line: they wrap, whole, rather than run past the edge.
-            .flex_wrap()
-            .px_3()
-            .py_1p5()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(Filter::ALL.iter().zip(counts).map(|(f, n)| {
-                let f = *f;
-                let front = f == filter;
-                let count = (n > 0 || f == Filter::All).then(|| {
-                    let ink = if f == Filter::NeedsYou && n > 0 { theme.warning } else { theme.muted_foreground };
-                    div().text_color(ink).child(n.to_string())
-                });
-                h_flex()
-                    .id(format!("agent-filter-{}", f.label().to_lowercase().replace(' ', "-")))
-                    .test_support()
-                    // "Problems, 1": the count is said too.
-                    .aria_label(match n {
-                        n if n > 0 || f == Filter::All => format!("{}, {n}", f.label()),
-                        _ => f.label().to_string(),
-                    })
-                    .aria_selected(front)
-                    .gap_1()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(if front { theme.foreground } else { theme.muted_foreground })
-                    .when(front, |d| d.bg(theme.muted).font_weight(FontWeight::MEDIUM))
-                    .hover(|s| s.text_color(theme.foreground))
-                    .child(f.label())
-                    .children(count)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.agent_log.filter = f;
-                        cx.notify();
-                    }))
-            }))
-            .into_any_element()
-    }
-
     /// One activity: at most two lines (who, what, the clock; ◷ run time
     /// and the state word), the write's bar, and when selected its detail.
     /// A click selects it (nothing else moves); a double-click shows it in
     /// its terminal.
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&TxnSeg>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, connection: Uuid, line: &Line, in_run: bool, run_step: Option<u32>, hairline: bool, selected: bool, txn: Option<&Piece>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let ix = line.ix;
         let id = format!("agent-entry-{ix}");
@@ -850,6 +822,11 @@ impl Workspace {
                     // ✓✓ alone; hover, or the row's focus (it is selected),
                     // opens its word in place (canvas ST17–ST20).
                     l = l.child(self.expanding_icon(format!("{id}-commit"), state.icon(), state.word(), row.state_label.clone().unwrap_or_else(|| state.word()), selected, None, cx));
+                } else if super::header_ui::narrow_panel(cx) {
+                    // A narrow panel (phase 21, decision 16): the step keeps
+                    // its icon and drops its word, which opens in place on
+                    // hover or selection, as a commit's does.
+                    l = l.child(self.expanding_icon(format!("{id}-state-word"), state.icon(), state.word(), row.state_label.clone().unwrap_or_else(|| state.word()), selected, None, cx));
                 } else {
                     // The shared map, with its word (the commits alone are
                     // icon-only here, above).
@@ -875,7 +852,7 @@ impl Workspace {
         // ST23: the row's piece of its transaction's line, as the
         // terminal's: the steps of one transaction share one line.
         let place = jnana_terminal::txn_line::Place { first_mid: rems(if in_run { 0.9333 } else { 1.2 }), foot: rems(0.6) };
-        let bar = txn.map(|s| jnana_terminal::txn_line::piece(format!("{id}-txn"), s, place, cx));
+        let bar = txn.map(|p| jnana_terminal::txn_line::piece_carried(format!("{id}-txn"), &p.seg, place, p.carry_in, p.carry_out, p.lit, cx));
         // A run's steps sit one who column in: their write bar and their
         // selection fill start at the indent; rows outside a run are flush.
         let fill = div()
@@ -975,9 +952,31 @@ impl Workspace {
     /// A code run's quiet head (canvas ST21): its reason and when it began;
     /// then "Run c85" and its step strip, one icon per statement in order
     /// (the rows' own), and a muted word when it ended early.
-    fn render_run_head(&self, connection: Uuid, head: &RunHeadFacts, strip: &[StripStep], selected: Option<usize>, hairline: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_run_head(&self, connection: Uuid, head: &RunHeadFacts, strip: &[StripStep], carry: Option<(&RunCarry, Option<String>)>, selected: Option<usize>, hairline: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = format!("agent-run-{}", head.id);
+        // ST26/ST29: the transaction goes on across runs. Stubs of its
+        // line around the head's icons, and under a head that picks one
+        // up, "Continues the transaction Run c143 began" (a click selects
+        // where it began).
+        let stub_in = carry.as_ref().filter(|(c, _)| c.carry_in).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-in"), c.tone_in, false, "Picks up a transaction from an earlier run".into(), cx));
+        let stub_out = carry.as_ref().filter(|(c, _)| c.carry_out).map(|(c, _)| jnana_terminal::txn_line::stub(format!("{id}-carry-out"), c.tone_out, true, "Leaves its transaction to a later run".into(), cx));
+        let note = carry.filter(|(c, _)| c.carry_in).map(|(c, began)| {
+            let words = match began {
+                Some(run) => format!("Continues the transaction Run {run} began"),
+                None => "Continues a transaction begun earlier".to_string(),
+            };
+            let to = c.began_ix;
+            div()
+                .id(format!("{id}-continues"))
+                .test_support()
+                .aria_label(words.clone())
+                .pl(rems(WHO))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .when_some(to, |d, ix| d.cursor_pointer().hover(|s| s.text_color(theme.foreground)).on_click(cx.listener(move |this, _, _, cx| this.select_agent_entry(connection, ix, cx))))
+                .child(words)
+        });
         let reason = if head.reason.trim().is_empty() { "Code run".to_string() } else { head.reason.trim().to_string() };
         let states: Vec<Option<State>> = strip.iter().map(|s| s.state.clone()).collect();
         let (from, more) = agent_log::strip(&states);
@@ -1017,7 +1016,22 @@ impl Workspace {
                     .min_w_0()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_none().w(rems(1.0)).flex().justify_center().child(AgentMark::new(format!("{id}-mark"), head.agent.clone())))
+                    // ST24 (the user, 14 Dec): the code-mode section mark,
+                    // the bare braces-and-play glyph in code cyan, where the
+                    // agent mark was. Not an actor: every actor row keeps
+                    // its agent or You mark.
+                    .child(
+                        div()
+                            .id(format!("{id}-code-mark"))
+                            .role(gpui_kit::Role::Image)
+                            .test_support()
+                            .aria_label("Code run")
+                            .flex_none()
+                            .w(rems(1.0))
+                            .flex()
+                            .justify_center()
+                            .child(Icon::new(AppIcon::CodeRun).size(rems(0.875)).text_color(Accent::CodeBlock.color(cx))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(reason))
                     .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(head.started.format("%H:%M:%S").to_string())),
             )
@@ -1044,9 +1058,12 @@ impl Workspace {
                             .text_color(ink(i, cx))
                             .child(format!("+{n}"))
                     }))
+                    .children(stub_in)
                     .children(icons)
+                    .children(stub_out)
                     .children(end.map(|e| div().id(format!("{id}-end")).test_support().aria_label(e.clone()).flex_none().ml_2().text_color(theme.muted_foreground).child(e))),
             )
+            .children(note)
             .into_any_element()
     }
 
@@ -1182,35 +1199,130 @@ impl Workspace {
 /// share one line, a row between them without a block of its own carrying
 /// it on, thin; a write with no transaction is dot, short line, dot. A
 /// row waiting for the user has only its two bars.
-fn txn_pieces(items: &[Item], lines: &[Line]) -> HashMap<usize, TxnSeg> {
+/// A row's piece of its transaction's line, and whether that line goes on
+/// in another code run (ST26): it thins in from an earlier run, or out to
+/// a later one.
+pub(crate) struct Piece {
+    pub seg: TxnSeg,
+    pub carry_in: bool,
+    pub carry_out: bool,
+    /// Its transaction (terminal, span); none for a write that is its own.
+    pub key: Option<(String, usize)>,
+    /// A step of its transaction is selected (ST27): every part, in every
+    /// run, in the full colour.
+    pub lit: bool,
+}
+
+/// A code run whose transaction began in an earlier run, or goes on in a
+/// later one (ST26, ST29): the run that began it, and the head's stubs.
+pub(crate) struct RunCarry {
+    pub began_in: Option<u64>,
+    /// The row where the transaction began (its BEGIN, or first write):
+    /// the note's click selects it.
+    pub began_ix: Option<usize>,
+    /// The tone of the transaction it picks up, and of the one it leaves
+    /// to a later run: two different ones when it ends one and begins
+    /// another (each stub keeps its own).
+    pub tone_in: jnana_terminal::block::LineTone,
+    pub tone_out: jnana_terminal::block::LineTone,
+    pub carry_in: bool,
+    pub carry_out: bool,
+}
+
+fn txn_pieces(items: &[Item], lines: &[Line]) -> (HashMap<usize, Piece>, HashMap<u64, RunCarry>) {
     use jnana_terminal::block::LineTone;
     let mut out = HashMap::new();
-    // Runs of entries with nothing between them, in one lane.
+    let mut runs: HashMap<u64, RunCarry> = HashMap::new();
+    // Runs of entries with nothing between them, in one lane; each lane
+    // knows its code run, if it is one.
     let mut lane: Vec<(usize, &Line)> = Vec::new();
-    let mut lanes: Vec<Vec<(usize, &Line)>> = Vec::new();
+    let mut lanes: Vec<(Option<u64>, Vec<(usize, &Line)>)> = Vec::new();
     let mut lane_in_run = None;
+    let mut run_now: Option<u64> = None;
     for item in items {
         match item {
             Item::Entry { ix, in_run } => {
                 let Some(line) = lines.iter().find(|l| l.ix == *ix) else { continue };
                 if lane_in_run.is_some_and(|r| r != *in_run) {
-                    lanes.push(std::mem::take(&mut lane));
+                    lanes.push((run_now.filter(|_| lane_in_run == Some(true)), std::mem::take(&mut lane)));
                 }
                 lane_in_run = Some(*in_run);
                 lane.push((*ix, line));
             }
-            _ => {
-                lanes.push(std::mem::take(&mut lane));
+            Item::Head(run) => {
+                lanes.push((run_now.filter(|_| lane_in_run == Some(true)), std::mem::take(&mut lane)));
                 lane_in_run = None;
+                run_now = Some(*run);
+            }
+            // A fold sits inside its run: the line runs through it (ST29).
+            Item::Fold { .. } => {}
+            Item::Break(_) => {
+                lanes.push((run_now.filter(|_| lane_in_run == Some(true)), std::mem::take(&mut lane)));
+                lane_in_run = None;
+                run_now = None;
             }
         }
     }
-    lanes.push(lane);
-    for lane in lanes {
-        let key = |l: &Line| l.row.txn.as_ref().map(|(place, s)| (place.clone(), s.span));
+    lanes.push((run_now.filter(|_| lane_in_run == Some(true)), lane));
+    let key = |l: &Line| l.row.txn.as_ref().map(|(place, s)| (place.clone(), s.span));
+    // Each span's first and last lane, top to bottom.
+    let mut first_lane: HashMap<(String, usize), usize> = HashMap::new();
+    let mut last_lane: HashMap<(String, usize), usize> = HashMap::new();
+    for (n, (_, lane)) in lanes.iter().enumerate() {
+        for (_, l) in lane {
+            if let Some(k) = key(l) {
+                first_lane.entry(k.clone()).or_insert(n);
+                last_lane.insert(k, n);
+            }
+        }
+    }
+    for (n, (run, lane)) in lanes.iter().enumerate() {
         for (k, (ix, line)) in lane.iter().enumerate() {
             if let Some((_, s)) = &line.row.txn {
-                out.insert(*ix, s.clone());
+                // Rows of one span share one line: a start dot (or ring)
+                // only on its first row in its first lane, an end dot only
+                // on its last row in its last lane. Steps that joined one
+                // block (BEGIN, the write and ROLLBACK folded together) all
+                // read that block's whole span, so each drew its own
+                // dot-line-dot (QA c143). Where the span goes on in another
+                // code run, the line thins in or out there (ST26, Option
+                // 2). Only a step that wrote itself is thick.
+                let k_now = key(line).expect("a row with a piece has a key");
+                let earlier = lane[..k].iter().any(|(_, l)| key(l).as_ref() == Some(&k_now));
+                let later = lane[k + 1..].iter().any(|(_, l)| key(l).as_ref() == Some(&k_now));
+                let (first, last) = (first_lane[&k_now], last_lane[&k_now]);
+                let mut seg = s.clone();
+                seg.start &= !earlier && n == first;
+                seg.end &= !later && n == last;
+                seg.write &= line.row.bar.is_some();
+                let carry_in = !earlier && n > first;
+                let carry_out = !later && n < last;
+                if let Some(run) = run {
+                    let began_in = lanes[first].0.filter(|_| n > first);
+                    // Where it began among all its rows, folded ones too
+                    // (selecting a folded origin unfolds it); else the
+                    // first shown in its first lane.
+                    let began_ix = lines
+                        .iter()
+                        .filter(|l| key(l).as_ref() == Some(&k_now))
+                        .map(|l| l.ix)
+                        .min()
+                        .or_else(|| lanes[first].1.iter().find(|(_, l)| key(l).as_ref() == Some(&k_now)).map(|(i, _)| *i));
+                    let c = runs
+                        .entry(*run)
+                        .or_insert(RunCarry { began_in: None, began_ix: None, tone_in: s.tone, tone_out: s.tone, carry_in: false, carry_out: false });
+                    c.carry_in |= carry_in;
+                    c.carry_out |= carry_out;
+                    if carry_in {
+                        c.began_in = began_in.or(c.began_in);
+                        c.began_ix = began_ix.or(c.began_ix);
+                        c.tone_in = s.tone;
+                    }
+                    if carry_out {
+                        c.tone_out = s.tone;
+                    }
+                }
+                out.insert(*ix, Piece { seg, carry_in, carry_out, key: Some(k_now), lit: false });
                 continue;
             }
             if line.row.state == Some(State::Waiting) {
@@ -1224,7 +1336,7 @@ fn txn_pieces(items: &[Item], lines: &[Line]) -> HashMap<usize, TxnSeg> {
                 && let Some((_, s)) = &l.row.txn
             {
                 let label = s.txn.map(|n| format!("In transaction {n}")).unwrap_or_default();
-                out.insert(*ix, TxnSeg { write: false, failed: false, start: false, end: false, label, ..s.clone() });
+                out.insert(*ix, Piece { seg: TxnSeg { write: false, failed: false, start: false, end: false, label, ..s.clone() }, carry_in: false, carry_out: false, key: Some(kb), lit: false });
                 continue;
             }
             // A write with no block's piece: its own transaction.
@@ -1234,11 +1346,11 @@ fn txn_pieces(items: &[Item], lines: &[Line]) -> HashMap<usize, TxnSeg> {
                     agent_log::Bar::Back => (LineTone::RolledBack, "Write, rolled back"),
                     agent_log::Bar::Fail => (LineTone::Failed, "Write, failed"),
                 };
-                out.insert(*ix, TxnSeg { tone, write: true, failed: false, start: true, end: true, open: false, txn: None, span: usize::MAX, label: label.into() });
+                out.insert(*ix, Piece { seg: TxnSeg { tone, write: true, failed: false, start: true, end: true, open: false, txn: None, span: usize::MAX, label: label.into() }, carry_in: false, carry_out: false, key: None, lit: false });
             }
         }
     }
-    out
+    (out, runs)
 }
 
 fn glyph_icon(kind: MarkKind, tight: bool) -> AnyElement {

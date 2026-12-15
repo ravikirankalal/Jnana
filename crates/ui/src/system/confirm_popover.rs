@@ -47,6 +47,15 @@ impl ConfirmPopover {
         Self { trigger: Trigger::Button(trigger), ..Self::new(id, title, IconButton::new("unused", AppIcon::Warning, "")) }
     }
 
+    /// Phase 21b: opened from a menu item (the Agent panel's ⋯ › Release…),
+    /// with no button of its own: it shows anchored where it is placed
+    /// (the caller puts it at the menu's button), opened by [`Self::open`].
+    pub fn anchored(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
+        let id: SharedString = id.into();
+        let anchor = Button::new(SharedString::from(format!("{id}-anchor"))).ghost().xsmall().w_0().h_0().p_0().border_0().invisible();
+        Self::with_button(id, title, anchor)
+    }
+
     /// A consequence, in plain words.
     pub fn line(mut self, text: impl Into<SharedString>) -> Self {
         self.lines.push((text.into(), false));

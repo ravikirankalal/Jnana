@@ -5,7 +5,7 @@
 //! Covers what the unit tests of `model` and `favorites` can't: the tree as
 //! the explorer builds it from the schema catalog (sections, counts, which
 //! section opens, per engine), the filter box, a reload after DDL and after
-//! Refresh, columns read when a table opens, and a row's keys (copy name,
+//! Refresh, tables as leaf rows (no columns read), and a row's keys (copy name,
 //! copy qualified name, ↵ and double-click open the table, ⌘D favorites).
 //!
 //! Run: `cargo test -p jnana-explorer --test tree`.
@@ -198,12 +198,38 @@ fn oracle_without_a_known_schema_opens_the_first(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_filter_narrows_every_schema_and_counts_what_matches(cx: &mut TestAppContext) {
     let tree = boot(cx, Engine::Postgres, shop());
+    // The bar's Filter shows the field, focused (phase 21b).
     tree.act(cx, |window, cx| window.click("explorer-filter", cx));
     tree.act(cx, |window, cx| window.input("ORD", cx));
     // Case-insensitive; every matching section opens while filtering.
     assert_eq!(tree.rows(cx), vec!["public · 1 of 2", "  orders", "sales · 1 object", "  orders_2024"]);
     tree.act(cx, |window, cx| window.input("x", cx));
     assert!(tree.rows(cx).is_empty(), "nothing matches “ordx”: {:?}", tree.rows(cx));
+}
+
+/// "?" in an empty Database filter hands over to the command palette, which
+/// searches every table and command; any other text filters the tree.
+#[gpui_kit::test]
+fn question_mark_in_the_filter_opens_the_palette(cx: &mut TestAppContext) {
+    let tree = boot(cx, Engine::Postgres, shop());
+    let opened = Rc::new(std::cell::Cell::new(0));
+    let count = opened.clone();
+    cx.update(|cx| {
+        cx.on_action(move |_: &jnana_ui::actions::OpenPalette, _| count.set(count.get() + 1));
+    });
+    fn field(tree: &Tree, cx: &mut TestAppContext) -> Option<String> {
+        let mut value = None;
+        tree.act(cx, |window, _| value = window.find("explorer-field").value().map(str::to_string));
+        value
+    }
+    tree.act(cx, |window, cx| window.click("explorer-filter", cx));
+    tree.act(cx, |window, cx| window.input("x", cx));
+    assert_eq!(field(&tree, cx).as_deref(), Some("x"), "an ordinary filter stays in the sidebar");
+    assert_eq!(opened.get(), 0);
+    tree.press(cx, "backspace");
+    tree.act(cx, |window, cx| window.input("?", cx));
+    assert_eq!(opened.get(), 1, "“?” hands over to the palette");
+    assert_ne!(field(&tree, cx).as_deref(), Some("?"), "and leaves the filter empty");
 }
 
 #[gpui_kit::test]
@@ -230,21 +256,17 @@ fn ddl_and_refresh_reload_the_tree(cx: &mut TestAppContext) {
     assert_eq!(rows, vec!["public · 1 object", "  orders", "sales · 1 object"]);
 }
 
+/// Tables and views are leaf rows (phase 21b): nothing opens under them and
+/// no columns are read; their columns are in Table details.
 #[gpui_kit::test]
-fn a_table_opens_on_its_columns(cx: &mut TestAppContext) {
+fn a_table_is_a_leaf_row(cx: &mut TestAppContext) {
     let tree = boot(cx, Engine::Postgres, shop());
+    let before = tree.rows(cx);
     tree.explorer.update(cx, |e, cx| e.toggle_row("orders", cx));
-    // FakeMeta's columns: one primary key `id`.
-    let rows = tree.settle(cx, "the columns", |rows| rows.iter().any(|r| r.starts_with("    id")));
-    assert_eq!(rows, vec!["public · 2 objects", "  customers", "  orders", "    id · integer · PK", "sales · 1 object"]);
-    assert!(tree.fake.started().contains(&"public.orders".to_string()), "read through the metadata lane");
-    // Closing it hides them; opening again doesn't read them again.
-    tree.explorer.update(cx, |e, cx| e.toggle_row("orders", cx));
-    assert!(!tree.rows(cx).iter().any(|r| r.starts_with("    id")));
-    let reads = tree.fake.started().len();
-    tree.explorer.update(cx, |e, cx| e.toggle_row("orders", cx));
-    assert!(tree.rows(cx).iter().any(|r| r.starts_with("    id")), "cached");
-    assert_eq!(tree.fake.started().len(), reads, "no second read");
+    cx.run_until_parked();
+    assert_eq!(tree.rows(cx), before, "nothing opens under a table");
+    assert_eq!(before, vec!["public · 2 objects", "  customers", "  orders", "sales · 1 object"]);
+    assert!(!tree.fake.started().contains(&"public.orders".to_string()), "no columns read");
 }
 
 #[gpui_kit::test]

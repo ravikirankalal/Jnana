@@ -121,9 +121,11 @@ mod tests {
         });
     }
 
-    /// The GL board: bare glyphs, as big as the icons around them (12, 14
-    /// and 16 px), the bot in lapis and the person in muted ink, so they
-    /// tell apart by glyph and colour at every size, never by a box.
+    /// The GL board: bare glyphs, as big as the icons around them (xsmall,
+    /// small, medium: 0.75, 0.875 and 1 rem, so 12, 14 and 16 px at a 16 px
+    /// rem and 11.25, 13.125 and 15 px at Jnana's 15 px base), the bot in
+    /// lapis and the person in muted ink, so they tell apart by glyph and
+    /// colour at every size, never by a box. Layout rounds to whole pixels.
     #[gpui_kit::test]
     fn both_marks_are_bare_glyphs_at_12_14_and_16(cx: &mut TestAppContext) {
         let window = harness::mount(cx, |_, _| {
@@ -137,9 +139,15 @@ mod tests {
                 .into_any_element()
         });
         harness::look(cx, window, |window, cx| {
-            for (id, side) in [("a12", 12.), ("a14", 14.), ("a16", 16.), ("y12", 12.), ("y14", 14.), ("y16", 16.)] {
+            let rem = window.rem_size() / px(1.);
+            for (id, side) in [("a12", 0.75), ("a14", 0.875), ("a16", 1.), ("y12", 0.75), ("y14", 0.875), ("y16", 1.)] {
                 let b = window.find(id).bounds();
-                assert_eq!((b.size.width, b.size.height), (px(side), px(side)), "{id}: the glyph's size, no padding or badge");
+                let (w, h) = (b.size.width / px(1.), b.size.height / px(1.));
+                let want = rem * side;
+                assert!(
+                    (w - want).abs() <= 0.5 && (h - want).abs() <= 0.5,
+                    "{id}: the glyph's size ({want} px), no padding or badge; got {w} × {h}"
+                );
             }
             assert_ne!(Tone::Agent.fg(cx), cx.theme().muted_foreground, "lapis bot, muted person");
         });

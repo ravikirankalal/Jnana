@@ -42,7 +42,7 @@ pub use prefs::AppPrefs;
 pub use renamed::QueryRenamed;
 pub use system::{
     AgentDetails, AgentMark, AgentTrigger, AllowChip, AnswerFacts, AnswerText, ConfirmPopover, DiffLine, DiffSign, Disclosure, EmptyState, EventRow,
-    Fact, FactList, FactLook, HoldLine, IconButton, Legend, LineDiff, LinkButton, NAME_RULE, NumberSetting, PointerRow, RAIL_SLOTS, RailHead,
+    Fact, FactList, FactLook, HoldLine, IconButton, PANEL_FILTER_CONTEXT, PanelBar, PanelFilter, PanelFilterField, panel_filter_button, Legend, LineDiff, LinkButton, NAME_RULE, NumberSetting, PointerRow, RAIL_SLOTS, RailHead,
     RunBand, RunHead, RunMark, RunPart, SLOT_SECS, SectionHeader, Stamp, StatusDot, MarkKind, MarkShape, StateMark, tabular_figures, StatusHeader, StepRail, Tone, YouMark, divider,
 };
 pub use query_row::{QueryMark, QueryRow, RunTick, full_text as query_full_text};
@@ -51,8 +51,8 @@ pub use suggest::{
     GhostColors, Keycap, HintLabel, HintMark, ROW_INSET as SUGGESTION_ROW_INSET, SuggestKey, SuggestionFooter, SuggestionList,
     SuggestionRow, SuggestionRule, ghost_colors,
 };
-pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,
-    tab_suffix,
+pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, BAR_CHEVRON, BAR_ICON, TAB_CLOSE_ICON, TAB_HEIGHT, TITLE_BAR_HEIGHT, TAB_ICON, TAB_INSET, TAB_LABEL_SIZE, TAB_STATE_SLOT, TabKind, TabMenuEntry,
+    active_tab_line_color, bar_chevron_button, bar_icon_button, tab_close_button, tab_kind_icon, tab_label, tab_line_env_color, tab_overflow_menu, tab_prefix, tab_state_slot, tab_suffix,
 };
 pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode};
 
@@ -63,8 +63,13 @@ pub use theme::{NOTIFICATION_BOTTOM, apply_theme_mode};
 pub const BAR_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
 
 /// The width of the sidebar's view rail (Database, Scripts): fixed like the
-/// tab bars it meets, 40px as drawn, whatever the text size.
-pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(40.);
+/// tab bars it meets, whatever the text size. Phase 21 (decision 12): 44px,
+/// its icons on one centre line at x = 22.
+pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(44.);
+
+/// The rail's buttons (decision 12): 36px squares holding 18px icons.
+pub const RAIL_BUTTON: gpui_kit::Pixels = gpui_kit::px(36.);
+pub const RAIL_ICON: gpui_kit::Pixels = gpui_kit::px(18.);
 
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {

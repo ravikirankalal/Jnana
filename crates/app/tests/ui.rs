@@ -553,21 +553,16 @@ fn palette_lists_the_pane_commands_and_runs_them(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(!shown(w, "command"), "running a command closes the palette"));
 }
 
+/// Phase 21b: the Database Filter rests disabled while its connection
+/// isn't connected (headless `boot` can't connect), and a click opens no
+/// field. "?" in the open filter handing over to the palette is covered
+/// where the filter is enabled: crates/explorer/tests/tree.rs.
 #[gpui_kit::test]
-fn question_mark_in_the_sidebar_filter_opens_the_palette(cx: &mut TestAppContext) {
+fn the_database_filter_rests_disabled_while_not_connected(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    ui.look(cx, |w, _| assert_eq!(w.find("explorer-filter").disabled(), Some(true), "nothing to filter yet"));
     ui.click(cx, "explorer-filter");
-    ui.type_text(cx, "x");
-    ui.look(cx, |w, _| {
-        assert!(!shown(w, "command"), "an ordinary filter stays in the sidebar");
-        assert_eq!(w.find("explorer-filter").value(), Some("x"));
-    });
-    ui.press(cx, "backspace");
-    ui.type_text(cx, "?");
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "command"), "“?” hands over to the palette");
-        assert_ne!(w.find("explorer-filter").value(), Some("?"), "and leaves the filter empty");
-    });
+    ui.look(cx, |w, _| assert!(w.try_find("explorer-field").is_none(), "no field opens"));
 }
 
 // ---------------------------------------------------------------------------
@@ -941,7 +936,7 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     let view = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| (ws.sidebar_view(), ws.is_sidebar_visible()));
     assert_eq!(view(cx), (SidebarView::Database, true));
     ui.look(cx, |w, _| {
-        assert_eq!(w.find("sidebar-title").label(), Some("Database"));
+        assert_eq!(w.find("explorer-name").label(), Some("Database"));
         let rail = w.find("sidebar-rail").bounds();
         assert_eq!(rail.size.width, gpui_kit::px(40.), "the rail is 40px wide");
     });
@@ -949,7 +944,8 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     ui.click(cx, "rail-scripts");
     assert_eq!(view(cx), (SidebarView::Scripts, true));
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "sidebar-title"), "the Scripts view draws its own header");
+        assert!(!shown(w, "explorer-name"), "the Scripts view draws its own PanelBar");
+        assert_eq!(w.find("scripts-name").label(), Some("Scripts"));
         assert!(shown(w, "scripts-add-folder"));
         assert!(shown(w, "scripts-filter"));
     });
@@ -1444,28 +1440,25 @@ fn agent_list_filters_and_says_what_was_told(cx: &mut TestAppContext) {
             assert!(shown(w, format!("agent-entry-{ix}")), "entry {ix} under All");
             assert!(w.try_find(format!("agent-entry-{ix}-detail")).is_none(), "details start closed");
         }
-        assert_eq!(w.find("agent-filter-all").selected(), Some(true), "All in front");
+        // Phase 21b: no filter tabs; a Filter button on the hold line.
+        assert!(w.try_find("agent-filter-all").is_none(), "no filter tabs");
+        assert!(shown(w, "agent-filter"), "the Filter button");
     });
-    // A click on a filter picks it: Needs you, only what waits for you.
-    ui.click(cx, "agent-filter-needs-you");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Needs you", "a click picks a filter");
+    // Filter opens a text field; its words keep the steps that match.
+    ui.click(cx, "agent-filter");
+    ui.type_text(cx, "archive");
     ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what waits for you");
-        assert!(w.find("agent-entry-3").selected() != Some(true), "picking a filter selects nothing");
+        assert!(shown(w, "agent-entry-3") && !shown(w, "agent-entry-2"), "only what matches: {:?}", labels(w));
+        assert!(w.find("agent-entry-3").selected() != Some(true), "filtering selects nothing");
+        assert!(shown(w, "agent-filter-count"), "the line's end says how many match");
     });
-    // With the list focused (a click on a row), → and ← step the filters.
+    // Esc clears and folds it: every step again.
+    ui.press(cx, "escape");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "agent-entry-0") && shown(w, "agent-entry-2"), "every step again");
+        assert!(shown(w, "agent-filter"), "folded back to its button");
+    });
     ui.click(cx, "agent-entry-3");
-    ui.press(cx, "right");
-    ui.press(cx, "right");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "Problems", "→ twice: Problems");
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "agent-entry-2"), "the error is a problem");
-        assert!(!shown(w, "agent-entry-0") && !shown(w, "agent-entry-3"), "nothing else under Problems: {:?}", labels(w));
-    });
-    ui.press(cx, "left");
-    ui.press(cx, "left");
-    ui.press(cx, "left");
-    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.agent_log_tab()), "All", "← stops at All");
     // A waiting step's detail: nothing told yet, no answer to open.
     ui.look(cx, |w, _| {
         assert!(shown(w, "agent-entry-3-detail"), "the clicked row's detail");

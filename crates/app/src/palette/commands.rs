@@ -204,10 +204,12 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("rename-tab", "Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
         command("duplicate-tab", "Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
         command("close-tab", "Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
-        command("prev-connection-tab", "Previous connection tab", AppIcon::Back, Route::Shell(C::PrevConnectionTab), Some(Box::new(PrevConnectionTab))),
-        command("next-connection-tab", "Next connection tab", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
-        command("prev-query-tab", "Previous query tab", AppIcon::Back, Route::Shell(C::PrevQueryTab), Some(Box::new(PrevQueryTab))),
-        command("next-query-tab", "Next query tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
+        // Ids kept from the connection strip, so remembered picks still match.
+        command("prev-connection-tab", "Previous connection", AppIcon::Back, Route::Shell(C::PrevConnectionTab), Some(Box::new(PrevConnectionTab))),
+        command("next-connection-tab", "Next connection", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
+        command("prev-query-tab", "Previous tab", AppIcon::Back, Route::Shell(C::PrevQueryTab), Some(Box::new(PrevQueryTab))),
+        command("next-query-tab", "Next tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
+        command("reopen-closed-tab", "Reopen closed tab", AppIcon::Query, Route::Shell(C::ReopenClosedTab), Some(Box::new(jnana_ui::actions::ReopenClosedTab))),
         command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
         command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
         // The terminal (phase 6): one on the connection in front; Clear and
@@ -232,6 +234,9 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
         },
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
+        // Phase 21: the header's switcher, and the "+" menu's Table or view….
+        command("switch-connection", "Switch connection…", AppIcon::Connections, Route::Shell(C::OpenSwitcher), None),
+        command("new-table-tab", "Open table or view…", AppIcon::Table, Route::Shell(C::NewTableTab), Some(Box::new(jnana_ui::actions::NewTableTab))),
         // Queries (decision 8, renamed in phase 12): the palette's own `!`
         // scope, shown with ⌘Y, the key that opens it from anywhere.
         PaletteCommand {

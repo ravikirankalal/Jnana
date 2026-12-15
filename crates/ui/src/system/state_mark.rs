@@ -221,7 +221,7 @@ impl RenderOnce for StateMark {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{ParentElement as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     use super::*;
     use crate::system::harness;

@@ -84,7 +84,7 @@ mod shots {
         ("agent-header-states", agent_header_states),
         ("agent-release-confirm", agent_release_confirm),
         ("agent-allow-menu", agent_allow_menu),
-        ("agent-tabs", agent_tabs),
+        ("agent-filter", agent_filter),
         ("agent-empty", agent_empty),
         ("agent-narrow", agent_narrow),
     ];
@@ -1071,19 +1071,6 @@ mod shots {
             self.act(|window, cx| window.pointer_move(point(px(1070.), px(50.)), None, cx));
         }
 
-        /// Clicks the list's filter `label` (All, Needs you, Changes,
-        /// Problems: phase 20's segmented words).
-        fn log_tab(&mut self, label: &str) {
-            let id = format!("agent-filter-{}", label.to_lowercase().replace(' ', "-"));
-            self.act(move |window, cx| {
-                let filter = window.try_find(id.clone()).unwrap_or_else(|| panic!("the list's filter {id}"));
-                let at = filter.bounds().center();
-                window.pointer_move(at, None, cx);
-                window.pointer_down(at, MouseButton::Left, cx);
-                window.pointer_up(at, MouseButton::Left, cx);
-            });
-        }
-
         /// A few steps of the agent's in its terminal, the last ~1 min ago:
         /// the base of the header screens.
         fn agent_few_steps(&mut self) -> Entity<TerminalTab> {
@@ -1285,13 +1272,12 @@ mod shots {
         shot.capture("agent-allow-menu");
     }
 
-    /// The log's Problems and Needs you tabs.
-    fn agent_tabs(shot: &mut Shot) {
+    /// Phase 21b: the list's text filter, open on the hold line.
+    fn agent_filter(shot: &mut Shot) {
         shot.agent_story();
-        shot.log_tab("Problems");
-        shot.capture("agent-problems");
-        shot.log_tab("Needs you");
-        shot.capture("agent-needs-you");
+        shot.click("agent-filter");
+        shot.type_text("failed");
+        shot.capture("agent-filtered");
     }
 
     /// No agent connected yet; then one connected with no steps.
@@ -1310,13 +1296,10 @@ mod shots {
         shot.capture("agent-empty-connected");
     }
 
-    /// The session at ~247 px: the four filters whole, nothing clipped;
-    /// then Problems picked.
+    /// The session at ~247 px: nothing clipped (phase 21b: the hold line
+    /// says only since when).
     fn agent_narrow(shot: &mut Shot) {
         shot.agent_story();
         shot.capture("agent-narrow");
-        shot.log_tab("Problems");
-        assert_eq!(shot.workspace.read_with(&shot.cx, |ws, _| ws.agent_log_tab()), "Problems");
-        shot.capture("agent-narrow-problems");
     }
 }

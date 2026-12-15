@@ -20,7 +20,10 @@ gpui_kit::assets::icon_assets!(
      // Agent activity (canvas "Jnana: shared components", 11 Dec 2026).
      Link, MessageCircleQuestionMark, GitMerge, Ban, FlaskConical, LogOut,
      // What the agent was told (phase 17 told buttons).
-     MessageSquareText]
+     MessageSquareText,
+     // The bar end's tab list (phase 21): not embedded by the kit, so it
+     // drew nothing ("could not find asset at path icons/list.svg").
+     List]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
@@ -31,6 +34,7 @@ const OWN: &[(&str, &[u8])] = &[
     // A filled stop square, as the Run file button draws it while a file runs.
     ("icons/jnana-stop.svg", include_bytes!("../assets/icons/jnana-stop.svg")),
     ("icons/jnana-power.svg", include_bytes!("../assets/icons/jnana-power.svg")),
+    ("icons/jnana-code-run.svg", include_bytes!("../assets/icons/jnana-code-run.svg")),
     // Database marks (phase 11f): sources and licences in engines/NOTICE.md.
     ("icons/engines/postgresql.svg", include_bytes!("../assets/icons/engines/postgresql.svg")),
     ("icons/engines/mysql.svg", include_bytes!("../assets/icons/engines/mysql.svg")),

@@ -17,7 +17,6 @@
 
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
-    button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -33,7 +32,7 @@ use jnana_connections::{
     open_connection_dialog,
 };
 use jnana_db::{ConnectionProfile, EngineMark, Environment};
-use jnana_ui::{AppIcon, actions::key_binding};
+use jnana_ui::{AppIcon, PanelBar, PanelFilter, actions::{FocusPanelFilter, key_binding}};
 use uuid::Uuid;
 
 actions!(
@@ -402,6 +401,9 @@ impl Render for DragGhost {
 pub struct ConnectionsPage {
     focus: FocusHandle,
     filter: Entity<InputState>,
+    /// The PanelBar's filter: shown after Filter or ⌘F, and while it holds
+    /// text (phase 21b).
+    panel_filter: Entity<PanelFilter>,
     open: Vec<OpenConnection>,
     selected: Option<Sel>,
     renaming: Option<(Renaming, Entity<InputState>)>,
@@ -440,9 +442,18 @@ impl ConnectionsPage {
         if let Some(discovery) = Discovery::try_global(cx) {
             subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
         }
+        let focus = cx.focus_handle();
+        // Esc in the field folds it and gives focus back to the list.
+        let panel_filter = cx.new(|cx| {
+            let mut f = PanelFilter::new(filter.clone(), window, cx);
+            f.return_focus_to(focus.clone());
+            f
+        });
+        subscriptions.push(cx.observe(&panel_filter, |_, _, cx| cx.notify()));
         Self {
-            focus: cx.focus_handle(),
+            focus,
             filter,
+            panel_filter,
             open: Vec::new(),
             selected: None,
             renaming: None,
@@ -707,27 +718,21 @@ impl ConnectionsPage {
 
     // -- Rendering ---------------------------------------------------------
 
-    fn render_header(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
+    /// The PanelBar (phase 21b): "Connections", then Filter, New
+    /// connection, New group, Look for databases. The count is the list's
+    /// ("All connections 4"). Ids: connections-page-name, -filter, -field.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tool = |id: &'static str, icon: AppIcon, tip: &'static str| {
-            Button::new(id).ghost().xsmall().icon(icon).tooltip(tip).accessibility_label(tip)
+            jnana_ui::bar_icon_button(id, icon).tooltip(tip).accessibility_label(tip)
         };
-        h_flex()
-            .flex_none()
-            .h(jnana_ui::BAR_HEIGHT)
-            .pl(rems(0.875))
-            .pr(rems(0.375))
-            .gap_1()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connections"))
-            .child(div().text_xs().text_color(muted).child(count.to_string()))
-            .child(div().flex_1())
-            .child(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {
+        PanelBar::new("connections-page", "Connections", &self.panel_filter)
+            .action(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {
                 jnana_connections::open_new_connection_in(None, window, cx);
             }))
-            .child(tool("connections-page-new-group", AppIcon::NewGroup, "New group").on_click(cx.listener(
+            .action(tool("connections-page-new-group", AppIcon::NewGroup, "New group").on_click(cx.listener(
                 |this, _, window, cx| this.new_group(None, window, cx),
             )))
-            .child(tool("connections-page-look", AppIcon::Refresh, "Look for databases").on_click(|_, _, cx| {
+            .action(tool("connections-page-look", AppIcon::Refresh, "Look for databases").on_click(|_, _, cx| {
                 if let Some(d) = Discovery::try_global(cx) {
                     d.update(cx, |d, cx| d.scan_again(cx));
                 }
@@ -1044,15 +1049,15 @@ enum Place {
 
 impl Render for ConnectionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = ProfileStore::global(cx).read(cx).profiles().len();
         let lines = self.lines(cx);
-        let header = self.render_header(count, cx);
+        let header = self.render_header(cx);
         let footer = self.render_footer(cx);
         let rows: Vec<AnyElement> = lines.iter().map(|l| self.render_line(l, cx)).collect();
-        let (sidebar, foreground, muted) = {
+        let (sidebar, foreground) = {
             let theme = cx.theme();
-            (theme.sidebar, theme.sidebar_foreground, theme.muted_foreground)
+            (theme.sidebar, theme.sidebar_foreground)
         };
+        let filter = self.panel_filter.clone();
         v_flex()
             .size_full()
             .min_h_0()
@@ -1060,19 +1065,12 @@ impl Render for ConnectionsPage {
             .text_color(foreground)
             .child(header)
             .child(
-                div().flex_none().px(rems(0.5)).pb(rems(0.375)).child(
-                    Input::new(&self.filter)
-                        .id("connections-page-filter")
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(AppIcon::Filter).small().text_color(muted)),
-                ),
-            )
-            .child(
                 v_flex()
                     .id("connections-page-list")
                     .key_context(PAGE_CONTEXT)
                     .track_focus(&self.focus)
+                    // ⌘F in the list opens the filter (phase 21b).
+                    .on_action(move |_: &FocusPanelFilter, window, cx| filter.update(cx, |f, cx| f.show(window, cx)))
                     .flex_1()
                     .min_h_0()
                     .px(rems(0.375))

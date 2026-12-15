@@ -1,0 +1,788 @@
+//! Phase 21 (canvas "Jnana phase 21: tabs", boards PL, ST, BH, PR, EP;
+//! docs/PHASE21.md decisions 2, 5–8, 19): the connection header at the top
+//! of the left panel, above every panel's view, and the switcher under its
+//! ▾.
+//!
+//! - Line 1: the engine mark, the connection's name, its environment word
+//!   (Production in red, Staging in ochre) and ▾, which opens the switcher.
+//! - Line 2: what the user should know about the current connection, one
+//!   thing at a time (waiting for you, then an open transaction, then the
+//!   agent holding it with Release, then the session's state with Retry or
+//!   Connect), and at its end "1 other needs you" when another connection
+//!   waits for the user; a click switches there.
+//! - The switcher: the connected connections first (tab count, live marks),
+//!   then recent ones, All connections… and New connection…, then the
+//!   current connection's own commands (what the connection tab's menu had:
+//!   Edit, New terminal here, Reconnect, Duplicate, Disconnect, Close and
+//!   forget tabs).
+//!
+//! Switching swaps the bar to that connection's tabs and brings back its
+//! last front tab; nothing is cancelled (running queries, open transactions
+//! and pending cards stay as they were).
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, Context, DismissEvent, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    rems,
+};
+use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use jnana_db::Environment;
+use jnana_query::txn;
+use jnana_ui::actions::{NewConnection, ShowConnectionsView};
+use jnana_ui::status::{ConnState, StatusMark};
+use jnana_ui::{AgentMark, AppIcon, MarkKind, StateMark};
+use std::cell::RefCell;
+use std::rc::Rc;
+use uuid::Uuid;
+
+use super::{ShellCommand, Workspace, connection};
+
+/// How many saved connections the switcher lists under Recent.
+const RECENT: usize = 5;
+/// How often the open switcher looks for changed marks and tab counts.
+const SWITCHER_REFRESH_MS: u64 = 400;
+
+/// One connected connection as the switcher lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SwitcherRow {
+    pub id: Uuid,
+    pub name: String,
+    /// "Production", "Staging" (marked environments only).
+    pub environment: Option<&'static str>,
+    /// Its tabs: the scratch tab, query, terminal and history tabs.
+    pub tabs: usize,
+    pub current: bool,
+    /// It waits for the user (an agent's write or Commit, a Commit bar).
+    pub needs_you: bool,
+    /// A transaction is open on one of its sessions.
+    pub open_txn: bool,
+    /// A statement runs in one of its tabs.
+    pub running: bool,
+    /// Its place for ⌃⌘1–9 (the first nine).
+    pub number: Option<usize>,
+    /// The agent holding it, by its shown name (the bare lapis bot).
+    pub agent: Option<String>,
+}
+
+/// The hint for ⌃⌘N: "⌃⌘3" on macOS, "Ctrl+Alt+3" elsewhere.
+fn connection_key_hint(n: usize) -> String {
+    if cfg!(target_os = "macos") { format!("\u{2303}\u{2318}{n}") } else { format!("Ctrl+Alt+{n}") }
+}
+
+/// The environment word: shortened in a narrow panel (decision 16).
+pub(super) fn environment_word(env: Environment, narrow: bool) -> &'static str {
+    match (env, narrow) {
+        (Environment::Production, false) => "Production",
+        (Environment::Production, true) => "Prod",
+        (Environment::Staging, false) => "Staging",
+        (Environment::Staging, true) => "Stg",
+        (other, _) => other.label(),
+    }
+}
+
+/// "1 other needs you", "2 others need you"; "1 other", "2 others" in a
+/// narrow panel (decision 16).
+pub(super) fn others_words(n: usize, narrow: bool) -> String {
+    match (n, narrow) {
+        (1, false) => "1 other needs you".into(),
+        (n, false) => format!("{n} others need you"),
+        (1, true) => "1 other".into(),
+        (n, true) => format!("{n} others"),
+    }
+}
+
+/// Below this the left panel is narrow (decision 16; its minimum is 188px).
+const NARROW_PANEL: gpui_kit::Pixels = gpui_kit::px(220.);
+
+/// Whether the left panel is narrow now.
+pub(super) fn narrow_panel(cx: &App) -> bool {
+    jnana_ui::PaneLayout::global(cx).sidebar_width().is_some_and(|w| w < NARROW_PANEL)
+}
+
+/// "2:14" for an open transaction's time left before its rollback.
+fn clock(left: std::time::Duration) -> String {
+    let s = left.as_secs();
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+impl Workspace {
+    /// Whether `id` waits for the user: an agent's write or Commit, an
+    /// agent-mode or allow-client question, or a Commit bar.
+    fn needs_you(&self, id: Uuid, waits: &[crate::agents::wait_notify::Wait], cx: &App) -> bool {
+        waits.iter().any(|w| w.connection == id) || !txn::pending_sessions(id, cx).is_empty()
+    }
+
+    /// The open connections other than the current one that wait for the
+    /// user, in the bar's order (decision 6).
+    pub fn others_needing_you(&self, cx: &App) -> Vec<Uuid> {
+        let waits = self.agent_waits(cx);
+        let current = self.conns.active_id();
+        self.conns.tabs().iter().map(|t| t.id).filter(|id| Some(*id) != current && self.needs_you(*id, &waits, cx)).collect()
+    }
+
+    /// The switcher's Connected rows, in the bar's order.
+    pub fn switcher_rows(&self, cx: &App) -> Vec<SwitcherRow> {
+        let waits = self.agent_waits(cx);
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let current = self.conns.active_id();
+        self.conns
+            .tabs()
+            .iter()
+            .filter_map(|t| {
+                let profile = registry.profile(t.id)?;
+                let others = self.terminals_of(t.id).len() + self.histories_of(t.id).len();
+                Some(SwitcherRow {
+                    id: t.id,
+                    name: profile.display_name(),
+                    environment: profile.environment.filter(|e| e.is_marked()).map(|e| environment_word(e, false)),
+                    tabs: t.all().count() + others,
+                    current: Some(t.id) == current,
+                    needs_you: self.needs_you(t.id, &waits, cx),
+                    open_txn: connection::has_open_transaction(t.id, cx),
+                    running: t.all().any(|q| q.read(cx).is_running()) || self.terminals_of(t.id).iter().any(|x| x.read(cx).is_running()),
+                    number: self.connection_number(t.id),
+                    agent: crate::agents::hold_of(t.id, cx).map(|h| crate::agents::shown_name(Some(t.id), &h.agent, cx)),
+                })
+            })
+            .collect()
+    }
+
+    /// Makes `id` the current connection: the bar swaps to its tabs and
+    /// its last front tab comes back. Nothing is cancelled.
+    pub fn switch_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_switcher(cx);
+        self.select_connection(id, window, cx);
+    }
+
+    /// Whether the switcher is open (headless tests).
+    pub fn switcher_open(&self) -> bool {
+        self.switcher.is_some()
+    }
+
+    /// Opens the switcher under the header's ▾, showing the panel first
+    /// when it is hidden.
+    pub(super) fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            return;
+        }
+        if !self.show_sidebar {
+            self.set_sidebar_visible(true, cx);
+        }
+        let ws = cx.entity().downgrade();
+        let rows = self.switcher_rows(cx);
+        let recent = self.recent_connections(cx);
+        let current = self.conns.active_id();
+        // Searching finds any saved connection, open or not.
+        let saved: Vec<(Uuid, String, jnana_db::EngineMark)> = ProfileStore::global(cx)
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| self.conns.get(p.id).is_none())
+            .map(|p| (p.id, p.display_name(), p.mark()))
+            .collect();
+        let focus = self.focus_handle.clone();
+        // The Connected rows as last shown, and the search field: the
+        // rows refill while the switcher is open when their live marks or
+        // tab counts change (decision 7).
+        let shown = Rc::new(RefCell::new(rows));
+        let field: Rc<RefCell<Option<Entity<InputState>>>> = Rc::new(RefCell::new(None));
+        let fill: super::menu_search::Fill = {
+            let (shown, field) = (shown.clone(), field.clone());
+            Rc::new(move |menu, search, query, _, cx| {
+                *field.borrow_mut() = Some(search.clone());
+                let rows = shown.borrow().clone();
+                switcher_menu(menu, search, query, ws.clone(), rows, recent.clone(), saved.clone(), current, cx)
+            })
+        };
+        let first_fill = fill.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let rem = window.rem_size();
+            let menu = menu.action_context(focus).min_w(rem * 22.).max_h(rem * 32.).scrollable(true);
+            // Board BH f1: "Switch connection…" on top.
+            super::menu_search::searchable(menu, "Switch connection\u{2026}".into(), first_fill, window, cx)
+        });
+        let watched = menu.downgrade();
+        self.switcher_refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(SWITCHER_REFRESH_MS)).await;
+                let Some(menu) = watched.upgrade() else { break };
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let rows = this.switcher_rows(cx);
+                    if rows == *shown.borrow() {
+                        return;
+                    }
+                    *shown.borrow_mut() = rows;
+                    let search = field.borrow().clone();
+                    if let Some(search) = search {
+                        super::menu_search::refill(&menu, &search, fill.clone(), window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.switcher = None;
+            this.switcher_refresh = None;
+            // Esc (or a click outside) closed it without a pick: focus goes
+            // back to the ▾ that opened it, not to the editor, so a stray
+            // Tab or Enter doesn't type there. A pick closes it first and
+            // puts the picked connection's tab in front.
+            if this.show_sidebar {
+                this.switcher_trigger.focus(window, cx);
+            } else {
+                this.focus_front(window, cx);
+            }
+            cx.notify();
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        self.switcher = Some((menu, subscription));
+        cx.notify();
+    }
+
+    pub(super) fn close_switcher(&mut self, cx: &mut Context<Self>) {
+        self.switcher_refresh = None;
+        if self.switcher.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Saved connections that aren't open, last used first.
+    fn recent_connections(&self, cx: &App) -> Vec<(Uuid, String, jnana_db::EngineMark)> {
+        let mut saved: Vec<_> = ProfileStore::global(cx)
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| self.conns.get(p.id).is_none() && p.last_used.is_some())
+            .map(|p| (p.last_used, p.id, p.display_name(), p.mark()))
+            .collect();
+        saved.sort_by(|a, b| b.0.cmp(&a.0));
+        saved.into_iter().take(RECENT).map(|(_, id, name, mark)| (id, name, mark)).collect()
+    }
+
+    /// The rail's top with the panel hidden (decision 15, board BH5): the
+    /// current connection's engine mark, its state dot overlapping its
+    /// corner; a click opens the header as a popover beside the rail.
+    pub(super) fn render_rail_connection(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.conns.active_id()?;
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(id)?.clone();
+        let state = self.connection_state(id, cx);
+        let theme = cx.theme().clone();
+        let mark = profile.mark();
+        let name = profile.display_name();
+        let ws = cx.entity().downgrade();
+        let trigger = Button::new("rail-connection")
+            .ghost()
+            .w(jnana_ui::RAIL_BUTTON)
+            .h(jnana_ui::RAIL_BUTTON)
+            .accessibility_label(SharedString::from(format!("{name}, {}", state.words())))
+            .tooltip(SharedString::from(name))
+            .on_click({
+                let ws = ws.clone();
+                move |event, _, cx| {
+                    // The popover opens on a mouse press; keyboard and
+                    // accessibility presses open it here.
+                    if event.is_keyboard() {
+                        _ = ws.update(cx, |ws, cx| {
+                            ws.rail_header_open = true;
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .child(jnana_ui::engine_mark(mark).size(jnana_ui::RAIL_ICON).text_color(jnana_ui::engine_color(mark, theme.is_dark())))
+                    .child(div().absolute().right(rems(-0.25)).bottom(rems(-0.25)).child(StatusMark::new(state))),
+            );
+        let content_ws = ws.clone();
+        Some(
+            Popover::new("rail-connection-popover")
+                .anchor(gpui_kit::Anchor::TopLeft)
+                .open(self.rail_header_open)
+                .on_open_change(move |open, _, cx| {
+                    _ = ws.update(cx, |ws, cx| {
+                        ws.rail_header_open = *open;
+                        cx.notify();
+                    });
+                })
+                .trigger(trigger)
+                .content(move |_, window, cx| {
+                    let header = content_ws.update(cx, |ws, cx| ws.render_connection_header(window, cx)).ok();
+                    div().w(rems(18.)).children(header).into_any_element()
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The connection header (decision 5), above every panel's view.
+    pub(super) fn render_connection_header(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let current = self.conns.active_id();
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let profile = current.and_then(|id| registry.profile(id)).cloned();
+        let ws = cx.entity().downgrade();
+        // A narrow panel (decision 16) shortens words, never hides them.
+        let narrow = narrow_panel(cx);
+
+        // Line 1: the switcher's trigger.
+        let title = match &profile {
+            Some(p) => {
+                let mark = p.mark();
+                let env = p.environment.filter(|e| e.is_marked());
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(rems(0.5))
+                    .child(jnana_ui::engine_mark(mark).size(rems(16. / 15.)).flex_none().text_color(jnana_ui::engine_color(mark, theme.is_dark())))
+                    .child(div().id("connection-header-name").test_support().aria_label(SharedString::from(p.display_name())).min_w_0().truncate().text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(p.display_name()))
+                    .children(env.map(|e| {
+                        let color = if e == Environment::Production { theme.danger } else { theme.warning };
+                        div().id("connection-header-env").test_support().aria_label(e.label()).flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(environment_word(e, narrow))
+                    }))
+            }
+            None => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(rems(0.5))
+                .child(Icon::new(AppIcon::Connections).size(rems(16. / 15.)).text_color(theme.muted_foreground))
+                .child(div().id("connection-header-name").test_support().aria_label("No connection").text_size(rems(13. / 15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("No connection")),
+        };
+        let trigger = Button::new("connection-switcher")
+            .track_focus(&self.switcher_trigger)
+            .ghost()
+            .small()
+            .w_full()
+            .accessibility_label("Switch connection")
+            // The popover opens on a mouse press; a keyboard or
+            // accessibility press (Enter, Space, AXPress) arrives as a
+            // keyboard click, which the popover doesn't see (build 9).
+            .on_click({
+                let ws = ws.clone();
+                move |event, window, cx| {
+                    if event.is_keyboard() {
+                        _ = ws.update(cx, |ws, cx| ws.open_switcher(window, cx));
+                    }
+                }
+            })
+            .child(h_flex().w_full().min_w_0().gap(rems(0.375)).child(title).child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground)));
+        let menu = self.switcher.as_ref().map(|(m, _)| m.clone());
+        let open = menu.is_some();
+        let switcher = Popover::new("connection-switcher-popover")
+            .appearance(false)
+            .overlay_closable(false)
+            .open(open)
+            .on_open_change({
+                let ws = ws.clone();
+                move |open, window, cx| {
+                    _ = ws.update(cx, |ws, cx| if *open { ws.open_switcher(window, cx) } else { ws.close_switcher(cx) });
+                }
+            })
+            .trigger(trigger)
+            .trigger_style(gpui_kit::StyleRefinement::default().w_full())
+            .content(move |_, _, _| menu.clone().map(|m| m.into_any_element()).unwrap_or_else(|| div().into_any_element()));
+
+        let line2 = match (current, &profile) {
+            (Some(id), Some(p)) => self.render_header_status(id, p, ws, cx),
+            _ => {
+                // First run (board BH f9): the header asks for a connection.
+                let add = if cfg!(target_os = "macos") { "\u{2318}N" } else { "Ctrl+N" };
+                // Build 12: the long line was cut in a normal panel; the
+                // short one shows, the long one is its label.
+                let text: SharedString = format!("Pick a connection, or add one ({add})").into();
+                let label: SharedString = format!("Pick a connection, or add one ({add}). The + opens the same picker.").into();
+                div()
+                    .id("connection-header-status")
+                    .test_support()
+                    .aria_label(label)
+                    // A narrow panel wraps it, never cuts it.
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .id("connection-header")
+            .test_support()
+            .flex_none()
+            .w_full()
+            .px(rems(0.375))
+            .pt(rems(0.375))
+            .pb(rems(0.5))
+            .gap(rems(0.125))
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .child(switcher)
+            .child(h_flex().w_full().min_w_0().pl(rems(0.5)).pr(rems(0.25)).child(line2))
+            .into_any_element()
+    }
+
+    /// Line 2: the one thing to know about the current connection, then
+    /// "1 other needs you".
+    fn render_header_status(&self, id: Uuid, profile: &jnana_db::ConnectionProfile, ws: WeakEntity<Self>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let waits = self.agent_waits(cx);
+        let others = self.others_needing_you(cx);
+        let state = self.connection_state(id, cx);
+        let narrow = narrow_panel(cx);
+        let waiting = if narrow { "Waiting" } else { "Waiting for you" };
+        let words = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
+        let row = || h_flex().min_w_0().gap(rems(0.375)).items_center();
+        // Phase 21b (Plan item 3): while the Agent panel shows right below,
+        // line 2 leaves the agent and Release… to it (its title and ⋯).
+        let agent_panel_open = self.is_sidebar_visible()
+            && self.shown_sidebar_view(cx) == super::SidebarView::Agent
+            && crate::agent_mode::AgentMode::is_on(id, cx);
+        let hold = crate::agents::hold_of(id, cx).filter(|_| !agent_panel_open);
+        let first: AnyElement;
+        // Waiting or a transaction leads the line: the agent then follows
+        // without its "·", and offers no Release (board ST).
+        let mut busy = true;
+        if waits.iter().any(|w| w.connection == id) || !txn::pending_sessions(id, cx).is_empty() {
+            let ws = ws.clone();
+            let activate: Activate = Rc::new(move |window, cx| {
+                _ = ws.update(cx, |ws, cx| {
+                    if !txn::pending_sessions(id, cx).is_empty() {
+                        ws.focus_front(window, cx);
+                    } else {
+                        ws.open_agent_waiting(id, window, cx);
+                    }
+                });
+            });
+            // A kit text button: focusable, Enter and Space as a click.
+            let button = Button::new("connection-header-waiting")
+                .text()
+                .xsmall()
+                .min_w_0()
+                .gap(rems(0.375))
+                .accessibility_label("Waiting for you")
+                .child(StateMark::new(MarkKind::Waiting).tight())
+                .child(words(waiting.into(), theme.warning));
+            first = keyboard_button(button, activate).min_w_0().into_any_element();
+        } else if connection::has_open_transaction(id, cx) {
+            let registry = ConnectionRegistry::global(cx).read(cx);
+            let now = std::time::Instant::now();
+            // How long it has been open (board ST5), the oldest one's; the
+            // countdown to its automatic rollback stays on the Commit bar.
+            let open_for = connection::sessions_with_transaction(id, cx)
+                .into_iter()
+                .filter_map(|k| Some(now.saturating_duration_since(registry.txn(k)?.opened_at)))
+                .max();
+            let text = match open_for {
+                Some(open) if narrow => format!("Txn open {}", clock(open)),
+                Some(open) => format!("Transaction open {}", clock(open)),
+                None if narrow => "Txn open".to_string(),
+                None => "Transaction open".to_string(),
+            };
+            first = row()
+                .id("connection-header-txn")
+                .test_support()
+                .aria_label(SharedString::from(text.clone()))
+                .child(StateMark::new(MarkKind::Uncommitted).tight())
+                // A time never ellipsizes (decision 16).
+                .child(div().flex_none().whitespace_nowrap().text_color(theme.warning).child(text))
+                .into_any_element();
+        } else {
+            busy = false;
+            let (text, action): (String, Option<(&'static str, bool)>) = match &state {
+                ConnState::Connected if self.apply_pending.contains(&id) => ("Reconnect to apply".into(), Some(("Reconnect", true))),
+                // Board ST6: with the agent (or others) after it, just
+                // "Connected".
+                ConnState::Connected if hold.is_some() || !others.is_empty() => ("Connected".into(), None),
+                ConnState::Connected => (profile.target(), None),
+                ConnState::Connecting | ConnState::Reconnecting => (format!("Connecting to {}…", profile.host), None),
+                ConnState::Failed(message) => (format!("Can\u{2019}t connect: {message}"), Some(("Retry", true))),
+                ConnState::Lost | ConnState::Idle => ("Not connected".into(), Some(("Connect", false))),
+            };
+            let color = match &state {
+                ConnState::Failed(_) => theme.danger,
+                _ => theme.muted_foreground,
+            };
+            let button = action.map(|(label, reconnect)| {
+                let ws = ws.clone();
+                Button::new("connection-header-connect").outline().xsmall().label(label).on_click(move |_, window, cx| {
+                    // Restored at launch without a kept password (phase
+                    // 21): ask for it first, then connect.
+                    if !reconnect && jnana_connections::password_prompt::needs_password(id, cx) {
+                        let ws = ws.clone();
+                        jnana_connections::password_prompt::ask_password(id, window, cx, move |_, cx| {
+                            _ = ws.update(cx, |ws, cx| ws.reconnect_now(id, cx));
+                        });
+                        return;
+                    }
+                    _ = ws.update(cx, |ws, cx| {
+                        if reconnect {
+                            ws.request_reconnect(id, window, cx);
+                        } else {
+                            ws.reconnect_now(id, cx);
+                        }
+                    });
+                })
+            });
+            first = row()
+                .id("connection-header-state")
+                .test_support()
+                .aria_label(SharedString::from(text.clone()))
+                .child(StatusMark::new(state.clone()))
+                .child(words(text, color))
+                .children(button)
+                .into_any_element();
+        }
+        // Board ST6: "Connected · [bot] QaBot", Release… on the right. The
+        // name drops when narrow; with others waiting too, narrow, the
+        // agent gives way to "1 other".
+        let agent = hold.filter(|_| !(narrow && !others.is_empty())).map(|hold| crate::agents::shown_name(Some(id), &hold.agent, cx));
+        let release = agent.as_ref().filter(|_| !busy && !narrow && others.is_empty()).map(|_| {
+            let ws = ws.clone();
+            Button::new("connection-header-release")
+                .ghost()
+                .xsmall()
+                .label("Release…")
+                .on_click(move |_, window, cx| {
+                    _ = ws.update(cx, |ws, cx| ws.request_release(id, window, cx));
+                })
+        });
+        let lapis = jnana_ui::Tone::Agent.fg(cx);
+        let agent_part = agent.map(|agent| {
+            h_flex()
+                .id("connection-header-agent")
+                .test_support()
+                .aria_label(SharedString::from(format!("{agent} holds this connection")))
+                .flex_none()
+                .items_center()
+                .gap(rems(0.25))
+                .pl(if busy { rems(0.375) } else { rems(0.) })
+                .when(!busy, |d| d.child(div().px(rems(0.25)).text_color(theme.muted_foreground).child("\u{00B7}")))
+                .child(AgentMark::new("connection-header-agent-mark", agent.clone()).small())
+                .when(!narrow, |d| d.child(div().font_weight(FontWeight::SEMIBOLD).text_color(lapis).child(agent)))
+        });
+        let others_button = others.first().copied().map(|to| {
+            let ws = ws.clone();
+            let text = others_words(others.len(), narrow);
+            // A kit text button: focusable, Enter and Space as a click.
+            let activate: Activate = Rc::new(move |window, cx| {
+                _ = ws.update(cx, |ws, cx| ws.switch_connection(to, window, cx));
+            });
+            let button = Button::new("connection-header-others")
+                .text()
+                .xsmall()
+                // Its full words for assistive technology, narrow or not.
+                .accessibility_label(SharedString::from(others_words(others.len(), false)))
+                .gap(rems(0.25))
+                .child(StateMark::new(MarkKind::Waiting).tight())
+                .child(div().text_color(theme.warning).child(text));
+            keyboard_button(button, activate).flex_none()
+        });
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .justify_between()
+            .text_xs()
+            .child(h_flex().flex_1().min_w_0().items_center().child(div().min_w_0().child(first)).children(agent_part))
+            .children(release)
+            .children(others_button)
+            .into_any_element()
+    }
+}
+
+type Activate = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A header action: a click, and Enter or Space while it has focus, run
+/// `activate`. Taken on key down, as the switcher's trigger is, so a key
+/// press alone acts (GPUI's own keyboard click waits for the key up) and
+/// never twice (the key down is stopped before the button sees it).
+fn keyboard_button(button: Button, activate: Activate) -> gpui_kit::Div {
+    let on_key = activate.clone();
+    div()
+        .capture_key_down(move |e: &gpui_kit::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if (k.key == "enter" || k.key == "space") && !k.modifiers.modified() {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !e.is_held {
+                    on_key(window, cx);
+                }
+            }
+        })
+        .child(button.on_click(move |_, window, cx| activate(window, cx)))
+}
+
+/// The switcher (board BH1): Connected, Recent, All connections… and New
+/// connection…, then the current connection's commands.
+#[allow(clippy::too_many_arguments)]
+fn switcher_menu(
+    menu: PopupMenu,
+    search: &Entity<InputState>,
+    query: &str,
+    ws: WeakEntity<Workspace>,
+    rows: Vec<SwitcherRow>,
+    recent: Vec<(Uuid, String, jnana_db::EngineMark)>,
+    saved: Vec<(Uuid, String, jnana_db::EngineMark)>,
+    current: Option<Uuid>,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    use super::menu_search::matches;
+    let dark = cx.theme().is_dark();
+    let mut menu = menu.item(super::menu_search::search_field(search));
+    let searching = !query.is_empty();
+    let rows: Vec<SwitcherRow> = rows.into_iter().filter(|r| matches(&r.name, query)).collect();
+    // Searching: every saved connection that matches, not only the recent.
+    let recent: Vec<_> = if searching { saved.into_iter().filter(|(_, name, _)| matches(name, query)).collect() } else { recent };
+    if searching && rows.is_empty() && recent.is_empty() {
+        return menu.item(PopupMenuItem::new(format!("No connection matches \u{201C}{query}\u{201D}")).disabled(true));
+    }
+    if !rows.is_empty() {
+        menu = menu.label("Connected");
+    }
+    for row in rows {
+        let id = row.id;
+        let ws = ws.clone();
+        let mark = ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.mark());
+        let shown = row.clone();
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                let theme = cx.theme();
+                let row = &shown;
+                let tabs = if row.tabs == 1 { "1 tab".to_string() } else { format!("{} tabs", row.tabs) };
+                let mut label = format!("{}, {tabs}", row.name);
+                if let Some(agent) = &row.agent {
+                    label.push_str(&format!(", {agent} holds it"));
+                }
+                if row.needs_you {
+                    label.push_str(", waiting for you");
+                }
+                h_flex()
+                    .id(SharedString::from(format!("switcher-row-{}", row.id)))
+                    .test_support()
+                    .aria_label(SharedString::from(label))
+                    .w_full()
+                    .min_w_0()
+                    .gap(rems(0.5))
+                    .children(mark.map(|m| jnana_ui::engine_mark(m).size(rems(0.875)).flex_none().text_color(jnana_ui::engine_color(m, dark))))
+                    .child(div().min_w_0().truncate().when(row.current, |d| d.font_weight(FontWeight::SEMIBOLD)).child(row.name.clone()))
+                    .children(row.environment.map(|e| {
+                        let color = if e == "Production" { theme.danger } else { theme.warning };
+                        div().flex_none().text_xs().text_color(color).child(e)
+                    }))
+                    .child(div().flex_1())
+                    // An agent holds it: the bare lapis bot (board EP).
+                    .when(row.agent.is_some(), |d| {
+                        d.child(Icon::new(AppIcon::Agent).size(jnana_ui::TAB_ICON).flex_none().text_color(jnana_ui::Tone::Agent.fg(cx)))
+                    })
+                    .when(row.needs_you, |d| d.child(StateMark::new(MarkKind::Waiting).tight()))
+                    .when(!row.needs_you && row.open_txn, |d| d.child(StateMark::new(MarkKind::Uncommitted).tight()))
+                    .when(!row.needs_you && !row.open_txn && row.running, |d| d.child(StateMark::new(MarkKind::Running).tight()))
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tabs))
+                    // Its ⌃⌘N, as faint text like the kit's menu hints.
+                    .children(row.number.map(|n| div().flex_none().text_xs().text_color(theme.muted_foreground).child(connection_key_hint(n))))
+            })
+            .checked(row.current)
+            .on_click(move |_, window, cx| {
+                _ = ws.update(cx, |ws, cx| ws.switch_connection(id, window, cx));
+            }),
+        );
+    }
+    if !recent.is_empty() {
+        menu = menu.separator().label(if searching { "Saved" } else { "Recent" });
+        for (id, name, mark) in recent {
+            let ws = ws.clone();
+            menu = menu.item(PopupMenuItem::new(name).icon(jnana_ui::engine_mark(mark)).on_click(move |_, window, cx| {
+                _ = ws.update(cx, |ws, cx| {
+                    ws.close_switcher(cx);
+                    ws.open_connection(id, window, cx);
+                });
+            }));
+        }
+    }
+    // Searching shows the matches only.
+    if searching {
+        return menu;
+    }
+    let all = ws.clone();
+    let new = ws.clone();
+    menu = menu
+        .separator()
+        .item(PopupMenuItem::new("All connections…").action(Box::new(ShowConnectionsView)).on_click(move |_, window, cx| {
+            _ = all.update(cx, |ws, cx| ws.close_switcher(cx));
+            window.dispatch_action(Box::new(ShowConnectionsView), cx);
+        }))
+        .item(PopupMenuItem::new("New connection…").action(Box::new(NewConnection)).on_click(move |_, window, cx| {
+            _ = new.update(cx, |ws, cx| {
+                ws.close_switcher(cx);
+                ws.run_command(ShellCommand::NewConnection, window, cx);
+            });
+        }));
+    match current {
+        Some(id) => current_connection_items(menu.separator(), id, &ws, cx),
+        None => menu,
+    }
+}
+
+/// The current connection's commands (what its tab's menu had; EP board:
+/// Close connection is Disconnect… here).
+fn current_connection_items(menu: PopupMenu, id: Uuid, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let name = registry.profile(id).map(|p| p.display_name()).unwrap_or_default();
+    let status = registry.status(id);
+    // Reconnect works from any state: it replaces a live session too.
+    let can_reconnect = status != ConnStatus::Connecting;
+    let can_end_session = status == ConnStatus::Connected;
+    let ws = |w: &WeakEntity<Workspace>| w.clone();
+    let (edit, terminal, reconnect, session, close) = (ws(workspace), ws(workspace), ws(workspace), ws(workspace), ws(workspace));
+    menu.item(PopupMenuItem::new(format!("Edit {name}…")).on_click(move |_, window, cx| {
+        _ = edit.update(cx, |ws, cx| ws.close_switcher(cx));
+        crate::dialogs::edit_connection(id, crate::dialogs::EditSection::Connection, window, cx)
+    }))
+    .item(PopupMenuItem::new("New terminal here").action(Box::new(jnana_terminal::OpenTerminal)).on_click(move |_, window, cx| {
+        _ = terminal.update(cx, |ws, cx| {
+            ws.close_switcher(cx);
+            ws.open_terminal(Some(id), window, cx);
+        });
+    }))
+    .when(can_reconnect, |menu| {
+        menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, window, cx| {
+            _ = reconnect.update(cx, |ws, cx| {
+                ws.close_switcher(cx);
+                ws.request_reconnect(id, window, cx);
+            });
+        }))
+    })
+    // The session ends; the tabs stay (the old tab menu's Disconnect).
+    .when(can_end_session, |menu| {
+        menu.item(PopupMenuItem::new("End session, keep tabs").on_click(move |_, window, cx| {
+            _ = session.update(cx, |ws, cx| {
+                ws.close_switcher(cx);
+                ws.request_disconnect(id, window, cx);
+            });
+        }))
+    })
+    .item({
+        let ws = workspace.clone();
+        PopupMenuItem::new("Duplicate connection…").on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.close_switcher(cx));
+            crate::dialogs::duplicate_connection(id, window, cx)
+        })
+    })
+    .separator()
+    // Phase 21 (EP board): "Close and forget tabs" is the Disconnect
+    // dialog's "Forget these tabs" box now.
+    .item(PopupMenuItem::new("Disconnect…").on_click(move |_, window, cx| {
+        _ = close.update(cx, |ws, cx| {
+            ws.close_switcher(cx);
+            ws.request_close_connection(id, window, cx);
+        });
+    }))
+}

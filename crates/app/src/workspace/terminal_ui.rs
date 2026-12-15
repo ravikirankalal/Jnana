@@ -8,10 +8,10 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_terminal::{TerminalEvent, TerminalTab};
@@ -23,6 +23,21 @@ use super::{Workspace, tab_close};
 /// "Terminal", then "Terminal 2", "Terminal 3" on the same connection.
 pub(crate) fn terminal_title(n: usize) -> SharedString {
     if n == 0 { "Terminal".into() } else { format!("Terminal {}", n + 1).into() }
+}
+
+/// The bar's title for the `n`th terminal on its connection: an agent's
+/// carries the agent's registered name (live QA 13 Dec: the strip showed
+/// the program's, "Claude Code · Terminal 5", while the Agent page said
+/// Qa19Bot).
+fn bar_title(tab: &Entity<TerminalTab>, n: usize, cx: &gpui_kit::App) -> SharedString {
+    let t = tab.read(cx);
+    match t.agent() {
+        Some(a) => {
+            let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
+            SharedString::from(format!("{name} · {}", terminal_title(n)))
+        }
+        None => terminal_title(n),
+    }
 }
 
 impl Workspace {
@@ -54,6 +69,14 @@ impl Workspace {
 
     fn find_terminal(&self, id: EntityId) -> Option<Entity<TerminalTab>> {
         self.terminals.iter().find(|(_, t)| t.entity_id() == id).map(|(_, t)| t.clone())
+    }
+
+    /// A terminal's title as the bar shows it: an agent's carries the
+    /// agent's name ("Rover · Terminal 2").
+    pub(super) fn terminal_bar_title(&self, tab: &Entity<TerminalTab>, cx: &gpui_kit::App) -> SharedString {
+        let Some((connection, _)) = self.terminals.iter().find(|(_, t)| t == tab) else { return terminal_title(0) };
+        let n = self.terminals_of(*connection).iter().position(|t| t == tab).unwrap_or(0);
+        bar_title(tab, n, cx)
     }
 
     /// A terminal's title in its strip.
@@ -215,6 +238,8 @@ impl Workspace {
     /// are forgotten (an agent's `close_terminal`, 14k, too).
     pub(crate) fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.terminals.iter().position(|(_, t)| t == tab) else { return };
+        // Build 12, lost tabs: every close says which tab went.
+        log::info!("tab closed: terminal \u{201C}{}\u{201D} (close_terminal)", self.terminal_title_of(tab));
         // An agent's write waiting for the user never runs once its
         // terminal is gone (the agent's close says which; none left here).
         crate::agents::cancel_approvals(tab, "its terminal was closed", cx);
@@ -285,6 +310,7 @@ impl Workspace {
 
     pub(crate) fn close_finished_agent_terminals(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         for tab in self.finished_agent_terminals(connection, cx) {
+            log::info!("tab close asked: Close finished agent terminals");
             // Nothing runs there, but a transaction may still be open: ask.
             self.request_close_terminal(&tab, window, cx);
         }
@@ -310,6 +336,7 @@ impl Workspace {
     /// connection opens again (14l).
     pub(super) fn drop_terminals(&mut self, connection: Uuid, keep: bool, cx: &mut Context<Self>) {
         let tabs = self.terminals_of(connection);
+        log::info!("tab closed: {} terminal(s) with their connection (drop_terminals, blocks {})", tabs.len(), if keep { "kept" } else { "forgotten" });
         self.terminals.retain(|(c, _)| *c != connection);
         for tab in tabs {
             self.terminal_subscriptions.remove(&tab.entity_id());
@@ -342,6 +369,7 @@ impl Workspace {
                 }
             }
             TerminalEvent::Quit => {
+                log::info!("tab close asked: the terminal quit (its own \\q or exit)");
                 let tab = tab.clone();
                 cx.defer_in(window, move |this, window, cx| this.request_close_terminal(&tab, window, cx));
             }
@@ -416,7 +444,14 @@ impl Workspace {
             // Canvas terminal-offline: the prompt's Enter password… opens
             // the sidebar's password prompt; on OK the connection opens and
             // the terminal reopens with it.
-            TerminalEvent::EnterPassword { connection } => jnana_connections::password_prompt::enter_password(*connection, window, cx),
+            // Closed without connecting (Cancel, Esc): the terminal forgets
+            // its Connect, so a later connect elsewhere doesn't open it.
+            TerminalEvent::EnterPassword { connection } => {
+                let terminal = tab.downgrade();
+                jnana_connections::password_prompt::enter_password_or(*connection, window, cx, move |cx| {
+                    _ = terminal.update(cx, |t, _| t.forget_connect_choice());
+                });
+            }
             // Stop on the strip or the pill: the agent's attempts end at
             // once and it is told `stopped`.
             TerminalEvent::StopAgentReconnect => {
@@ -454,14 +489,7 @@ impl Workspace {
                 // (live QA 13 Dec: the strip showed the program's, "Claude
                 // Code · Terminal 5", while the Agent page said Qa19Bot).
                 let is_agent = tab.read(cx).agent().is_some();
-                let title = match tab.read(cx).agent() {
-                    Some(a) => {
-                        let t = tab.read(cx);
-                        let name = t.agent_identity().map(|i| i.name.to_string()).or_else(|| crate::agents::terminal_owner(t.id(), cx)).unwrap_or_else(|| a.name.to_string());
-                        SharedString::from(format!("{name} · {}", terminal_title(n)))
-                    }
-                    None => terminal_title(n),
-                };
+                let title = bar_title(&tab, n, cx);
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
                 let (running, txn, pid) = {
                     let t = tab.read(cx);
@@ -481,29 +509,35 @@ impl Workspace {
                     // Never squeezed to "T" in a narrow window (QA pass 3,
                     // 42): it keeps its icon and name, and the strip scrolls.
                     .flex_none()
-                    // 12px, as a child: the kit's own label is always text_sm.
+                    // 13px, as a child: the kit's own label is always text_sm.
                     .child(jnana_ui::tab_label(title.clone()))
-                    .aria_label(title)
-                    .children(pin)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
-                        if running {
-                            // ER5: the tab's mark becomes the one spinner.
-                            this.child(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet())
-                        } else {
-                            // An agent's tab shows the bare bot in the agent's lapis (GL board), so it reads apart from the user's own.
-                            let (icon, color) =
-                                if is_agent { (AppIcon::Agent, jnana_ui::Tone::Agent.fg(cx)) } else { (AppIcon::Terminal, theme.muted_foreground) };
-                            this.child(Icon::new(icon).xsmall().text_color(color))
-                        }
+                    // Its one state mark after the title (decision 10): the
+                    // spinner while it runs (ER5), else the transaction pin.
+                    .child(jnana_ui::tab_state_slot(if running {
+                        Some(jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).quiet().into_any_element())
+                    } else {
+                        pin
                     }))
+                    .aria_label(title)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    // The terminal's kind icon in violet; an agent's tab adds
+                    // the bare bot in the agent's lapis after it (board PR),
+                    // so it reads apart from the user's own.
+                    .prefix(
+                        jnana_ui::tab_prefix(jnana_ui::tab_kind_icon(AppIcon::Terminal, jnana_ui::TabKind::Terminal, is_front, cx)).when(is_agent, |this| {
+                            this.child(div().ml_1().child(Icon::new(AppIcon::Agent).size(jnana_ui::TAB_ICON).text_color(jnana_ui::Tone::Agent.fg(cx))))
+                        }),
+                    )
                     .suffix(jnana_ui::tab_suffix(
                         h_flex().items_center().child(tab_close(
                             group,
                             is_front,
                             Button::new(("close-terminal", tab.entity_id().as_u64()))
                                 .accessibility_label("Close terminal")
-                                .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    log::info!("tab close asked: the terminal tab's \u{00D7} button");
+                                    this.request_close_terminal(&close, window, cx)
+                                })),
                         )),
                         is_front.then_some(line),
                     ))

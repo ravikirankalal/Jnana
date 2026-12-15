@@ -368,6 +368,7 @@ No hype words: blazing, seamless, magic, simply, just.
 | Mark | `logo/jnana-mark.svg`, `logo/jnana-mark-dark.svg`, `-mono` (currentColor), `-black`, `-white` |
 | Lockups | `logo/jnana-lockup-horizontal(-dark).svg`, `logo/jnana-lockup-stacked(-dark).svg`, `logo/jnana-wordmark(-dark).svg` |
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
+| macOS app icon (phase 21, direction A) | One drawing for both Docks: the ink tile `#1E222B`, rows in paper `#EFEDE7`, the found part in light lapis `#8EA9F5`, the glyph at 64 % of the tile, the Dock's soft shadow (`source/build.py`, `mac_icon_a`). `Jnana-dark.icns` is the same icon, kept for the file name. |
 | Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html` |
 | Applications | `applications/`: README header, social preview (use the dark one on GitHub), About, first run, splash |
 | Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |

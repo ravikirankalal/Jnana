@@ -1,0 +1,128 @@
+//! Phase 21 shortcuts (docs/PHASE21.md): ⌘⇧T reopens the tab closed last
+//! on the current connection, and ⌃⌘1–9 switch to connection N.
+//!
+//! Reopen is for this session only and covers query tabs: a file tab
+//! reopens its file, an untitled tab its text, a table tab its table. A
+//! closed terminal's blocks are forgotten when it closes, so it isn't
+//! offered: a new empty terminal would not be the tab that was closed.
+
+use std::path::PathBuf;
+
+use gpui_kit::{AppContext as _, Context, Entity, Window};
+use jnana_query::QueryTab;
+use uuid::Uuid;
+
+use super::Workspace;
+use crate::scripts;
+
+/// The most closed tabs kept per window.
+const KEPT: usize = 20;
+
+/// A closed query tab, enough to open it again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Closed {
+    File(PathBuf),
+    Text(String),
+    Table { schema: String, name: String },
+}
+
+impl Closed {
+    /// How the tab list names it: the file's name, the table, or the
+    /// untitled text's first line.
+    pub(crate) fn title(&self) -> String {
+        match self {
+            Closed::File(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()),
+            Closed::Table { name, .. } => name.clone(),
+            Closed::Text(text) => {
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+                let short: String = line.chars().take(40).collect();
+                if short.len() < line.len() { format!("{short}…") } else { short }
+            }
+        }
+    }
+}
+
+impl Workspace {
+    /// Notes `tab` as closed, before it goes. The scratch tab never closes.
+    pub(super) fn note_closed(&mut self, tab: &Entity<QueryTab>, cx: &mut Context<Self>) {
+        let t = tab.read(cx);
+        let Some(connection) = t.connection(cx) else { return };
+        let closed = if let Some(target) = t.table_target() {
+            Closed::Table { schema: target.schema().to_string(), name: target.name().to_string() }
+        } else if let Some(path) = t.file_path() {
+            Closed::File(path.to_path_buf())
+        } else {
+            let text = t.sql(cx);
+            if text.trim().is_empty() {
+                return;
+            }
+            Closed::Text(text)
+        };
+        self.closed_tabs.push((connection, closed));
+        if self.closed_tabs.len() > KEPT {
+            self.closed_tabs.remove(0);
+        }
+    }
+
+    /// ⌘⇧T: the tab closed last on the current connection opens again, in
+    /// front. Nothing closed there: a note says so.
+    pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.conns.active_id() else { return };
+        let Some(ix) = self.closed_tabs.iter().rposition(|(c, _)| *c == connection) else {
+            self.show_note("No closed tab to reopen on this connection.", window, cx);
+            return;
+        };
+        self.reopen_closed_at(ix, window, cx);
+    }
+
+    /// The tabs closed on `connection`, last closed first, with their
+    /// places in `closed_tabs` (the tab list's Recently closed).
+    pub(super) fn closed_on(&self, connection: Uuid) -> Vec<(usize, Closed)> {
+        self.closed_tabs.iter().enumerate().rev().filter(|(_, (c, _))| *c == connection).map(|(ix, (_, closed))| (ix, closed.clone())).collect()
+    }
+
+    /// Reopens the closed tab `entry` names (the latest closed with that
+    /// connection and content), in front; nothing when it was reopened
+    /// already.
+    pub(super) fn reopen_closed(&mut self, entry: &(Uuid, Closed), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.closed_tabs.iter().rposition(|e| e == entry) {
+            self.reopen_closed_at(ix, window, cx);
+        }
+    }
+
+    /// Reopens the closed tab at `ix` of `closed_tabs`, in front.
+    pub(super) fn reopen_closed_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.closed_tabs.len() {
+            return;
+        }
+        let (connection, closed) = self.closed_tabs.remove(ix);
+        match closed {
+            Closed::Table { schema, name } => self.open_table_tab(connection, schema.into(), name.into(), window, cx),
+            Closed::File(path) if path.is_file() => {
+                let tab = scripts::open_file_tab(&path, connection, window, cx);
+                self.add_tab(connection, tab, window, cx);
+            }
+            Closed::File(path) => {
+                self.show_note(&format!("{} is no longer there.", path.display()), window, cx);
+            }
+            Closed::Text(text) => {
+                let tab = cx.new(|cx| QueryTab::new(Some(connection), text, false, window, cx));
+                self.add_tab(connection, tab, window, cx);
+            }
+        }
+    }
+
+    /// ⌃⌘N: connection `n` (1-based) in the switcher's order; nothing when
+    /// there are fewer.
+    pub(super) fn switch_to_connection_n(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = n.checked_sub(1).and_then(|ix| self.conns.tabs().get(ix)).map(|t| t.id) else { return };
+        if self.conns.active_id() != Some(id) {
+            self.switch_connection(id, window, cx);
+        }
+    }
+
+    /// The connections the switcher numbers, for its ⌃⌘N hints.
+    pub(super) fn connection_number(&self, id: Uuid) -> Option<usize> {
+        self.conns.tabs().iter().position(|t| t.id == id).map(|ix| ix + 1).filter(|n| *n <= 9)
+    }
+}

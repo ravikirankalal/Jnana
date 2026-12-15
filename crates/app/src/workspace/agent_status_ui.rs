@@ -16,7 +16,8 @@ use gpui_kit::{
 };
 use jnana_connections::ConnectionRegistry;
 use jnana_ui::agent_status::{RELEASE_ICON, release_tooltip};
-use jnana_ui::{AgentMark, AgentTone, AllowChip, AppIcon, AppPrefs, ConfirmPopover, HoldLine, StatusDot, Tone};
+use gpui_kit::prelude::FluentBuilder as _;
+use jnana_ui::{AgentMark, AgentTone, AllowChip, AppIcon, AppPrefs, ConfirmPopover, StatusDot, Tone};
 use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
@@ -30,14 +31,16 @@ pub(super) struct AgentView {
     pub status: Status,
     pub rail: [u8; RAIL_SLOTS],
     pub hold: Option<HoldView>,
-    /// 17c: the code run shown here, with its band on the rail.
-    pub run: Option<(crate::agent_status::RunFacts, jnana_ui::RunBand)>,
 }
 
 /// The hold line and its confirmation.
 pub(super) struct HoldView {
-    pub line: String,
+    /// "since 16:02 · 1 terminal" (the Agent panel's hold line).
     pub sub: String,
+    /// "since 16:02" alone: the hold line in a narrow panel (canvas AG).
+    pub when: String,
+    /// Phase 21b: "Holds a transaction open: UPDATE, 14 rows" (ochre).
+    pub txn: Option<String>,
     /// The confirmation's lines: (text, strong).
     pub confirm: Vec<(String, bool)>,
 }
@@ -152,10 +155,19 @@ impl Workspace {
             let terminals: Vec<String> = h.terminals.iter().map(|t| crate::agent_log::tab_label(t.read(cx).title().as_ref(), &h.agent)).collect();
             let files: Vec<String> = h.files.iter().map(|f| file_name(f, cx)).collect();
             let txn = open_txn(&h, cx);
+            // Phase 21b: the transaction on its own ochre line, under the
+            // hold's ("Holds a transaction open: UPDATE, 14 rows").
             let sub = match &h.left {
                 Some(_) => "Its terminals wait for it; release them now if you want them".to_string(),
-                None => hold_sub(terminals.len(), files.len(), txn.as_ref().map(|(_, v, r)| (v.as_slice(), *r))),
+                None => hold_sub(terminals.len(), files.len(), None),
             };
+            let txn_line = txn.as_ref().map(|(_, verbs, rows)| {
+                let mut what = verbs.clone();
+                if let Some(rows) = rows {
+                    what.push(if *rows == 1 { "1 row".into() } else { format!("{rows} rows") });
+                }
+                if what.is_empty() { "Holds a transaction open".to_string() } else { format!("Holds a transaction open: {}", what.join(", ")) }
+            });
             let mut confirm = Vec::new();
             let yours = yours_words(&terminals, &files);
             if !yours.is_empty() {
@@ -179,9 +191,9 @@ impl Workspace {
             let line = format!("Holds {name}");
             let when = full.strip_prefix(&line).map(str::trim).unwrap_or_default().to_string();
             let sub = if when.is_empty() { sub } else { format!("{when} · {sub}") };
-            HoldView { line, sub, confirm }
+            HoldView { sub, when, txn: txn_line, confirm }
         });
-        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view, run }
+        AgentView { status: st, rail: rail(&facts.step_times, now), hold: hold_view }
     }
 
     /// Starts the 1 s status tick: the header, chips and pill follow the
@@ -294,14 +306,16 @@ impl Workspace {
         if wait.connection.is_nil() || self.conns.get(wait.connection).is_none() {
             return;
         }
+        // Phase 21 (decision 20): its connection first, the bar swapping to
+        // its tabs, then the tab comes forward.
         if self.conns.active_id() != Some(wait.connection) {
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(wait.connection, cx));
+            self.switch_connection(wait.connection, window, cx);
         }
         match wait.entry {
             Some(ix) => {
                 self.agent_page_closed.remove(&wait.connection);
                 self.show_sidebar_view(SidebarView::Agent, cx);
-                self.agent_log.filter = crate::agent_log::Filter::All;
+                self.show_every_agent_step(window, cx);
                 self.select_agent_entry(wait.connection, ix, cx);
                 self.show_agent_entry_in_place(wait.connection, ix, window, cx);
             }
@@ -476,11 +490,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Agent panel's header (canvas phase 20, like the terminal strip):
-    /// the agent's mark (its AgentDetails), its name and status; the hold
-    /// line with Release…; the live run line with Stop code run; what is
-    /// always allowed; ⋯ with Close finished agent terminals.
-    pub(super) fn render_agent_header(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// The Agent panel's header (canvas phase 20; phase 21b's title
+    /// section, on the chrome surface): the agent's mark (its
+    /// AgentDetails), its name and status, ⋯ (Release…, Close finished
+    /// agent terminals); the hold's line with the list's Filter; an open
+    /// transaction's ochre line; what is always allowed. `matches`: the
+    /// steps the filter keeps, of all.
+    pub(super) fn render_agent_header(&self, connection: Uuid, agent: &str, matches: (usize, usize), cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = self.agent_view(connection, cx);
         let st = view.status;
@@ -510,23 +526,36 @@ impl Workspace {
         };
         let finished = self.finished_agent_terminals(connection, cx).len();
         let me = cx.entity().downgrade();
+        let held = view.hold.is_some();
+        // Phase 21b: Release… is the ⋯ menu's first item (it opens the same
+        // confirmation, anchored at ⋯).
         let more = Button::new("agent-more").ghost().xsmall().icon(Icon::new(AppIcon::More)).accessibility_label("More").dropdown_menu(move |menu, _, _| {
-            let me = me.clone();
+            let (me, me_release) = (me.clone(), me.clone());
+            let menu = if held {
+                menu.item(PopupMenuItem::new("Release…").on_click(move |_, window, cx| {
+                    _ = me_release.update(cx, |this, cx| this.open_release_confirm(connection, window, cx));
+                }))
+            } else {
+                menu
+            };
             menu.item(PopupMenuItem::new("Close finished agent terminals").disabled(finished == 0).on_click(move |_, window, cx| {
                 _ = me.update(cx, |this, cx| this.close_finished_agent_terminals(connection, window, cx));
             }))
         });
+        let confirm = view.hold.as_ref().map(|hold| self.release_confirm_popover(connection, &name, hold, cx));
+        let more = div().relative().flex_none().child(more).children(confirm.map(|c| div().absolute().right_0().bottom_0().child(c)));
         let title = h_flex()
             .id("agent-status")
             .test_support()
             .aria_label(format!("{agent}, {word}"))
             .w_full()
             .h_8()
-            .px_3()
+            .pl_3()
+            .pr(rems(0.375))
             .gap_2()
             .items_center()
             .child(div().flex_none().child(mark))
-            .child(div().flex_none().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child(agent.to_string()))
+            .child(div().flex_none().text_size(rems(14. / 15.)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(theme.foreground).child(agent.to_string()))
             .child(
                 h_flex()
                     .id("agent-status-word")
@@ -541,47 +570,52 @@ impl Workspace {
                     .children(indicator)
                     .child(div().truncate().child(word)),
             )
-            .child(div().flex_none().child(more));
-        // The live run: "Running code · c85 · step 11" or "Waiting for your
-        // OK · c15", Stop code run beside it (decision 22: the header's and
-        // the strip's, one click). A click on the line selects the waiting
-        // or newest step (nothing else moves).
-        let run_line = view.run.as_ref().filter(|(r, _)| r.live).map(|(r, _)| {
-            let (indicator, text): (AnyElement, String) = match r.waiting {
-                Some(what) => (jnana_ui::StateMark::new(jnana_ui::MarkKind::Waiting).tight().into_any_element(), format!("{} · {}", run_wait_words(what), r.id)),
-                None => (jnana_ui::StateMark::new(jnana_ui::MarkKind::Running).tight().into_any_element(), format!("Running code · {} · step {}", r.id, r.steps)),
-            };
-            let ink = if r.waiting.is_some() { theme.warning } else { theme.foreground };
-            h_flex()
-                .w_full()
-                .h(rems(1.875))
-                .px_3()
-                .gap_2()
-                .items_center()
-                .child(
-                    h_flex()
-                        .id("agent-run-line")
-                        .test_support()
-                        .aria_label(text.clone())
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .items_center()
-                        .text_xs()
-                        .text_color(ink)
-                        .cursor_pointer()
-                        .child(indicator)
-                        .child(div().truncate().child(text))
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_run_step(connection, window, cx))),
-                )
-                .child(
-                    Button::new("agent-stop-code-run").outline().xsmall().label("Stop code run").on_click(cx.listener(move |_, _, _, cx| {
-                        crate::agents::code::stop_on_connection(connection, cx);
-                        cx.notify();
-                    })),
-                )
+            .child(more);
+        // Phase 21b (canvas AG): the hold on the next line, muted ("since
+        // 16:02 · 1 terminal"), the list's Filter at its end; open, the
+        // field takes the hold text's place and the end says how many
+        // steps match. No Holds row, no run line, no filter tabs.
+        let (matched, total) = matches;
+        let filter_open = self.agent_filter.read(cx).is_open(cx);
+        let typed = !self.agent_filter_query(cx).is_empty();
+        let narrow = super::header_ui::narrow_panel(cx);
+        // Narrow (canvas AG): "since 16:02" alone; its full line stays the
+        // accessible name.
+        let hold_label = view.hold.as_ref().map(|h| h.sub.clone()).unwrap_or_default();
+        let hold_text = view.hold.as_ref().map(|h| if narrow && !h.when.is_empty() { h.when.clone() } else { h.sub.clone() }).unwrap_or_default();
+        let hold_line = h_flex()
+            .w_full()
+            .h(rems(20. / 15.))
+            .pl(rems(34. / 15.))
+            .pr(rems(0.375))
+            .gap_1()
+            .items_center()
+            .map(|row| {
+                if filter_open {
+                    row.child(div().flex_1().min_w_0().child(jnana_ui::PanelFilterField::new("agent-filter-field", &self.agent_filter).xsmall()))
+                        .when(typed, |row| {
+                            let count = if narrow { format!("{matched}/{total}") } else { format!("{matched} of {total}") };
+                            row.child(div().id("agent-filter-count").test_support().aria_label(count.clone()).flex_none().text_xs().text_color(theme.muted_foreground).child(count))
+                        })
+                } else {
+                    row.child(
+                        div()
+                            .id("agent-hold")
+                            .test_support()
+                            .aria_label(hold_label.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hold_text),
+                    )
+                    .child(jnana_ui::panel_filter_button("agent-filter", &self.agent_filter, gpui_kit::component::Size::XSmall))
+                }
+            });
+        let txn_line = view.hold.as_ref().and_then(|h| h.txn.clone()).map(|txn| {
+            div().id("agent-hold-txn").test_support().aria_label(txn.clone()).w_full().pl(rems(34. / 15.)).pr_3().text_xs().text_color(theme.warning).child(txn)
         });
-        let hold_line = view.hold.map(|hold| div().w_full().px_3().pb_2().child(self.hold_line(connection, &name, hold, cx)));
         let allow = st.tone.is_some().then(|| self.allow_chip(connection, agent, cx)).flatten().map(|chip| div().w_full().px_3().pb_2().child(chip));
         v_flex()
             .id("agent-header")
@@ -589,40 +623,20 @@ impl Workspace {
             .w_full()
             .border_b_1()
             .border_color(theme.border)
-            .child(title)
-            .children(hold_line)
-            .children(run_line)
+            .child(v_flex().w_full().pb_1p5().bg(theme.title_bar).child(title).child(hold_line).children(txn_line))
             .children(allow)
             .into_any_element()
     }
 
-    /// The header's run line: the step waiting for the user, else the
-    /// run's newest step, selected (and its run unfolded); nothing moves.
-    fn select_run_step(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((run, _)) = crate::agents::code::run_page_step(connection, cx) {
-            self.agent_log.runs_unfolded.insert(run.0);
-        }
-        self.agent_log.filter = crate::agent_log::Filter::All;
-        let ix = self.agent_waiting_entry(connection, cx).or_else(|| {
-            let step = crate::agents::code::run_page_step(connection, cx).and_then(|(_, s)| s).or_else(|| AgentSteps::try_global(cx)?.read(cx).facts(connection).last_step.map(|(n, _, _)| n))?;
-            AgentSteps::try_global(cx)?.read(cx).step_entry(connection, step)
-        });
-        if let Some(ix) = ix {
-            self.select_agent_entry(connection, ix, cx);
-        }
-        self.agent_list_focus.focus(window, cx);
-    }
-
-    /// "Holds Shop since 16:40", what it covers, and Release with its
-    /// confirmation (Cancel keeps the focus: Return never releases).
-    fn hold_line(&self, connection: Uuid, name: &str, hold: HoldView, cx: &mut Context<Self>) -> HoldLine {
+    /// The Release confirmation, opened from ⋯ › Release… (or a strip's
+    /// Release connection…), anchored at ⋯; Cancel keeps the focus: Return
+    /// never releases.
+    fn release_confirm_popover(&self, connection: Uuid, name: &str, hold: &HoldView, cx: &mut Context<Self>) -> ConfirmPopover {
         let agent = crate::agents::hold_of(connection, cx).map(|h| h.agent).unwrap_or_else(|| "the agent".into());
         let tip = release_tooltip(name, &agent);
         let me = cx.entity().downgrade();
         let (me_open, me_release) = (me.clone(), me);
-        // Phase 20: "Release…", an outline button beside the hold's two lines.
-        let trigger = Button::new("agent-release-button").outline().xsmall().label("Release…").accessibility_label(tip.clone());
-        let mut confirm = ConfirmPopover::with_button("agent-release", format!("{tip}?"), trigger)
+        let mut confirm = ConfirmPopover::anchored("agent-release", format!("{tip}?"))
             .confirm("Release connection", RELEASE_ICON)
             .open(self.release_confirm == Some(connection))
             .on_open_change(move |open, window, cx| {
@@ -638,10 +652,10 @@ impl Workspace {
             .on_confirm(move |_, _, cx| {
                 _ = me_release.update(cx, |this, cx| this.confirm_release(connection, cx));
             });
-        for (text, strong) in hold.confirm {
-            confirm = if strong { confirm.strong_line(text) } else { confirm.line(text) };
+        for (text, strong) in &hold.confirm {
+            confirm = if *strong { confirm.strong_line(text.clone()) } else { confirm.line(text.clone()) };
         }
-        HoldLine::new("agent-hold", hold.line, hold.sub).release(confirm)
+        confirm
     }
 
     /// What the agent may run here without asking (canvas AllowChip): one
@@ -725,16 +739,6 @@ fn status_word(tone: Option<AgentTone>, frees: Option<String>, released: Option<
     }
 }
 
-/// A live run's wait in the header's run line: "Waiting for your OK",
-/// "Waiting for your Commit", "Waiting for you".
-fn run_wait_words(what: &str) -> &'static str {
-    match what {
-        "commit" => "Waiting for your Commit",
-        "ask_to_run" => "Waiting for you",
-        _ => "Waiting for your OK",
-    }
-}
-
 /// "its write …" → "Its write …".
 fn capital(s: &str) -> String {
     let mut c = s.chars();
@@ -787,8 +791,6 @@ mod tests {
         assert_eq!(status_word(Some(AgentTone::Idle), None, None), "Idle");
         assert_eq!(status_word(Some(AgentTone::Left), Some("18:40".into()), None), "Left · frees at 18:40");
         assert_eq!(status_word(None, None, Some("18:42".into())), "Released at 18:42");
-        assert_eq!(run_wait_words("approval"), "Waiting for your OK");
-        assert_eq!(run_wait_words("commit"), "Waiting for your Commit");
     }
 
     #[test]

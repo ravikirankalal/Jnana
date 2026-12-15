@@ -348,8 +348,12 @@ pub struct TerminalTab {
     spool: Option<PathBuf>,
     /// Where relative paths resolve when no file is running.
     cwd: PathBuf,
-    /// A Production terminal restored at launch: waits for Connect.
+    /// A terminal restored at launch on a Production connection, or on one
+    /// that needs its password first: waits for Connect.
     held: bool,
+    /// Connect asked for the password: the terminal opens its connection
+    /// as soon as the hold is released (the connection connected).
+    open_on_release: bool,
     confirm: Option<PendingConfirm>,
     /// The last question's answer, with its block and how it was given.
     last_confirm: Option<(u64, ConfirmAnswer, ConfirmBy)>,
@@ -457,6 +461,9 @@ impl TerminalTab {
         let profile = registry.read(cx).profile(connection).cloned();
         let engine = profile.as_ref().map_or(Engine::DEFAULT, |p| p.engine);
         let production = profile.as_ref().is_some_and(is_production);
+        // Restored at launch on a connection that waits for its password:
+        // a click into the prompt must not connect before Connect.
+        let waits_for_password = restored && jnana_connections::password_prompt::needs_password(connection, cx);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("sql")
@@ -479,7 +486,11 @@ impl TerminalTab {
         if let Some(state) = saved.console.clone() {
             console.restore(state);
         }
-        let next_block = saved.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        // Past every id a restored block holds, its folded BEGIN and
+        // COMMIT / ROLLBACK included: a new block reusing a folded id
+        // resolved to the old block (QA build 10: c147's Begin read the
+        // 02:01 block, so its line split from its write's).
+        let next_block = saved.blocks.iter().flat_map(|b| std::iter::once(b.id).chain(b.folded.iter().copied())).max().unwrap_or(0) + 1;
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
             cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),
@@ -528,7 +539,8 @@ impl TerminalTab {
             running: None,
             spool: None,
             cwd,
-            held: restored && production,
+            held: restored && (production || waits_for_password),
+            open_on_release: false,
             confirm: None,
             last_confirm: None,
             put_back: None,
@@ -656,7 +668,8 @@ impl TerminalTab {
         self.running.is_some()
     }
 
-    /// A Production terminal restored at launch, waiting for Connect.
+    /// A terminal restored at launch (Production, or its connection needs
+    /// its password), waiting for Connect.
     pub fn is_held(&self) -> bool {
         self.held
     }
@@ -688,13 +701,38 @@ impl TerminalTab {
     pub fn release_hold(&mut self, cx: &mut Context<Self>) {
         if self.held {
             self.held = false;
+            // The user chose Connect and gave the password: open now.
+            if std::mem::take(&mut self.open_on_release) {
+                self.ensure_open(cx);
+            }
             cx.emit(TerminalEvent::StateChanged);
             cx.notify();
         }
     }
 
-    /// Connect, on a held Production terminal.
+    /// The password dialog Connect opened was closed without connecting
+    /// (Cancel, Esc): Connect is forgotten, so the terminal waits for focus
+    /// or Connect again instead of opening when the connection later
+    /// connects some other way.
+    pub fn forget_connect_choice(&mut self) {
+        self.open_on_release = false;
+    }
+
+    /// Whether the held terminal's connection waits for its password: its
+    /// Connect asks for it first.
+    pub(crate) fn held_for_password(&self, cx: &App) -> bool {
+        self.held && jnana_connections::password_prompt::needs_password(self.connection, cx)
+    }
+
+    /// Connect, on a held terminal. One whose connection needs its password
+    /// asks for it and stays held: the connection connecting releases it
+    /// (`release_hold`), and its own connection opens then.
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held_for_password(cx) {
+            self.open_on_release = true;
+            cx.emit(TerminalEvent::EnterPassword { connection: self.connection });
+            return;
+        }
         self.held = false;
         self.focus_prompt(window, cx);
         cx.emit(TerminalEvent::StateChanged);

@@ -17,6 +17,9 @@
 # A full `cargo build` (binary) runs only on request: touch .build/queue/full
 # Unit tests: touch .build/queue/tests (whole workspace; step ends only),
 # .build/queue/test-<crate> (one crate, per ticket). Live DB tests: touch .build/queue/live
+# The QA app (release-local, bundled and dev-signed as dist/Jnana.app):
+# echo <version> > .build/queue/release (empty: the workspace version + "-local");
+# its output goes to .build/release.log.
 set -u
 cd "$(dirname "$0")/.."
 # Portable across Linux (GNU) and macOS (BSD) tools.
@@ -47,14 +50,15 @@ while true; do
 
   # Rate limit plain checks: wait until MIN_GAP has passed since the last build
   # unless a full build or a test run was requested.
-  if ! ls "$B/queue" | grep -qE '^(full|tests|live|test-[a-z]+)$'; then
+  if ! ls "$B/queue" | grep -qE '^(full|release|tests|live|test-[a-z]+)$'; then
     while [ $(( $(date +%s) - last_build )) -lt "$MIN_GAP" ]; do
-      ls "$B/queue" | grep -qE '^(full|tests|live|test-[a-z]+)$' && break
+      ls "$B/queue" | grep -qE '^(full|release|tests|live|test-[a-z]+)$' && break
       sleep 3
     done
   fi
 
   owners=$(ls "$B/queue" | tr '\n' ' ')
+  release_version=$(cat "$B/queue/release" 2>/dev/null | tr -d '[:space:]')
   rm -f "$B"/queue/*
   start=$(date +%s)
   echo "running $(now_iso) for: $owners" > "$B/status"
@@ -81,6 +85,15 @@ while true; do
   #   test-<crate> -> tests of one crate (per-ticket runs; the full suite is for step ends)
   #   live  -> jnana-db live integration tests against the local servers
   extra=""; test_logs=""
+  # release -> the QA app: release-local profile for this Mac, bundled and
+  # signed by script/bundle-macos.sh into dist/Jnana.app (and its zip).
+  # Exact token: grep -w would also match owners such as "qa-release".
+  if [[ " $owners " == *" release "* ]]; then
+    v=${release_version:-$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-local}
+    t=$(uname -m | sed 's/arm64/aarch64/')-apple-darwin
+    { cargo build --profile release-local -p jnana --target "$t" && PROFILE=release-local script/bundle-macos.sh "$t" "$v"; } > "$B/release.log" 2>&1
+    extra="$extra release=$([ $? -eq 0 ] && echo ok || echo fail)"
+  fi
   if echo "$owners" | grep -qw tests; then
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --bins --tests --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
     extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"; test_logs="$test_logs $B/tests.log"

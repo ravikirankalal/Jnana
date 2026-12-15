@@ -60,18 +60,57 @@ const STEP: Rems = Rems(0.45);
 /// `seg.label`; its dots are `{id}-start`, `{id}-ring` (open) and
 /// `{id}-end`.
 pub fn piece(id: impl Into<SharedString>, seg: &TxnSeg, place: Place, cx: &App) -> AnyElement {
+    piece_carried(id, seg, place, false, false, false, cx)
+}
+
+/// The fading stretch where a transaction's line leaves one code run for a
+/// later one, or picks it up from an earlier one (phase 20 ST26, Option
+/// 2): four plain steps, as the prompt tail fades.
+const CARRY: Rems = Rems(1.8);
+
+/// [`piece`], for a row of the Agent panel whose transaction goes on in
+/// another code run (ST26): `carry_in` thins the line in from the row's
+/// top (the transaction began in an earlier run), `carry_out` thins it out
+/// at the row's foot (it ends in a later run). Neither has a dot there:
+/// dots say only where it began and where it ended. `lit`: a step of this
+/// transaction is selected (ST27), so every part of its line, in every run,
+/// is drawn in the full colour.
+pub fn piece_carried(id: impl Into<SharedString>, seg: &TxnSeg, place: Place, carry_in: bool, carry_out: bool, lit: bool, cx: &App) -> AnyElement {
     let id: SharedString = id.into();
     let full = ink(seg.tone, seg.failed, cx);
+    let thin_ink = |tone: LineTone, cx: &App| if lit { ink(tone, false, cx) } else { thin_ink(tone, cx) };
     let line_ink = if seg.write { full } else { thin_ink(seg.tone, cx) };
     let w = if seg.write { WIDE } else { THIN };
     // Hollow only while open and committable; a failed open span is red
     // and solid.
     let ring = seg.open && seg.start && seg.tone == LineTone::Open;
     let mut line = div().absolute().left(CENTRE - w * 0.5).w(w).bg(line_ink);
+    let step = CARRY * 0.25;
+    let fade = |from_top: bool| {
+        let o = if from_top { [0.2, 0.4, 0.6, 0.8] } else { [0.8, 0.6, 0.4, 0.2] };
+        o.into_iter().enumerate().map(move |(k, o)| {
+            let s = div().absolute().left(CENTRE - THIN * 0.5).w(THIN).h(step).bg(thin_ink(seg.tone, cx).opacity(o));
+            if from_top { s.top(step * k as f32) } else { s.bottom(step * (3 - k) as f32) }
+        })
+    };
+    let fade_in = (carry_in && !seg.start).then(|| fade(true)).into_iter().flatten();
+    let fade_out = (carry_out && !seg.end).then(|| fade(false)).into_iter().flatten();
     // A continuing piece starts over the hairline above it, so the line
     // never breaks (the 1 px hairline, as documented in DESIGN.md).
-    line = if seg.start { line.top(place.first_mid + if ring { HALF_DOT } else { Rems(0.) }) } else { line.top(px(-1.)) };
-    line = if seg.end { line.bottom(place.foot) } else { line.bottom_0() };
+    line = if seg.start {
+        line.top(place.first_mid + if ring { HALF_DOT } else { Rems(0.) })
+    } else if carry_in {
+        line.top(CARRY)
+    } else {
+        line.top(px(-1.))
+    };
+    line = if seg.end {
+        line.bottom(place.foot)
+    } else if carry_out {
+        line.bottom(CARRY)
+    } else {
+        line.bottom_0()
+    };
     let dot = |name: &str| {
         div()
             .id(SharedString::from(format!("{id}-{name}")))
@@ -88,6 +127,10 @@ pub fn piece(id: impl Into<SharedString>, seg: &TxnSeg, place: Place, cx: &App) 
     let end = seg.end.then(|| dot("end").bg(full).bottom(place.foot - HALF_DOT));
     div()
         .id(id.clone())
+        // An image with its words (TL14): a div without a role never
+        // reaches the accessibility tree, so its label said nothing (build
+        // 8 QA found no "transaction" there at all).
+        .role(gpui_kit::Role::Image)
         .test_support()
         .aria_label(SharedString::from(seg.label.clone()))
         .absolute()
@@ -96,8 +139,31 @@ pub fn piece(id: impl Into<SharedString>, seg: &TxnSeg, place: Place, cx: &App) 
         .bottom_0()
         .w(DOT + CENTRE)
         .child(line)
+        .children(fade_in)
+        .children(fade_out)
         .children(start)
         .children(end)
+        .into_any_element()
+}
+
+/// A code run head's stub of a transaction line (ST29): the thin line,
+/// 1.5 px in the transaction's colour, thinning in (`out` false: the run
+/// picks up a transaction an earlier run began) or out (`out`: it leaves
+/// one open for a later run). Sits before or after the head's icons.
+pub fn stub(id: impl Into<SharedString>, tone: LineTone, out: bool, label: String, cx: &App) -> AnyElement {
+    let c = thin_ink(tone, cx);
+    let o: [f32; 4] = if out { [1.0, 0.75, 0.5, 0.25] } else { [0.25, 0.5, 0.75, 1.0] };
+    div()
+        .id(id.into())
+        .role(gpui_kit::Role::Image)
+        .test_support()
+        .aria_label(SharedString::from(label))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .w(THIN)
+        .mx_1()
+        .children(o.into_iter().map(move |o| div().w(THIN).h(Rems(0.2)).bg(c.opacity(o))))
         .into_any_element()
 }
 
@@ -115,6 +181,7 @@ pub fn tail(id: impl Into<SharedString>, tone: LineTone, label: String, cx: &App
     let fade = [0.8, 0.6, 0.4, 0.2].into_iter().enumerate().map(move |(k, o)| stretch(SOLID + STEP * k as f32, STEP, o));
     div()
         .id(id.into())
+        .role(gpui_kit::Role::Image)
         .test_support()
         .aria_label(SharedString::from(label))
         .absolute()

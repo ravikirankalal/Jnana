@@ -29,19 +29,123 @@ use gpui_kit::{
     ScrollHandle, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
-/// The kit's `TabVariant::Tab` height at the default size (and so the tab
-/// bar's row): fixed pixels in the kit, not rems.
-pub const TAB_HEIGHT: Pixels = px(32.);
+/// The kit's `TabVariant::Tab` height at the large size (and so the tab
+/// bar's row): fixed pixels in the kit, not rems. Phase 21 (decision 9):
+/// large tabs in a 38 px title bar.
+pub const TAB_HEIGHT: Pixels = px(36.);
+
+/// The one bar's height (phase 21, decision 9): the title bar, which holds
+/// the tabs. Bar geometry, like the kit's own 34 px.
+pub const TITLE_BAR_HEIGHT: Pixels = px(38.);
+
+/// A tab's start inset before its kind icon (board PR anatomy).
+pub const TAB_INSET: Pixels = px(12.);
+
+/// A tab's kind icon (decision 9): 16 px, Lucide's 2-unit stroke on its
+/// 24-unit grid drawing 1.33 px.
+pub const TAB_ICON: Pixels = px(16.);
+
+/// The slot after the title for a tab's one state mark (decision 10):
+/// always this wide, so a mark appearing never moves the title.
+pub const TAB_STATE_SLOT: Pixels = px(16.);
+
+/// What a tab holds, for its kind icon's hue (decision 10, board KD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    Scratch,
+    Query,
+    /// A tab on a .sql file: the query's hue.
+    File,
+    Table,
+    Terminal,
+    History,
+}
+
+impl TabKind {
+    /// Its kind icon's colour: the kind's hue on the front tab, moved 18 %
+    /// toward the bar's colour on a back tab. Scratch and Result history
+    /// are ink.
+    pub fn hue(self, front: bool, cx: &App) -> Hsla {
+        use gpui_kit::component::Colorize as _;
+        let theme = cx.theme();
+        let hue = match self {
+            TabKind::Scratch | TabKind::History => theme.foreground,
+            TabKind::Query | TabKind::File => crate::Accent::TabQuery.color(cx),
+            TabKind::Table => crate::Accent::TabTable.color(cx),
+            TabKind::Terminal => crate::Accent::TabTerminal.color(cx),
+        };
+        // In Oklab: the kit's `mix` moves the hue by `factor` toward the
+        // other colour (the reverse of its lightness), so a back tab's icon
+        // took 82 % of the title bar's blue (build 11: queries lavender,
+        // tables teal).
+        if front { hue } else { hue.mix_oklab(theme.title_bar, 0.82) }
+    }
+}
+
+/// A tab's prefix: the inset, then `icon` (16 px), 8 px before the title.
+/// The kit pads the title's box by 16 px at the large size; the prefix's
+/// negative end margin takes 8 of them back.
+pub fn tab_prefix(icon: impl IntoElement) -> Div {
+    div().flex().items_center().flex_none().pl(TAB_INSET).mr(px(-8.)).child(icon)
+}
+
+/// A kind icon at [`TAB_ICON`] in its [`TabKind::hue`].
+pub fn tab_kind_icon(icon: impl Into<gpui_kit::component::Icon>, kind: TabKind, front: bool, cx: &App) -> gpui_kit::component::Icon {
+    // As the icon's own size, not only its style: the kit's icon-only tab
+    // (the pinned scratch tab) restyles its icon to 1 rem, 15 px; the
+    // icon's size is applied after that and wins.
+    icon.into().size(TAB_ICON).with_size(gpui_kit::component::Size::Size(TAB_ICON)).text_color(kind.hue(front, cx))
+}
+
+/// Every command icon in the title bar / tab bar row (decision 12, boards
+/// PR and KD): 16 px like the kind icons, so Lucide's 2-unit stroke draws
+/// the same 1.33 px.
+pub const BAR_ICON: Pixels = px(16.);
+/// The "+"'s ▾ beside it: 16 px like every icon in the row (the user's
+/// decision, 14 Dec 2026), in the kit's xsmall box (1.25 rem, 18.75 px).
+pub const BAR_CHEVRON: Pixels = px(16.);
+/// A tab's close ✕: 16 px like every icon in the row (the user's decision,
+/// 14 Dec 2026), in the kit's xsmall box.
+pub const TAB_CLOSE_ICON: Pixels = px(16.);
+
+/// A command in the title bar / tab bar row: ghost, the kit's small icon
+/// button's 24-unit hit box (1.5 rem, unchanged), its glyph at
+/// [`BAR_ICON`] (the kit sizes a button's icon to the button: 0.875 rem,
+/// 13 px at Jnana's 15 px rem, for small; 11 px for xsmall; a child icon
+/// keeps its own size). A button that had the xsmall hit box keeps it with
+/// `.size_5()`. The caller adds its label, tooltip, state and click as on
+/// any kit Button.
+pub fn bar_icon_button(id: impl Into<ElementId>, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    bar_glyph_button(id, icon.into().size(BAR_ICON)).size_6()
+}
+
+/// The "+"'s ▾: [`BAR_CHEVRON`] in the kit's xsmall hit box (1.25 rem).
+pub fn bar_chevron_button(id: impl Into<ElementId>, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    bar_glyph_button(id, icon.into().size(BAR_CHEVRON)).size_5()
+}
+
+/// A tab's close ✕: [`TAB_CLOSE_ICON`] in the kit's xsmall hit box.
+pub fn tab_close_button(button: Button, icon: impl Into<gpui_kit::component::Icon>) -> Button {
+    button.ghost().xsmall().child(icon.into().size(TAB_CLOSE_ICON)).size_5().p_0()
+}
+
+fn bar_glyph_button(id: impl Into<ElementId>, icon: gpui_kit::component::Icon) -> Button {
+    Button::new(id).ghost().small().child(icon).p_0()
+}
+
+/// The state slot after a tab's title, holding at most one mark.
+pub fn tab_state_slot(mark: Option<gpui_kit::AnyElement>) -> Div {
+    div().flex().flex_none().items_center().justify_center().w(TAB_STATE_SLOT).ml_1().children(mark)
+}
 
 /// The active tab's line: a documented hairline-class value, two device
 /// pixels per pixel at 2x.
 pub const ACTIVE_TAB_LINE: Pixels = px(2.);
 
-/// Tab labels in both strips: 12px at the 15px base (canvas 7.13), between
-/// the kit's text_sm (13.1px) and text_xs (11.25px). The kit's `Tab` sets
-/// text_sm on itself after any style we give it, so the label is drawn as a
-/// child ([`tab_label`]), not with `Tab::label`.
-pub const TAB_LABEL_SIZE: Rems = rems(0.8);
+/// Tab titles: 13px at the 15px base (phase 21, decision 9; 12px before).
+/// The kit's `Tab` sets text_sm on itself after any style we give it, so
+/// the label is drawn as a child ([`tab_label`]), not with `Tab::label`.
+pub const TAB_LABEL_SIZE: Rems = rems(13. / 15.);
 
 /// A tab's label as a child at [`TAB_LABEL_SIZE`], truncated with an
 /// ellipsis inside the tab's max width as the kit truncates its own label.

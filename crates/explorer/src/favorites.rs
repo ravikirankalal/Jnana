@@ -235,7 +235,7 @@ pub(crate) fn folder_item(
         let settled = !view.loading;
         hits.iter()
             .map(|&i| match presence(found[i], settled) {
-                Presence::Found(ix) => object_item(view, &objects[ix], ix, Place::Favorites, nodes),
+                Presence::Found(ix) => object_item(&objects[ix], ix, Place::Favorites, nodes),
                 state => {
                     let f = favorites[i];
                     let oid = model::favorite_id(&model::object_id(&[f.schema()], f.name()));
@@ -414,27 +414,9 @@ mod tests {
         assert!(matches!(nodes.get(&ids[0]), Some(Node::Object { index: 1, .. })));
         assert!(matches!(nodes.get(&ids[1]), Some(Node::Absent { missing: true, .. })));
         assert!(!nodes.contains_key(&model::object_id(&["shop"], "orders")));
-        assert_eq!(folder.children[0].children[0].id, model::placeholder_id(&ids[0]));
+        // Tables are leaves (phase 21b): nothing under a found favorite either.
+        assert!(folder.children[0].children.is_empty(), "a table has no columns in the tree");
         assert!(folder.children[1].children.is_empty(), "a missing favorite has nothing to open");
-
-        // Opened under Favorites only: its columns come from the cache the
-        // schema's row shares, with ids of their own.
-        view.expanded.insert(ids[0].clone());
-        let column = jnana_db::ColumnInfo {
-            name: "ID".into(),
-            data_type: "NUMBER".into(),
-            nullable: false,
-            primary_key: true,
-            foreign_key: false,
-            default: None,
-            bind_type: None,
-        };
-        view.columns.insert(model::object_id(&["shop"], "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
-        let mut nodes = HashMap::new();
-        let (folder, _) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
-        let col = &folder.children[0].children[0];
-        assert_eq!(col.id, model::favorite_id(&model::column_id(&["shop"], "orders", "ID")));
-        assert!(matches!(nodes.get(&col.id), Some(Node::Column { primary_key: true, .. })));
 
         // While loading nothing is flagged.
         view.loading = true;

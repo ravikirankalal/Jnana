@@ -242,11 +242,30 @@ def tile(size, t, radius, inset, mark_h, border=True):
     return svg(size, size, body)
 
 
+# Phase 21 app icon, direction A (canvas "Jnana phase 21: tabs", board AI,
+# chosen by the user on 14 Dec 2026): an ink tile, the rows in paper, the
+# found part in light lapis, the glyph at 64 % of the tile (1.32 x the old
+# 470), the Dock's soft shadow. One icon for both Docks.
+APP_ICON_A = dict(bg="#1E222B", ink="#EFEDE7", lit="#8EA9F5")
+
+
+def mac_icon_a(size=1024):
+    inset, radius, mark_h = 100, 185, 470 * 1.32
+    w = size - 2 * inset
+    shadow = ('<defs><filter id="dock" x="-10%" y="-10%" width="120%" height="125%">'
+              '<feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.28"/></filter></defs>')
+    body = shadow + (f'<rect x="{inset}" y="{inset}" width="{w}" height="{w}" rx="{radius}" '
+                     f'fill="{APP_ICON_A["bg"]}" filter="url(#dock)"/>')
+    body += mark(size / 2, size / 2 - size * 0.004, mark_h, APP_ICON_A["ink"], APP_ICON_A["lit"])
+    return svg(size, size, body)
+
+
 def build_icons():
-    # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%
+    # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%.
+    # Direction A, the same drawing for the light and the dark Dock.
     for t in THEMES:
         sfx = "" if t is LIGHT else "-dark"
-        write(f"icons/macos/jnana-macos{sfx}.svg", tile(1024, t, 185, 100, 470))
+        write(f"icons/macos/jnana-macos{sfx}.svg", mac_icon_a())
         for s in (16, 32, 64, 128, 256, 512, 1024):
             job(f"icons/macos/jnana-macos{sfx}.svg", f"icons/macos/png{sfx}/jnana-{s}.png", s, s)
     # Windows and Linux: full-canvas rounded square, ink tile by default (holds on light and dark taskbars)

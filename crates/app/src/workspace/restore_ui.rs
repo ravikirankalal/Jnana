@@ -77,7 +77,9 @@ impl Workspace {
         // What was open when Jnana quit, and what was closed before, is
         // remembered: each connection's tabs come back when it is opened
         // (14l).
+        let mut last_session = None;
         if let Some(file) = restore::load_file(cx) {
+            last_session = Some(file.session.clone());
             self.remembered = file.remembered_at_launch();
             // Drafts nothing remembers (a quit cut short, a crash) go: the
             // list first, then exactly those paths (connections' drafts
@@ -104,8 +106,57 @@ impl Workspace {
         if let Some(id) = started {
             connections.update(cx, |c, cx| c.disconnect(id, cx));
         }
-        // Relaunch always shows the start view (phase 11f): Jnana doesn't
-        // reopen connections by itself.
+        // Phase 21 (contract: restore after restart): the connections open
+        // at quit come back with their tabs and front tab, and the current
+        // one reconnects. This replaces 11f's start view for the current
+        // connection only: a Production one, or one whose password Jnana
+        // doesn't keep, waits for the header's Connect; the others wait,
+        // held, until they are switched to.
+        if let Some(session) = last_session.filter(|_| reopens_tabs(cx)) {
+            self.restore_at_launch(session, window, cx);
+        }
+    }
+
+    /// At launch: `session`'s connections and their tabs, held, in their
+    /// order; the one that was current in front, connecting unless it must
+    /// wait for a click.
+    fn restore_at_launch(&mut self, session: SavedSession, window: &mut Window, cx: &mut Context<Self>) {
+        let known: Vec<Uuid> = ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
+        for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
+            if !self.conns.open(saved.id) {
+                continue;
+            }
+            // What was remembered of it (its tabs, its front tab) comes back.
+            let Some(ix) = self.remembered.iter().position(|r| r.saved.id == saved.id) else {
+                self.ensure_scratch_tab(saved.id, true, window, cx);
+                continue;
+            };
+            let entry = self.remembered.remove(ix);
+            self.restore_connection(&entry.saved, entry.front, entry.ended, true, window, cx);
+        }
+        let Some(front) = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id()) else { return };
+        self.conns.activate(front);
+        let waits = is_production(front, cx) || jnana_connections::password_prompt::needs_password(front, cx);
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_active(front, cx);
+            if waits {
+                c.disconnect(front, cx);
+            }
+        });
+        if !waits {
+            self.release_held(front, cx);
+        }
+        self.sync_open_tables(cx);
+        // A terminal in front opens its connection when focused, and only a
+        // Production one is held by the terminal itself: one waiting for
+        // its password stays unfocused until the header's Connect asked.
+        if waits && !is_production(front, cx) && self.front_terminal().is_some() {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.focus_front(window, cx);
+        }
+        self.persist_session(cx);
+        cx.notify();
     }
 
     /// Opens `session`'s connections and tabs, held: nothing connects. The
@@ -124,7 +175,7 @@ impl Workspace {
             for entry in &dropped {
                 forget_entry_except(entry, saved, cx);
             }
-            self.restore_connection(saved, None, Ended::Quit, window, cx);
+            self.restore_connection(saved, None, Ended::Quit, false, window, cx);
         }
         let front = session.front.filter(|f| self.conns.position(*f).is_some()).or_else(|| self.conns.active_id());
         let Some(front) = front else { return };
@@ -151,7 +202,20 @@ impl Workspace {
     /// must be open. The one path for launch restore and for reopening a
     /// connection (14l). `front`: the tab to put in front, an index into
     /// `saved.tabs`. `ended`: how a transaction left open was rolled back.
-    pub(super) fn restore_connection(&mut self, saved: &SavedConnection, front: Option<usize>, ended: Ended, window: &mut Window, cx: &mut Context<Self>) {
+    /// `keep_drafts` (launch restore): an untitled tab's draft stays on
+    /// disk as that tab's until a durable replacement is written (the next
+    /// quit's draft, or closing its connection), so a crash before then
+    /// still brings the text back. Reopening a connection (14l) consumes
+    /// them as before.
+    pub(super) fn restore_connection(
+        &mut self,
+        saved: &SavedConnection,
+        front: Option<usize>,
+        ended: Ended,
+        keep_drafts: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = saved.id;
         let was_restoring = std::mem::replace(&mut self.restoring, true);
         self.held.insert(id);
@@ -176,8 +240,13 @@ impl Workspace {
                 // An untitled tab's text comes back in an untitled tab.
                 SavedTab::Draft(path) => match std::fs::read_to_string(path) {
                     Ok(text) => {
-                        restore::drafts::remove(path, cx);
+                        if !keep_drafts {
+                            restore::drafts::remove(path, cx);
+                        }
                         let query = cx.new(|cx| QueryTab::new(Some(id), text, false, window, cx));
+                        if keep_drafts {
+                            self.leave_drafts.insert(query.entity_id(), path.clone());
+                        }
                         Some(Made::Query(self.restore_query(id, query, window, cx)))
                     }
                     Err(_) => None,
@@ -278,7 +347,7 @@ impl Workspace {
             forget_entry(&entry, cx);
             return true;
         }
-        self.restore_connection(&entry.saved, entry.front, entry.ended, window, cx);
+        self.restore_connection(&entry.saved, entry.front, entry.ended, false, window, cx);
         if !is_production(id, cx) {
             self.release_held(id, cx);
         }

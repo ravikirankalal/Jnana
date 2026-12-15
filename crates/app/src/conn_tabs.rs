@@ -137,6 +137,8 @@ pub fn wrap_step(ix: usize, len: usize, forward: bool) -> Option<usize> {
 }
 
 impl<Q: PartialEq> ConnTabs<Q> {
+    /// Only the tests ask since phase 21 (the connection strip is gone).
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }

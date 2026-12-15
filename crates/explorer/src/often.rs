@@ -75,7 +75,7 @@ pub(crate) fn folder_item(
     };
     nodes.insert(id.clone(), Node::Often { meta: META.into() });
     let children: Vec<TreeItem> = if expanded {
-        hits.iter().map(|&(ix, uses)| object_item(view, &objects[ix], ix, Place::Often(uses), nodes)).collect()
+        hits.iter().map(|&(ix, uses)| object_item(&objects[ix], ix, Place::Often(uses), nodes)).collect()
     } else {
         vec![collapsed_child(&id)]
     };
