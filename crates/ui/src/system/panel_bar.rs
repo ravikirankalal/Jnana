@@ -203,7 +203,13 @@ impl RenderOnce for PanelBar {
                             .min_w_0()
                             .h_full()
                             .items_center()
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.update(cx, |f, cx| f.focus_panel(window, cx)))
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                focus.update(cx, |f, cx| f.focus_panel(window, cx));
+                                // A focusable ancestor (the workspace) would
+                                // take the focus next, on the same mouse down
+                                // (GPUI's track_focus listener): prevent it.
+                                window.prevent_default();
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{}-name", self.id)))
@@ -299,5 +305,50 @@ impl RenderOnce for PanelFilterField {
             })
             .on_action(move |_: &FocusPanelFilter, window, cx| on_find.update(cx, |f, cx| f.show(window, cx)))
             .child(Input::new(&input).id(self.id).with_size(self.size).prefix(prefix.text_color(muted)).when_some(clear, |field, clear| field.suffix(clear)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::system::harness;
+
+    /// QA 21b: a click on the bar's name keeps the focus in the panel (its
+    /// list), even under a focusable ancestor (the workspace), so ⌘F still
+    /// answers.
+    #[gpui_kit::test]
+    fn a_click_on_the_name_gives_the_list_the_focus(cx: &mut TestAppContext) {
+        type Parts = (Entity<PanelFilter>, FocusHandle, FocusHandle);
+        let parts: Rc<RefCell<Option<Parts>>> = Rc::default();
+        let made = parts.clone();
+        let window = harness::mount(cx, move |window, cx| {
+            let (filter, list, outer) = made
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    let input = cx.new(|cx| InputState::new(window, cx));
+                    let filter = cx.new(|cx| PanelFilter::new(input, window, cx));
+                    let list = cx.focus_handle();
+                    let to = list.clone();
+                    filter.update(cx, |f, _| f.return_focus_to(to));
+                    (filter, list, cx.focus_handle())
+                })
+                .clone();
+            div()
+                .id("outer")
+                .track_focus(&outer)
+                .size_full()
+                .child(PanelBar::new("bar", "Scripts", &filter))
+                .child(div().id("list").track_focus(&list).h_8())
+                .into_any_element()
+        });
+        let list = parts.borrow().as_ref().map(|p| p.1.clone()).expect("drawn once");
+        harness::act(cx, window, |window, cx| window.click("bar-name", cx));
+        harness::look(cx, window, |window, _| assert!(list.is_focused(window), "the list has the focus"));
     }
 }
