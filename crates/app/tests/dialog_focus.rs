@@ -25,10 +25,11 @@ fn preferences_with_a_field_gone(ui: &Ui, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Keys a user might press behind the dialog: words, Return, ⌘↵, ⌘⇧↵.
+/// Keys a user might press behind the dialog: words, ⌘↵, ⌘⇧↵. (Not
+/// Return: in a kit dialog it is Confirm, which closes Preferences like
+/// Done; after that the tab rightly takes keys again.)
 fn type_and_run(ui: &Ui, cx: &mut TestAppContext) {
     ui.type_text(cx, "zz");
-    ui.press(cx, "enter");
     ui.press(cx, "secondary-enter");
     ui.press(cx, "secondary-shift-enter");
     cx.run_until_parked();

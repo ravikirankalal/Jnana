@@ -3473,6 +3473,12 @@ fn short_version(version: &str) -> String {
 /// nothing behind it may take focus (no typing or running behind
 /// Preferences or a confirmation).
 pub(crate) fn overlay_open(window: &mut Window, cx: &mut App) -> bool {
+    // While the window is being built (Workspace::new restoring the session
+    // calls focus_front) the kit's root isn't there yet: nothing is open,
+    // and asking would panic.
+    if window.root::<gpui_kit::base::Root>().flatten().is_none() {
+        return false;
+    }
     window.has_active_dialog(cx) || window.has_active_sheet(cx)
 }
 
