@@ -41,7 +41,7 @@ update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 
 | # | Who | Statement (name) | Expect |
 |---|---|---|---|
 | C1 | Agent | `select * from jnana_tt order by id;` ("Test rows") | Runs at once, no card; name and reason above the query |
-| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → one block with `COMMIT;  -- committed by Jnana · Autocommit · time` faded; ✓ Autocommitted; strip says "Autocommit" |
+| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → ✓ Autocommitted; strip says "Autocommit". With your Autocommit unticked, Jnana adds `COMMIT;  -- committed by Jnana · Autocommit · time`, faded, in one block; ticked, the session commits by itself and no COMMIT line shows (Jnana sent none) |
 | C3 | Agent | same as C2 ("Bump row 1") | Deny → struck-through block, "Not run" margin, name kept, red "you chose Deny"; the agent hears `declined` |
 | C4 | Agent | `delete from jnana_tt where id = 99;` ("Delete nothing") | Red Delete card |
 | C5 | Agent | `create table jnana_tt_tmp (id int);` ("Temp table") | Violet Schema change card (Deny it) |
@@ -58,7 +58,7 @@ update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 
 |---|---|---|---|
 | D1 | You | Autocommit unticked, `update jnana_tt set amount = amount + 1 where id = 2;` | No bar yet (only the margin's tag and counts) |
 | D2 | Agent | `update jnana_tt set amount = amount + 1 where id = 3;` ("Bump row 3") | No card. The Commit bar appears (an agent waits): "Qa19Bot is waiting for your Commit or Roll back · Bump row 3", Roll back with its timer, Commit. The agent's paused answer: `waits_for: user_transaction` |
-| D3 | Agent | a read while D2 waits | Runs at once, In transaction |
+| D3 | Agent | a read while D2 waits, sent as a plain `run` (not inside the waiting code run, and not as a second code run, which is refused `busy`) | Runs at once, In transaction. Inside the same code run it waits its turn: a run's steps go one at a time |
 | D4 | You | Commit | Your blocks Committed; then the agent's card comes (Allow or Deny) |
 | D5 | Repeat D1–D2, then Roll back | | Your write Rolled back; the agent's card comes |
 | D6 | Repeat D1–D2 with Always allow edits on | Commit | The agent's write runs at once after your Commit, no card |
@@ -255,7 +255,7 @@ Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST (A, B, C1, E
 | B8 | ✓ |
 | B9 | ✓ "rolls back in 0:52" at 4 min 8 s; at 16:33:48 `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 16:33:48` joined the write, output `UPDATE 1` / `ROLLBACK` |
 | C1 | ✓ ran at once, name and reason kept (answer only; the screen had locked) |
-| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". ✗ (or by design?) with your Autocommit ticked the faded `COMMIT;  -- committed by Jnana · Autocommit` line doesn't show; with it unticked it does (D6) |
+| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". with your Autocommit ticked no COMMIT line shows, by design (the session commits by itself; `approval.rs` `jnana_commits`); unticked, it does (D6). The row now says so |
 | C3 | ✓ first time: struck through, "Not run · you chose Deny · 18:40", name kept; the agent heard `declined` with `not_run` |
 | C4 | ✓ red Delete card; Allow → `DELETE 0` |
 | C5 | ✓ violet Schema change card; Deny → `declined`, no table created |
@@ -267,7 +267,7 @@ Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST (A, B, C1, E
 | C11 | ✓ refused, `transaction_open` |
 | D1 | ✓ no bar, Uncommitted, margin `txn 1` |
 | D2 | ✓ no card; bar "Qa21Bot is waiting for your Commit or Roll back · Bump row 3", Roll back with its timer, Commit; `waits_for: "user_transaction"`. Nit: the status bar says "waiting for your OK" |
-| D3 | as Run 2 found, by design: a second code run is refused (`busy`), and a read in the same run waits its turn behind the held write (it ran right after the write resolved). The row needs rewording |
+| D3 | by design, as Run 2 found: a second code run is refused (`busy`), and a read in the same run waits its turn behind the held write (it ran right after the write resolved). The row now says so |
 | D4 | ✓ `COMMIT;  -- your Commit · 18:44:51` joined; then the agent's Edit card (Deny) |
 | D5 | ✓ `ROLLBACK;  -- your Roll back · 18:45:29`, Rolled back; then the card |
 | D6 | ✓ with Always allow edits, after Commit the held write ran at once, `COMMIT;  -- committed by Jnana · Autocommit · 18:46:14` |
