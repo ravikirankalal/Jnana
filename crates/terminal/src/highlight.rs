@@ -63,6 +63,35 @@ pub fn variables(sql: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// The words of each transaction-control statement alone on a line
+/// (`commit;`, `ROLLBACK WORK;`, `begin;`, `start transaction;`, `end;`,
+/// a `-- who · when` comment after it allowed). The grammar reads COMMIT
+/// and ROLLBACK only as the end of a BEGIN … block: an end of a
+/// transaction begun earlier (Autocommit off, then the end joined to the
+/// write's block, QA Run 5 C10) would otherwise be drawn plain while the
+/// same end after a BEGIN is a keyword (C8). Laid over in the keyword
+/// style, both read alike.
+pub fn txn_control_words(sql: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in sql.split('\n') {
+        let code = line.split("--").next().unwrap_or_default().trim_end();
+        let code = code.strip_suffix(';').unwrap_or(code);
+        let words: Vec<(usize, &str)> = code.split_ascii_whitespace().map(|w| (w.as_ptr() as usize - line.as_ptr() as usize, w)).collect();
+        let upper: Vec<String> = words.iter().map(|(_, w)| w.to_ascii_uppercase()).collect();
+        let upper: Vec<&str> = upper.iter().map(String::as_str).collect();
+        let control = matches!(
+            upper.as_slice(),
+            ["COMMIT" | "ROLLBACK" | "BEGIN" | "END"] | ["COMMIT" | "ROLLBACK" | "BEGIN" | "END", "WORK" | "TRANSACTION"] | ["START", "TRANSACTION"]
+        );
+        if control {
+            out.extend(words.iter().map(|(at, w)| start + at..start + at + w.len()));
+        }
+        start += line.len() + 1;
+    }
+    out
+}
+
 /// The double-quoted identifiers in `sql` (`"Customer Id"`), which the
 /// grammar reads as literals and colours by guesswork: they stay in ink
 /// (Phase 18 QA T10). MySQL's `"x"` is a string and keeps its colour.
@@ -189,6 +218,15 @@ mod tests {
         assert_eq!(texts("select :'name', :\"tbl\", :1"), [":'name'", ":\"tbl\"", ":1"]);
         assert_eq!(texts("select '1'::int, ':nope', a && b -- :not"), Vec::<&str>::new());
         assert_eq!(texts("x := 1; select &cid from dual"), ["&cid"]);
+    }
+
+    #[test]
+    fn a_transaction_end_alone_on_its_line_is_found() {
+        let words = |sql: &str| txn_control_words(sql).into_iter().map(|r| sql[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(words("update t set a = 1 where id = 1;\ncommit;  -- sent by Qa21Bot · 18:43:13"), ["commit"]);
+        assert_eq!(words("begin;\nupdate t set a = 1;\nCOMMIT;"), ["begin", "COMMIT"]);
+        assert_eq!(words("  rollback work;\nstart transaction;"), ["rollback", "work", "start", "transaction"]);
+        assert_eq!(words("select commit from t;\n-- commit;\ncommit_log;"), Vec::<String>::new(), "a column, a comment, a name");
     }
 
     #[test]

@@ -281,6 +281,13 @@ fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> SqlSt
     let mut highlighter = SyntaxHighlighter::new("sql");
     highlighter.update(None, &rope, None);
     let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+    // QA Run 5 C8/C10: a COMMIT or ROLLBACK without its BEGIN in the same
+    // text (a joined end after Autocommit off) is a keyword too, drawn as
+    // the grammar draws one after a BEGIN.
+    let base = match theme.highlight_theme.style("keyword") {
+        Some(keyword) => highlight::overlay(&base, &highlight::txn_control_words(sql), keyword),
+        None => base,
+    };
     // Phase 18 QA T10: every double-quoted identifier in ink.
     let ink = HighlightStyle { color: Some(theme.foreground), ..Default::default() };
     let base = highlight::overlay(&base, &highlight::quoted_idents(sql, engine), ink);
@@ -2604,6 +2611,31 @@ mod ui_tests {
     use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
     use crate::tab::collab::Ask;
     use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+
+    /// QA Run 5 C8/C10: the agent's joined `commit;` is drawn in the same
+    /// keyword style whether its transaction began in the block (`begin;`
+    /// … `commit;`) or earlier (Autocommit off, then `update …;` and the
+    /// joined `commit;  -- sent by …`).
+    #[gpui_kit::test]
+    fn a_joined_end_is_a_keyword_with_or_without_its_begin(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+        cx.update(|cx| gpui_kit::init(cx));
+        let style_at = |styles: &super::SqlStyles, at: usize| styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| s.clone());
+        let with_begin = "begin;\nupdate orders set status = 'paid' where id = 7;\ncommit;  -- sent by Qa21Bot · 18:40:02";
+        let without = "update orders set status = 'paid' where id = 7;\ncommit;  -- sent by Qa21Bot · 18:43:13";
+        cx.update(|cx| {
+            let theme = cx.theme();
+            let keyword = theme.highlight_theme.style("keyword").expect("the theme styles keywords");
+            let c8 = super::statement_styles(with_begin, jnana_db::Engine::Postgres, theme);
+            let c10 = super::statement_styles(without, jnana_db::Engine::Postgres, theme);
+            let c8_commit = with_begin.rfind("commit").expect("commit");
+            let c10_commit = without.find("commit").expect("commit");
+            assert_eq!(style_at(&c8, 0), Some(keyword), "C8: begin; is a keyword");
+            assert_eq!(style_at(&c8, c8_commit), Some(keyword), "C8: its commit; is a keyword");
+            assert_eq!(style_at(&c10, c10_commit), Some(keyword), "C10: the joined commit; is a keyword too, not plain");
+            assert_eq!(style_at(&c10, c10_commit), style_at(&c8, c8_commit), "the same either way");
+        });
+    }
 
     /// Live QA (12 Dec): "begin;" and its UPDATE are two rows; the Commit
     /// bar sits under the UPDATE (the transaction's last row), not BEGIN.
