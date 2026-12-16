@@ -62,4 +62,6 @@ Known gaps: right-click context menus don't hold agents (the kit has no open/clo
 - The docked panel has no shadow (the kit has no upward shadow token); it has a hairline top edge.
 - Phase 21 gaps found in QA, for the user to decide by mockup: no unseen-run mark on the scratch tab, and no scanning mark on the connection switcher's "+".
 
-**Not tested**: Oracle (docker was down); the refused and held states live (covered by headless tests only).
+**Tested**: the workspace test suite passes; the live suite passes 42 of 42 on Postgres, MariaDB and Oracle FREEPDB1; QA covered Postgres and MariaDB in dark and light and smoke-tested Oracle in both (screenshots in `docs/screenshots/qa-phase22/`).
+
+**Not tested live**: the refused and held states and the ⌘↵/⌘F guard behind an agent's prompt (they need an approval to produce; headless tests cover them). Skipped live checks that need grants or seeds the local test user lacks: the MariaDB and Oracle `lab` fetch timing, `live_console_mysql_without_process`, Oracle kill and cancel.
