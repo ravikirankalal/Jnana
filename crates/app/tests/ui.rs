@@ -733,6 +733,26 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     assert!(ui.run_requests(cx, &query).is_empty());
 }
 
+/// Phase 22 (TT3): Open as query, at the path row's end, opens the table
+/// query in a new query tab on the same connection, not run; the table tab
+/// stays as it was.
+#[gpui_kit::test]
+fn open_as_query_opens_the_table_query_in_a_query_tab_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let table = ui.open_table(cx, "public", "orders");
+    let sql = table_query(cx, &table);
+    ui.look(cx, |w, _| assert_eq!(w.find("open-as-query").label(), Some("Open as query, the table query in a new query tab, not run")));
+    ui.click(cx, "open-as-query");
+    let query = ui.front(cx);
+    assert_ne!(query, table);
+    query.read_with(cx, |t, cx| {
+        assert!(!t.is_table_tab());
+        assert_eq!(t.sql(cx), sql, "the table query, as the table tab runs it");
+    });
+    assert!(ui.run_requests(cx, &query).is_empty(), "not run");
+    assert_eq!(ui.run_requests(cx, &table).len(), 1, "the table tab ran only when it opened");
+}
+
 /// Phase 22: a table tab has no editor, so its path row has no Run file or
 /// Explain; the query tab bar keeps the inspector toggle.
 #[gpui_kit::test]

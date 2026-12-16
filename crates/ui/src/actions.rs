@@ -90,6 +90,8 @@ actions!(
         /// tab, not run (the path row, the palette, the tab menus). No key.
         /// The workspace handles it; a no-op unless a table tab is in front.
         OpenAsQuery,
+        // A table tab's docked panel (its Activity): Esc from inside it.
+        CloseDockedPanel,
         /// Phase 21b: open the left panel's filter and focus it (⌘F with
         /// focus in Connections, Database, Scripts or the Agent panel; in
         /// the open field, selects its text). The panel answers.
@@ -218,6 +220,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-f", Box::new(FindInResults), Some(TABLE_CONTEXT), cx),
         key_binding(&format!("{VIEW_KEYS}-["), Box::new(PreviousView), Some(TABLE_CONTEXT), cx),
         key_binding(&format!("{VIEW_KEYS}-]"), Box::new(NextView), Some(TABLE_CONTEXT), cx),
+        // Esc closes a docked panel only from inside it (DS22 decision 4);
+        // in the grid it still cancels the running query.
+        key_binding("escape", Box::new(CloseDockedPanel), Some(crate::DOCKED_CONTEXT), cx),
         // ⌘E is the Statements dialog and ⌘⇧E the Scripts view (phase 2), so
         // Explain moved to ⌥⌘E and Explain analyze to ⌥⌘⇧E.
         key_binding("secondary-e", Box::new(OpenStatements), Some(QUERY_CONTEXT), cx),

@@ -61,7 +61,7 @@ use jnana_ui::actions::{
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
     ShowAgentActivity, ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit, NewTableTab, OpenSwitcher,
 };
-use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, IconButton, PaneLayout, Shortcut};
 use uuid::Uuid;
 
 use jnana_explorer::{Explorer, Inspector};
@@ -107,6 +107,9 @@ pub enum ShellCommand {
     /// Names the query tab in front (F2).
     RenameTab,
     DuplicateTab,
+    /// A table tab's table query in a new query tab, not run (phase 22; it
+    /// takes Duplicate's place in a table tab's menus).
+    OpenAsQuery,
     CopySql,
     /// Closes every query tab of the connection in front but the front one.
     CloseOtherTabs,
@@ -1406,6 +1409,7 @@ impl Workspace {
                     self.duplicate_tab(&tab, window, cx);
                 }
             }
+            ShellCommand::OpenAsQuery => self.open_as_query(window, cx),
             ShellCommand::CopySql => {
                 if let Some(tab) = self.active_tab() {
                     cx.write_to_clipboard(ClipboardItem::new_string(tab.read(cx).sql(cx)));
@@ -2382,7 +2386,7 @@ impl Workspace {
     /// part brightest; the schema opens a menu that switches the session's
     /// schema. The editor's tools (Format SQL, Word wrap, Find), then
     /// Cancel, Explain and Run sit at the row's right end.
-    fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_location(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
         let connections = ConnectionRegistry::global(cx).read(cx);
@@ -2486,7 +2490,75 @@ impl Workspace {
             let tab = tab.read(cx);
             (tab.is_word_wrap(), tab.is_find_open(cx))
         };
-        let tools = h_flex()
+        // Phase 22 (TT3): a table tab has no editor, so no editor tools or
+        // Run file; its row ends with the tab's own actions (run time, Edit,
+        // Raw, Copy ▾, Export…), a divider, then Open as query.
+        let tools = if tab.read(cx).is_table_tab() {
+            let actions = tab.update(cx, |tab, cx| tab.render_path_actions(window, cx));
+            let has_actions = actions.is_some();
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .children(actions)
+                // 1px: the hairline between the tab's actions and Open as query.
+                .when(has_actions, |row| row.child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border)))
+                .child(
+                    IconButton::in_bar("open-as-query", AppIcon::Query, "Open as query")
+                        .hue(jnana_ui::Accent::TabQuery)
+                        .tooltip("Open as query · the table query in a new query tab, not run")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_as_query(window, cx))),
+                )
+        } else {
+            self.render_editor_tools(wrap, finding, &theme, cx)
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .h(jnana_ui::BAR_HEIGHT)
+                .pl_3()
+                .pr_1p5()
+                .gap_3()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(path)
+                // A quiet word for a read-only connection, the reason on hover.
+                .children(read_only.map(|reason| {
+                    div()
+                        .id("path-read-only")
+                        .test_support()
+                        .aria_label("Read-only")
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Read-only")
+                        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                }))
+                .child(tools)
+                .into_any_element(),
+        )
+    }
+
+    /// Open as query (phase 22): the table tab in front's table query in a
+    /// new query tab on its connection, not run. A no-op unless a table tab
+    /// is in front.
+    pub fn open_as_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab().cloned() else { return };
+        let (sql, connection) = {
+            let tab = tab.read(cx);
+            (tab.table_query_sql(), tab.connection(cx))
+        };
+        let (Some(sql), Some(connection)) = (sql, connection) else { return };
+        self.open_sql_on(connection, sql.to_string(), false, window, cx);
+    }
+
+    /// A query tab's editor tools in the path row: Format SQL, Word wrap,
+    /// Find, then the run commands.
+    fn render_editor_tools(&self, wrap: bool, finding: bool, theme: &gpui_kit::component::Theme, cx: &mut Context<Self>) -> gpui_kit::Div {
+        h_flex()
             .flex_none()
             .gap_0p5()
             .child(
@@ -2521,35 +2593,7 @@ impl Workspace {
             )
             // 1px: the hairline divider between the editor's tools and the run commands.
             .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border))
-            .child(self.render_run_commands(cx));
-        Some(
-            h_flex()
-                .flex_none()
-                .h(jnana_ui::BAR_HEIGHT)
-                .pl_3()
-                .pr_1p5()
-                .gap_3()
-                .items_center()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(path)
-                // A quiet word for a read-only connection, the reason on hover.
-                .children(read_only.map(|reason| {
-                    div()
-                        .id("path-read-only")
-                        .test_support()
-                        .aria_label("Read-only")
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Read-only")
-                        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
-                }))
-                .child(tools)
-                .into_any_element(),
-        )
+            .child(self.render_run_commands(cx))
     }
 
     fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2608,7 +2652,7 @@ impl Workspace {
             .relative()
             .size_full()
             .min_w_0()
-            .children(self.render_location(cx))
+            .children(self.render_location(window, cx))
             .children(self.render_apply_notice(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(restore_card);
@@ -3408,9 +3452,14 @@ fn query_tab_menu(
             _ = ws.update(cx, |ws, cx| ws.run_command(command, window, cx));
         })
     };
-    let menu = menu
-        .item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(scratch))
-        .item(command("Duplicate", ShellCommand::DuplicateTab));
+    // Phase 22: a table tab offers Open as query where a query tab has
+    // Duplicate (a table tab is never duplicated).
+    let second = if tab.read(cx).is_table_tab() {
+        command("Open as query", ShellCommand::OpenAsQuery).icon(Icon::new(AppIcon::Query).text_color(jnana_ui::Accent::TabQuery.color(cx)))
+    } else {
+        command("Duplicate", ShellCommand::DuplicateTab)
+    };
+    let menu = menu.item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(scratch)).item(second);
     let menu = if others.is_empty() || scratch {
         menu.item(PopupMenuItem::new("Move to connection").disabled(true))
     } else {
@@ -3648,6 +3697,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ReopenClosedTab, window, cx| {
                 this.run_command(ShellCommand::ReopenClosedTab, window, cx)
             }))
+            // Phase 22: the palette's Open as query (table tabs only).
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::OpenAsQuery, window, cx| this.open_as_query(window, cx)))
             .on_action(cx.listener(|this, action: &jnana_ui::actions::SwitchToConnection, window, cx| {
                 this.switch_to_connection_n(action.0, window, cx)
             }))

@@ -37,6 +37,7 @@ pub struct RevealLabel {
     label: SharedString,
     out: bool,
     strong: bool,
+    hue: Option<crate::Accent>,
 }
 
 /// What the label showed last frame, so a change starts a new animation.
@@ -48,7 +49,14 @@ struct Shown {
 
 impl RevealLabel {
     pub fn new(id: impl Into<ElementId>, icon: AppIcon, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), icon, label: label.into(), out: false, strong: false }
+        Self { id: id.into(), icon, label: label.into(), out: false, strong: false, hue: None }
+    }
+
+    /// The icon in a kind hue (Open as query's query magenta); the label
+    /// keeps the button's colour.
+    pub fn hue(mut self, hue: Option<crate::Accent>) -> Self {
+        self.hue = hue;
+        self
     }
 
     /// Whether the label is out (hover or focus).
@@ -97,7 +105,12 @@ impl RenderOnce for RevealLabel {
             }
             s.turns
         });
-        let base = h_flex().h_full().items_center().justify_center().child(Icon::new(self.icon).with_size(rems(ICON_SIZE).to_pixels(window.rem_size())));
+        let icon = Icon::new(self.icon).with_size(rems(ICON_SIZE).to_pixels(window.rem_size()));
+        let icon = match self.hue {
+            Some(hue) => icon.text_color(hue.color(cx)),
+            None => icon,
+        };
+        let base = h_flex().h_full().items_center().justify_center().child(icon);
         let label = self.label.clone();
         let out = self.out;
         // Still: reduced motion, or nothing has changed since it was drawn.

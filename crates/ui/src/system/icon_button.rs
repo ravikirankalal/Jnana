@@ -73,6 +73,7 @@ pub struct IconButton {
     count: Option<usize>,
     tip: Option<SharedString>,
     menu: Option<(Anchor, MenuItems)>,
+    hue: Option<crate::Accent>,
 }
 
 impl IconButton {
@@ -96,7 +97,15 @@ impl IconButton {
             count: None,
             tip: None,
             menu: None,
+            hue: None,
         }
+    }
+
+    /// A bar button whose icon carries a kind hue (Open as query: the query
+    /// tab's magenta), the same cue as the tab's own icon.
+    pub fn hue(mut self, hue: crate::Accent) -> Self {
+        self.hue = Some(hue);
+        self
     }
 
     /// The narrow ▾ that sits hard against a bar button and opens its other
@@ -259,7 +268,7 @@ impl IconButton {
                 .ml(rems(-0.25))
                 .child(Icon::new(self.icon).text_color(muted).with_size(rems(0.75).to_pixels(window.rem_size())))
         } else {
-            let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary);
+            let reveal = RevealLabel::new(ElementId::Name(id.clone()), self.icon, self.label.clone()).out(out).strong(self.primary).hue(self.hue);
             button.min_w(rems(1.5)).child(reveal)
         };
         let button = button

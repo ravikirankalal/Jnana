@@ -23,6 +23,7 @@ mod confirm_popover;
 mod count_badge;
 mod disclosure;
 mod divider;
+mod docked_panel;
 mod empty_state;
 mod event_row;
 mod fact_list;
@@ -47,6 +48,8 @@ mod status_dot;
 mod status_header;
 mod step_rail;
 mod tone;
+mod value_row;
+mod view_row;
 
 use std::rc::Rc;
 
@@ -67,6 +70,7 @@ pub use run_head::RunHead;
 pub use run_mark::RunMark;
 pub use step_rail::{RAIL_SLOTS, RunBand, SLOT_SECS, StepRail};
 pub use divider::divider;
+pub use docked_panel::{DOCKED_CONTEXT, DOCKED_DEFAULT, DOCKED_MIN, DockedPanel, DockedSplit, docked_split};
 pub use empty_state::EmptyState;
 pub use event_row::{EventRow, RunPart};
 pub use fact_list::FactList;
@@ -84,6 +88,8 @@ pub use state_mark::{MarkKind, MarkShape, StateMark, tabular_figures};
 pub use status_dot::StatusDot;
 pub use status_header::StatusHeader;
 pub use tone::Tone;
+pub use value_row::{ValueFooter, ValueRow, ValueState};
+pub use view_row::{NO_OTHER_VIEWS, ViewRow, ViewsFooter, ViewsHeading};
 
 /// A click handler as the components keep it.
 pub(crate) type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

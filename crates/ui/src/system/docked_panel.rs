@@ -1,0 +1,288 @@
+//! DockedPanel: a table tab's own Activity, docked at the grid's bottom
+//! edge above the paging line (phase 22, DS22 part 5, TT11).
+//!
+//! [`DockedSplit`] lays the grid and the panel out as the kit's vertical
+//! split (decision 1: the grid ends at the panel's top edge, so no row or
+//! scrollbar hides behind it). The panel is a hairline edge, a 6 px grip
+//! row (the drag target, and a focus stop: ↑ ↓ resize by 8 px, ⇧ by 32,
+//! Home and End to the largest and smallest), a 28 px header (title, its
+//! context, "Esc closes", ×) and the body the caller gives it.
+//!
+//! Esc closes it only when focus is inside it ([`DOCKED_CONTEXT`]); the
+//! caller's `on_close` returns focus to the toggle. Its height is
+//! [`PaneLayout::docked_height`], the same in every table tab.
+
+use std::rc::Rc;
+
+use gpui_kit::component::resizable::{ResizableState, resizable_panel, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
+};
+
+use super::{IconButton, words};
+use crate::AppIcon;
+use crate::actions::CloseDockedPanel;
+use crate::layout::PaneLayout;
+
+/// The key context inside a docked panel: Esc closes it from here.
+pub const DOCKED_CONTEXT: &str = "DockedPanel";
+
+/// The panel's height when none is remembered.
+pub const DOCKED_DEFAULT: Pixels = px(172.);
+/// The least height: the header and two rows.
+pub const DOCKED_MIN: Pixels = px(94.);
+/// What the grid always keeps above the panel: its header and three rows.
+const GRID_KEEPS: Pixels = px(136.);
+/// One ↑ or ↓ on the grip, and with ⇧.
+const STEP: Pixels = px(8.);
+const STEP_BIG: Pixels = px(32.);
+
+type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The panel itself: what [`DockedSplit::panel`] docks under the grid.
+pub struct DockedPanel {
+    id: SharedString,
+    title: SharedString,
+    context: Option<SharedString>,
+    focus: Option<FocusHandle>,
+    on_close: Option<OnClose>,
+    body: Option<AnyElement>,
+}
+
+impl DockedPanel {
+    /// `title` is what the panel holds ("Activity").
+    pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), title: title.into(), context: None, focus: None, on_close: None, body: None }
+    }
+
+    /// Whose it is, after the title in muted ("this tab · lab.cart_lines").
+    pub fn context(mut self, context: impl Into<SharedString>) -> Self {
+        self.context = Some(context.into());
+        self
+    }
+
+    /// The panel's own focus (the caller's, so it can tell focus is inside).
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// × or Esc from inside: close it and return focus to the toggle.
+    pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(on_close));
+        self
+    }
+
+    /// What it shows (the tab's Activity pane).
+    pub fn child(mut self, body: impl IntoElement) -> Self {
+        self.body = Some(body.into_any_element());
+        self
+    }
+}
+
+/// The grid with the panel docked under it, or the grid alone.
+#[derive(IntoElement)]
+pub struct DockedSplit {
+    id: SharedString,
+    grid: AnyElement,
+    panel: Option<DockedPanel>,
+}
+
+/// The grid, and under it `panel` while it is open.
+pub fn docked_split(id: impl Into<SharedString>, grid: impl IntoElement) -> DockedSplit {
+    DockedSplit { id: id.into(), grid: grid.into_any_element(), panel: None }
+}
+
+impl DockedSplit {
+    /// The docked panel, while it is open (`None`: the grid runs to the
+    /// paging line).
+    pub fn panel(mut self, panel: Option<DockedPanel>) -> Self {
+        self.panel = panel;
+        self
+    }
+}
+
+/// The height the grip's keys give: ↑ grows the panel, ↓ shrinks it; Home
+/// and End go to the largest and smallest.
+fn keyed_height(key: &str, shift: bool, now: Pixels, most: Pixels) -> Option<Pixels> {
+    let step = if shift { STEP_BIG } else { STEP };
+    let next = match key {
+        "up" => now + step,
+        "down" => now - step,
+        "home" => most,
+        "end" => DOCKED_MIN,
+        _ => return None,
+    };
+    Some(next.clamp(DOCKED_MIN, most.max(DOCKED_MIN)))
+}
+
+impl RenderOnce for DockedSplit {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(panel) = self.panel else {
+            return div().size_full().min_h_0().child(self.grid).into_any_element();
+        };
+        let state: Entity<ResizableState> =
+            window.use_keyed_state(gpui_kit::ElementId::Name(format!("{}-split", self.id).into()), cx, |_, _| ResizableState::default());
+        let height = PaneLayout::global(cx).docked_height().unwrap_or(DOCKED_DEFAULT).max(DOCKED_MIN);
+        let body = render_panel(panel, &state, window, cx);
+        v_resizable(SharedString::from(format!("{}-split-group", self.id)))
+            .with_state(&state)
+            .on_resize(|state, _, cx| {
+                if let Some(height) = state.read(cx).sizes().get(1).copied() {
+                    PaneLayout::update(cx, |layout| layout.set_docked_height(height));
+                }
+            })
+            .child(resizable_panel().size_range(GRID_KEEPS..Pixels::MAX).child(self.grid))
+            .child(resizable_panel().size(height).size_range(DOCKED_MIN..Pixels::MAX).fixed().child(body))
+            .into_any_element()
+    }
+}
+
+fn render_panel(panel: DockedPanel, state: &Entity<ResizableState>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let id = panel.id.clone();
+    let grip_focus = window.use_keyed_state(gpui_kit::ElementId::Name(format!("{id}-grip-focus").into()), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+    let grip_focused = grip_focus.is_focused(window);
+    let (resizing, now, total) = {
+        let s = state.read(cx);
+        (s.is_resizing(), s.sizes().get(1).copied().unwrap_or(DOCKED_DEFAULT), s.container_size())
+    };
+    let most = if total > px(0.) { total - GRID_KEEPS } else { Pixels::MAX };
+    // The hint at the header's end: the height while dragging, the keys
+    // while the grip has focus, else how to close it.
+    let hint: SharedString = if resizing {
+        format!("{} px", f32::from(now).round() as i32).into()
+    } else if grip_focused {
+        "↑ ↓ resize".into()
+    } else {
+        "Esc closes".into()
+    };
+    let engaged = resizing || grip_focused;
+    let on_key = {
+        let state = state.clone();
+        move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let key = event.keystroke.key.as_str();
+            let Some(next) = keyed_height(key, event.keystroke.modifiers.shift, now, most) else { return };
+            cx.stop_propagation();
+            state.update(cx, |s, cx| s.resize_panel(1, next, window, cx));
+            PaneLayout::update(cx, |layout| layout.set_docked_height(next));
+            window.refresh();
+        }
+    };
+    let close = panel.on_close.clone();
+    let close_key = panel.on_close.clone();
+    let grip = div()
+        .id(SharedString::from(format!("{id}-grip")))
+        .h(px(6.))
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_row_resize()
+        .track_focus(&grip_focus)
+        .tab_stop(true)
+        .aria_label(SharedString::from("Resize Activity"))
+        .on_key_down(on_key)
+        .child(
+            div()
+                .w(rems(2.))
+                .h(px(2.))
+                .rounded_full()
+                .bg(if engaged { theme.primary } else { theme.border })
+                // Focused from the keyboard: a ring round the bar.
+                .when(grip_focused, |bar| bar.h(px(4.)).border_1().border_color(theme.ring)),
+        );
+    let header = h_flex()
+        .h(rems(1.75))
+        .flex_none()
+        .gap(rems(0.5))
+        .pl(rems(0.875))
+        .pr(rems(0.625))
+        .child(words(panel.title.clone()).id(SharedString::from(format!("{id}-title"))).text_size(rems(0.8125)).font_weight(FontWeight::SEMIBOLD))
+        .when_some(panel.context.clone(), |row, context| {
+            row.child(words(context).id(SharedString::from(format!("{id}-context"))).text_size(rems(0.8125)).text_color(theme.muted_foreground).truncate())
+        })
+        .child(div().flex_1())
+        .child(words(hint).id(SharedString::from(format!("{id}-hint"))).text_size(rems(0.75)).text_color(theme.muted_foreground))
+        .child(IconButton::in_bar(format!("{id}-close"), AppIcon::Close, format!("Close {}", panel.title)).on_click(move |_, window, cx| {
+            if let Some(close) = &close {
+                close(window, cx);
+            }
+        }));
+    v_flex()
+        .id(SharedString::from(id.clone()))
+        .key_context(DOCKED_CONTEXT)
+        .size_full()
+        .min_h_0()
+        .bg(theme.background)
+        .border_t_1()
+        .border_color(if resizing { theme.primary } else { theme.border })
+        .when_some(panel.focus.as_ref(), |d, focus| d.track_focus(focus))
+        .on_action(move |_: &CloseDockedPanel, window, cx| {
+            if let Some(close) = &close_key {
+                close(window, cx);
+            }
+        })
+        .child(grip)
+        .child(header)
+        .child(div().flex_1().min_h_0().children(panel.body))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt as _;
+
+    use super::*;
+    use crate::system::harness;
+
+    #[test]
+    fn the_grip_keys_step_and_stay_in_range() {
+        let most = px(300.);
+        assert_eq!(keyed_height("up", false, px(172.), most), Some(px(180.)));
+        assert_eq!(keyed_height("down", true, px(172.), most), Some(px(140.)));
+        assert_eq!(keyed_height("home", false, px(172.), most), Some(most));
+        assert_eq!(keyed_height("end", false, px(172.), most), Some(DOCKED_MIN));
+        assert_eq!(keyed_height("down", true, px(100.), most), Some(DOCKED_MIN), "never under two rows");
+        assert_eq!(keyed_height("up", true, px(290.), most), Some(most), "the grid keeps its header and three rows");
+        assert_eq!(keyed_height("left", false, px(172.), most), None);
+    }
+
+    /// Open, the grid ends at the panel's top edge; the header names it
+    /// and says how to close it; × closes it.
+    #[gpui_kit::test]
+    fn the_panel_docks_under_the_grid_and_closes(cx: &mut TestAppContext) {
+        let closed = Rc::new(Cell::new(0));
+        let seen = closed.clone();
+        let window = harness::mount(cx, move |_, _| {
+            let seen = seen.clone();
+            div()
+                .h(px(500.))
+                .child(
+                    docked_split("t", div().id("grid").size_full()).panel(Some(
+                        DockedPanel::new("activity", "Activity")
+                            .context("this tab · lab.cart_lines")
+                            .on_close(move |_, _| seen.set(seen.get() + 1))
+                            .child(div().id("rows").size_full()),
+                    )),
+                )
+                .into_any_element()
+        });
+        harness::look(cx, window, |window, _| {
+            let (grid, panel) = (window.find("grid").bounds(), window.find("activity").bounds());
+            assert!(grid.bottom() <= panel.top() + px(1.), "the grid ends at the panel's edge");
+            assert_eq!(panel.size.height, DOCKED_DEFAULT);
+            let words = harness::labels(window);
+            assert!(words.iter().any(|w| w == "Activity"));
+            assert!(words.iter().any(|w| w == "Esc closes"));
+            assert_eq!(window.find("activity-close").label(), Some("Close Activity"));
+        });
+        harness::act(cx, window, |window, cx| window.click("activity-close", cx));
+        assert_eq!(closed.get(), 1);
+    }
+}
