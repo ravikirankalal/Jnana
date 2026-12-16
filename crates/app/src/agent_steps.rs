@@ -71,6 +71,10 @@ pub struct Entry {
     /// (a read: "Read Terminal 5"): its run ("c135") and its number there,
     /// so it sits under that run's head (QA build 5).
     pub code_step: Option<(String, u32)>,
+    /// How long the user was asked before it ended with no answer: the
+    /// card's wait, or ask_to_run's wait_ms (5 minutes by default). The
+    /// detail says this real time.
+    pub waited: Option<std::time::Duration>,
 }
 
 /// The tag of a presence line: an agent connected, stopped or left.

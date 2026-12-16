@@ -503,6 +503,7 @@ impl Workspace {
                     clock: at.format("%H:%M:%S").to_string(),
                     block,
                     agent: actor,
+                    waited: e.waited,
                 };
                 Line::new(ix, at, facts)
             })

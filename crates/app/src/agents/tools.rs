@@ -1326,7 +1326,18 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
                     super::collab_tools::name_step(&tab, entry, step_name(&names), Some(shown_sql), Some(crate::agent_log::ASKED), cx);
                     cx.update(|cx| {
                         let connection = tab.read(cx).connection();
-                        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.outcome = Some(outcome.into()), cx));
+                        let waited = (outcome == "not run: no answer").then(|| super::approval::card_wait(args));
+                        crate::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| {
+                            s.update(
+                                connection,
+                                entry,
+                                |e| {
+                                    e.outcome = Some(outcome.into());
+                                    e.waited = waited;
+                                },
+                                cx,
+                            )
+                        });
                     });
                     // Its own step: the dry run's stays under dry_run.
                     reply["step"] = json!(step);

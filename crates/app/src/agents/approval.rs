@@ -123,10 +123,16 @@ fn cancelled_answer(why: &str) -> Value {
     json!({ "status": "cancelled", "message": format!("The approval was cancelled: {why}. Nothing ran, and it won't run later.") })
 }
 
+/// How long the card waits for the user's answer (Activity says this real
+/// time when nobody answered).
+pub(super) fn card_wait(args: &Value) -> Duration {
+    args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis)
+}
+
 /// Waits for the answer to the card on `tab`; `None`: no answer in time,
 /// or the approval was cancelled.
 async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Option<ApprovalAnswer> {
-    let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
+    let wait = card_wait(args);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     let id = tab.entity_id();
     cx.update(|cx| {

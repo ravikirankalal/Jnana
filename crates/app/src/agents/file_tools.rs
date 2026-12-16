@@ -1026,7 +1026,6 @@ async fn approve_file_writes(
     writes: &[&str],
     engine: jnana_db::Engine,
     reason: &str,
-    question: Option<&[jnana_db::Reason]>,
     args: &Value,
     t: &Target,
     cx: &mut AsyncApp,
@@ -1040,17 +1039,13 @@ async fn approve_file_writes(
     let sql = writes.iter().map(|w| terminated_for(w, engine)).collect::<Vec<_>>().join("\n");
     let mut a = args.clone();
     a["_no_dry_run"] = json!(FILE_NO_DRY_RUN);
-    // The card no longer carries the gate's question (the terminal's card
-    // has none since 16 Dec): it answers the writes alone, and the file
-    // tab still asks its own question (file cards stay as they are until
-    // the query tab work).
-    let _ = question;
+    // The card answers the writes alone: Jnana's own questions never apply
+    // to an agent's statement, so the file tab asks none.
     Ok(match super::approval::approve(client, &a, &terminal, &sql, reason, t, cx).await? {
         super::approval::Approval::Stopped(reply) => FileApproval::Stopped(reply),
-        super::approval::Approval::Approved { kind, always_since, .. } => FileApproval::Approved { question: false, kind, always_since },
+        super::approval::Approval::Approved { kind, always_since, .. } => FileApproval::Approved { kind, always_since },
         super::approval::Approval::NotNeeded => FileApproval::NoCard,
-        // The user's Always allow for this kind: no card; the tab still asks
-        // its own questions unless their switches cover them.
+        // The user's Always allow for this kind: no card.
         super::approval::Approval::AlwaysAllowed { kind, since, .. } => FileApproval::AlwaysAllowed { kind, since },
     })
 }
@@ -1123,11 +1118,10 @@ fn file_stopped(client: ClientId, args: &Value, file: &Entity<QueryTab>, mut rep
 
 /// How a file's writes were approved before the run.
 enum FileApproval {
-    /// The user's Run it on the card; with `question`, the card showed the
-    /// tab's question for them, so it is answered (asked once). `kind`:
-    /// the writes' kind; `always_since`: the card's Always allow, chosen.
-    Approved { question: bool, kind: Option<jnana_db::AllowKind>, always_since: Option<String> },
-    /// No card was shown: the tab still asks its own questions.
+    /// The user's Allow on the card. `kind`: the writes' kind;
+    /// `always_since`: the card's Always allow, chosen.
+    Approved { kind: Option<jnana_db::AllowKind>, always_since: Option<String> },
+    /// No card was shown (nothing to ask about).
     NoCard,
     /// No card: the user always allows this kind of write here.
     AlwaysAllowed { kind: jnana_db::AllowKind, since: String },
@@ -1200,9 +1194,6 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         registry.txn(key).map(|t| ((!t.uncounted()).then(|| t.writes.len()), t.rows_changed))
     });
-    // The reasons of the question the card showed and the user answered
-    // with Run anyway.
-    let mut card_answered: Option<Vec<jnana_db::Reason>> = None;
     // The user's Always allow for these writes, said in the answer.
     let mut always_allowed: Option<(jnana_db::AllowKind, String)> = None;
     // Approved on the card: the writes' kind and the card's Always allow.
@@ -1230,45 +1221,28 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             // Nor is ROLLBACK / COMMIT (transaction control; COMMIT still
             // waits under Confirm commits, by the tab's rules).
             let asks = |s: &str| !jnana_db::gate::is_plain_read(s, engine) && !super::approval::unparsable(s, engine) && !super::approval::transaction_control(s, engine);
-            // The question the tab would stop at, for the card to show.
-            let chosen_owned: Vec<String> = chosen.iter().map(|s| (*s).clone()).collect();
-            let early = file_first_confirm(&file, &chosen_owned, engine, cx);
-            // The run stops at that statement, so the card covers the writes
-            // up to it and no further: the statements after it never run in
-            // this call (live MariaDB retest: the card covered writes past
-            // the question).
-            let upto = early.as_ref().map_or(chosen.len(), |(i, _)| i + 1);
-            let writes: Vec<&str> = chosen.iter().take(upto).filter(|s| asks(s)).map(|s| s.as_str()).collect();
+            // Jnana's own questions (no WHERE, TRUNCATE, one that commits by
+            // itself) never apply to an agent's statement: the one card
+            // covers every write chosen, and the file runs to its end.
+            let writes: Vec<&str> = chosen.iter().filter(|s| asks(s)).map(|s| s.as_str()).collect();
             // The statements the one card covers (the writes together).
-            covered = numbered.iter().take(upto).filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
+            covered = numbered.iter().filter(|(_, s)| asks(s)).map(|(n, s)| statement_json(*n, s, engine)).collect();
             if !writes.is_empty() {
                 let reason = str_arg(args, "reason").unwrap_or("").to_string();
-                match approve_file_writes(client, &file, &writes, engine, &reason, early.as_ref().map(|(_, r)| r.as_slice()), args, t, cx).await? {
+                match approve_file_writes(client, &file, &writes, engine, &reason, args, t, cx).await? {
                     FileApproval::Stopped(reply) => {
                         // Every statement, each with why it didn't run.
                         let all_chosen: Vec<Value> = numbered
                             .iter()
-                            .enumerate()
-                            .map(|(i, (n, s))| {
+                            .map(|(n, s)| {
                                 let mut v = statement_json(*n, s, engine);
-                                v["why"] = json!(if i >= upto {
-                                    "after the statement Jnana asks about: never runs in this call"
-                                } else if asks(s) {
-                                    "on the card the user answered"
-                                } else {
-                                    "the card comes before anything in the file runs"
-                                });
+                                v["why"] = json!(if asks(s) { "on the card the user answered" } else { "the card comes before anything in the file runs" });
                                 v
                             })
                             .collect();
                         return Ok(file_stopped(client, args, &file, reply, &covered, all_chosen, &reason, cx));
                     }
-                    FileApproval::Approved { question, kind, always_since } => {
-                        // The user's Run anyway on the card that showed the
-                        // gate's question answers it: asked once.
-                        if question {
-                            card_answered = early.map(|(_, r)| r);
-                        }
+                    FileApproval::Approved { kind, always_since, .. } => {
                         on_card = Some((kind, always_since));
                     }
                     FileApproval::AlwaysAllowed { kind, since } => always_allowed = Some((kind, since)),
@@ -1358,43 +1332,40 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     .map_err(window_gone)?;
     sleep(cx, LOOK).await;
     let _ = before;
-    // The user's rule: a statement Jnana asks about (no WHERE, DROP or
-    // TRUNCATE, one that commits by itself) stops the file there. What
-    // comes before it runs, statement by statement; it runs alone behind
-    // the tab's confirmation; nothing after it runs, whatever the answer.
+    // The user's rule: Jnana's own questions (no WHERE, TRUNCATE, one that
+    // commits by itself) never apply to an agent's statement, files
+    // included; the write card or Always allow writes decides. Each
+    // statement the tab could ask about is sent already answered, alone;
+    // the rest run in one go between them, and the file runs to its end.
     let named_text = cx.update(|cx| file.read(cx).sql(cx));
     let statements = jnana_db::sql::split_statements(&named_text, engine);
-    let asks = match statement {
-        Some(n) => statements.get(n - 1).and_then(|s| file_first_confirm(&file, std::slice::from_ref(s), engine, cx)).map(|(_, r)| (n, r)),
-        None => file_first_confirm(&file, &statements, engine, cx).map(|(i, r)| (i + 1, r)),
-    };
-    let stop_at = asks.as_ref().map(|(k, _)| *k);
-    // What runs: the statements before k in one go (the tab stops at the
-    // first it asks about), then k alone; with the card's Run it, k goes
-    // with that answer (no second dialog for the same reasons).
-    // The card's answer counts only for the very question it showed (the
-    // same words now; a transaction that changed meanwhile asks again).
-    let card_answered = match (&asks, &card_answered) {
-        (Some((_, now)), Some(shown)) => jnana_query::confirmation_question(now) == jnana_query::confirmation_question(shown),
-        _ => false,
-    };
-    let segments = plan_segments(statement, asks, card_answered);
+    let segments = plan_segments(statement, &statements, engine);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
-    let all = run_segments(&file, segments, stop_at, &statements, request, &name, &reason, wait, t.window, cx).await?;
+    let all = run_segments(&file, segments, &statements, request, &name, &reason, wait, t.window, cx).await?;
     let timed_out = all.timed_out;
     let out = cx.update(|cx| {
         let named_now = file.read(cx).sql(cx);
         run_file_answer(step, timed_out, &all.ran, all.shown_ix, all.result.clone(), all.error_text.as_deref(), all.messages.clone(), &named_now, engine)
     });
     let mut out = out;
-    if let Some(k) = stop_at {
-        let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
+    let ran_ix = |ix: usize| all.ran.iter().any(|r| r.statement == Some(ix) && r.body != "pending");
+    if let Some((k, asked)) = all.dialog {
+        // The tab asked after all (its state changed under the run): what
+        // the user answered, said as it happened.
         let not_run: Vec<String> = if statement.is_some() { Vec::new() } else { statements.iter().enumerate().skip(k).filter(|(ix, _)| !ran_ix(*ix)).map(|(_, s)| s.clone()).collect() };
-        file_confirm_outcome(&mut out, k, statements.get(k - 1).map_or("", String::as_str), all.asked, ran_ix(k - 1), not_run);
+        file_confirm_outcome(&mut out, k, statements.get(k - 1).map_or("", String::as_str), Some(asked), ran_ix(k - 1), not_run);
     } else {
-        // No statement Jnana asks about: said, never left out (live
-        // MariaDB retest: no confirmation at all).
-        out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": "Jnana had no question about any statement that ran." });
+        // Never left out (live MariaDB retest: no confirmation at all).
+        out["confirmation"] = json!({ "statement": null, "sql": null, "answer": "not_asked", "note": NOT_ASKED });
+        // A failure or the wait ending stops the run between its parts:
+        // what was never sent is listed, never left out.
+        if let Some(from) = all.unsent {
+            let why = if timed_out { "not sent: the run was still going when wait_ms ended (call run_file again with statement: N)" } else { "not sent: an earlier statement failed, so the file run stopped there" };
+            let unsent: Vec<Value> = statements.iter().enumerate().skip(from - 1).filter(|(ix, _)| !ran_ix(*ix)).map(|(ix, s)| json!({ "statement": ix + 1, "sql": s, "why": why })).collect();
+            if !unsent.is_empty() {
+                out["not_run"] = json!(unsent);
+            }
+        }
     }
     out["naming"] = names_json(&answers, &jnana_named);
     // Confirm commits held the agent's COMMIT (never sent behind the
@@ -1431,7 +1402,7 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
         out["always_allowed"] = json!({
             "kind": kind.word(),
             "since": since,
-            "message": format!("Its writes ran without the approval card: the user chose Always allow your {} on this connection ({}). Jnana's own questions still ask unless the user's switches cover them.", kind.word(), super::tools::since_word(since)),
+            "message": format!("Its writes ran without the approval card: the user chose Always allow your {} on this connection ({}).", kind.word(), super::tools::since_word(since)),
             // What it covered, as a card would have (explore-pg trace).
             "covered": covered,
         });
@@ -1544,6 +1515,12 @@ struct FileRun {
     asked: Option<Asked>,
     /// The agent's COMMIT that Confirm commits held (not sent).
     held: Option<jnana_query::HeldCommit>,
+    /// The tab opened its own question after all (statement, 1-based, and
+    /// the user's answer): never expected, said as it happened.
+    dialog: Option<(usize, Asked)>,
+    /// The first statement (1-based) of the parts never sent, when the run
+    /// stopped between them.
+    unsent: Option<usize>,
 }
 
 impl FileRun {
@@ -1589,20 +1566,22 @@ pub(super) fn first_confirm(statements: &[String], engine: jnana_db::Engine, mod
     })
 }
 
-/// [`first_confirm`] for `file`'s connection and session now.
-fn file_first_confirm(file: &Entity<QueryTab>, statements: &[String], engine: jnana_db::Engine, cx: &mut AsyncApp) -> Option<(usize, Vec<jnana_db::Reason>)> {
-    let (mode, state) = cx.update(|cx| {
-        let f = file.read(cx);
-        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        let mode = jnana_db::gate::Mode::of(registry.profile(f.connection(cx)?)?);
-        let txn = f.session_key(cx).and_then(|k| registry.txn(k));
-        let state = match txn {
-            Some(t) => jnana_db::gate::GateState { epoch: t.epoch, txn: Some(t.id), open: Some((t.writes.len(), t.uncounted())) },
-            None => jnana_db::gate::GateState::idle(jnana_db::Epoch::FIRST),
-        };
-        Some((mode, state))
-    })?;
-    first_confirm(statements, engine, mode, jnana_db::gate::prefs(), state)
+/// What run_file says when no question was asked: Jnana's own questions
+/// never apply to an agent's statement.
+const NOT_ASKED: &str = "Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides.";
+
+/// Every reason the file tab's gate could ask about `stmt`, whatever the
+/// transaction and switches then: sent with the statement as already
+/// answered, so no question opens for an agent's statement.
+fn possible_reasons(stmt: &str, engine: jnana_db::Engine) -> Vec<jnana_db::Reason> {
+    let mut reasons = Vec::new();
+    if let Some((verb, table)) = jnana_db::gate::unbounded_write(stmt) {
+        reasons.push(jnana_db::Reason::UnboundedWrite { verb, table });
+    }
+    if jnana_db::safety::implicit_commit(stmt, engine) {
+        reasons.push(jnana_db::Reason::ImplicitCommit { verb: jnana_db::gate::implicit_commit_verb(stmt), engine });
+    }
+    reasons
 }
 
 /// Runs file statement `which` (or the whole script) and waits for it, as
@@ -1761,34 +1740,54 @@ async fn run_once(file: &Entity<QueryTab>, which: Which, reason: &str, confirm: 
             messages,
             asked,
             held,
+            dialog: None,
+            unsent: None,
         }
     }))
 }
 
 /// What run_file starts, given `statement` (one, 1-based) or the whole
-/// file, and the first statement the gate asks about (`asks`, 1-based,
-/// with its reasons): the statements before it in one go, then it alone;
-/// with the card's Run it (`card_answered`), it goes with that answer.
-fn plan_segments(statement: Option<usize>, asks: Option<(usize, Vec<jnana_db::Reason>)>, card_answered: bool) -> Vec<Which> {
-    let at_k = |k: usize, reasons: Vec<jnana_db::Reason>| if card_answered { Which::Answered(k, reasons) } else { Which::One(k) };
-    match (statement, asks) {
-        (Some(n), None) => vec![Which::One(n)],
-        (Some(n), Some((_, reasons))) => vec![at_k(n, reasons)],
-        (None, None) => vec![Which::Script],
-        (None, Some((1, reasons))) => vec![at_k(1, reasons)],
-        (None, Some((k, reasons))) => vec![Which::Range(1, k - 1), at_k(k, reasons)],
+/// file: each statement the gate could ask about alone, sent as already
+/// answered (no question for an agent's statement), and the statements
+/// between them in one go; a file with none runs as a script.
+fn plan_segments(statement: Option<usize>, statements: &[String], engine: jnana_db::Engine) -> Vec<Which> {
+    let reasons = |n: usize| statements.get(n.wrapping_sub(1)).map(|s| possible_reasons(s, engine)).unwrap_or_default();
+    let at = |n: usize| {
+        let r = reasons(n);
+        if r.is_empty() { Which::One(n) } else { Which::Answered(n, r) }
+    };
+    if let Some(n) = statement {
+        return vec![at(n)];
     }
+    let asks: Vec<usize> = (1..=statements.len()).filter(|n| !reasons(*n).is_empty()).collect();
+    if asks.is_empty() {
+        return vec![Which::Script];
+    }
+    // The statements between them in one go: none of them can ask.
+    let mut out = Vec::new();
+    let mut from = 1;
+    for k in asks {
+        if k > from {
+            out.push(Which::Range(from, k - 1));
+        }
+        out.push(at(k));
+        from = k + 1;
+    }
+    if from <= statements.len() {
+        out.push(Which::Range(from, statements.len()));
+    }
+    out
 }
 
 /// Runs `segments` in turn on the file tab, stopping at a timeout, an
-/// error, or a question the user didn't answer with Run anyway. The
-/// statement at `stop_at` waits behind the tab's own confirmation, with
-/// the window blocked for agents (prompts) until the user answers.
+/// error, or a question the user didn't answer with Run anyway. A
+/// statement sent as answered opens no question; should the tab ask
+/// anyway, it waits with the window blocked for agents (prompts) until the
+/// user answers, and that answer is said.
 #[allow(clippy::too_many_arguments)]
 async fn run_segments(
     file: &Entity<QueryTab>,
     segments: Vec<Which>,
-    stop_at: Option<usize>,
     statements: &[String],
     request: Option<String>,
     name: &str,
@@ -1798,22 +1797,31 @@ async fn run_segments(
     cx: &mut AsyncApp,
 ) -> Result<FileRun, AgentError> {
     let mut all = FileRun::default();
-    for which in segments {
+    let first_of = |w: &Which| match w {
+        Which::Script => 1,
+        Which::One(n) | Which::Answered(n, _) | Which::Range(n, _) => *n,
+    };
+    let mut segments = segments.into_iter();
+    while let Some(which) = segments.next() {
         let at = match &which {
             Which::One(n) | Which::Answered(n, _) => Some(*n),
             _ => None,
         };
-        let confirm = (at.is_some() && at == stop_at).then(|| Registered {
+        let confirm = at.map(|n| Registered {
             request: request.clone(),
             tab: name.to_string(),
-            statement: at.and_then(|n| statements.get(n - 1)).cloned().unwrap_or_default(),
+            statement: statements.get(n - 1).cloned().unwrap_or_default(),
             file: true,
             connection: None,
         });
         let one = run_once(file, which, reason, confirm, wait, window, cx).await?;
+        if let (Some(n), Some(a @ (Asked::Confirmed | Asked::Declined | Asked::Unanswered))) = (at, one.asked) {
+            all.dialog = Some((n, a));
+        }
         let stop = one.timed_out || one.error_text.is_some() || one.held.is_some() || one.asked.is_some_and(|a| !matches!(a, Asked::Confirmed | Asked::OnCard));
         all.add(one);
         if stop {
+            all.unsent = segments.next().map(|w| first_of(&w));
             break;
         }
     }
@@ -1841,8 +1849,8 @@ enum Which {
     /// Statements a..=b (1-based) in one go: the tab stops at the first it
     /// asks about, and nothing after it runs.
     Range(usize, usize),
-    /// One statement whose question the user answered already (the
-    /// approval card): no second dialog for those reasons.
+    /// One statement sent with every reason the tab could ask about
+    /// already answered: no question for an agent's statement.
     Answered(usize, Vec<jnana_db::Reason>),
 }
 
@@ -2161,7 +2169,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply, and a file stops at the first statement Jnana asks about (no WHERE, TRUNCATE, one that commits by itself): the statements before it run in one go, it waits behind the tab's confirmation (past wait_ms the answer is needs_user with a request: wait collects confirmed, declined or no_answer), and the statements after it never run (not_run): call again with statement for them. confirmation.answer says how it was answered: run_anyway, cancel (Cancel or Esc; by says which), none (still open), approved_on_card, not_asked (it ran with no question) or not_reached; a statement that ran is never in not_run. When the file writes, the approval card shows that same question with Run anyway, and the user's Run anyway there answers it (approved_on_card, no second dialog). While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first, under Always allow too, on one approval card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers the writes up to and including the first statement Jnana asks about (showing its question), never the ones after it. Allow (or Run anyway) runs the file as above; Deny or Esc runs nothing at all, the statements before the questioned one included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs. Jnana's own questions (no WHERE, TRUNCATE, a statement that commits by itself) never stop your statements: the write card or Always allow writes decides, and the file runs to its end (confirmation.answer not_asked). A failure, or wait_ms ending, stops the run: what was never sent is in not_run, each with why; a statement that ran is never in not_run. While any question for the user is open in the window, other calls that act are refused with user_prompt_open. Refused on a read-only connection; there run its reads in your terminal instead. Reads run at once. Files can't be dry-run yet, so when what runs writes, the user is asked first (unless they always allow your writes here) on one write card in your terminal on this connection (open_terminal there first), before anything in the file runs: it covers every write you chose. Allow runs the file as above; Deny or Esc runs nothing at all, its reads included: status declined, no_answer or cancelled, card_covered (what the card covered) and not_run (every statement, each with why). A statement no server can parse (no statement verb) gets no card: the server's error comes back. name: one per statement that runs (a list for the whole file, null for one that already has a -- jnana: name); Jnana writes each above its statement before the run and names any you leave out. Returns status (done, failed or running) and, when a statement failed, error as run gives it (code, message, sqlstate/db_code, position, db_hint); statements: one entry per statement that ran, with its name, status, rows or rows_changed, message and elapsed_ms (the shown result's first 50 rows as TSV on its entry); names in order; Messages; naming (what happened to each name); and transaction as run gives it ({open: false} when none is open; when its writes wait for the user's Commit, call wait_transaction with this file).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "name": super::names::schema(), "reason": reason,
             }, "required": ["reason"] },
@@ -2390,10 +2398,14 @@ mod tests {
         assert_eq!(e.code, Code::BadArgs);
     }
 
-    /// The user's rule: a file stops at the first statement the gate asks
-    /// about; what comes before runs, nothing after it does.
+    /// The first statement the gate asks about (the terminal card's
+    /// question); and every reason a file statement could be asked about,
+    /// which an agent's run sends as answered.
     #[test]
     fn a_file_stops_at_the_first_statement_jnana_asks_about() {
+        assert!(super::possible_reasons("DROP TABLE x", Engine::MySql).iter().any(|r| matches!(r, jnana_db::Reason::ImplicitCommit { .. })));
+        assert!(super::possible_reasons("UPDATE t SET a = 1", Engine::Postgres).iter().any(|r| matches!(r, jnana_db::Reason::UnboundedWrite { .. })));
+        assert!(super::possible_reasons("UPDATE t SET a = 1 WHERE id = 2", Engine::Postgres).is_empty());
         use jnana_db::gate::{GatePrefs, GateState, Mode};
         let mode = Mode { read_only: false, confirm_commits: true, production: false };
         let prefs = GatePrefs { confirm_unbounded_writes: true };
@@ -2443,13 +2455,12 @@ mod tests {
         assert!(save_answer(1, true, None, None, false).get("note").is_none());
     }
 
-    /// run_file headless (QueryTab::simulate): statements before the
-    /// question run in one go, the question's statement alone behind the
-    /// tab's own dialog; Esc runs nothing more; an answer given on the
-    /// approval card sends it with no second dialog. Nothing after it runs.
+    /// run_file headless (QueryTab::simulate): Jnana's own questions never
+    /// apply to an agent's statement. The statement the tab would ask about
+    /// goes alone, already answered (no dialog); the rest run in one go
+    /// around it, and the file runs to its end.
     mod simulated {
         use super::super::{Asked, FileRun, Which, plan_segments, run_segments};
-        use gpui_kit::test::TestWindowExt as _;
         use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
         use jnana_db::{Engine, Gated, Reason};
         use jnana_query::QueryTab;
@@ -2525,17 +2536,16 @@ mod tests {
             (tab, vcx, sent, window)
         }
 
-        /// Starts run_file's segments for the whole file, as run_file does
-        /// once the gate says statement 3 asks.
+        /// Starts run_file's segments for the whole file, as run_file does.
         type Done = Rc<RefCell<Option<FileRun>>>;
 
-        fn start(tab: &Entity<QueryTab>, window: gpui_kit::AnyWindowHandle, vcx: &mut VisualTestContext, card_answered: bool) -> Done {
-            let segments = plan_segments(None, Some((3, vec![unbounded()])), card_answered);
+        fn start(tab: &Entity<QueryTab>, window: gpui_kit::AnyWindowHandle, vcx: &mut VisualTestContext) -> Done {
+            let segments = plan_segments(None, &statements(), Engine::Postgres);
             let file = tab.clone();
             let done: Done = Rc::default();
             let out = done.clone();
             vcx.spawn(move |mut cx: gpui_kit::AsyncApp| async move {
-                let all = run_segments(&file, segments, Some(3), &statements(), Some("r1".into()), "f1", "Fix the totals", Duration::from_secs(20), window, &mut cx)
+                let all = run_segments(&file, segments, &statements(), Some("r1".into()), "f1", "Fix the totals", Duration::from_secs(20), window, &mut cx)
                     .await
                     .expect("the window is open");
                 *out.borrow_mut() = Some(all);
@@ -2562,83 +2572,42 @@ mod tests {
             panic!("the run didn't get there");
         }
 
-        fn click(vcx: &mut VisualTestContext, id: &'static str) {
-            vcx.update(|window, cx| {
-                window.render_frame(cx);
-                window.click(id, cx);
-            });
-            vcx.run_until_parked();
-        }
-
+        /// The statement the tab could ask about goes alone with every
+        /// reason it could ask already answered; the rest around it in one
+        /// go; a file with none runs as a script.
         #[test]
-        fn the_plan_is_the_statements_before_then_it_alone() {
-            assert!(matches!(plan_segments(None, Some((3, vec![unbounded()])), false).as_slice(), [Which::Range(1, 2), Which::One(3)]));
-            assert!(matches!(plan_segments(None, Some((3, vec![unbounded()])), true).as_slice(), [Which::Range(1, 2), Which::Answered(3, _)]));
-            assert!(matches!(plan_segments(None, Some((1, vec![unbounded()])), false).as_slice(), [Which::One(1)]));
-            assert!(matches!(plan_segments(None, None, false).as_slice(), [Which::Script]));
-            assert!(matches!(plan_segments(Some(4), None, false).as_slice(), [Which::One(4)]));
+        fn the_plan_sends_the_asked_statement_answered_and_runs_to_the_end() {
+            let plan = plan_segments(None, &statements(), Engine::Postgres);
+            assert!(matches!(plan.as_slice(), [Which::Range(1, 2), Which::Answered(3, _), Which::Range(4, 5)]), "{plan:?}");
+            let Which::Answered(_, reasons) = &plan[1] else { unreachable!() };
+            assert!(reasons.contains(&unbounded()), "{reasons:?}");
+            let reads = jnana_db::sql::split_statements("SELECT 1;\nSELECT 2;\n", Engine::Postgres);
+            assert!(matches!(plan_segments(None, &reads, Engine::Postgres).as_slice(), [Which::Script]));
+            assert!(matches!(plan_segments(Some(4), &statements(), Engine::Postgres).as_slice(), [Which::One(4)]));
+            assert!(matches!(plan_segments(Some(3), &statements(), Engine::Postgres).as_slice(), [Which::Answered(3, _)]));
+            // First and last statements asked about: no empty ranges.
+            let edges = jnana_db::sql::split_statements("DELETE FROM a;\nSELECT 1;\nUPDATE b SET c = 1;\n", Engine::Postgres);
+            assert!(matches!(plan_segments(None, &edges, Engine::Postgres).as_slice(), [Which::Answered(1, _), Which::One(2) | Which::Range(2, 2), Which::Answered(3, _)]));
         }
 
+        /// An agent's file run: no question opens (Jnana's questions never
+        /// apply to an agent's statement), the UPDATE is sent answered, and
+        /// the statements after it run too.
         #[gpui_kit::test]
-        fn a_file_run_stops_at_the_question_and_runs_it_alone_on_yes(cx: &mut TestAppContext) {
+        fn an_agents_file_run_asks_nothing_and_runs_to_the_end(cx: &mut TestAppContext) {
             let (tab, mut vcx, sent, window) = file_tab(cx);
-            let run = start(&tab, window, &mut vcx, false);
-            pump(&mut vcx, |vcx| tab.read_with(vcx, |t, _| t.confirming().is_some()));
-            {
-                let sent = sent.borrow();
-                assert_eq!(sent.len(), 2, "{sent:?}");
-                assert!(sent[0].0.contains("SELECT 2") && !sent[0].0.contains("UPDATE"), "1-2 in one go: {sent:?}");
-                assert_eq!((sent[1].1, sent[1].2), (Some(2), false), "then statement 3 alone");
-            }
-            // The window is blocked for agents while it asks (from run_file's
-            // next look, every 100 ms).
-            pump(&mut vcx, |vcx| vcx.update(|_, cx| super::super::super::prompts::request_waits("r1", cx)));
-            assert!(tab.read_with(&vcx, |t, _| t.confirming().is_some()), "still asking while the request waits");
-            click(&mut vcx, "ok");
-            pump(&mut vcx, |vcx| !tab.read_with(vcx, |t, _| t.is_running()) && sent.borrow().len() == 3);
-            pump(&mut vcx, |vcx| vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)));
-            let all = finished(&mut vcx, &run);
-            assert_eq!(all.asked, Some(Asked::Confirmed));
-            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)], "each statement once");
-            assert_eq!(all.ran[2].affected, Some(9));
-            assert!(!sent.borrow().iter().any(|s| s.0.contains("SELECT 4") || s.0.contains("SELECT 5")), "nothing after it runs");
-        }
-
-        #[gpui_kit::test]
-        fn esc_on_the_question_runs_nothing_more(cx: &mut TestAppContext) {
-            let (tab, mut vcx, sent, window) = file_tab(cx);
-            let run = start(&tab, window, &mut vcx, false);
-            pump(&mut vcx, |vcx| tab.read_with(vcx, |t, _| t.confirming().is_some()));
-            click(&mut vcx, "cancel");
-            pump(&mut vcx, |vcx| vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)));
-            let all = finished(&mut vcx, &run);
-            assert_eq!(all.asked, Some(Asked::Declined));
-            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1)], "only what ran before the question");
-            assert_eq!(sent.borrow().len(), 2, "the UPDATE was never sent with a yes: {:?}", sent.borrow());
-            assert!(!sent.borrow().iter().any(|s| s.2));
-            assert!(!tab.read_with(&vcx, |t, _| t.is_running()), "nothing resumes");
-        }
-
-        #[gpui_kit::test]
-        fn an_answer_on_the_card_sends_it_without_a_second_dialog(cx: &mut TestAppContext) {
-            let (tab, mut vcx, sent, window) = file_tab(cx);
-            let run = start(&tab, window, &mut vcx, true);
-            pump(&mut vcx, |vcx| sent.borrow().len() == 3 && !tab.read_with(vcx, |t, _| t.is_running()));
+            let run = start(&tab, window, &mut vcx);
             let all = finished(&mut vcx, &run);
             assert!(tab.read_with(&vcx, |t, _| t.confirming().is_none()), "no dialog");
-            assert_eq!(tab.read_with(&vcx, |t, _| t.confirm_answer()), Some(jnana_query::ConfirmAnswer::AnsweredBefore));
+            assert!(vcx.update(|_, cx| !super::super::super::prompts::request_waits("r1", cx)), "never blocked for a question");
+            assert_eq!(all.dialog, None);
+            assert_eq!(all.unsent, None);
+            assert!(!matches!(all.asked, Some(Asked::Confirmed | Asked::Declined | Asked::Unanswered)), "{:?}", all.asked);
             let sent = sent.borrow().clone();
-            assert_eq!(sent.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(Some(0), false), (Some(2), false), (Some(2), true)]);
-            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2)]);
-            // Said as answered on the card, never "not reached", and the
-            // DELETE isn't listed as not run.
-            assert_eq!(all.asked, Some(Asked::OnCard));
-            let mut out = serde_json::json!({});
-            super::super::file_confirm_outcome(&mut out, 3, "UPDATE orders SET status = 'x'", all.asked, true, vec!["SELECT 4".into(), "SELECT 5".into()]);
-            assert_eq!(out["confirmation"]["answer"], "approved_on_card");
-            let not_run: Vec<&str> = out["not_run"].as_array().unwrap().iter().map(|i| i["sql"].as_str().unwrap()).collect();
-            assert_eq!(not_run, ["SELECT 4", "SELECT 5"]);
-            assert_eq!(out["confirmation"]["by"], "card");
+            assert!(sent.iter().any(|s| s.0.contains("UPDATE") && s.2), "the UPDATE went answered: {sent:?}");
+            assert!(sent.iter().any(|s| s.0.contains("SELECT 4") && s.0.contains("SELECT 5") && !s.0.contains("UPDATE")), "the rest ran: {sent:?}");
+            assert_eq!(all.ran.iter().map(|r| r.statement).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4)], "each statement once, to the end");
+            assert_eq!(all.ran[2].affected, Some(9));
         }
     }
 }

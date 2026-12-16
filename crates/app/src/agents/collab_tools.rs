@@ -696,6 +696,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
                         |e| {
                             e.outcome = Some("not run: no answer".into());
                             e.tag = Some(crate::agent_log::ASKED.into());
+                            // The real wait (wait_ms, 5 minutes by default).
+                            e.waited = Some(wait);
                         },
                         cx,
                     );

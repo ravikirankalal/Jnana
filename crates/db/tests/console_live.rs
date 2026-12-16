@@ -420,8 +420,8 @@ fn live_console() {
 
 /// Live bug (9 Dec, Local Oracle): an agent terminal stayed on "Opening
 /// its own connection…" when its tab reopened the session right after
-/// opening it (agent mode on: a new name and access, so two opens back to
-/// back). Each open here must finish within the test's step limit.
+/// opening it (a new name and access, so two opens back to back). Each
+/// open here must finish within the test's step limit.
 async fn terminal_reopens(engine: Engine) {
     let what = engine.label();
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");

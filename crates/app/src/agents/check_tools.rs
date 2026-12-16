@@ -34,18 +34,10 @@ pub struct Rules {
     pub always_writes: bool,
     pub production: bool,
     pub confirms_commits: bool,
-    /// Preferences › Ask before an UPDATE or DELETE without WHERE (the
-    /// run's gate asks Run anyway / Esc).
-    pub confirm_unbounded: bool,
     /// The session of the agent's terminal there, as the gate sees it (its
     /// open transaction and writes): a statement that commits by itself
     /// would commit that transaction first.
     pub gate: jnana_db::gate::GateState,
-    /// As statements of a file (run_file): the file tab's gate still asks
-    /// its questions (file cards stay as they are for now). In the agent's
-    /// terminal Jnana's safety questions never ask (the user, 16 Dec): the
-    /// write card or Always allow writes decides.
-    pub in_file: bool,
 }
 
 /// One statement's verdict.
@@ -53,7 +45,8 @@ pub struct Rules {
 pub struct Verdict {
     pub kind: CheckKind,
     pub allowed: bool,
-    /// nothing | confirm | approval | ask_to_run
+    /// nothing | approval | ask_to_run (never confirm: Jnana's own
+    /// questions never apply to an agent's statement)
     pub needs: &'static str,
     pub why: Option<String>,
     /// The refusal's code when not allowed.
@@ -121,58 +114,12 @@ pub fn verdict(sql: &str, rules: Rules) -> Verdict {
                     ..ok("", None)
                 },
             };
-            if rules.in_file { with_confirmation(v, confirmation(sql, rules)) } else { v }
+            // Jnana's own questions (no WHERE, TRUNCATE, one that commits
+            // by itself) never apply to an agent's statement, in a terminal
+            // or a file (the user): the write card or Always allow decides.
+            v
         }
     }
-}
-
-/// The question the run's gate asks before `sql` (Run anyway, or Esc), as
-/// the terminal words it: an UPDATE or DELETE without WHERE, or, with
-/// Confirm commits on, a statement that commits by itself.
-/// The run's gate decides (one rule): its first question, in the agent's
-/// words.
-fn confirmation(sql: &str, rules: Rules) -> Option<String> {
-    use jnana_db::gate::{GatePrefs, Mode, Reason, Source, Verdict as GateVerdict, evaluate, implicit_commit_question};
-    // Access (read-only) is the agent's, checked before this; refusals are
-    // `verdict`'s.
-    let mode = Mode { read_only: false, confirm_commits: rules.confirms_commits, production: rules.production };
-    let prefs = GatePrefs { confirm_unbounded_writes: rules.confirm_unbounded };
-    let GateVerdict::Confirm(reasons) = evaluate(mode, rules.engine, prefs, rules.gate, Source::Typed, &[sql.to_string()], "") else { return None };
-    const ASKS: &str = "The run asks the user to Run anyway, or Esc";
-    reasons.into_iter().find_map(|r| match r {
-        Reason::UnboundedWrite { verb, table } => {
-            let table = table.as_deref().unwrap_or("the table");
-            // PostgreSQL's TRUNCATE is transactional; elsewhere it commits.
-            Some(if verb == "TRUNCATE" && rules.engine == Engine::Postgres {
-                format!("TRUNCATE empties {table}: every row goes. It stays undoable until COMMIT. {ASKS}")
-            } else if verb == "TRUNCATE" {
-                format!("TRUNCATE empties {table}: every row goes, and it can't be rolled back. {ASKS}")
-            } else {
-                format!("{verb} has no WHERE: it changes every row of {table}. {ASKS}")
-            })
-        }
-        // A transaction is open: it would commit it first, whatever
-        // Confirm commits says.
-        Reason::ImplicitCommit { verb, .. } => Some(match implicit_commit_question(&verb, rules.gate.open) {
-            Some(q) => format!("{q} {ASKS}; or end the transaction first"),
-            None => format!("{verb} commits by itself, so the run asks the user to Run anyway, or Esc"),
-        }),
-        Reason::AnalyzeRuns { .. } => None,
-    })
-}
-
-/// `v` with the gate's question: needs `confirm` where it needed nothing
-/// else, and the question in its why either way.
-fn with_confirmation(mut v: Verdict, question: Option<String>) -> Verdict {
-    let Some(q) = question.filter(|_| v.allowed) else { return v };
-    if v.needs == "nothing" {
-        v.needs = "confirm";
-    }
-    v.why = Some(match v.why.take() {
-        Some(w) => format!("{w} {q}."),
-        None => format!("{q}."),
-    });
-    v
 }
 
 /// What `stmt` is when it is procedural code that a dry run would run for
@@ -327,9 +274,7 @@ pub(super) fn rules_of(client: ClientId, args: &Value, t: &Target, cx: &mut gpui
         always_writes,
         production: profile.environment == Some(Environment::Production),
         confirms_commits: profile.confirms_commits(),
-        confirm_unbounded: cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().confirm_unbounded_writes),
         gate,
-        in_file: args.get("file").is_some_and(|f| !f.is_null()),
     })
 }
 
@@ -407,7 +352,7 @@ pub(super) fn batch_refusal(refused: &[Value]) -> AgentError {
 pub fn tool_list() -> Vec<Value> {
     vec![json!({
         "name": "check",
-        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing: it runs at once in your terminal; approval: the user's Allow on the write card (every write, on every connection, Production too, unless the user always allows your writes; PL/SQL, DO blocks and procedure calls are writes too); ask_to_run: the connection is read only, so you can't write there; or confirm, only for statements of a file (run_file): the file stops at Jnana's question (an UPDATE or DELETE with no WHERE or a TRUNCATE; a statement that commits by itself when Confirm commits is on or a transaction is open) until the user answers Run anyway or Esc, and nothing after it runs. In your terminal Jnana's safety questions never ask: the write card or Always allow writes decides), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest). With file, it checks them as run_file would run them there: files can't be dry-run yet, so every write in a file needs approval (the user's Allow on the card in your terminal).",
+        "description": "Says what each statement of sql would need before it runs, without running anything: kind (read, write, ddl, command, transaction), allowed, needs (nothing: it runs at once in your terminal; approval: the user's Allow on the write card (every write, on every connection, Production too, unless the user always allows your writes; PL/SQL, DO blocks and procedure calls are writes too); or ask_to_run: the connection is read only, so you can't write there. Jnana's own safety questions (no WHERE, TRUNCATE, a statement that commits by itself) never ask about your statements, in your terminal or a file: the write card or Always allow writes decides), the name it would get (name, named_by) and why. Use it before a run or a batch to plan around approvals and refusals. Give connection (name or id) or terminal (default: your latest). With file, it checks them as run_file would run them there: files can't be dry-run yet, so every write in a file needs approval (the user's Allow on the card in your terminal).",
         "inputSchema": { "type": "object", "properties": {
             "sql": { "type": "string" },
             "connection": { "type": "string", "description": "A connection's name or id from list_connections." },
@@ -430,7 +375,7 @@ mod tests {
         in_file_verdict(&mut w);
         assert_eq!(w["needs"], "approval");
         assert!(w["why"].as_str().unwrap().starts_with("files can't be dry-run yet"));
-        let mut ddl = json!({ "kind": "ddl", "allowed": true, "needs": "confirm" });
+        let mut ddl = json!({ "kind": "ddl", "allowed": true, "needs": "nothing" });
         in_file_verdict(&mut ddl);
         assert_eq!(ddl["needs"], "approval");
         let mut read = json!({ "kind": "read", "allowed": true, "needs": "nothing" });
@@ -442,7 +387,7 @@ mod tests {
     }
 
     fn rules(access: AgentAccess, production: bool, confirms_commits: bool) -> Rules {
-        Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, always_writes: false, production, confirms_commits, confirm_unbounded: true, gate: idle(), in_file: false }
+        Rules { engine: Engine::Postgres, mark: jnana_db::EngineMark::Postgres, access, always_writes: false, production, confirms_commits, gate: idle() }
     }
 
     /// The user always allows the agent's writes here.
@@ -505,23 +450,17 @@ mod tests {
         assert!(!why.contains("dry-run first"), "the terminal refuses to dry-run it: {why}");
     }
 
-    /// An UPDATE is uncommitted and the agent checks an ALTER TABLE: it would
-    /// commit that transaction first, so it needs confirm, with Confirm
-    /// commits off too; never "runs at once".
+    /// An UPDATE is uncommitted and the agent checks an ALTER TABLE: Jnana's
+    /// question never applies to an agent's statement (terminal or file),
+    /// so it never needs confirm; never "runs at once" while a transaction
+    /// is open.
     #[test]
     fn ddl_with_a_transaction_open_would_commit_it_first() {
-        let oracle = |gate| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, gate, in_file: true, ..always(false, false) };
+        let oracle = |gate| Rules { engine: Engine::Oracle, mark: jnana_db::EngineMark::Oracle, gate, ..always(false, false) };
         let sql = "alter table orders add note varchar2(20)";
-        // In the agent's terminal Jnana's question never asks (16 Dec).
-        assert_eq!(verdict(sql, Rules { in_file: false, ..oracle(open(1, false)) }).needs, "nothing");
         let v = verdict(sql, oracle(open(1, false)));
-        assert_eq!(v.needs, "confirm");
-        let why = v.why.unwrap();
-        assert!(why.contains("it would commit the open transaction (1 write) first"), "{why}");
-        assert!(!why.contains("runs at once"), "{why}");
-        assert!(why.contains("Run anyway, or Esc; or end the transaction first"), "{why}");
-        assert!(verdict(sql, oracle(open(3, false))).why.unwrap().contains("(3 writes)"));
-        assert!(verdict(sql, oracle(open(0, true))).why.unwrap().contains("(writes not counted)"));
+        assert_eq!(v.needs, "nothing");
+        assert!(!v.why.unwrap().contains("runs at once"));
         let none = verdict(sql, oracle(idle()));
         assert_eq!(none.needs, "nothing", "no transaction open: unchanged");
         assert!(none.why.unwrap().contains("runs at once"));
@@ -604,15 +543,9 @@ mod tests {
     #[test]
     fn a_write_with_no_where_needs_the_users_confirm() {
         for sql in ["delete from orders", "update orders set status = 'x'"] {
-            // The agent's terminal: no question (16 Dec); a file still asks.
-            assert_eq!(verdict(sql, always(false, false)).needs, "nothing", "{sql}");
-            let v = verdict(sql, Rules { in_file: true, ..always(false, false) });
-            assert_eq!((v.allowed, v.needs), (true, "confirm"), "{sql}");
-            let why = v.why.unwrap();
-            assert!(why.contains("has no WHERE") && why.contains("Run anyway, or Esc"), "{why}");
-            // Off in Preferences: the run doesn't ask, so neither does check.
-            let off = verdict(sql, Rules { confirm_unbounded: false, in_file: true, ..always(false, false) });
-            assert_eq!(off.needs, "nothing", "{sql}");
+            // No question for an agent's statement, terminal or file.
+            let v = verdict(sql, always(false, false));
+            assert_eq!((v.allowed, v.needs), (true, "nothing"), "{sql}");
         }
         // Ask writes: the approval already asks; it stays approval.
         assert_eq!(verdict("delete from orders", rules(AgentAccess::AskWrites, false, false)).needs, "approval");
@@ -624,21 +557,13 @@ mod tests {
     #[test]
     fn truncate_needs_the_users_confirm_in_its_own_words() {
         // PostgreSQL: transactional, so undoable until COMMIT.
-        assert_eq!(verdict("truncate table orders", always(false, false)).needs, "nothing", "the agent's terminal never asks");
-        let v = verdict("truncate table orders", Rules { in_file: true, ..always(false, false) });
-        assert_eq!(v.needs, "confirm");
-        let why = v.why.unwrap();
-        assert!(why.contains("TRUNCATE empties orders: every row goes. It stays undoable until COMMIT. The run asks"), "{why}");
-        assert_eq!(why.matches("without asking").count(), 1, "said once: {why}");
-        assert!(!why.contains("dry-run first"), "no automatic dry run: {why}");
-        assert!(!why.contains("can't be rolled back") && !why.contains("has no WHERE"), "{why}");
-        // MySQL, MariaDB and Oracle: it commits by itself.
+        assert_eq!(verdict("truncate table orders", always(false, false)).needs, "nothing", "Jnana's question never asks an agent");
+        // MySQL, MariaDB and Oracle: it commits by itself; still no question.
         for (engine, mark) in [(Engine::MySql, jnana_db::EngineMark::MySql), (Engine::MySql, jnana_db::EngineMark::MariaDb), (Engine::Oracle, jnana_db::EngineMark::Oracle)] {
-            let r = Rules { engine, mark, in_file: true, ..always(false, false) };
+            let r = Rules { engine, mark, ..always(false, false) };
             let v = verdict("truncate table orders", r);
-            assert_eq!(v.needs, "confirm", "{engine:?}");
-            let why = v.why.unwrap();
-            assert!(why.contains("TRUNCATE empties orders: every row goes, and it can't be rolled back"), "{engine:?}: {why}");
+            assert_eq!(v.needs, "nothing", "{engine:?}");
+            assert!(!v.why.unwrap_or_default().contains("dry-run first"), "{engine:?}");
         }
     }
 
@@ -653,7 +578,6 @@ mod tests {
             assert!(why.contains("can't be dry-run on MariaDB: it commits by itself"), "{sql}: {why}");
             assert!(!why.contains("dry-run first") && !why.contains("MySQL"), "{sql}: {why}");
             assert_eq!(verdict(sql, maria(true, true)).needs, "nothing", "{sql}: the agent's terminal never asks Run anyway (16 Dec)");
-            assert_eq!(verdict(sql, Rules { in_file: true, ..maria(true, true) }).needs, "confirm", "{sql}: a file still asks with Confirm commits on");
             let ask = verdict(sql, maria(false, false));
             assert_eq!(ask.needs, "approval");
             assert!(ask.why.unwrap().contains("It waits for the user's Allow."), "{sql}");
