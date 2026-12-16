@@ -41,7 +41,7 @@ update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 
 | # | Who | Statement (name) | Expect |
 |---|---|---|---|
 | C1 | Agent | `select * from jnana_tt order by id;` ("Test rows") | Runs at once, no card; name and reason above the query |
-| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → one block with `COMMIT;  -- committed by Jnana · Autocommit · time` faded; ✓ Autocommitted; strip says "Autocommit" |
+| C2 | Agent | `update jnana_tt set amount = amount + 1 where id = 1;` ("Bump row 1"), agent Autocommit on | Ochre Edit card: Deny (red outline) · Always allow · Allow. Allow → ✓ Autocommitted; strip says "Autocommit". With your Autocommit unticked, Jnana adds `COMMIT;  -- committed by Jnana · Autocommit · time`, faded, in one block; ticked, the session commits by itself, so Jnana sends no COMMIT: the block ends with a faded `-- committed by Autocommit · time` (a comment, no COMMIT keyword), on writes only, yours and the agent's; a read gets no line |
 | C3 | Agent | same as C2 ("Bump row 1") | Deny → struck-through block, "Not run" margin, name kept, red "you chose Deny"; the agent hears `declined` |
 | C4 | Agent | `delete from jnana_tt where id = 99;` ("Delete nothing") | Red Delete card |
 | C5 | Agent | `create table jnana_tt_tmp (id int);` ("Temp table") | Violet Schema change card (Deny it) |
@@ -58,7 +58,7 @@ update jnana_tt set amount = 0 where id in (1, 2); update jnana_tt set amount = 
 |---|---|---|---|
 | D1 | You | Autocommit unticked, `update jnana_tt set amount = amount + 1 where id = 2;` | No bar yet (only the margin's tag and counts) |
 | D2 | Agent | `update jnana_tt set amount = amount + 1 where id = 3;` ("Bump row 3") | No card. The Commit bar appears (an agent waits): "Qa19Bot is waiting for your Commit or Roll back · Bump row 3", Roll back with its timer, Commit. The agent's paused answer: `waits_for: user_transaction` |
-| D3 | Agent | a read while D2 waits | Runs at once, In transaction |
+| D3 | Agent | a read while D2 waits, sent as a plain `run` (not inside the waiting code run, and not as a second code run, which is refused `busy`) | Runs at once, In transaction. Inside the same code run it waits its turn: a run's steps go one at a time |
 | D4 | You | Commit | Your blocks Committed; then the agent's card comes (Allow or Deny) |
 | D5 | Repeat D1–D2, then Roll back | | Your write Rolled back; the agent's card comes |
 | D6 | Repeat D1–D2 with Always allow edits on | Commit | The agent's write runs at once after your Commit, no card |
@@ -242,6 +242,75 @@ Build 8 (phase 20 follow-up on phase20/followup, zip sha e41f05bd…):
 | Bare marks | ✓ the agent mark is a bare lapis bot in the margin, strip and panel; no box |
 | Open tail | ✓ (corrected) present but faint: at full zoom a 1.5 px line at 55 % ochre runs beside "pg 16 … 1 write · 1 row" and fades out (c145). The earlier ✗ on builds 6–8 came from looking at reduced-scale screenshots and from an accessibility check that can't see it (a plain div has no AX role; fixed for the next build by giving the line pieces the Image role). Whether it should be stronger is a design question for the user. |
 
+## Run 5: 15 Dec 2026, debug build of 2e36177 (same code as 0.1.0-alpha.15)
+
+Claude drove the app as Qa21Bot in its own store, 16:20–16:35 IST (A, B, C1, E) and 18:36–18:49 IST (C2–D10, after the screen had locked). `jnana_tt` no longer existed, so each part created it with rows 1–3 in the `postgres` database (psql, outside the app) and dropped it at the end. Development agent access was set to Ask before writes for the run, so the Edit card could show (C3 and C7 ran for the first time).
+
+| # | Result |
+|---|---|
+| A1–A3 | ✓ |
+| B1 | ✓ no banner; strip "Manual commit", status bar "Confirm commits" |
+| B2–B6 | ✓ (B5: `ROLLBACK;  -- typed by you · 16:28:05`, output `UPDATE 1` / `ROLLBACK`) |
+| B7 | ✓ Can't commit, margin `aborted`, red "1 write · can’t commit", no bar; header "Transaction aborted" |
+| B8 | ✓ |
+| B9 | ✓ "rolls back in 0:52" at 4 min 8 s; at 16:33:48 `ROLLBACK;  -- rolled back by Jnana · left open 5 minutes · 16:33:48` joined the write, output `UPDATE 1` / `ROLLBACK` |
+| C1 | ✓ ran at once, name and reason kept (answer only; the screen had locked) |
+| C2 | ✓ ochre Edit card (Deny red outline · Always allow · Allow), name and reason above; Allow → one block, Autocommitted, "You chose Allow · 18:40", strip "Autocommit". ✗ with your Autocommit ticked no end line shows (the session commits by itself, so Jnana sends no COMMIT; unticked, Jnana's COMMIT line shows, D6). The user (15 Dec): a write under Autocommit gets an end line too, writes only; now a comment-only `-- committed by Autocommit · time` |
+| C3 | ✓ first time: struck through, "Not run · you chose Deny · 18:40", name kept; the agent heard `declined` with `not_run` |
+| C4 | ✓ red Delete card; Allow → `DELETE 0` |
+| C5 | ✓ violet Schema change card; Deny → `declined`, no table created |
+| C6 | ✓ cyan Code block card, "Code blocks ask every time", no Always allow; Allow ran it |
+| C7 | ✓ first time: Always allow ran it ("since 18:42"); the next edit ran with no card (`by: "always_allow"`). Nit: no visible "Always allowed" mark on that block, only in the answer |
+| C8 | ✓ no COMMIT added, no bar, margin `txn 1 · 1 write · 1 row`; the agent's `commit;` joins one block (`begin;` and `commit;` `-- sent by Qa21Bot`), Committed, `{open: false, ended: "committed"}` |
+| C9 | ✓ "Turned Autocommit off (manual commit)" with its reason; strip "Manual commit"; `opened_by: "agent"`, `waits_for_user: false`, `next: "COMMIT"`, no bar |
+| C10 | ✓ one block `update …; commit;  -- sent by Qa21Bot · 18:43:13`, Committed. Nit: the `commit;` isn't highlighted here (it is in C8) |
+| C11 | ✓ refused, `transaction_open` |
+| D1 | ✓ no bar, Uncommitted, margin `txn 1` |
+| D2 | ✓ no card; bar "Qa21Bot is waiting for your Commit or Roll back · Bump row 3", Roll back with its timer, Commit; `waits_for: "user_transaction"`. Nit: the status bar says "waiting for your OK" |
+| D3 | by design, as Run 2 found: a second code run is refused (`busy`), and a read in the same run waits its turn behind the held write (it ran right after the write resolved). The row now says so |
+| D4 | ✓ `COMMIT;  -- your Commit · 18:44:51` joined; then the agent's Edit card (Deny) |
+| D5 | ✓ `ROLLBACK;  -- your Roll back · 18:45:29`, Rolled back; then the card |
+| D6 | ✓ with Always allow edits, after Commit the held write ran at once, `COMMIT;  -- committed by Jnana · Autocommit · 18:46:14` |
+| D7 | ✓ the bar went; `Qa21Bot's "Bump row 3" not run: its code run ended · 18:46` |
+| D8 | ✓ `ROLLBACK;  -- your Roll back · 18:47:11`; the agent heard `rolled_back`, `ended_by: "user"` |
+| D9 | ✓ `COMMIT;  -- your Commit · 18:47:36`; `committed`, `ended_by: "user"` |
+| D10 | ✓ from Shop's scratch tab, "Transaction open" brings the terminal forward, focused at its prompt. From another connection (phase 21) the status bar has no "Transaction open"; that connection's header says "1 other needs you", and clicking it switches to Shop with the terminal in front |
+| E1 | ✓ |
+| E2 | ✗ the first agent terminal on a connection reads "Qa21Bot · Terminal" (no number; the second is "Terminal 2"), while Terminal settings and `app_state` say "Terminal 1" |
+| E3 | ✓ first time: on hover the copy split button shows; ▾ lists TSV, CSV, Markdown table, JSON, SQL INSERT, Plain text and a checked Include header row. The "Copy format" AX node has no Press action |
+| E4 | ✓ Production: no Autocommit checkbox, red "prod" pill in the margin, status bar "Confirm commits" |
+
+Seen in Run 5 (phase 21):
+- ✗ With only your own transaction open and no agent waiting, the connection header's line 2 reads "Waiting for you · Qa21Bot" with a pause mark; it clears on COMMIT or ROLLBACK. It reads the same while an agent really waits (D2), during a card (C2) and after the agent stopped (D7), so it can't tell them apart. Another connection's header meanwhile says "1 other needs you".
+- ✗ The Agent panel says Qa21Bot "Holds a transaction open: UPDATE, 1 row" when the open transaction is yours (D1, D2, D7, D8, D10); the agent's answers rightly say `opened_by: "user"`. Right only in C8–C9.
+- ✗ `open_terminal`'s `agent_mode.message` says the user answered yes to "Claude Code's request"; the dialog and everything else say Qa21Bot.
+- Nit: the relay's reason and the run's reason are joined with " · ", so the reason shows twice.
+
+## Run 6: 16 Dec 2026, on-screen check of the Run 5 fixes and board LN (debug build of fix/dialog-focus 4b4dad4)
+
+Claude drove the app as Qa21Bot (and Qa22Bot on a second connection for LN7) in its own store, 13:34–13:55 IST, 2x shots. `jnana_tt` created and dropped outside the app as in Run 5.
+
+| Check | Result |
+|---|---|
+| Preferences | ✓ with a query tab or a terminal in front: click a field, switch section, type, ⌘↵, ⌘⇧↵: nothing typed or run behind it; Done and Return hand focus back. ✗ once in 13 tries a letter typed right after the section click reached the query editor behind (no run). A click on the dim area closes Preferences, as the kit's dialogs do |
+| Type-in time | ✓ `commit;` 0.56 s, one line 1.10 s, 3 lines 1.55 s, 6 lines 2.05 s |
+| Autocommit end line | ✓ yours and the agent's writes end with `-- committed by Autocommit · time`, no COMMIT keyword; none on a read or a failed write; write-then-read makes two blocks, the line on the write's; no copy includes it; unticked + agent Autocommit keeps Jnana's real COMMIT line |
+| E2 | ✓ "Qa21Bot · Terminal 1"; your own first terminal "Terminal" (numbers are shared per connection) |
+| Agent mode message | ✓ names Qa21Bot |
+| Reason once | ✓ |
+| `commit;` highlight | ✓ C8 and C10 both bold keyword |
+| LN2, LN5 | ✓ "Transaction open 0:02 · 1 write", narrow "Txn open 0:03", no pause mark, no agent; click → your terminal at its prompt |
+| LN3 | ✓ "Qa21Bot waits for your OK", narrow "Waiting" + bot; status bar matches; click → the waiting step |
+| LN4 | ✓ "Qa21Bot waits for your Commit"; status bar "… your Commit or Roll back on Shop"; click → the terminal with the Commit bar |
+| LN6 | ✓ "Qa21Bot · Transaction open", narrow "Txn 0:02"; status bar "Qa21Bot has a transaction open on Shop" |
+| LN7 | header ✓ "Waits for your Commit · 1 other"; ✗ the status bar names the other connection's wait, not the front one's |
+
+Seen in Run 6:
+- ✗ LN7: with Shop in front (Qa21Bot waiting for Commit) and Orcl waiting too (Qa22Bot, a card), the status bar says "Qa22Bot is waiting for your OK on Orcl"; with Orcl in front it names Shop's wait.
+- ✗ After a restart and `resume`, the terminal banner, card, block header and "Reconnected" line name "Claude Code" instead of Qa21Bot (the Agent panel is right). The Commit bar's "Always allow Claude Code's commits" says the program name even before a restart.
+- ✗ An agent's write blocked on a row lock held by your open transaction in another session runs ("Still running"), and line 2 stays "Transaction open": nothing says the agent waits on you.
+- Nit: the agent's `commit;` with nothing open says "on Autocommit" while the terminal is in manual commit. A restored agent terminal showed its old title "Terminal" and "Claude Code · not connected".
+
 Seen on the way, not bugs:
 - C1's read says Autocommitted (as A1 does): a read outside a transaction under Autocommit.
 
@@ -249,3 +318,52 @@ Seen in Run 2, not bugs:
 - A typed statement took the name "Agent's own transaction": Jnana remembers a name per connection and SQL (`names` table), and Run 1 had given that SQL this name.
 - The status bar said "Qa19Bot is waiting for your OK" while the write waited for the user's Commit, not a card (nit: could say "for your Commit or Roll back").
 - The agent's own `begin; update; commit;` (C8) shows as three blocks; the one-block view (canvas P12–P14) is for the user's own transactions.
+
+## Run 7: 16 Dec 2026, on-screen check of phase 21b boards AC, AN, WC, TB, LN4 (debug build of the full build queued 17:07 IST)
+
+Claude drove the app as Qa23Bot (program "Claude Code") in its own store, 17:07–17:24 IST (the on-screen driving then stalled, see below), 2x shots. `jnana_tt` created in the `postgres` database and dropped outside the app; the foreign `jnana_tt` in `shop` was left alone. Maria saw only zero-row writes, rolled back.
+
+| Item | Result |
+|---|---|
+| 1 Tabs | partial: ✓ query, terminal, table and view tabs open at the end of the strip; ✓ only scratch is pinned (⌘W does not close it); ✓ ⌘W brings the right-hand neighbour forward (left when last). ✗ ⌘⇧T reopens a closed table or view tab at the END of the strip, not "in the place it had, in front" (customers and revenue_by_country, twice). Not tested: drag, "Recently closed" in the tab list |
+| 2 Preferences › Agents (940×712) | ✓ "Let agents connect" top right; one table (Agent, Status, Always allow writes + Since, Remove); foot "Add to Claude Code" + Copy command; While agents work; Code runs; no Agent mode column, no Yours, no › |
+| 3 Connection dialog | ✓ one Safety page (Read-only, Reconnect, Row limit, Statement timeout, Keep results); no agents, no Confirm commits; saving an edit (also with reconnect) keeps the terminal's Autocommit tick |
+| 4 Connects | ✓ first connect: "Allow Qa23Bot to use Jnana?" (Don't allow Esc, Allow ↵); later connect: toast "Qa23Bot connected" bottom right, a click opens the Agent panel |
+| 5 Write card in your terminal | ✓ read runs; write card "Claude Code wants to write in Shop", reason, Deny Esc, Allow ↵, ▾ Always allow writes ⌘↵; prompt hidden while waiting; tick on: "Allowed · time", Autocommitted, prompt back; tick off: "Allowed · time", agent-owned open transaction; Deny: "Denied · time", agent told Not run |
+| 6 Always allow writes | ✓ from the card: next write on Shop, on Maria and on Maria set to Production ran with no card; switch off in Preferences: card returns (Denied); Read-only (Safety page) refuses the agent ("Not run: Shop is read-only") and your own write in the terminal ("Refused") |
+| 7 ask_to_run | ✓ Run box under the prompt, one Run ↵, Esc does nothing; Run: "-- written by Claude Code · run by you · time", no card; no answer: "Not run · no answer", agent told `not_run`/`no_answer`, ↑ brings the statement back |
+| 8 No safety question for agents | ✓ agent UPDATE with no WHERE: card only, ran; your own: "Run anyway" / Esc; `jnana.ask_user` is not a function |
+| 9 Autocommit end line, LN4 | ✓ "-- committed by Autocommit · time" on a write with the tick on, none with it off; lock wait: "Waits for your open transaction: Commit or Roll back", status bar "Qa23Bot is waiting for your Commit or Roll back on Shop", Commit bar in your terminal with "The agent is waiting for your Commit or Roll back"; Roll back lets the agent's write go |
+
+Seen in Run 7:
+- ✗ Item 1: ⌘⇧T puts a reopened table or view tab at the end, not in its old place and in front (shots `r7-01-tabs-f-before.png`, `r7-01-tabs-f-after.png`). Empty query tabs and terminals are not reopened; a discarded modified query comes back as a new "Query N".
+- ✗ Naming: card title, block headers, "-- written by", "You chose Always allow … writes" say the program name ("Claude Code"); the sidebar, status bar and Activity say the session name (Qa23Bot); the lock-wait sidebar and Commit bar say "The agent". Boards say {agent}.
+- Nit: the lock-wait block's elapsed "34.0 s" is clipped in the narrow margin column.
+- Nit: the card's ▾ often needs a second click to open.
+- Nit: the Autocommit tick is not shown in a Production terminal (Maria set to Production): the prompt row shows only the time.
+- Nit: saving the Edit connection dialog rewrote Shop's `confirm_commits` from true to false (the dialog has no such field now).
+- Environment: after the Read-only save at 17:23 the window stopped repainting (screenshots frozen) and clicks by coordinates missed; between 17:24 and 18:31 two stray scripts were created in the QA scripts folder and the sidebar width changed (not by Claude's commands). Removed/restored afterwards.
+
+## Run 8: 16 Dec 2026, on-screen check after the fixes (binary built 18:52 IST, newer than db5932d), Postgres `lab` schema in shop
+
+Claude drove the app as Qa25Bot (program "Claude Code") in its own store, 18:51 to 19:16 IST, 2x shots in `p21/shots8/` (prefix `r8-`). Local DBs only; no tables created; writes were net-neutral updates on `lab.suppliers` (`set rating = rating`), all rolled back; 0 idle-in-transaction sessions at the end. No repaint stop and no stray files this run.
+
+| Item | Result |
+|---|---|
+| 1 B1 ⌘⇧T | ✓ a closed view tab, table tab and query tab (unsaved text restored) come back in their old place, in front. Nit: a closed terminal is not reopened |
+| 2 B2 one name | partial: ✓ card, Run box, blocks, "-- written by Qa25Bot", sidebar, status bar, Activity, lock wait, Commit bar, Release popover all say Qa25Bot. ✗ the Command palette Queries rows say "by Claude Code" (`r8-05-palette-hold-s.png`) |
+| 3 ▾ on the write card | ✓ opened with one click, 5 of 5 (`r8-03-caret-s.png`) |
+| 4 Lock-wait clock | ✓ on its own line under "Waiting for you", not clipped, counts up (`r8-04-lw-agent2-s.png`, `r8-02-commitbar-s.png`); the elapsed of the waiting statement is recorded correctly (25.5 s and 2 min 59 s) |
+| 5 The hold | partial: ✓ run held and went on after close with Preferences, the palette (⌘K), the palette Connections scope (⌘N), the Edit connection dialog, a waiting write card in another terminal, a Run anyway question; ✓ a run already going (`pg_sleep(8)`) finishes with Preferences open, 8.0 s. ✗ the waiting words do not name what is open (sidebar "Waiting for you", status bar "Qa25Bot is waiting for you on Shop"); ✗ with a short `wait_ms` the agent does not hear `needs_user` / `user_deciding`: the call stays pending the whole time the overlay is open (50 s and 90 s tried) and `ask_to_run` ends `not_run` / `no_answer` after close; the chevron connection menu does not hold |
+| 6 Autocommit tick after Edit then Save | ✓ the tick stayed as it was (ticked and unticked); ✗ side effect: Save wrote the active terminal's tick into `confirm_commits` (Shop true to false with Terminal 2 ticked), which flipped every Shop terminal, the agent's too, to Autocommit with no notice |
+| 7 Run 7 items 2 to 9 on `lab` | ✓ Preferences › Agents layout (Let agents connect, one table, foot, While agents work, Code runs); ✓ Safety page; ✓ write card and Allow/Deny on lab.suppliers; ✓ Read-only refuses the agent and you; ✓ ask_to_run Run / ↑ recall; ✓ own Run anyway question; ✓ sidebar lists `lab` with 10 tables and the view with row counts; ✓ lab.cart_lines grid. Nits: the Agents table has no Since column; the schema chip over lab.cart_lines says "public" |
+
+Seen in Run 8:
+- ✗ Palette Queries rows say "by Claude Code" for agent runs (B2).
+- ✗ Hold: no wording names the open overlay, and the agent never gets `needs_user` / `user_deciding` with a short `wait_ms` (the call waits until the overlay closes).
+- ✗ The pending message to the agent for a card in Terminal 2 says "allow the statement in Qa25Bot · Terminal 1" (wrong terminal named).
+- ✗ Edit connection › Save rewrites `confirm_commits` from the active terminal's tick (still from Run 7).
+- Nit: `activity_read` shows agent statements with `origin: "you"` (the panel rows show Qa25Bot).
+- Nit: a Run box answered by editing the statement (typed over) still shows "-- written by Qa25Bot · run by you"; the agent is told `edited: true`.
+- Nit: Esc pressed in an agent terminal during a lock wait cancels the statement (as the hint says).
+- Not reproduced: a block showing 40 ms for a 20 to 30 s wait; the lock-wait blocks showed their true elapsed, and a Run box answered after 9 s showed 4 ms because the human wait is not counted.
