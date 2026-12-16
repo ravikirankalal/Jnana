@@ -93,3 +93,21 @@ No shortcut is lost. New: the Filter button in each PanelBar row and at the end 
 - Owners: `crates/ui` (PanelBar, `ConfirmPopover::anchored`; the Holds row folded into the Agent title), `crates/app` (header line 2 rule, ⌘F contexts and the Agent panel's key context), `crates/explorer` (leaf rows, Table details' Copy name), `crates/scripts` (its row).
 - Tests: headless UI tests for the PanelBar (open on Filter and on ⌘F, stays open with text, Esc folds it), the ⌘F scope (a panel with focus, a grid, the SQL editor), the line 2 rule with the Agent panel open and closed, Release… in ⋯, leaf rows, and the Agent filter; shots for the DB, SC, AG and CN frames in both themes.
 - Docs: `docs/DESIGN.md` (PanelBar, the blue-line rule), `docs/HLD.html` (D25 and D30, the Explorer row), `CLAUDE.md`'s shortcut line.
+
+## 16 Dec: tab order, no access levels, one write card
+
+Built on `tabs/regular-order` (commits 1da844c, 2c6e31e, 7f57d5f, 9f21d39; canvas boards TB, AC, WC, AL, LK and AF, in the order the commit lists them, in `docs/prototype/phase21b-panel-headers/`, 8385cf2). The user's calls of 16 Dec. Agent behaviour is in `docs/AGENTS.md` ("No access levels, one write card (16 Dec)") and HLD D16, D17, D28 and D30.
+
+| # | Change |
+|---|---|
+| 1 | **Tabs in opening order** (board TB; `workspace/bar_order.rs`). After the pinned scratch tab, query, file, table, terminal and Result history tabs share one list per connection in the order they opened; a new tab goes after the last, whatever its kind. Terminals and history no longer stick to the right end. Only the scratch tab is pinned and never closes. The bar, its clicks, ⌘⇧[ ⌘⇧], the tab list, Close tabs to the right and `session.txt` read this order. |
+| 2 | **No access levels** (board AC). Access by environment and a connection's Agent access (Edit connection) are gone. On every connection, Production included, an agent's reads run at once and each write asks on the card. Only a connection's Read-only switch limits agents, and you. Agents run only in their own terminals; elsewhere `ask_to_run`. Old preferences load and drop their access settings. Agent mode's turn-on dialog is unchanged. |
+| 3 | **One write card** (board WC). Every write (INSERT, UPDATE, DELETE, MERGE, TRUNCATE, DDL, and code blocks DO, PL/SQL and CALL) gets one ochre Write card with Deny · Always allow · Allow, on Production too, with no typed name. One grant, "Always allow writes", works the same everywhere (your own Always allow still never applies on Production). Old per-kind and commits grants are dropped on update, never widened. |
+| 4 | **Commits never ask.** An agent's COMMIT and ROLLBACK need no card: the write you allowed carries permission to commit it, a DDL's implicit commit included. A COMMIT waits only when the transaction also holds your writes. |
+| 5 | **Autocommit's end line** (board AL). With the terminal's Autocommit ticked, a successful write ends with a faded `-- committed by Autocommit · time` and no COMMIT is sent. Reads get none. |
+| 6 | **Waiting on your lock** (board LK). An agent statement blocked by a row lock held by your own open transaction shows as waiting for your Commit: header line 2, the status bar, the Commit bar naming the agent, and "Waiting for you" in the block's margin. Detection per engine: PostgreSQL `pg_blocking_pids`, MySQL and MariaDB lock waits (needs the PROCESS privilege; `dev/seed_mysql_process.sql` grants it for the dev database), Oracle `blocking_session`. A blocker outside Jnana stays "Still running". |
+| 7 | **Also fixed** (board AF). An agent's typing time grows with size: 0.5 s for one word, 1 s for one line, 0.25 s more per line, 2 s at most. Preferences takes the keyboard on a section click. A registered agent name survives resume and restore. The status bar names the front connection's wait first. |
+
+**Not built yet (planned, awaiting the user's approval):** the redesign of Preferences › Agents and of the connection dialog (board AC). Preferences › Agents still shows its existing controls, with the Access by environment section removed.
+
+**Open:** the workspace suite, the live databases (the lock-wait queries on all three engines) and the on-screen QA of these changes are still to run.

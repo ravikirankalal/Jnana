@@ -72,7 +72,7 @@ Documented terminal hairlines and sizes (phase 6, decision 16):
 
 Documented tab-strip sizes (phase 6, decision 17; one bar since phase 21):
 - **One bar** (phase 21, canvas "Jnana phase 21: tabs"): the title bar holds the current connection's tabs (scratch, query, table, terminal and Result history). There is no connection strip and no second documents strip.
-  - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar.
+  - The scratch tab is pinned first, its icon alone, with no × and a hairline after it; ⌘W there says "The scratch tab stays open." in the status bar. It is the only pinned tab (16 Dec): after it, query, file, table, terminal and Result history tabs share one list in the order they opened, a new tab going after the last whatever its kind, so terminals no longer sit at the right end.
   - "+" opens a query tab; its ▾ offers Terminal (⌃\`), Query (⌘T) and Table or view… (⌘⌥T).
   - The left end: the window buttons, then the sidebar toggle and Back / Forward (About moved to the rail's foot in phase 21).
   - The right end (phase 21, board PL f2, f3): the tab count (faint, how many tabs the connection has), the tab list (a search field "Find a tab on {connection}", every tab with its kind icon and live mark, the front one checked, then Recently closed, what ⌘⇧T reopens) and ⋯ (one menu for the front tab of any kind: Rename tab… F2, Duplicate tab, Copy SQL, Close other tabs, Close tabs to the right, Close tab ⌘W; what doesn't apply is disabled), a hairline, then Table details and the Preferences gear (canvas 7.13). Split and Pop out are not built.
