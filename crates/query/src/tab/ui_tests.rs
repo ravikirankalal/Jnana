@@ -204,7 +204,19 @@ fn a_failed_table_load_shows_in_place_of_the_grid_with_retry(cx: &mut TestAppCon
         })
     });
     cx.run_until_parked();
-    let problem = tab.read_with(cx, |t, _| t.load_problem()).expect("the failure is shown");
+    let problem = tab.read_with(cx, |t, _| {
+        t.load_problem().ok_or_else(|| {
+            format!(
+                "running {} waiting {} pending {:?} reconnect {} messages {:?}",
+                t.running.is_some(),
+                t.waiting.is_some(),
+                t.pending,
+                t.awaiting_reconnect.is_some(),
+                t.messages.iter().map(|m| (m.title.clone(), m.problem)).collect::<Vec<_>>()
+            )
+        })
+    });
+    let problem = problem.unwrap_or_else(|state| panic!("the failure is shown: {state}"));
     assert_eq!(problem.kind, crate::LoadProblemKind::Failed);
     assert_eq!(problem.title, "Couldn’t load orders");
     assert_eq!(problem.error.as_deref(), Some("ERROR: permission denied for table orders"));
@@ -2033,7 +2045,8 @@ mod table_tab_states {
         focus_tab(&tab, &mut vcx);
         vcx.dispatch_action(jnana_ui::actions::FindInResults);
         vcx.run_until_parked();
-        assert!(tab.read_with(&vcx, |t, cx| t.is_find_open(cx)));
+        // (`is_find_open` is the editor's Find in SQL; this is the results'.)
+        assert!(tab.read_with(&vcx, |t, cx| t.results_controls().read(cx).find_bar().read(cx).is_open()), "find in results is open");
         // The shell draws the path row; here the tab's own actions are drawn
         // to check the field is among them.
         let actions = tab.update_in(&mut vcx, |t, window, cx| t.render_path_actions(window, cx).is_some());

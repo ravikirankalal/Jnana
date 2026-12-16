@@ -38,14 +38,17 @@ impl QueryTab {
             self.docked = jnana_ui::panes::activity_for(scope, window, cx);
             // The view reads each new entry at once (it subscribed first);
             // the tab draws again when that changes its count (QA 8).
-            let log = jnana_connections::StatementLog::global(cx);
-            self._docked_log = Some(cx.subscribe(&log, |this, _, _: &jnana_connections::LogEvent, cx| {
-                let n = this.docked.as_ref().map_or(0, |pane| (pane.count)(cx));
-                if n != this.docked_seen {
-                    this.docked_seen = n;
-                    cx.notify();
-                }
-            }));
+            if self.docked.is_some()
+                && let Some(log) = jnana_connections::StatementLog::try_global(cx)
+            {
+                self._docked_log = Some(cx.subscribe(&log, |this, _, _: &jnana_connections::LogEvent, cx| {
+                    let n = this.docked.as_ref().map_or(0, |pane| (pane.count)(cx));
+                    if n != this.docked_seen {
+                        this.docked_seen = n;
+                        cx.notify();
+                    }
+                }));
+            }
         }
         self.docked.as_ref()
     }
