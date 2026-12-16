@@ -1720,7 +1720,8 @@ impl ResultsControls {
                     .primary()
                     .dot(self.run_pending)
                     .tooltip(if self.run_pending { "Run, not yet run" } else { "Run" })
-                    .shortcut(Box::new(RunTableQuery), Some(QUERY_CONTEXT))
+                    // ⌘↵ lives in the table tab's context (⌘0 in a query tab's).
+                    .shortcut(Box::new(RunTableQuery), Some(jnana_ui::actions::TABLE_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )
             .child(
