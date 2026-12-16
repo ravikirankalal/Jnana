@@ -1269,9 +1269,9 @@ impl ResultsControls {
     // Rendering
     // -----------------------------------------------------------------------
 
-    /// The Edit toggle in the output bar, with its separator; `None` outside
-    /// table tabs.
-    pub fn render_edit_toggle(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The Edit toggle in the output bar, with its separator when `divider`
+    /// (query tabs); `None` outside table results.
+    pub fn render_edit_toggle(&mut self, divider: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.check_in_front(cx);
         let availability = self.edit_availability(cx);
         if availability == EditAvailability::Hidden {
@@ -1309,8 +1309,9 @@ impl ResultsControls {
             h_flex()
                 .items_center()
                 .child(button)
-                // A hairline between Edit and the result's commands (1 px by design).
-                .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
+                // A hairline between Edit and the result's commands (1 px by
+                // design); a table tab's path row has its own divider.
+                .when(divider, |row| row.child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border)))
                 .into_any_element(),
         )
     }

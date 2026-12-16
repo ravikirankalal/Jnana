@@ -377,7 +377,8 @@ impl Render for ColumnMenu {
                     rows.push(
                         h_flex()
                             .id(SharedString::from(format!("column-item-{ix}")))
-                            .h(rems(1.75))
+                            // 28 px, as tall as a ValueRow (Jnana's rem is 15 px).
+                            .h(rems(28. / 15.))
                             .px_2()
                             .mx_1()
                             .rounded(theme.radius)

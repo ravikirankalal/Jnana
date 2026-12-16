@@ -3325,7 +3325,7 @@ impl QueryTab {
                 row = row
                     // A hairline between the receipt and the commands (1 px by design).
                     .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
-                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)))
+                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(true, cx)))
                     .child(
                         Button::new("raw-results")
                             .ghost()

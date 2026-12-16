@@ -74,6 +74,9 @@ impl QueryTab {
                 .flex_none()
                 .gap_1()
                 .items_center()
+                // Find in results (⌘F from anywhere in the tab, TT15): its
+                // field opens here, at the row's start; closed it draws nothing.
+                .when(!raw, |row| row.child(self.results_ui.read(cx).find_bar().clone()))
                 .when(self.running.is_none(), |row| {
                     row.child(
                         div()
@@ -84,7 +87,7 @@ impl QueryTab {
                             .child(SharedString::from(fmt::duration(elapsed))),
                     )
                 })
-                .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)))
+                .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(false, cx)))
                 .child(
                     IconButton::in_bar("raw-results", AppIcon::RawText, "Raw")
                         .pressed(raw)
