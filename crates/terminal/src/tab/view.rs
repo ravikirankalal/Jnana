@@ -306,8 +306,10 @@ impl TerminalTab {
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let shown = (Some(block.id), Some(block.show_as));
+        let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, window, cx));
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, shown, rename, window, cx));
         menu.focus_handle(cx).focus(window, cx);
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.copy_menu = None;
@@ -717,6 +719,8 @@ impl TerminalTab {
         // status says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let menu_block = (Some(block.id), Some(block.show_as));
+        let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
         // The selected block's bar (phase 7 board 7.2): Open in grid and ⋯,
         // the block's menu. Phase 19 (the user, live QA 13 Dec): its Copy ▾
@@ -752,7 +756,7 @@ impl TerminalTab {
                         .xsmall()
                         .icon(Icon::new(AppIcon::More))
                         .accessibility_label("More")
-                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, window, cx)),
+                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
                 )
         });
         // The result surface (6, style A): the client's output on the
@@ -921,7 +925,7 @@ impl TerminalTab {
             .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
             .children(bar)
-            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
+            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
             .into_any_element()
     }
 
@@ -1531,6 +1535,10 @@ fn copy_menu(
     format: CopyFormat,
     has_table: bool,
     has_sql: bool,
+    // The block's id and how it shows: read by the caller, as the tab may
+    // be the one opening this menu (Run 8: reading it here panicked).
+    (block_id, shown_as): (Option<u64>, Option<block::ShowAs>),
+    rename: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -1539,7 +1547,7 @@ fn copy_menu(
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
-    let rename_id = tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).filter(|b| b.statements.iter().any(|s| !crate::names::is_command(s))).map(|b| b.id));
+    let rename_id = block_id.filter(|_| rename);
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
         .when_some(rename_id, |menu, id| {
@@ -1552,8 +1560,8 @@ fn copy_menu(
         }))
         .when(has_table, |menu| {
             let show_tab = show_tab.clone();
-            menu.submenu("Show as", window, cx, move |mut submenu, _, cx| {
-                let current = show_tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).map(|b| (b.id, b.show_as)));
+            menu.submenu("Show as", window, cx, move |mut submenu, _, _| {
+                let current = block_id.zip(shown_as);
                 for f in block::ShowAs::ALL {
                     let tab = show_tab.clone();
                     submenu = submenu.item(PopupMenuItem::new(f.label()).checked(current.is_some_and(|(_, s)| s == f)).on_click(move |_, _, cx| {
@@ -1777,12 +1785,21 @@ impl TerminalTab {
                 .child(div().flex_none().child(prompt::duration(block.elapsed)))
         });
         if block.finished.is_some() || ran.is_some() {
-            out.push(
-                margin_line(theme)
-                    .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
-                    .children(ran)
+            // Run 8: the time is what you waited; the server's own time
+            // (and where the rest went) is in its tooltip.
+            let tip = block.took.clone().or_else(|| block.server.map(|s| format!("{} on the server", prompt::duration(s))));
+            let line = margin_line(theme)
+                .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
+                .children(ran);
+            out.push(match tip {
+                Some(tip) => line
+                    .id(("terminal-block-time", block.id))
+                    .test_support()
+                    .aria_label(tip.clone())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .into_any_element(),
-            );
+                None => line.into_any_element(),
+            });
         }
         if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
@@ -2940,6 +2957,184 @@ mod ui_tests {
             assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
             assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
         });
+    }
+
+    /// A lab.cart_lines-shaped result: `rows` rows of 12 columns (ids,
+    /// numbers, a bool, jsonb, text, timestamps) as Postgres sends them.
+    fn cart_lines(rows: usize) -> jnana_db::StatementResult {
+        use jnana_db::{Column, Outcome, ResultSet, StatementKind, StatementResult};
+        let columns = vec![
+            Column::new("id", "int8"),
+            Column::new("cart_id", "int8"),
+            Column::new("item_id", "int8"),
+            Column::new("sort_order", "int2"),
+            Column::new("qty", "int2"),
+            Column::new("unit_price", "numeric"),
+            Column::new("line_total", "numeric"),
+            Column::new("gift_wrap", "bool"),
+            Column::new("options", "jsonb"),
+            Column::new("note", "text"),
+            Column::new("added_at", "timestamptz"),
+            Column::new("updated_at", "timestamp"),
+        ];
+        let mut cells: Vec<Option<Box<str>>> = Vec::with_capacity(rows * columns.len());
+        for i in 0..rows {
+            let row = [
+                Some(format!("{}", i + 1)),
+                Some(format!("{}", 1 + i / 7)),
+                Some(format!("{}", 1 + (i * 37) % 900)),
+                Some(format!("{}", i % 7)),
+                Some(format!("{}", 1 + i % 5)),
+                Some(format!("{}.{:02}", 3 + i % 90, i % 100)),
+                Some(format!("{}.{:02}", 9 + i % 400, i % 100)),
+                Some(if i % 3 == 0 { "t" } else { "f" }.to_string()),
+                (i % 4 != 0).then(|| format!("{{\"size\": \"M\", \"color\": \"c{}\", \"engraving\": \"for line {i}\", \"tags\": [\"a\", \"b\", \"c\"]}}", i % 11)),
+                (i % 5 != 0).then(|| format!("Leave at the side door, ring twice · line {i} · deliver after 5 pm")),
+                Some(format!("2026-11-{:02} 10:{:02}:{:02}.123456+00", 1 + i % 28, i % 60, (i * 7) % 60)),
+                (i % 2 == 0).then(|| format!("2026-12-{:02} 08:{:02}:{:02}.5", 1 + i % 28, i % 60, (i * 3) % 60)),
+            ];
+            cells.extend(row.into_iter().map(|c| c.map(String::into_boxed_str)));
+        }
+        StatementResult {
+            sql: "select * from lab.cart_lines;".into(),
+            outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+            elapsed: std::time::Duration::from_millis(40),
+            error_kind: None,
+            note: None,
+            kind: StatementKind::Read,
+            warnings: 0,
+            sent: None,
+        }
+    }
+
+    /// Run 8: `select * from lab.cart_lines` (7,000 rows) said 40 ms and
+    /// took 20–30 s. What the terminal does with the rows once they are
+    /// here: format and keep them, then draw the block (and draw again,
+    /// as each tick does), each well under a second.
+    #[gpui_kit::test]
+    fn a_7000_row_result_is_taken_and_drawn_quickly(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, tab) = open_tab(cx);
+        let result = cart_lines(7000);
+        let mut took: Vec<(&str, std::time::Duration)> = Vec::new();
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+                b.mark = Mark::Running;
+                t.blocks.push(b);
+                t.next_block = 2;
+                let at = Instant::now();
+                let formatted = t.console.format_lines(&result, false);
+                took.push(("format", at.elapsed()));
+                drop(formatted);
+                let at = Instant::now();
+                let (lines, mark, _) = t.take_result(1, &result, false, false, cx);
+                took.push(("take", at.elapsed()));
+                let at = Instant::now();
+                t.push_lines(1, lines, mark, cx);
+                took.push(("push", at.elapsed()));
+            });
+            let at = Instant::now();
+            window.render_frame(cx);
+            took.push(("first frame", at.elapsed()));
+            let at = Instant::now();
+            for _ in 0..5 {
+                window.refresh();
+                window.render_frame(cx);
+            }
+            took.push(("5 frames", at.elapsed()));
+            tab.update(cx, |t, cx| {
+                let at = Instant::now();
+                let id = t.blocks.last().map(|b| b.id).unwrap_or_default();
+                t.end_block(id, Mark::Ok, cx);
+                took.push(("end", at.elapsed()));
+                let at = Instant::now();
+                let _ = t.blocks.last().map(|b| b.output_text());
+                took.push(("output text", at.elapsed()));
+            });
+            let at = Instant::now();
+            window.render_frame(cx);
+            took.push(("ended frame", at.elapsed()));
+        })
+        .expect("the test window is open");
+        // Measured 16 Dec (debug build): format 79 ms · take 73 ms · first
+        // frame 78 ms · 5 frames 37 ms · end 248 ms. Generous bounds: a
+        // regression to per-row work shows as seconds.
+        let words = took.iter().map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect::<Vec<_>>().join(" · ");
+        assert!(took.iter().all(|(_, d)| *d < std::time::Duration::from_secs(3)), "too slow: {words}");
+    }
+
+    /// Run 8: a run's time is what the user waited (↵ to the last line),
+    /// never only the server's; the server's time is kept, and the
+    /// tooltip says where the rest went.
+    #[gpui_kit::test]
+    fn a_run_s_time_is_the_wait_with_the_server_s_in_its_tooltip(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, cx| {
+            let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+            b.mark = Mark::Running;
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.start_running(1, gpui_kit::Task::ready(()), cx);
+            let r = t.running.as_mut().expect("running");
+            // As if ↵ was 24.3 s ago, sent at once, answered 24.18 s later.
+            r.started -= std::time::Duration::from_millis(24_300);
+            r.sent = Some(r.started + std::time::Duration::from_millis(5));
+            r.server = Some(std::time::Duration::from_millis(40));
+            r.answered = std::time::Duration::from_millis(24_180);
+            r.rows = 7000;
+            let running = t.running.take().expect("running");
+            t.stamp_times(&running);
+            t.end_block(1, Mark::Ok, cx);
+            let b = t.blocks.last().expect("the block");
+            assert!(b.elapsed >= std::time::Duration::from_millis(24_300), "the wait, not 40 ms: {:?}", b.elapsed);
+            assert_eq!(b.server, Some(std::time::Duration::from_millis(40)));
+            assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        });
+        let time = ElementId::NamedInteger("terminal-block-time".into(), 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"), "the tooltip's words");
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 8: an Esc that closes a menu cancels nothing. With a statement
+    /// running (waiting on a lock), Esc in the block's open menu closes the
+    /// menu; Esc on the tab while the menu is still open closes it too; only
+    /// an Esc with nothing open cancels the run.
+    #[gpui_kit::test]
+    fn esc_that_closes_a_menu_never_cancels_the_run(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = agent_block(1, None);
+                b.mark = Mark::Running;
+                b.finished = None;
+                t.blocks.push(b);
+                t.next_block = 2;
+                t.start_running(1, gpui_kit::Task::ready(()), cx);
+                t.open_copy_menu(0, None, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("escape", cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| assert!(t.running.as_ref().is_some_and(|r| !r.cancelling), "the menu's Esc cancels nothing"));
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                // The menu open while the tab has the keys.
+                t.open_copy_menu(0, None, window, cx);
+                window.focus(&t.focus, cx);
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.copy_menu.is_none(), "Esc closes the menu");
+                assert!(t.running.as_ref().is_some_and(|r| !r.cancelling), "and only the menu");
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.running.as_ref().is_none_or(|r| r.cancelling), "nothing open: Esc cancels the run");
+            });
+        })
+        .expect("the test window is open");
     }
 
     /// Run 7 (B2): a guest in your terminal comes under its program's name

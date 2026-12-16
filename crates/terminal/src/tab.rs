@@ -204,6 +204,14 @@ struct Running {
     /// The server's own time for the statements run so far (what Activity
     /// and the db log measure); `None` until one reached the server.
     server: Option<Duration>,
+    /// Run 8: when its first statement was handed to the session (the
+    /// time before it waited for the connection, a lock-free attach).
+    sent: Option<Instant>,
+    /// From each statement's send to its answer arriving here (the
+    /// server's time plus fetching and decoding the rows), summed.
+    answered: Duration,
+    /// Rows its statements returned, for the time tooltip.
+    rows: usize,
     _task: Task<()>,
     /// macOS: no App Nap while a statement runs, so the result is shown
     /// the moment it arrives, also with Jnana in the background.
@@ -1520,6 +1528,12 @@ impl TerminalTab {
 
     /// Esc / ⌃C: stop the run; else close what is open; else clear the input.
     fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        // Run 8: an Esc that closes something (a menu, the find bar, a
+        // rename, a dialog, the write card) closes only that; a run is
+        // cancelled only when nothing is open in its tab.
+        if self.close_open_surface(window, cx) {
+            return;
+        }
         if self.running.is_some() {
             self.cancel(cx);
         } else if !self.completion_open(cx)
@@ -1553,6 +1567,27 @@ impl TerminalTab {
         } else {
             cx.propagate();
         }
+    }
+
+    /// What Esc closes before it may cancel a run: the block's copy menu,
+    /// the find bar, a rename, the reset dialog, Jnana's question, the
+    /// write card (its Deny). Whether one was open (and is now closed).
+    fn close_open_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.copy_menu.take().is_some() || self.search.take().is_some() {
+            self.focus_prompt(window, cx);
+            cx.notify();
+        } else if self.cancel_rename(cx) {
+            self.focus_prompt(window, cx);
+        } else if self.sheet.as_ref().is_some_and(|s| s.confirm.is_some()) {
+            self.cancel_reset(cx);
+        } else if self.running.is_some() && self.confirm.is_some() {
+            self.dismiss_confirm_by(ConfirmBy::Esc, cx);
+        } else if self.running.is_some() && self.awaits_approval() {
+            self.answer_approval(false, cx);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn on_clear(&mut self, _: &crate::ClearBlocks, _: &mut Window, cx: &mut Context<Self>) {
@@ -1970,6 +2005,9 @@ impl TerminalTab {
             outcome: Mark::Ok,
             started: Instant::now(),
             server: None,
+            sent: None,
+            answered: Duration::ZERO,
+            rows: 0,
             _task: task,
             _awake: awake,
         });
@@ -2192,17 +2230,16 @@ impl TerminalTab {
             }
             _ => {
                 let id = running.block;
-                let elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
                 let sent = running.handle.is_some();
-                self.running = None;
+                let Some(running) = self.running.take() else { return };
+                self.stamp_times(&running);
                 // Stopped while still waiting for the connection: say so,
                 // not just "Cancelled.".
                 let unsent = (!sent && self.session().is_none()).then(|| not_connected_text(&self.connection_name(cx), self.open_error()));
-                if let Some(b) = self.block_mut(id) {
-                    b.elapsed = elapsed;
-                    if let Some(text) = unsent {
-                        b.lines.push(Line::new(LineKind::Refused, text));
-                    }
+                if let Some(b) = self.block_mut(id)
+                    && let Some(text) = unsent
+                {
+                    b.lines.push(Line::new(LineKind::Refused, text));
                 }
                 self.end_block(id, Mark::Cancelled, cx);
             }
@@ -2284,11 +2321,8 @@ impl TerminalTab {
         } else {
             running.outcome
         };
-        // The statements' own time; the wall clock only for a block that
-        // never reached the server (client commands).
-        if let Some(b) = self.block_mut(id) {
-            b.elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
-        }
+        // Run 8: what the user waited, the server's time kept beside it.
+        self.stamp_times(&running);
         self.end_block(id, mark, cx);
         // Canvas P12–P14: your one-write transaction's end joins its block.
         let by_bar = self.end_by_bar.take();
@@ -2335,6 +2369,36 @@ impl TerminalTab {
         // prompt's Autocommit checkbox (Confirm commits off) is the switch.
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
+        }
+    }
+
+    /// Adds one statement's send-to-answer time, and the rows it returned,
+    /// to block `id`'s run.
+    fn add_answered(&mut self, id: u64, spent: Duration, answer: Option<&Gated<StatementResult>>) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.answered += spent;
+            if let Some(Gated::Ran(StatementResult { outcome: jnana_db::Outcome::Rows(rows), .. })) = answer {
+                r.rows += rows.row_count();
+            }
+        }
+    }
+
+    /// Run 8: the time a run's block shows is what the user waited, from
+    /// ↵ (an agent's: from when it was sent) to its last line on screen;
+    /// the server's own time stays as data (`Block::server`) and, with
+    /// where the rest went, in the time's tooltip.
+    fn stamp_times(&mut self, running: &Running) {
+        let waited = running.started.elapsed();
+        let timing = block::RunTiming {
+            server: running.server,
+            before_send: running.sent.map(|s| s.saturating_duration_since(running.started)).unwrap_or_default(),
+            answered: running.answered,
+            rows: running.rows,
+        };
+        if let Some(b) = self.block_mut(running.block) {
+            b.elapsed = waited;
+            b.server = running.server;
+            b.took = timing.words(waited);
         }
     }
 
@@ -2965,13 +3029,17 @@ async fn run_sql(
                 .flatten();
             let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
             let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
+            let sent = Instant::now();
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
+                    r.sent.get_or_insert(sent);
                 }
             })
             .ok()?;
-            match done.await {
+            let answer = done.await;
+            this.update(cx, |t, _| t.add_answered(id, sent.elapsed(), answer.as_ref().ok())).ok()?;
+            match answer {
                 Ok(g) => g,
                 // The run was dropped before it finished (the tab closed).
                 Err(_) => return Some(Flow::Stop),

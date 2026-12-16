@@ -353,8 +353,19 @@ pub struct Block {
     /// The statements it sent (Copy statement, Open in grid).
     #[serde(default)]
     pub statements: Vec<String>,
+    /// Run 8: what the user waited, from ↵ (an agent's: from when it was
+    /// sent) to its last line on screen. Never only the server's time.
     #[serde(with = "millis", default)]
     pub elapsed: Duration,
+    /// The server's own time for its statements (what Activity and the db
+    /// log measure; fetching included), when one reached the server. The
+    /// answers give it as `server_ms` beside `elapsed_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_millis")]
+    pub server: Option<Duration>,
+    /// Where the wait went, for the time's tooltip ("40 ms on the server ·
+    /// 24.1 s fetching 7,000 rows"); `None` when there is nothing to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<String>,
     /// When it finished ("14:30:21").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<chrono::DateTime<chrono::Local>>,
@@ -1534,6 +1545,8 @@ impl Block {
             table: None,
             statements: Vec::new(),
             elapsed: Duration::ZERO,
+            server: None,
+            took: None,
             finished: None,
             shown: PAGE_LINES,
             from_settings: false,
@@ -1862,6 +1875,133 @@ mod millis {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         Ok(Duration::from_millis(u64::deserialize(d)?))
+    }
+}
+
+mod opt_millis {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_some(&(d.as_millis() as u64)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+        Ok(Option::<u64>::deserialize(d)?.map(Duration::from_millis))
+    }
+}
+
+/// Run 8: where a run's wait went, measured by the tab: the server's own
+/// time, the wait before its first statement was sent (the connection,
+/// opening a session), the time from each send to its answer arriving
+/// (the server's, then fetching and decoding the rows), and the rest
+/// (taking the rows in and showing them).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RunTiming {
+    pub server: Option<Duration>,
+    pub before_send: Duration,
+    pub answered: Duration,
+    pub rows: usize,
+}
+
+/// A part of the wait worth naming: at least 0.5 s, or a quarter of it.
+fn worth_naming(part: Duration, waited: Duration) -> bool {
+    part >= Duration::from_millis(500) || (part >= Duration::from_millis(50) && part.as_secs_f64() >= waited.as_secs_f64() / 4.)
+}
+
+/// "7,000": thousands with commas.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl RunTiming {
+    /// The time tooltip's words when the wait (`waited`) was more than the
+    /// server's time: "40 ms on the server · 24.1 s fetching 7,000 rows ·
+    /// 1.2 s showing them". `None` when the server's time is the wait (or
+    /// nothing reached the server and nothing else is worth saying).
+    pub fn words(&self, waited: Duration) -> Option<String> {
+        let server = self.server?;
+        let gap = waited.saturating_sub(server);
+        if !worth_naming(gap, waited) {
+            return None;
+        }
+        let rows = match self.rows {
+            0 => String::new(),
+            1 => " 1 row".to_string(),
+            n => format!(" {} rows", grouped(n)),
+        };
+        let fetching = self.answered.saturating_sub(server);
+        let showing = waited.saturating_sub(self.before_send).saturating_sub(self.answered);
+        let mut parts = vec![format!("{} on the server", crate::prompt::duration(server))];
+        if worth_naming(self.before_send, waited) {
+            parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));
+        }
+        if worth_naming(fetching, waited) {
+            parts.push(format!("{} fetching{rows}", crate::prompt::duration(fetching)));
+        }
+        if worth_naming(showing, waited) {
+            let what = if self.rows > 0 { "showing the rows" } else { "showing the result" };
+            parts.push(format!("{} {what}", crate::prompt::duration(showing)));
+        }
+        Some(parts.join(" · "))
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Run 8: 40 ms on the server, 24 s in all: the tooltip says where
+    /// the rest went, by name and size.
+    #[test]
+    fn a_long_wait_says_where_it_went() {
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000 };
+        assert_eq!(t.words(ms(24_300)).as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000 };
+        assert_eq!(t.words(ms(3_065)).as_deref(), Some("40 ms on the server · 3.0 s showing the rows"));
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1 };
+        assert_eq!(t.words(ms(2_050)).as_deref(), Some("40 ms on the server · 2.0 s before it was sent"));
+    }
+
+    /// When the server's time is the wait, or nothing reached the server,
+    /// there is nothing to add.
+    #[test]
+    fn a_wait_that_is_the_server_s_time_adds_nothing() {
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3 };
+        assert_eq!(t.words(ms(48)), None);
+        assert_eq!(RunTiming::default().words(ms(5_000)), None, "a client command: its time is the wait");
+        assert_eq!(grouped(7000), "7,000");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(999), "999");
+    }
+
+    /// The server's time is kept with the block and read back.
+    #[test]
+    fn a_block_keeps_its_server_time() {
+        let mut b = Block::new(1, "shop=#".into(), "select 1;".into());
+        b.elapsed = ms(24_300);
+        b.server = Some(ms(40));
+        b.took = Some("40 ms on the server · 24.1 s fetching 7,000 rows".into());
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).expect("saves")).expect("reads");
+        assert_eq!((back.elapsed, back.server, back.took), (ms(24_300), Some(ms(40)), b.took.clone()));
+        let old: Block = serde_json::from_str(&serde_json::to_string(&Block::new(2, "p".into(), "x".into())).expect("saves")).expect("reads");
+        assert_eq!(old.server, None);
     }
 }
 
