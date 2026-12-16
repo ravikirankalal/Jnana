@@ -444,6 +444,9 @@ impl TerminalTab {
         // WC: the tick starts at the agent's mode here; none where the
         // prompt has none (Production, read-only).
         let agent = self.card_agent().unwrap_or_default();
+        if !agent.is_empty() {
+            self.pin_agent_autocommit(&agent, cx);
+        }
         let tick = (matches!(kind, ApprovalKind::Real { .. }) && self.shows_autocommit_tick(cx)).then(|| self.agent_autocommit(&agent, cx));
         self.collab.approval = Some(Approval {
             sql: text.trim_end().to_string(),

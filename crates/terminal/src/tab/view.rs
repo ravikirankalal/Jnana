@@ -3099,6 +3099,34 @@ mod ui_tests {
         .expect("the test window is open");
     }
 
+    /// Run 8 item 5: the user's tick changes the connection's default, and
+    /// an agent's mode in effect never follows it. Attaching, being asked
+    /// about a write, or running one pins the agent's mode here; the
+    /// default flipping after that changes nothing for it.
+    #[gpui_kit::test]
+    fn the_user_s_tick_never_changes_an_agent_s_autocommit(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                // No profile here: the default is Autocommit (Confirm commits off).
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                let before = t.own_agent_autocommit(cx);
+                assert_eq!(t.agent_autocommit.get("Claude Code").copied(), before, "pinned when it attached");
+                // The user ticks: the default flips (Confirm commits on).
+                assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", true), before.expect("an agent"), "its own mode stays");
+                assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", false), before.expect("an agent"));
+                // A guest's mode is pinned when its write is asked about.
+                t.agent = None;
+                t.ask_approval("update t set n = 1 where id = 1;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Codex"), window, cx).expect("the card waits");
+                assert!(t.agent_autocommit.contains_key("Codex"), "the guest's mode is its own from its first card");
+                // The agent itself still changes it.
+                t.set_agent_autocommit("Codex", false, cx).expect("no transaction of its own");
+                assert_eq!(t.agent_autocommit("Codex", cx), false);
+            });
+        })
+        .expect("the test window is open");
+    }
+
     /// Run 8: an Esc that closes a menu cancels nothing. With a statement
     /// running (waiting on a lock), Esc in the block's open menu closes the
     /// menu; Esc on the tab while the menu is still open closes it too; only

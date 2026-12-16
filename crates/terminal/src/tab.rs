@@ -1327,8 +1327,21 @@ impl TerminalTab {
     /// its access.
     pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
         self.memory.connected(&agent.name);
+        self.pin_agent_autocommit(&agent.name, cx);
         self.agent = Some(agent);
         cx.notify();
+    }
+
+    /// Run 8: an agent's Autocommit mode, once in effect here, is its own:
+    /// the connection's default is copied for it the first time it counts
+    /// (the agent attaches, its write is asked about or runs), so the
+    /// user's tick on the prompt, which changes that default, never flips
+    /// it. Only the agent (`set_agent_autocommit`) changes it after.
+    pub(crate) fn pin_agent_autocommit(&mut self, agent: &str, cx: &App) {
+        if !self.agent_autocommit.contains_key(agent) {
+            let mode = self.agent_autocommit(agent, cx);
+            self.agent_autocommit.insert(agent.to_string(), mode);
+        }
     }
 
     /// The agent connected now, or the one that last was (`None` for a

@@ -525,6 +525,9 @@ impl TerminalTab {
         // Phase 19: the agent's own Autocommit mode here (a dry run is
         // rolled back whatever it is).
         let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
+        if !who.is_empty() && !mark.dry_run {
+            self.pin_agent_autocommit(&who, cx);
+        }
         // WC: the write card's tick, as it showed when the user allowed this
         // statement, decides whether it commits at once; else the agent's mode.
         let ticked = if mark.dry_run { None } else { self.collab.tick_for_next_run.take() };
