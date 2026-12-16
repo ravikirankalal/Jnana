@@ -432,8 +432,739 @@
     return { kicker: 'Phase 21b · entry points', title: 'Every action in the panel headers, before and after', sub: 'Code as of 14 Dec: workspace.rs render_sidebar, explorer lib.rs, scripts view.rs, agent_status_ui.rs, header_ui.rs, connections.rs.', frames: [a, clash] };
   };
 
-  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP' };
-  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680 };
+  /* =====================================================================================================================
+     16 Dec: the user's requests (TB, AC, WC, AL, LK, AF). Decided 16 Dec and being built; the boards record the decisions.
+     Today's look is QA's Run 6 (2x shots r6-*, r5b-*): the terminal margin, blocks, cards, Commit bar, line 2, status bar.
+     ===================================================================================================================== */
+  Object.assign(window.JNICONS, {
+    'triangle-alert': 'M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01'
+  });
+  var DEC = 'Decided 16 Dec, building.';
+
+  /* The terminal as QA's Run 6 shows it: a 132 px margin (who, clock and run time, status), the body (name and reason, the SQL,
+     the result surface, cards, notes), the prompt; and a whole window around it for the line 2 and status bar frames. */
+  function TK(t) {
+    var z = {}, F = X.fonts(t), TIME = P.TIME(t), MW = 132, k = K(t);
+    var ROSE = t.dark ? '#E79BB8' : '#A1366A', HOV = t.dark ? '#262A32' : '#E2E2DB';
+    var mm = 'font: 400 12px/18px ' + t.sans + ';', s13 = 'font: 400 13px/20px ' + t.sans + ';';
+    z.F = F; z.TIME = TIME; z.mm = mm; z.s13 = s13; z.ROSE = ROSE;
+    z.who = function (by) {
+      if (by === 'agent') return [X.glyph('bot', t.primary, 14), S('Qa21Bot', c(t.fg, 'font-weight: 500; text-decoration: underline; text-decoration-color: ' + J.alpha(t.mutedFg, 0.6) + '; text-underline-offset: 3px;'))];
+      return [X.youMark(t, 14), S('You', c(t.fg, 'font-weight: 500;'))];
+    };
+    z.when = function (at, ms, run) {
+      var a = [S(at, c(t.mutedFg, 'margin-right: 8px; font-variant-numeric: tabular-nums;'))];
+      if (run) { var sp = X.spinner(t, TIME); sp.s += 'margin-right: 5px;'; a.push(sp); } else a.push(S('◷', c(TIME, 'font-weight: 600; margin-right: 4px;')));
+      a.push(S(ms, c(TIME, 'font-variant-numeric: tabular-nums;')));
+      return a;
+    };
+    var ic = function (ch, col) { return S(ch, c(col, 'display: inline-block; flex: none; width: 16.75px; font-weight: 600;')); };
+    z.ring = function () { return S('', 'display: inline-block; flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.75px solid ' + t.ochre + '; margin-right: 7.75px;'); };
+    z.st = function (x) {
+      if (x === 'auto') return X.ticks(t, 'auto', { word: true });
+      if (x === 'committed') return X.ticks(t, 'saved', { word: true });
+      if (x === 'wait') { var p = X.pause(t); p.s += 'margin-right: 8.75px;'; return [p, S('Waiting for you', c(t.ochre, 'font-weight: 500;'))]; }
+      if (x === 'failed') return [ic('×', t.red), S('Failed', c(t.red, 'font-weight: 500;'))];
+      if (x === 'rolled') return [ic('↺', ROSE), S('Rolled back', c(ROSE, 'font-weight: 500;'))];
+      if (x === 'unc') return [z.ring(), S('Uncommitted', c(t.ochre, 'font-weight: 500;'))];
+      if (x === 'dry') return [X.tag(t, 'Dry run', t.mutedFg, true)];
+      return [];
+    };
+    var LS = 'flex: none; width: ' + MW + 'px; display: flex; align-items: center; gap: 0; min-height: 20px; overflow: hidden; white-space: nowrap; color: ' + t.mutedFg + ';' + mm;
+    var RS = 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 0; justify-content: flex-start; white-space: pre; overflow: hidden;';
+    /* One line of a block: margin spans | body spans. */
+    z.line = function (m, b, bs, s) { return row(m || [], b || [], LS, RS + (bs || ''), 'gap: 12px; align-items: flex-start;' + (s || '')); };
+    z.sql = function (text, o) {
+      o = o || {};
+      return text.split('\n').map(function (ln, i) {
+        var lead = S(i === 0 ? '❯ ' : '  ', c(o.live ? t.fg : t.lineNo, F.q + (o.live ? 'font-weight: 600;' : '')));
+        return [lead].concat(o.strike ? [S(ln, c(t.mutedFg, F.q + 'text-decoration: line-through;'))] : X.sqlSpans(ln, t.syn, F.q));
+      });
+    };
+    /* Jnana's faded line under the SQL: a comment, or Jnana's own COMMIT with its comment. */
+    z.faded = function (x) { return [S('  ' + x, c(t.lineNo, F.q))]; };
+    z.box = function (text, tone) {
+      var red = tone === 'red', bg = red ? J.alpha(t.red, t.dark ? 0.1 : 0.07) : t.chrome, ln = red ? J.alpha(t.red, 0.5) : t.border;
+      return [S(text, c(red ? t.red : t.fg, F.res + 'flex: 1; min-width: 0; display: block; white-space: pre; box-sizing: border-box; padding: 7px 12px; margin: 6px 0 2px; background: ' + bg + '; border: 1px solid ' + ln + '; border-radius: 6px;'))];
+    };
+    z.chose = function (x) { return [S('✓', c(t.green, 'display: inline-block; flex: none; width: 20px; font: 600 12px/20px ' + t.sans + ';')), S(x, c(t.fg, s13))]; };
+    /* The write card (one, ochre), the Code block card (cyan), the Commit bar: a box of rows in the body column. */
+    z.boxRows = function (lines, o) {
+      o = o || {};
+      var bd = o.bd || t.border, w = o.w || 760, n = lines.length;
+      return lines.map(function (b, i) {
+        var first = i === 0, last = i === n - 1;
+        var seg = 'flex: none; width: ' + w + 'px; box-sizing: border-box; background: ' + (o.bg || t.bg) + '; border-left: 1px solid ' + bd + '; border-right: 1px solid ' + bd + '; padding: ' + (first ? '11px' : '0') + ' 14px ' + (last ? '11px' : '0') + ';' +
+          (first ? 'border-top: 1px solid ' + bd + '; border-radius: 8px 8px 0 0; margin-top: 8px;' : '') + (last ? 'border-bottom: 1px solid ' + bd + '; border-radius: 0 0 8px 8px;' : '') + (first && last ? 'border-radius: 8px;' : '') +
+          (o.rule === i ? 'margin-top: 0; padding-top: 10px; background-image: linear-gradient(' + t.border + ', ' + t.border + '); background-size: calc(100% - 28px) 1px; background-position: 14px 0; background-repeat: no-repeat;' : '') + (o.rule === i + 1 ? 'padding-bottom: 10px;' : '');
+        return z.line([], b, seg + 'white-space: normal;');
+      });
+    };
+    var btnDeny = function () { return X.btn(t, 'Deny', 'outline', 'border-color: ' + J.alpha(t.red, 0.6) + '; color: ' + t.red + ';'); };
+    var CODEC = X.codeCol(t);
+    z.writeCard = function (o) {
+      o = o || {};
+      var always = X.btn(t, 'Always allow', 'outline', o.hover ? 'background: ' + HOV + ';' : '');
+      var rows = z.boxRows([
+        [X.tag(t, 'Write', t.ochre, false, true), S('Qa21Bot wants to write in Shop', c(t.fg, 'font: 500 13px/20px ' + t.sans + ';'))],
+        [S('Allow runs it. It commits with Autocommit, or when Qa21Bot sends COMMIT.', c(t.mutedFg, mm + 'flex: 1; min-width: 0;')), btnDeny(), always, X.btn(t, 'Allow', 'warning')]
+      ], { bd: J.alpha(t.ochre, 0.55), rule: 1, w: o.w });
+      /* The kit tooltip under Always allow, while hovered. */
+      if (o.hover) rows.push(z.line([], [S('Always allow writes', c(t.fg, mm + 'flex: none; padding: 4px 8px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; border-radius: 6px; box-shadow: 0 6px 16px ' + J.alpha('#000000', t.dark ? 0.45 : 0.14) + ';'))], 'padding-left: ' + ((o.w || 760) - 210) + 'px; margin-top: 4px; overflow: visible;'));
+      return rows;
+    };
+    z.codeCard = function () {
+      return z.boxRows([
+        [X.tag(t, 'Code block', CODEC, false, true), S('Qa21Bot wants to run a code block on Shop', c(t.fg, 'font: 500 13px/20px ' + t.sans + ';'))],
+        [S('Code blocks ask every time. Allow runs it. It commits with Autocommit, or when Qa21Bot sends COMMIT.', c(t.mutedFg, mm + 'flex: 1; min-width: 0;')), btnDeny(), X.btn(t, 'Allow', 'outline', 'background: ' + CODEC + '; border-color: ' + CODEC + '; color: ' + (t.dark ? '#17191E' : '#FFFFFF') + ';')]
+      ], { bd: J.alpha(CODEC, 0.55), rule: 1 });
+    };
+    /* A block. o: { by, at, ms, run, st: [..], title, reason, sql, strike, after: [body lines], rows: [full rows], edge, first, ml } */
+    z.block = function (o) {
+      var M = [z.who(o.by)];
+      if (o.at) M.push(z.when(o.at, o.ms, o.run));
+      (o.st || []).forEach(function (x) { M.push(typeof x === 'string' ? z.st(x) : x); });
+      var B = [];
+      if (o.title) B.push([S(o.title, c(t.fg, 'font: 600 13px/20px ' + t.sans + '; margin-right: 10px;'))].concat(o.reason ? [S(o.reason, c(t.mutedFg, s13))] : []));
+      B = B.concat(z.sql(o.sql, o)).concat(o.after || []);
+      var rows = [];
+      for (var i = 0; i < Math.max(M.length, B.length); i++) rows.push(z.line(M[i], B[i]));
+      rows = rows.concat(o.rows || []);
+      var edge = { ochre: t.ochre, red: t.red, rose: ROSE }[o.edge];
+      return { s: (o.ml ? 'margin-left: ' + o.ml + 'px;' : '') + 'padding: 10px 16px 12px;' + (o.first ? '' : 'border-top: 1px solid ' + t.border + ';') + (edge ? 'box-shadow: inset 2px 0 0 ' + edge + ';' : ''), ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: rows };
+    };
+    z.prompt = function (o) {
+      o = o || {};
+      var box = o.auto ? S('✓', 'display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; background: ' + t.primary + '; color: ' + t.onPrimary + '; font: 700 10px/1 ' + t.sans + '; margin: 0 8px 0 16px;')
+        : S('', 'display: inline-block; flex: none; width: 14px; height: 14px; box-sizing: border-box; border-radius: 3px; border: 1px solid ' + t.mutedFg + '; margin: 0 8px 0 16px;');
+      var b1 = [S('❯ ', c(t.fg, F.q + 'font-weight: 600;')), S('Type SQL, or \\? for commands', c(t.mutedFg, F.q)), S('', 'flex: 1;'), S('✓ ', c(t.green, mm + 'font-weight: 600;')), S(o.ms || '2 ms', c(t.mutedFg, mm)), box, S('Autocommit', c(t.fg, F.q))];
+      var rows = [z.line([S('pg 16', '')], b1), z.line([S('postgres@postgres', '')], [])];
+      if (o.txn) rows.push(z.line([S('txn 1', c(t.ochre, 'font: 500 11px/16px ' + t.sans + '; padding: 0 5px; border-radius: 4px; background: ' + J.alpha(t.ochre, 0.16) + ';'))], []));
+      return { s: (o.ml ? 'margin-left: ' + o.ml + 'px;' : '') + 'padding: 10px 16px 12px; border-top: 1px solid ' + t.border + ';', ms: 'display: none;', m: [], bs: 'flex: 1; min-width: 0;', rows: rows };
+    };
+    /* A transcript on its own (no window chrome): the blocks, then the prompt. */
+    z.term = function (o) { return X.sheet(t, { w: o.w || W1, h: o.h || 300, noTab: true, cap: o.cap, note: o.note, items: o.items }); };
+
+    /* ---------- a whole window: the one bar, the rail, the Database panel under the connection header, the tab, the status bar ---------- */
+    z.tabs = function (front, agentState, t1State) {
+      return [{ kind: 'scratch', title: 'Shop scratch', c: 'shop' },
+        { kind: 'terminal', title: 'Terminal 1', c: 'shop', active: front === 1, state: t1State === undefined ? 'open' : t1State, tw: 120 },
+        { kind: 'terminal', title: 'Qa21Bot · Terminal 2', agent: true, c: 'shop', active: front === 2, state: agentState, tw: 180 }];
+    };
+    z.win = function (o) {
+      var TOP = 39, panW = 300, SB = 26, ML = 44 + panW;
+      var hr = P.headerRows(t, 'shop', {});
+      hr[1] = row(o.l2, [], 'display: flex; align-items: center; overflow: hidden;', 'display: none;', 'align-items: center; padding: 2px 12px 10px 14px; border-bottom: 1px solid ' + t.border + ';');
+      var m13 = 'font: 400 13px/20px ' + t.sans + ';';
+      var tree = [['customers', '≈ 20k'], ['jnana_tt', '3'], ['orders', '≈ 100k']].map(function (x) { return k.item([S('', 'display: inline-block; flex: none; width: 12px;'), k.icon('table', 14), k.txt(x[0], t.fg, m13)], [k.fix(x[1], t.mutedFg)]); });
+      var panel = hr.concat([k.filterRow('Filter, or ? to search', [k.ib('arrow-down-wide-narrow'), k.ib('rotate-cw')], { label: 'Database', head: true }),
+        row([k.fix('public', t.mutedFg, 'font: 500 13px/20px ' + t.sans + ';'), k.icon('chevron-down', 12)], [k.fix('3 objects', t.mutedFg)], 'display: flex; align-items: center; gap: 4px;', 'display: flex;', 'align-items: center; padding: 10px 12px 4px 14px;')]).concat(tree);
+      var rail = { s: 'position: absolute; left: 0; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: 44px; box-sizing: border-box; padding-top: 6px; background: ' + t.chrome + '; box-shadow: inset -1px 0 0 ' + t.border + ';',
+        rows: ['plug', 'database', 'file-text', 'bot'].map(function (n, i) { var on = i === 1; return row([P.ico(n, 18, n === 'bot' ? t.primary : (on ? t.fg : t.mutedFg), { s: 'padding: 9px; border-radius: 6px;' + (on ? 'background: ' + HOV + ';' : '') })], [], 'display: flex; justify-content: center;', 'display: none;', 'gap: 0; justify-content: center; margin-bottom: 2px;'); }) };
+      var pan = { s: 'position: absolute; left: 44px; top: ' + TOP + 'px; bottom: ' + SB + 'px; width: ' + panW + 'px; box-sizing: border-box; background: ' + P.WASH(t) + '; border-right: 1px solid ' + t.border + '; overflow: hidden;', rows: panel };
+      var sbL = ['PostgreSQL 16.14', 'postgres', 'public', o.auto ? 'Auto-commit' : 'Confirm commits', 'Connections 1 · 1 idle'].map(function (x, i) { return S(x, c(i === 0 ? t.fg : t.mutedFg, 'font: 400 12px/24px ' + t.sans + '; margin-right: 14px; white-space: nowrap;')); });
+      var sb = { s: 'position: absolute; left: 0; right: 0; bottom: 0; height: 26px; box-sizing: border-box; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;',
+        rows: [row(sbL, o.sb || [], 'display: flex; align-items: center;', 'display: flex; align-items: center; gap: 0;', 'flex: 1; align-items: center;')] };
+      /* The tab's strip (Connected, pid; for an agent's tab its line), under the bar, right of the panel. */
+      var strip = [row([S('', 'display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: ' + t.green + '; margin-right: 6px;'), S('Connected', c(t.fg, 'font: 500 12px/18px ' + t.sans + '; margin-right: 10px;')), S('127.0.0.1:5432   pid ' + (o.front === 2 ? '50321' : '50319') + ', own connection', c(t.mutedFg, mm))],
+        o.txnWord ? [S(o.txnWord, c(t.ochre, mm)), S('Settings', c(t.fg, mm))] : [S('Settings', c(t.fg, mm))], 'display: flex; align-items: center;', '', 'align-items: center; height: 30px; padding: 0 14px 0 ' + (ML + 16) + 'px; border-bottom: 1px solid ' + t.border + ';')];
+      if (o.front === 2) strip.push(row([X.glyph('bot', t.primary, 14), S(o.manual ? 'Manual commit' : 'Autocommit', c(t.mutedFg, mm + 'margin-right: 10px;')), S('Qa21Bot is working in this tab. Watch it here, and type at your prompt too.', c(t.fg, mm))],
+        [S('Running code · step 1', c(t.fg, mm)), X.btn(t, 'Stop code run', 'outline', 'height: 22px;')], 'display: flex; align-items: center;', '', 'align-items: center; height: 30px; padding: 0 14px 0 ' + (ML + 16) + 'px; border-bottom: 1px solid ' + t.border + ';'));
+      var top = [P.oneBar(t, z.tabs(o.front, o.agentState, o.t1State),{ count: 3, compact: true })].concat(strip);
+      var items = o.items.map(function (it) { it.s = 'margin-left: ' + ML + 'px;' + it.s; return it; });
+      return X.frame(t, { w: o.w || W1, h: o.h || 560, noTab: true, cap: o.cap, note: o.note, top: top, items: items, ov: [rail, pan, sb], align: 'end', bodyPad: 'padding-bottom: ' + SB + 'px;' });
+    };
+    /* Line 2's left end, by form (LN board's words). */
+    z.l2 = function (form) {
+      var B = 'font: 500 12px/18px ' + t.sans + ';';
+      var och = function (x) { return S(x, c(t.ochre, B + 'white-space: nowrap;')); };
+      var bot = [P.ico('bot', 14, t.primary, { s: 'margin-right: 4px; flex: none;' }), S('Qa21Bot', c(t.primary, 'font: 600 12px/18px ' + t.sans + '; flex: none; margin-right: 4px;'))];
+      if (form === 'txn') return [S('', 'display: inline-block; flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.75px solid ' + t.ochre + '; margin-right: 6px;'), och('Transaction open 3:02 · 1 write')];
+      if (form === 'commit') return [X.pause(t)].concat(bot, [och('waits for your Commit')]);
+      if (form === 'agentTxn') return [S('', 'display: inline-block; flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.75px solid ' + t.ochre + '; margin-right: 6px;')].concat(bot, [S('·', c(t.mutedFg, 'font: 400 12px/18px ' + t.sans + '; margin: 0 6px 0 2px;')), och('Transaction open 0:12')]);
+      return [];
+    };
+    return z;
+  }
+
+  /* A board's plan sheet: the ask, the plan (frontend-design process), checked against the brief and defaults. */
+  function planSheet(t, h, ask, plan, check) {
+    var it = [P.heading(t, 'The ask (the user, 16 Dec)'), P.para(t, ask, { col: t.fg }), P.heading(t, 'Plan (frontend-design process)', { rule: true }), P.para(t, plan, { col: t.fg })];
+    if (check) it.push(P.heading(t, 'Checked against the brief and against generic defaults', { rule: true }), P.para(t, check, { col: t.fg }));
+    return X.sheet(t, { w: W1, h: h, noTab: true, cap: DEC, items: it });
+  }
+  var stc = function (t, x) { var col = x === 'new' ? t.primary : x === 'same' ? t.mutedFg : x === 'removed' ? t.red : t.ochre; return [S(x, c(col, 'font: 600 13px/20px ' + t.sans + ';'))]; };
+
+  /* ---------- TB: tabs in the order you open them ---------- */
+  MAKE.tabs = function (t) {
+    var T = {
+      s: { kind: 'scratch', title: 'Shop scratch', c: 'shop' },
+      q1: { kind: 'query', title: 'Query 1', c: 'shop', tw: 100 },
+      t1: { kind: 'terminal', title: 'Terminal 1', c: 'shop', tw: 100 },
+      or: { kind: 'table', title: 'orders', c: 'shop', tw: 100 },
+      q2: { kind: 'query', title: 'Query 2', c: 'shop', tw: 100 },
+      t2: { kind: 'terminal', title: 'Qa21Bot · Terminal 2', agent: true, c: 'shop', tw: 170 },
+      q3: { kind: 'query', title: 'Query 3', c: 'shop', tw: 100 }
+    };
+    var tb = function (keys, front, extra) { return keys.map(function (x) { return Object.assign({}, T[x], x === front ? { active: true } : {}, (extra || {})[x] || {}); }); };
+    var bar = function (keys, front, o) { o = o || {}; return P.oneBar(t, tb(keys, front, o.extra), { count: keys.length, compact: true, listOn: o.listOn, plusOn: o.plusOn }); };
+    var lab = function (x) { return row([S(x, c(t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'))], [], 'white-space: normal;', '', 'padding: 12px 20px 6px;'); };
+    var strip = function (cap, note, bars, h) {
+      var items = [];
+      bars.forEach(function (b) { items.push({ s: 'padding: 0;', ms: 'display: none;', m: [], bs: '', rows: [lab(b[0]), Object.assign(b[1], { s: b[1].s + 'margin: 0 20px; border: 1px solid ' + t.border + '; border-radius: 6px; overflow: hidden;' })] }); });
+      return X.sheet(t, { w: W1, h: h || (16 + bars.length * 80), noTab: true, cap: cap, note: note, items: items });
+    };
+    var plan = planSheet(t, 280, '“The terminal tabs are sticking to the right. Make them behave like regular tabs.” Only the scratch tab stays pinned first.',
+      '• Colour, type, tab anatomy: the approved one bar (phase 21) exactly; nothing new is drawn. The kinds keep their hues (terminal violet, query magenta, table olive), the agent its bare bot.\n• Layout: one list per connection after the pinned scratch tab, in the order the tabs opened. A new tab of any kind goes after the last; select, ⌘⇧[ ⌘⇧], ⌘W, drag, the tab list and ⌘⇧T read that one list.\n• The one bold idea: order means one thing, when you opened it, so a terminal sits where you opened it. Restraint: no new control, shortcut or mark.',
+      '• Every behaviour in the request is drawn (TB2–TB7) and listed (TB8); entry points (TB9).\n• Defaults avoided: no kind grouping, no pinned terminals, no “terminals” section; the agent’s tabs follow the same rule as yours.');
+    var before = strip('Today: the bar sorts by kind, so terminals stick to the right', 'Opened in this order: Query 1, Terminal 1, orders, Query 2, Qa21Bot · Terminal 2. Today the bar draws query, file and table tabs first, then every terminal, then Result history; so Terminal 1 sits right of Query 2, and a query tab opened now would land left of both terminals.',
+      [['Today', bar(['s', 'q1', 'or', 'q2', 't1', 't2'], 't1')]]);
+    var after = strip('New: one list in opening order; only scratch is pinned', 'The same five tabs, where they opened. Scratch stays first, can’t be dragged or closed (⌘W on it says “The scratch tab stays open.”).',
+      [['After', bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 't1')]]);
+    var add = strip('A new tab goes after the last, whatever its kind', '+ or ⌘T (a Query tab), + ▾ Terminal (⌃`), ⌘⌥T (Table or view), ⌘O (a file), Result history, and an agent’s open_terminal, open_file or open_table: all go after Qa21Bot · Terminal 2.',
+      [['⌘T: Query 3 opens at the end, in front', bar(['s', 'q1', 't1', 'or', 'q2', 't2', 'q3'], 'q3', { plusOn: true })]]);
+    var drag = strip('Any tab drags, terminals included', 'Terminal 1 lifted and dropped between orders and Query 2; the gap opens where it will land. Nothing drops before scratch.',
+      [['Dragging Terminal 1', bar(['s', 'q1', 'or', 't1', 'q2', 't2'], 't1', { extra: { t1: { drag: true } } })], ['Dropped', bar(['s', 'q1', 'or', 't1', 'q2', 't2'], 't1')]], 190);
+    var close = strip('⌘W, then ⌘⇧T: the same for every kind', 'Closing the front tab brings its right-hand neighbour forward (the left one when it was last; scratch when nothing else is left), as browsers do. ⌘⇧T reopens it in the place it had, in front. Close tabs to the right also follows this order.',
+      [['Terminal 1 in front', bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 't1')], ['⌘W: orders, its right-hand neighbour, comes forward', bar(['s', 'q1', 'or', 'q2', 't2'], 'or')], ['⌘⇧T: Terminal 1 back between Query 1 and orders', bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 't1')]], 268);
+    var list = X.sheet(t, { w: W1, h: 330, noTab: true, cap: 'The tab list (≡ at the bar’s right) in the bar’s order; ⌘⇧[ ⌘⇧] step through it the same way', top: [bar(['s', 'q1', 't1', 'or', 'q2', 't2'], 'q2', { listOn: true })], items: [],
+      ov: [P.menu(t, [{ icon: 'notebook-pen', label: 'Shop scratch' }, { icon: 'file-code', label: 'Query 1' }, { icon: 'square-terminal', label: 'Terminal 1' }, { icon: 'table', label: 'orders' }, { icon: 'file-code', label: 'Query 2', sel: true }, { icon: 'square-terminal', label: 'Qa21Bot · Terminal 2' }, '-', { head: 'Recently closed' }, { icon: 'file-code', label: 'Query 4', dim: true, key: '⌘⇧T' }], { pos: 'top: 42px; right: 96px;', w: 280 })] });
+    var rules = X.sheet(t, { w: W1, h: 372, noTab: true, cap: 'Every behaviour, today and after', items: P.table(t, [['', 300], ['Today', 520], ['After', 644]], [
+      ['Order in the bar', 'By kind: query, file, table; then terminals; then Result history', 'Opening order, one list per connection after scratch'],
+      ['A new tab', 'After the last of its kind', 'After the bar’s last tab, any kind, yours or an agent’s'],
+      ['Click, ⌘⇧[ ⌘⇧]', 'By kind order', 'By the bar’s order'],
+      ['⌘W', 'Neighbour within the kind groups', 'Right-hand neighbour; the left when last; scratch when none'],
+      ['Drag', 'Within a kind group; terminals together', 'Anywhere after scratch, any kind'],
+      ['Tab list ≡', 'Grouped by kind', 'The bar’s order; recently closed below'],
+      ['⌘⇧T', 'Reopens at its kind group’s end', 'Reopens in its place, in front'],
+      ['Scratch', 'First, never closes', 'Same: the only pinned tab'],
+      ['Restore (session.txt)', 'Kind groups', 'The bar’s order, as it was']
+    ]) });
+    var ep = X.sheet(t, { w: W1, h: 236, noTab: true, cap: 'Entry points: nothing new opens; every door now places its tab at the end', items: P.table(t, [['Entry point', 420], ['Opens', 760], ['Status', 284]], [
+      ['⌘T · + · palette “New query tab” · ⌘O · Scripts panel', 'Query or file tab, at the end', stc(t, 'changed')],
+      ['+ ▾ Terminal · ⌃` · header ▾ New terminal here', 'Terminal, at the end (no longer right of every other kind)', stc(t, 'changed')],
+      ['⌘⌥T · Database panel (↵, double-click)', 'Table tab, at the end; an open one comes forward where it is', stc(t, 'changed')],
+      ['Agent open_terminal · open_file · open_table', 'Its tab, at the end', stc(t, 'changed')],
+      ['Tab list ≡ · ⌘⇧[ ⌘⇧] · ⌘W · ⌘⇧T · drag', 'As TB8; no new shortcut, no clash', stc(t, 'changed')]
+    ]) });
+    return { kicker: 'Phase 21 · tabs · ' + DEC, title: 'TB · Tabs in the order you open them', sub: 'The user, 16 Dec: terminal tabs stick to the right; make them behave like regular tabs. One list per connection in opening order; only the scratch tab is pinned first and never closes. The tab anatomy is phase 21’s, unchanged.', frames: [plan, before, after, add, drag, close, list, rules, ep] };
+  };
+
+  /* ---------- AC: no access levels ---------- */
+  /* PF: Preferences › Agents drawn at the dialog's real size (940×712: nav 188, content 752 with 20 padding, Done footer 52),
+     before (as built) and after (controls first). Labels left, controls on one right spine, sections as bordered row groups. */
+  function PF(t) {
+    var z = TK(t), B = t.border, sans = t.sans;
+    var F13 = 'font: 400 13px/20px ' + sans + ';', F13m = 'font: 500 13px/20px ' + sans + ';', F12 = 'font: 400 12px/18px ' + sans + ';';
+    var p = {};
+    p.F13 = F13; p.F12 = F12;
+    p.sw = function (on, small) {
+      var w = small ? 26 : 30, h = small ? 16 : 18, k = h - 4;
+      var x = S('', 'position: relative; display: inline-block; flex: none; width: ' + w + 'px; height: ' + h + 'px; border-radius: ' + (h / 2) + 'px; background: ' + (on ? t.primary : t.muted) + ';' + (on ? '' : 'box-shadow: inset 0 0 0 1px ' + B + ';'));
+      x.inner = S('', 'position: absolute; top: 2px; left: ' + (on ? w - k - 2 : 2) + 'px; width: ' + k + 'px; height: ' + k + 'px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';');
+      return x;
+    };
+    p.lab = function (x, s) { return S(x, c(t.fg, F13 + (s || ''))); };
+    p.labM = function (x, s) { return S(x, c(t.fg, F13m + (s || ''))); };
+    p.hint = function (x, s) { return S(x, c(t.mutedFg, F12 + 'white-space: normal;' + (s || ''))); };
+    p.title = function (x) { return S(x, c(t.fg, 'font: 600 15px/22px ' + sans + ';')); };
+    p.sec = function (x) { return S(x, c(t.fg, 'font: 600 13px/20px ' + sans + ';')); };
+    p.dd = function (x, w) { var d = S(x, c(t.fg, 'position: relative; display: inline-flex; flex: none; align-items: center; height: 28px; box-sizing: border-box; padding: 0 28px 0 10px; white-space: nowrap; width: ' + (w || 200) + 'px; border: 1px solid ' + B + '; border-radius: 6px; font: 400 13px/1 ' + sans + '; background: ' + t.bg + ';')); d.inner = S('⌄', c(t.mutedFg, 'position: absolute; right: 10px; top: 3px; font: 400 13px/16px ' + sans + ';')); return d; };
+    p.num = function (v, w) { var d = S(v, c(t.fg, 'position: relative; display: inline-flex; flex: none; align-items: center; height: 28px; box-sizing: border-box; padding: 0 10px; width: ' + (w || 96) + 'px; border: 1px solid ' + B + '; border-radius: 6px; font: 400 13px/1 ' + sans + '; font-variant-numeric: tabular-nums; background: ' + t.bg + ';')); d.inner = S('−   +', c(t.mutedFg, 'position: absolute; right: 9px; top: 5px; font: 400 13px/16px ' + sans + '; white-space: pre;')); return d; };
+    p.unit = function (u) { return S(u, c(t.mutedFg, F12 + 'flex: none; width: 36px;')); };
+    p.btn = function (x, kind, extra) { return X.btn(t, x, kind || 'outline', extra); };
+    p.info = function () { return S('i', c(t.mutedFg, 'display: inline-flex; flex: none; align-items: center; justify-content: center; width: 13px; height: 13px; box-sizing: border-box; border: 1px solid ' + J.alpha(t.mutedFg, 0.7) + '; border-radius: 50%; font: 600 9px/1 ' + sans + '; margin-left: 4px;')); };
+    p.R = function (l, r, s, ls) { return row(l, r || [], 'display: flex; align-items: center; gap: 8px; white-space: normal;' + (ls || ''), 'display: flex; align-items: center; gap: 8px;', 'align-items: center;' + (s || '')); };
+    /* A setting row: label (and an optional one-line hint under it) at the left, controls on the right spine. */
+    p.set = function (label, hint, ctrls, s) {
+      return row([p.lab(label)].concat(hint ? [p.hint(hint)] : []), ctrls || [], 'display: flex; flex-direction: column; justify-content: center; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 7px 14px;' + (s || ''));
+    };
+    /* A section title with an optional one-line muted lead on the same baseline. */
+    p.head = function (x, lead, first) { return p.R([p.sec(x)].concat(lead ? [p.hint(lead)] : []), [], 'margin: ' + (first ? 18 : 28) + 'px 0 8px;', 'align-items: baseline; gap: 10px;'); };
+    /* A group: rows inside one hairline box, divided by hairlines. */
+    p.group = function (rows) {
+      var n = rows.length;
+      return rows.map(function (r, i) {
+        var rr = Object.assign({}, r);
+        rr.s = r.s + 'border-left: 1px solid ' + B + '; border-right: 1px solid ' + B + '; border-top: 1px solid ' + B + ';' + (i === n - 1 ? 'border-bottom: 1px solid ' + B + ';' : '') +
+          'border-radius: ' + (n === 1 ? '8px' : i === 0 ? '8px 8px 0 0' : i === n - 1 ? '0 0 8px 8px' : '0') + ';';
+        return rr;
+      });
+    };
+    /* Table parts: a row is a grid (one template per table, so every column lands on the same x in every row); spans take
+       'grid-column: span n' through p.span. The trailing action lane is a fixed 72 px. */
+    p.span = function (x, n) { var y = Object.assign({}, x); y.s = (y.s || '') + 'grid-column: span ' + n + ';'; return y; };
+    p.trow = function (tpl, spans, lane, s) { return row(spans, lane || [], 'display: grid; grid-template-columns: ' + tpl + '; align-items: center; white-space: nowrap; column-gap: 0;', 'display: flex; align-items: center; justify-content: flex-end; gap: 8px; width: 72px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 6px 14px; gap: 12px;' + (s || '')); };
+    p.hd = function (x, info) { var y = S(x, c(t.mutedFg, 'font: 500 12px/16px ' + sans + '; display: inline-flex; align-items: center; white-space: normal;')); if (info) y.inner = p.info(); return y; };
+    p.th = function (tpl, spans) { return p.trow(tpl, spans, [], 'min-height: 30px; padding: 6px 14px; background: ' + t.chrome + ';'); };
+    p.two = function (a, b, mono) { var y = S(a, c(t.fg, F13 + 'overflow: hidden; text-overflow: ellipsis;')); y.inner = S(b, c(t.mutedFg, (mono ? 'font: 400 11px/16px ' + t.mono : F12) + '; margin-left: 8px;')); return y; };
+    p.tip = function (left, top, lines, w) { return { s: 'position: absolute; left: ' + left + 'px; top: ' + top + 'px; width: ' + (w || 300) + 'px; box-sizing: border-box; padding: 8px 10px; background: ' + t.popover + '; border: 1px solid ' + B + '; border-radius: 6px; box-shadow: 0 8px 20px ' + J.alpha('#000000', t.dark ? 0.5 : 0.16) + '; display: flex; flex-direction: column; gap: 3px;', rows: lines.map(function (x) { return p.R([S(x, c(t.fg, F12 + 'white-space: normal;'))]); }) }; };
+    p.bot = function (name) { return [X.glyph('bot', t.primary, 14), S(name || 'Qa21Bot', c(t.fg, F13))]; };
+    /* The dialog: content ovs (already placed), nav, Done footer, a scrollbar, and the notes panel beyond the dialog's right edge. */
+    p.dialog = function (o) {
+      var navNames = ['General', 'Editor', 'Results', 'History', 'Terminal', 'Agents', 'Scripts', 'Keyboard shortcuts', 'About'];
+      var nav = { s: 'position: absolute; left: 0; top: 0; height: 712px; width: 188px; box-sizing: border-box; background: ' + t.chrome + '; border-right: 1px solid ' + B + '; padding-top: 10px;',
+        rows: [p.R([p.sec('Preferences')], [], 'padding: 8px 16px 10px;')].concat(navNames.map(function (n) { return p.R([S(n, c(t.fg, 'font: 400 13px/30px ' + sans + ';'))], [], 'margin: 0 8px; padding: 0 8px; border-radius: 6px;' + (n === 'Agents' ? 'background: ' + t.sel + ';' : '')); })) };
+      var foot = { s: 'position: absolute; left: 188px; top: 660px; width: 752px; height: 52px; box-sizing: border-box; padding: 0 12px; background: ' + t.bg + '; display: flex; align-items: center; justify-content: flex-end;', rows: [p.R([], [p.btn('Done', 'primary')])] };
+      var th = Math.round(660 * 660 / o.total), ty = Math.round((o.scroll || 0) / o.total * 660);
+      var bar = { s: 'position: absolute; left: 932px; top: ' + (ty + 2) + 'px; width: 5px; height: ' + (th - 4) + 'px; border-radius: 3px; background: ' + J.alpha(t.mutedFg, 0.4) + ';', rows: [] };
+      var edge = { s: 'position: absolute; left: 940px; top: 0; height: 712px; right: 0; box-sizing: border-box; padding: 22px 26px; background: ' + t.chrome + '; border-left: 1px dashed ' + B + '; display: flex; flex-direction: column; gap: 10px;',
+        rows: [p.R([S(o.side || 'Notes', c(t.mutedFg, 'font: 500 11px/16px ' + sans + '; letter-spacing: 0.06em; text-transform: uppercase;'))])].concat((o.notes || []).map(function (x) { return p.R([S(x, c(t.fg, F12 + 'white-space: normal;'))]); }))
+          /* Hover states drawn here, beside the page, so the page itself stays unobscured. */
+          .concat([].concat.apply([], (o.tips || []).map(function (tp) {
+            var n = tp.lines.length;
+            return [p.R([S(tp.label, c(t.mutedFg, F12 + 'white-space: normal;'))], [], 'margin-top: 8px;')].concat(tp.lines.map(function (x, i) {
+              return p.R([S(x, c(t.fg, F12 + 'white-space: normal;'))], [], 'margin-top: ' + (i ? -10 : 0) + 'px; padding: ' + (i ? 2 : 8) + 'px 12px ' + (i === n - 1 ? 8 : 2) + 'px; background: ' + t.popover + '; border: 1px solid ' + B + ';' + (i ? 'border-top: none;' : '') + (i < n - 1 ? 'border-bottom: none;' : '') + 'border-radius: ' + (n === 1 ? '6px' : i === 0 ? '6px 6px 0 0' : i === n - 1 ? '0 0 6px 6px' : '0') + '; max-width: 380px;');
+            }));
+          }))) };
+      return X.sheet(t, { w: W1, h: 712, noTab: true, cap: o.cap, note: o.note, items: [], ov: o.ov.concat([foot, nav, bar, edge]).concat(o.over || []) });
+    };
+    return p;
+  }
+
+  MAKE.access = function (t) {
+    var z = TK(t), mm = z.mm, s13 = z.s13;
+    var sw = function (on) { var x = S('', 'position: relative; display: inline-block; flex: none; width: 30px; height: 18px; border-radius: 9px; background: ' + (on ? t.primary : t.muted) + ';' + (on ? '' : 'box-shadow: inset 0 0 0 1px ' + t.border + ';')); x.inner = S('', 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';'); return x; };
+    var hd = function (x, size) { return S(x, c(t.fg, 'font: 600 ' + (size || 13) + 'px/20px ' + t.sans + ';')); };
+    var nt = function (x) { return S(x, c(t.mutedFg, s13 + 'white-space: normal;')); };
+    var R = function (l, r, s) { return row(l, r || [], 'display: flex; align-items: center; gap: 8px; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center;' + (s || '')); };
+    var dd = function (x, w) { return S(x + '  ⌄', c(t.fg, 'display: inline-flex; flex: none; align-items: center; height: 24px; box-sizing: border-box; padding: 0 10px; width: ' + (w || 180) + 'px; border: 1px solid ' + t.border + '; border-radius: 6px; font: 500 12px/1 ' + t.sans + '; background: ' + t.bg + ';')); };
+    var nav = function (names, sel, title) {
+      var rows = title ? [R([hd(title, 13)], [], 'padding: 18px 16px 10px;')] : [];
+      return { s: 'position: absolute; left: 0; top: 0; bottom: 0; width: 190px; box-sizing: border-box; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + '; padding-top: ' + (title ? 0 : 14) + 'px;',
+        rows: rows.concat(names.map(function (n) { return R([S(n, c(t.fg, 'font: 400 13px/30px ' + t.sans + ';'))], [], 'margin: 0 8px; padding: 0 8px; border-radius: 6px;' + (n === sel ? 'background: ' + t.sel + ';' : '')); })) };
+    };
+    var col = function (pos, rows) { return { s: 'position: absolute; ' + pos + ' display: flex; flex-direction: column; gap: 6px;', rows: rows }; };
+    /* AC2: Preferences › Agents as built today, without Access by environment (and with WC's Always allow table). */
+    var th = function (cells) { return R(cells.map(function (x) { return S(x[0], c(t.mutedFg, 'font: 500 12px/16px ' + t.sans + '; flex: none; width: ' + x[1] + 'px; white-space: normal;')); }), [], 'padding: 8px 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-radius: 8px 8px 0 0;'); };
+    var trow = function (cells, last) { return R(cells, [], 'padding: 8px 12px; border: 1px solid ' + t.border + '; border-top: none;' + (last ? 'border-radius: 0 0 8px 8px;' : '')); };
+    var cellW = function (sp, w) { return Object.assign(sp, { s: sp.s + 'flex: none; width: ' + w + 'px;' }); };
+    var grant = function (on, word, w) { var a = S(word, c(on ? t.primary : t.mutedFg, mm)); a.s += 'flex: none; width: ' + w + 'px; display: inline-flex; align-items: center;'; return [sw(on), a]; };
+    var agentRow = function () {
+      return trow([S('›', c(t.mutedFg, s13 + 'flex: none; width: 14px;')), S('Qa21Bot', c(t.primary, s13 + 'flex: none; width: 62px;')), S('Shop · Development', c(t.mutedFg, mm + 'flex: none; width: 126px;'))]
+        .concat(grant(true, 'Since 16 Dec', 382)).concat([S('', 'flex: 1;'), X.btn(t, 'Revoke', 'xs')]), true);
+    };
+    var top = col('left: 218px; right: 28px; top: 18px;', [
+      R([hd('Agents', 15)], [S('Let agents connect', c(t.fg, 'font: 500 13px/20px ' + t.sans + ';')), sw(true)]),
+      R([nt('Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, so you can watch every statement, and everything it sends is in Activity and Result history.')], [], 'max-width: 640px;'),
+      R([hd('Always allow')], [], 'margin-top: 10px;'),
+      R([nt('What runs without asking, per connection. Yours and each agent’s are separate. An agent’s apply on every connection, Production included; yours never apply on Production: your commits there ask every time.')]),
+      R([hd('Yours', 13), nt('Set with Always allow on your own Commit bar or Jnana’s questions.')], [], 'margin-top: 4px;'),
+      R([nt('Nothing yet: your commits and Jnana’s questions ask every time.')]),
+      R([hd('Agents', 13), nt('One agent on one connection. Always allow writes also covers the agent’s COMMIT: its writes and its commits run without asking.')], [], 'margin-top: 4px;'),
+      th([['', 14], ['Agent, connection', 196], ['Writes · UPDATE, INSERT, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, …, and its COMMIT', 420]]),
+      agentRow()
+    ]);
+    var left = col('left: 218px; width: 470px; top: 400px;', [
+      R([hd('Bring Jnana to the front')]), R([nt('When an agent asks you to run something. Never while you have a dialog open.')]), R([dd('When an agent needs you', 210)], [], 'margin-bottom: 12px;'),
+      R([hd('Notify me when an agent waits for me')], [sw(true)]), R([nt('Only while Jnana is in the background. On by default.')], [], 'margin-bottom: 12px;'),
+      R([hd('Terminals per agent per connection')], [dd('2', 64)], 'margin-bottom: 12px;'),
+      R([hd('What an agent can do')]),
+      R([nt('• See connection names, schemas and tables')]),
+      R([nt('• Open terminal tabs and run statements: reads run at once; each write asks with its card, unless you chose Always allow. A connection’s Read-only switch keeps it to reads. Each statement comes with the agent’s reason.')]),
+      R([nt('• Read results and Result history')])
+    ]);
+    var right = col('left: 726px; right: 28px; top: 400px;', [
+      R([hd('Connect Claude Code')]), R([nt('Run this once in a shell. Other MCP clients start the same command over stdio.')]),
+      R([S('claude mcp add jnana -- jnana mcp', c(t.fg, z.F.res + 'flex: 1;'))], [X.btn(t, 'Copy', 'ghost')], 'padding: 8px 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-radius: 6px; margin-bottom: 12px;'),
+      R([hd('Allowed clients')]),
+      R([S('●', c(t.green, 'font-size: 8px;')), hd('Claude Code'), nt('Connected now. Allowed 14 December.')], [X.btn(t, 'Remove', 'xs')], 'padding: 10px 12px; border: 1px solid ' + t.border + '; border-radius: 8px;')
+    ]);
+    var done = { s: 'position: absolute; right: 20px; bottom: 16px;', rows: [R([], [X.btn(t, 'Done', 'primary')])] };
+    var prefs = X.sheet(t, { w: W1, h: 760, noTab: true, cap: 'Preferences › Agents: the page as built, without “Access by environment”', note: 'Gone: the Access by environment section (Production No access, Staging and Development Ask before writes, Local Read and write, No environment set). Its column now starts at Bring Jnana to the front. The Always allow note loses “Production never appears here”: an agent’s Always allow applies on Production too; yours still never does. The table is WC’s: one Writes toggle per agent, which also covers its COMMIT; no Commits column.',
+      items: [], ov: [nav(['General', 'Editor', 'Results', 'History', 'Terminal', 'Agents', 'Scripts', 'Keyboard shortcuts', 'About'], 'Agents', 'Preferences'), top, left, right, done] });
+    /* AC3: the connection dialog, Safety and agents page, without its Agents field. */
+    var seg = function (opts, on) { return opts.map(function (x, i) { return S(x, c(i === on ? t.fg : t.mutedFg, 'display: inline-flex; flex: none; align-items: center; height: 24px; padding: 0 12px; font: 500 12px/1 ' + t.sans + ';' + (i === on ? 'background: ' + t.bg + '; border-radius: 5px; box-shadow: 0 0 0 1px ' + t.border + ';' : ''))); }); };
+    var tog = function (name, help, on, line) { return [R([hd(name)], [sw(on)], 'margin-top: 6px;'), R([nt(help)], [], line ? 'padding-bottom: 12px; border-bottom: 1px solid ' + t.border + ';' : '')]; };
+    var input = function (x, w) { return S(x, c(t.fg, z.F.res + 'display: inline-flex; align-items: center; flex: none; width: ' + w + 'px; height: 28px; box-sizing: border-box; padding: 0 10px; border: 1px solid ' + t.border + '; border-radius: 6px; background: ' + t.bg + ';')); };
+    var page = col('left: 218px; right: 28px; top: 18px;', [
+      R([hd('Safety and agents', 15)]), R([nt('Commits, lost sessions, big results, and what agents may do.')], [], 'margin-bottom: 8px;')]
+      .concat(tog('Read-only', 'Only statements that read run here. Writes are blocked.', false))
+      .concat(tog('Confirm commits', 'Writes run in a transaction and wait for Commit or Roll back.', true, true))
+      .concat([R([hd('Reconnect')], [], 'margin-top: 6px;'), R(seg(['Automatic', 'Manual'], 0), [],'gap: 0; padding: 2px; background: ' + t.muted + '; border-radius: 7px; align-self: flex-start;'),
+        R([nt('Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.')]),
+        R([S('Row limit', c(t.fg, s13 + 'flex: none; width: 260px;')), S('Statement timeout (optional)', c(t.fg, s13))], [], 'margin-top: 6px;'),
+        R([input('10000', 248), S('', 'flex: none; width: 4px;'), input('', 248)])])
+      .concat(tog('Keep results', 'History keeps small read results of this connection on this machine. Run records are kept either way; turning it off keeps no new rows.', true))
+    );
+    var foot = { s: 'position: absolute; left: 190px; right: 0; bottom: 0; height: 52px; box-sizing: border-box; padding: 0 20px; border-top: 1px solid ' + t.border + '; display: flex; align-items: center;', rows: [R([nt('Editing Shop.')], [X.btn(t, 'Cancel', 'outline'), X.btn(t, 'Save', 'primary')], 'flex: 1;')] };
+    var dlg = X.sheet(t, { w: W1, h: 620, noTab: true, cap: 'The connection dialog, Safety and agents: no Agents field', note: 'Gone from the end of the page: the Agents field (“As its environment (Ask before writes)” ▾, its per-connection choices, “Was:” and the Production note). What limits agents here is the Read-only switch, the same switch that limits you. The rest of the page is unchanged.',
+      items: [], ov: [nav(['Connection', 'Safety and agents', 'SSH tunnel', 'TLS', 'PostgreSQL session', 'Connections'], 'Safety and agents'), page, foot] });
+    var rule = X.sheet(t, { w: W1, h: 316, noTab: true, cap: 'The rule: the same on every connection, Production included', items: P.table(t, [['Environment', 210], ['An agent’s reads', 200], ['An agent’s writes', 270], ['Always allow (an agent’s)', 260], ['Your own Always allow', 270], ['Read-only switch on', 254]], [
+      ['Production', 'Run at once', 'Each asks with the write card', 'Works the same', 'Never applies: your commits ask', 'Reads only, agents and you'],
+      ['Staging', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
+      ['Development', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
+      ['Local', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you'],
+      ['No environment set', 'Run at once', 'Each asks with the write card', 'Works the same', 'Applies', 'Reads only, agents and you']
+    ]).concat([P.para(t, 'Until today: Production gave agents no access, Staging and Development asked before writes, Local let them read and write, and each connection could override its environment in the dialog. All of that goes (“keep it uniform”, the user, 16 Dec): no levels, no override, no special treatment of Production writes. The environment still colours the header and the bar, and Production still confirms your own commits.', { pad: '12px 20px', col: t.fg })]) });
+    var ep = X.sheet(t, { w: W1, h: 380, noTab: true, cap: 'What goes, and the entry points', items: P.table(t, [['Where', 420], ['Today', 520], ['After', 400], ['Status', 124]], [
+      ['Preferences › Agents (⌘, › Agents)', 'Access by environment, five rows with a level each', 'No section', stc(t, 'removed')],
+      ['Connection dialog › Safety and agents (⌘N, header ▾ Edit Shop…)', 'Agents field ▾ (as its environment, or a level)', 'No field; Read-only switch, as today', stc(t, 'removed')],
+      ['Connection dialog › Safety and agents › Agents', 'Nothing', 'This connection’s agents and their Always allow (the Preferences row, filtered)', stc(t, 'new')],
+      ['Preferences › Agents › Agents table', 'Allowed clients and Always allow, two sections', 'One table; Add to Claude Code its foot row; Let agents connect top right', stc(t, 'changed')],
+      ['An agent’s terminal strip', '“Ask before writes” (the level’s word)', 'No word; “Read-only” on a read-only connection', stc(t, 'changed')],
+      ['Preferences › Agents › Always allow note', '“Production never appears here”', 'An agent’s grants apply everywhere; yours never on Production', stc(t, 'changed')],
+      ['Agent told it can’t write (no access)', 'Refused on Production and on read-only connections', 'Refused only on read-only connections, with that reason', stc(t, 'changed')],
+      ['Shortcuts', 'None', 'None added; no clash', stc(t, 'same')]
+    ]) });
+    /* ---- Preferences › Agents, before and after, at 940×712 ---- */
+    var p = PF(t), B = t.border;
+    var m13 = function (x, s) { return S(x, c(t.mutedFg, p.F13 + 'white-space: normal;' + (s || ''))); };
+    var at = function (left, width, top, rows) { return { s: 'position: absolute; left: ' + left + 'px; width: ' + width + 'px; top: ' + top + 'px; display: flex; flex-direction: column;', rows: rows }; };
+    /* Before: today's page (agents.rs + always_allow.rs), header, Always allow, then two columns. */
+    var beforeOv = function (sc) {
+      var TOPY = 20 - sc, COLY = TOPY + 376;
+      var top = at(208, 712, TOPY, [
+        row([p.title('Agents'), m13('Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, so you can watch every statement, and everything it sends is in Activity and Result history.')], [p.labM('Let agents connect'), p.sw(true)], 'display: flex; flex-direction: column; gap: 4px; white-space: normal;', 'display: flex; align-items: center; gap: 8px; padding-top: 2px;', 'gap: 24px;'),
+        row([p.sec('Always allow'), m13('What runs without asking, per connection. Yours and each agent’s are separate. Yours never apply on Production; an agent’s do.')], [], 'display: flex; flex-direction: column; gap: 2px; white-space: normal;', '', 'margin-top: 20px;'),
+        p.R([p.labM('Yours'), m13('Set with Always allow on your own Commit bar or Jnana’s questions.')], [], 'margin-top: 12px;'),
+        p.R([m13('Nothing yet: your commits and Jnana’s questions ask every time.')], [], 'margin-top: 8px;'),
+        p.R([p.labM('Agents', 'flex: none;'), m13('One agent on one connection. A write allowed carries its commit: the agent never asks to commit.')], [], 'margin-top: 12px; margin-bottom: 8px; align-items: flex-start;')
+      ].concat(p.group([
+        p.th('158px 1fr', [p.hd('Agent, connection'), p.hd('Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them')]),
+        p.trow('14px 144px 34px 1fr', [S('›', c(t.mutedFg, p.F13)), S('Qa21Bot', c(t.primary, p.F13)), p.sw(true, true), S('Since 16 Dec', c(t.primary, p.F12))], [p.btn('Revoke', 'xs')])
+      ])));
+      var L = at(208, 340, COLY, [
+        p.R([p.labM('Bring Jnana to the front')]), p.R([m13('When an agent asks you to run something. Never while you have a dialog open.')], [], 'margin-top: 2px;'), p.R([p.dd('When an agent needs you', 196)], [], 'margin-top: 8px;'),
+        row([p.labM('Notify me when an agent waits for me'), m13('Only while Jnana is in the background. On by default.')], [p.sw(true)], 'display: flex; flex-direction: column; gap: 2px; white-space: normal;', '', 'margin-top: 20px;'),
+        p.R([p.labM('Terminals per agent per connection')], [p.num('2', 90)], 'margin-top: 20px; padding: 10px 12px; border: 1px solid ' + B + '; border-radius: 8px;'),
+        p.R([p.sec('Code runs')], [], 'margin-top: 20px;'), p.R([m13('An agent’s code run stops when it reaches one of these. Waiting for you doesn’t count.')], [], 'margin-top: 8px;')
+      ].concat([['Code time', '30', 's', 'Default 30 s.'], ['Whole run', '30', 'min', 'Default 30 min.'], ['Memory', '96', 'MB', 'Default 64 MB.'], ['Steps', '200', 'steps', 'Default 200 steps.']].map(function (x, i) {
+        return row([p.lab(x[0]), S(x[3], c(t.mutedFg, 'font: 400 11px/16px ' + t.sans + ';'))], [p.num(x[1], 84), p.unit(x[2]), p.btn('Reset to default', 'xs', x[1] === '96' ? '' : 'color: ' + J.alpha(t.mutedFg, 0.6) + ';')], 'display: flex; flex-direction: column; white-space: normal;', '', 'margin-top: 12px; align-items: center;');
+      })).concat([
+        p.R([m13('Agents saved 4 pieces of code for reuse ·', 'flex: none;'), p.btn('Clear', 'ghost', 'height: 20px; padding: 0 4px; margin-left: 0;')], [], 'margin-top: 8px;'),
+        p.R([p.sec('What an agent can do')], [], 'margin-top: 20px;'),
+        p.R([p.lab('• See connection names, schemas and tables')], [], 'margin-top: 6px;'),
+        p.R([p.lab('• Open terminal tabs and run statements. Reads run; each write waits for your Allow unless you always allow it there, and a read-only connection refuses it. Each statement comes with the agent’s reason, shown above it in the tab and in Activity.', 'white-space: normal;')], [], 'margin-top: 4px;'),
+        p.R([p.lab('• Read results and Result history')], [], 'margin-top: 4px;'),
+        p.R([m13('It never sees passwords, changes connections or preferences, or uses the rest of the app.')], [], 'margin-top: 6px;')
+      ]));
+      var Rc = at(580, 340, COLY, [
+        p.R([p.sec('Connect Claude Code')]), p.R([m13('Run this once in a shell. Other MCP clients start the same command over stdio.')], [], 'margin-top: 8px;'),
+        p.R([S('claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp', c(t.fg, 'font: 400 11px/16px ' + t.mono + '; white-space: normal; word-break: break-all;'))], [p.btn('Copy', 'xs')], 'margin-top: 8px; align-items: flex-start; padding: 6px 6px 6px 12px; background: ' + t.muted + '; border: 1px solid ' + B + '; border-radius: 6px;'),
+        p.R([p.sec('Allowed clients')], [], 'margin-top: 20px;'),
+        row([(function () { var d = S('Claude Code', c(t.fg, p.F13 + 'font-weight: 500; display: inline-flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 6px;')); d.inner = S('', 'display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: ' + t.primary + ';'); return d; })(), S('/usr/local/bin/claude', c(t.mutedFg, 'font: 400 11px/16px ' + t.mono + ';')), m13('Connected now. Allowed today at 09:12.')], [p.btn('Remove', 'outline')], 'display: flex; flex-direction: column; gap: 2px; white-space: normal;', '', 'margin-top: 8px; padding: 8px 8px 8px 14px; border: 1px solid ' + B + '; border-bottom: none; border-radius: 8px 8px 0 0; align-items: flex-start;'),
+        row([p.labM('Agent mode without asking'), S('Turns agent mode on for it on every connection except Production, after restarts too. What it may run without asking is set in Always allow.', c(t.mutedFg, 'font: 400 11px/16px ' + t.sans + '; white-space: normal;'))], [p.sw(false)], 'display: flex; flex-direction: column; white-space: normal; padding: 8px 0 8px 10px; border: 1px solid ' + B + '; border-right: none; border-radius: 6px 0 0 6px;', 'align-self: stretch; align-items: flex-start; padding: 10px 10px 0 0; border: 1px solid ' + B + '; border-left: none; border-radius: 0 6px 6px 0;', 'gap: 0; padding: 0 8px 8px 14px; border: 1px solid ' + B + '; border-top: none; border-radius: 0 0 8px 8px;'),
+        p.R([m13('A client you remove has to ask again next time it connects.')], [], 'margin-top: 8px;')
+      ]);
+      return [top, L, Rc];
+    };
+    var BEFORE_TOTAL = 1220;
+    var bOpen = p.dialog({ total: BEFORE_TOTAL, scroll: 0, ov: beforeOv(0), side: 'Before · what reads as documentation',
+      cap: 'Before: Preferences › Agents as built, at open (940×712)',
+      notes: ['Opens on paragraphs: the header lead is three lines, Always allow adds a rule sentence, Yours and Agents each carry a sentence beside their titles.', 'The Writes column header is a 90-character keyword list.', 'Two columns with unequal content: the left runs far past the right, so the eye zig-zags and the bottom is one-sided.', 'Controls sit in four different places: switch at the top right, dropdown under its label, a number in its own box, Reset buttons squeezed in a 340 px column.', 'Mixed widths: the Terminals box, the command box and the client box each have their own frame and padding.'] });
+    var bEnd = p.dialog({ total: BEFORE_TOTAL, scroll: 560, ov: beforeOv(560), side: 'Before · scrolled to the end',
+      cap: 'Before: the same page scrolled to the end',
+      notes: ['“What an agent can do” is a description, not a setting: three bullets (one of them five lines) and a closing sentence.', 'The client’s “Agent mode without asking” is a box inside a box, with a two-sentence note.', 'Code runs: four number fields, each with “Reset to default”, between paragraphs.', 'Nothing on the page groups related settings: titles, notes and controls all share one weight of spacing.'] });
+
+    /* After: controls first; one column; four short sections. */
+    var cmd = 'claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp';
+    var AAT = '18px 22px 128px 180px 34px 1fr';
+    /* The merged Agents table (one row per allowed client): agent and program, status, Agent mode, its Always allow writes
+       (“Writes on N connections”, which opens per-connection rows: › Jnana's questions, connection, switch, Since, Revoke), Remove.
+       The connection dialog uses the same row, filtered to its connection. */
+    var AGT = '18px 22px 1fr 104px 100px 142px', SUB = '40px 18px 1fr 34px 108px';
+    var who = function (open, name, path) { return [S(open ? '⌄' : '›', c(t.mutedFg, p.F13)), X.glyph('bot', t.primary, 14), p.two(name, path, true)]; };
+    var subRow = function (conn, env, since) { return p.trow(SUB, [S('', ''), S('›', c(t.mutedFg, p.F13)), p.two(conn, env), p.sw(true, true), p.hint('Since ' + since)], [p.btn('Revoke', 'xs')], 'min-height: 36px; padding: 4px 14px; background: ' + J.alpha(t.muted, 0.45) + ';'); };
+    var agentsTable = function () {
+      return [
+        p.th(AGT, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.hd('Agent mode', true), p.hd('Always allow', true)]),
+        p.trow(AGT, who(true, 'Qa21Bot', '/usr/local/bin/claude').concat([p.hint('Connected now'), p.sw(false, true), p.hint('Writes on 2 connections')]), [p.btn('Remove', 'xs')]),
+        subRow('Shop', 'Development', '16 Dec'), subRow('Orders', 'Local', '14 Dec'),
+        p.trow(AGT, who(false, 'Claude Code', '/opt/claude').concat([p.hint('Last 14 Dec'), p.sw(true, true), p.hint('Writes on 1 connection')]), [p.btn('Remove', 'xs')]),
+        p.trow(AGT, who(false, 'Cursor', '/Applications/Cursor.app').concat([p.hint('Allowed today'), p.sw(false, true), p.hint('None')]), [p.btn('Remove', 'xs')])
+      ];
+    };
+    var CAT2 = '18px 22px 1fr 104px 34px 108px';
+    var afterRows = function () {
+      var lim = function (name, v, u, d, off) { return p.set(name, 'Default ' + d, [p.num(v, 96), p.unit(u), p.btn('Reset', 'ghost', off ? '' : 'color: ' + J.alpha(t.mutedFg, 0.55) + ';')]); };
+      return [
+        /* The user, 16 Dec: Let agents connect belongs in the header's top-right corner, as today; no Connecting section. */
+        p.R([p.title('Agents'), p.info()], [p.lab('Let agents connect'), p.sw(true)], '', 'gap: 4px;'),
+        p.R([p.hint('AI agents such as Claude Code, over MCP')], [], 'margin-top: 2px;')
+      /* The user, 16 Dec (on AC): Always allow “should not be in the last”, and “Allowed clients and always allowed table can be
+         merged”: one Agents table, first; Add to Claude Code is its foot row. */
+      ].concat([p.head('Agents', 'Allowed clients, and what each may run without asking')]).concat(p.group(agentsTable().concat([
+        row([p.lab('Add to Claude Code'), S(cmd, c(t.mutedFg, 'font: 400 11px/16px ' + t.mono + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'))], [p.btn('Copy command')], 'display: flex; flex-direction: column; justify-content: center; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 7px 14px; background: ' + t.chrome + ';')
+      ]))).concat([p.head('Your Always allow')]).concat(p.group([
+        p.th('1fr', [p.hd('Yours', true)]),
+        p.trow('1fr', [p.hint('None yet. Always allow on your Commit bar or Jnana’s questions adds one.')], [])
+      ])).concat([p.head('While agents work')]).concat(p.group([
+        p.set('Notify me when an agent waits', 'Only while Jnana is in the background', [p.sw(true)]),
+        p.set('Bring Jnana to the front', 'Never while a dialog is open', [p.dd('When an agent needs you', 210)]),
+        p.set('Terminals per agent per connection', '1 to 5', [p.num('2', 96)])
+      ])).concat([p.head('Code runs', 'A run stops at the first limit it reaches')]).concat(p.group([
+        lim('Code time', '30', 's', '30 s'), lim('Whole run', '30', 'min', '30 min'), lim('Memory', '96', 'MB', '64 MB', true), lim('Steps', '200', 'steps', '200'),
+        p.set('Saved code', '4 pieces kept for reuse', [p.btn('Clear…')])
+      ])).concat([p.R([], [], 'height: 20px;')]);
+    };
+    var AFTER_TOTAL = 1120;
+    var aOpen = p.dialog({ total: AFTER_TOTAL, scroll: 0, ov: [at(208, 712, 20, afterRows())], side: 'After · controls first',
+      tips: [{ label: 'Tooltip of the ⓘ beside “Agents” (hovered):', lines: ['What agents can do', '✓  See connection names, schemas and tables', '✓  Run statements in their own terminal tabs: reads run, each write asks', '✓  Read results and Result history', '✕  Never see passwords or change connections or preferences'] },
+        { label: 'Tooltip of Always allow ⓘ:', lines: ['Writes: INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them'] }],
+      cap: 'After: Preferences › Agents at open (940×712)',
+      notes: ['One column, one spine: labels left, controls right. Each row: label, at most one muted hint, control.', 'Let agents connect sits in the header’s top-right corner, as today. Sections: Agents (first, not last), Your Always allow, While agents work, Code runs. Add to Claude Code is the Agents table’s foot row.', 'Agents merges Allowed clients and the agents’ Always allow (the user, 16 Dec): one row per client with program, status, Agent mode, “Writes on N connections”, Remove. ⌄ opens a row per connection: › Jnana’s questions, switch, Since, Revoke.', 'Remove’s tooltip: “Disconnects it and drops its Always allow on 2 connections. It asks again next time.”'] });
+    var aEnd = p.dialog({ total: AFTER_TOTAL, scroll: 460, ov: [at(208, 712, 20 - 460, afterRows())], side: 'After · scrolled to the end',
+      tips: [{ label: 'Tooltip of Agent mode ⓘ:', lines: ['Turns agent mode on for this client on every connection except Production, after restarts too.'] },
+        { label: 'Tooltip of Yours ⓘ:', lines: ['Your commits and Jnana’s questions. Never on Production.'] }],
+      cap: 'After: scrolled to the end',
+      notes: ['Your Always allow stays its own small table (it isn’t an agent), shown empty.', 'While agents work: Notify me, Bring Jnana to the front, Terminals per agent per connection.', 'Code runs: one row per limit (number, unit, Reset, enabled only off the default); the hint names the default. Saved code is a row with Clear…, which asks inline.', 'Nothing functional removed; only words moved.'] });
+
+    /* ---- The connection dialog, Safety and agents, at its real size (880×540: header 56, nav 220, body 424, footer 60) ---- */
+    var inp = function (v, w, ph) { return S(v || ph, c(v ? t.fg : t.mutedFg, 'display: inline-flex; flex: none; align-items: center; height: 28px; box-sizing: border-box; padding: 0 10px; width: ' + w + 'px; border: 1px solid ' + B + '; border-radius: 6px; background: ' + t.bg + '; font: 400 12px/1 ' + t.mono + ';')); };
+    var seg = function (opts, on) { return opts.map(function (x, i) { return S(x, c(i === on ? t.fg : t.mutedFg, 'display: inline-flex; flex: none; align-items: center; height: 22px; padding: 0 12px; font: 500 12px/1 ' + t.sans + '; margin: 0 -8px 0 0;' + (i === on ? 'background: ' + t.bg + '; border-radius: 5px; box-shadow: 0 0 0 1px ' + B + ';' : ''))); }); };
+    var segBox = function (opts, on) { var x = seg(opts, on); x[0] = Object.assign({}, x[0]); return [S('', 'display: none;')].concat(x); };
+    var cdialog = function (o) {
+      var navs = [['Connection', 'postgres@localhost:5432/shop'], ['Safety and agents', o.sum || 'Confirm commits · Automatic reconnect'], ['SSH tunnel', 'Off'], ['TLS', 'Preferred'], ['PostgreSQL session', 'Default'], ['Connections', 'Up to 4 for queries']];
+      var nav = { s: 'position: absolute; left: 0; top: 56px; width: 220px; height: 424px; box-sizing: border-box; padding: 10px; background: ' + t.chrome + '; border-right: 1px solid ' + B + '; display: flex; flex-direction: column; gap: 2px;',
+        rows: navs.map(function (n) { return row([S(n[0], c(t.fg, p.F13)), S(n[1], c(t.mutedFg, p.F12 + 'white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'))], [], 'display: flex; flex-direction: column; white-space: normal; min-width: 0;', '', 'padding: 6px 10px; border-radius: 6px;' + (n[0] === 'Safety and agents' ? 'background: ' + t.sel + ';' : '')); }) };
+      var head = { s: 'position: absolute; left: 0; top: 0; width: 880px; height: 56px; box-sizing: border-box; padding: 0 16px 0 20px; background: ' + t.bg + '; border-bottom: 1px solid ' + B + '; display: flex; align-items: center;', rows: [p.R([p.sec('Edit Shop'), p.hint('PostgreSQL · Development')], [S('×', c(t.mutedFg, 'font: 400 18px/1 ' + t.sans + ';'))], 'flex: 1;', 'align-items: baseline; gap: 10px;')] };
+      var foot = { s: 'position: absolute; left: 0; top: 480px; width: 880px; height: 60px; box-sizing: border-box; padding: 0 20px; background: ' + t.bg + '; border-top: 1px solid ' + B + '; display: flex; align-items: center;', rows: [p.R([p.hint('Editing Shop.')], [p.btn('Cancel', 'outline'), p.btn('Save', 'primary')], 'flex: 1;')] };
+      var th = Math.round(424 * 424 / o.total), ty = Math.round((o.scroll || 0) / o.total * 424);
+      var bar = o.total > 424 ? [{ s: 'position: absolute; left: 872px; top: ' + (56 + ty + 2) + 'px; width: 5px; height: ' + (th - 4) + 'px; border-radius: 3px; background: ' + J.alpha(t.mutedFg, 0.4) + ';', rows: [] }] : [];
+      var edge = { s: 'position: absolute; left: 880px; top: 0; height: 540px; right: 0; box-sizing: border-box; padding: 22px 26px; background: ' + t.chrome + '; border-left: 1px dashed ' + B + '; display: flex; flex-direction: column; gap: 10px;',
+        rows: [p.R([S(o.side, c(t.mutedFg, 'font: 500 11px/16px ' + t.sans + '; letter-spacing: 0.06em; text-transform: uppercase;'))])].concat(o.notes.map(function (x) { return p.R([S(x, c(t.fg, p.F12 + 'white-space: normal;'))]); })) };
+      return X.sheet(t, { w: W1, h: 540, noTab: true, cap: o.cap, items: [], ov: [at(246, 608, 76 - (o.scroll || 0), o.rows)].concat([nav, head, foot]).concat(bar).concat([edge]) });
+    };
+    /* Before: today's page (render.rs, SectionKey::Safety), without the Agents field removed on 16 Dec. */
+    var oldTog = function (name, help, on, rule) { return row([S(name, c(t.fg, p.F13)), p.hint(help)], [p.sw(on)], 'display: flex; flex-direction: column; gap: 2px; white-space: normal;', '', 'margin-top: 14px; padding-bottom: 12px;' + (rule ? 'border-bottom: 1px solid ' + B + ';' : 'border-bottom: 1px solid ' + B + ';')); };
+    var cBefore = cdialog({ total: 560, scroll: 0, side: 'Before · the same page as before',
+      cap: 'Before: connection dialog › Safety and agents as built (880×540)',
+      notes: ['Nothing about agents is left on a page still titled “Safety and agents”, and nothing on it looks like Preferences › Agents.', 'Its own row pattern: name, a sentence under it, switch far right, a rule under each; Reconnect is a label, a segmented control and a three-sentence paragraph; Row limit and timeout sit side by side as form fields.', 'The intro still promises “what agents may do”.'],
+      rows: [p.R([p.sec('Safety and agents')]), p.R([p.hint('Commits, lost sessions, big results, and what agents may do.', 'font-size: 13px;')], [], 'margin-top: 2px;'),
+        oldTog('Read-only', 'Only statements that read run here. Writes are blocked.', false), oldTog('Confirm commits', 'Writes run in a transaction and wait for Commit or Roll back.', true),
+        p.R([S('Reconnect after a lost session', c(t.fg, p.F13))], [], 'margin-top: 14px;'),
+        p.R(seg(['Automatic', 'Manual'], 0), [], 'margin-top: 6px; align-self: flex-start; gap: 8px; padding: 2px 10px 2px 2px; background: ' + t.muted + '; border-radius: 7px;'),
+        p.R([p.hint('Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.')], [], 'margin-top: 6px;'),
+        p.R([S('Row limit', c(t.fg, p.F13 + 'flex: none; width: 304px;')), S('Statement timeout (optional)', c(t.fg, p.F13))], [], 'margin-top: 14px;'),
+        p.R([inp('10000', 295), S('', 'flex: none; width: 1px;'), inp('', 295, '')], [], 'margin-top: 6px;'),
+        oldTog('Keep results', 'History keeps small read results of this connection on this machine. Run records are kept either way; turning it off keeps no new rows.', true)] });
+    /* After: the Preferences system. Writes, Always allow (the same table, this connection's rows), Sessions and results. */
+    var CAT = '18px 22px 1fr 34px 150px';
+    var connAllow = function (empty) {
+      return [p.head('Agents', 'What each may run without asking on this connection')].concat(p.group(empty ? [
+        p.th(CAT2, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.span(p.hd('Always allow', true), 2)]),
+        p.trow('1fr', [p.hint('None yet. A write card’s Always allow adds one.')], [])
+      ] : [
+        p.th(CAT2, [p.span(p.hd('Agent'), 3), p.hd('Status'), p.span(p.hd('Always allow', true), 2)]),
+        p.trow(CAT2, who(false, 'Qa21Bot', '/usr/local/bin/claude').concat([p.hint('Connected now'), p.sw(true, true), p.hint('Since 16 Dec')]), [p.btn('Revoke', 'xs')])
+      ]));
+    };
+    var cAfterRows = function () {
+      return [p.R([p.title('Safety and agents')]), p.R([p.hint('Writes, sessions and results on this connection')], [], 'margin-top: 2px;'), p.head('Writes')].concat(p.group([
+        p.set('Read-only', 'Reads only, for you and agents', [p.sw(false)]),
+        p.set('Confirm commits', 'Writes wait for Commit or Roll back', [p.sw(true)])
+      ])).concat(connAllow(false)).concat([p.head('Sessions and results')]).concat(p.group([
+        row([p.lab('Reconnect after a lost session'), (function () { var h = p.hint('Production starts on Manual', 'display: inline-flex; align-items: center;'); h.inner = p.info(); return h; })()], seg(['Automatic', 'Manual'], 0), 'display: flex; flex-direction: column; justify-content: center; white-space: normal;', 'display: flex; align-items: center; gap: 8px; padding: 2px 10px 2px 2px; background: ' + t.muted + '; border-radius: 7px;', 'align-items: center; min-height: 44px; box-sizing: border-box; padding: 7px 14px;'),
+        p.set('Row limit', null, [inp('10000', 140)]),
+        p.set('Statement timeout', 'Optional', [inp('', 140, 'None')]),
+        p.set('Keep results', 'Small read results, on this machine', [p.sw(true)])
+      ])).concat([p.R([], [], 'height: 24px;')]);
+    };
+    var cOpen = cdialog({ total: 640, scroll: 0, rows: cAfterRows(), side: 'After · the same system as Preferences › Agents',
+      cap: 'After: connection dialog › Safety and agents at open (880×540)',
+      notes: ['Same row component, hairline groups, one-line hints and ⓘ as Preferences › Agents.', 'Three short sections: Writes, Agents, Sessions and results. Agents is second here too, right after the switches that govern writes.', 'Agents is the Preferences Agents row, filtered to this connection: › Jnana’s questions, agent and program, status, its Always allow writes switch with Since, Revoke. Same header, Always allow ⓘ and empty state; Agent mode and Remove stay in Preferences (they are not per connection).', 'Read-only: when the server already enforces it, its “enforced” line and Oracle’s grant advice show under the row, as today.', 'On Edit, a changed row’s hint becomes “Was: …” in primary, as today.'] });
+    var cEnd = cdialog({ total: 640, scroll: 216, rows: cAfterRows(), side: 'After · scrolled to the end',
+      cap: 'After: the same page scrolled to the end',
+      notes: ['Reconnect: the segmented control on the right; its three-sentence explanation moves to the ⓘ: “Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects.” On Production the hint reads “Production default” in red.', 'Row limit and Statement timeout: label-left fields of one width (140) on the right spine.', 'Keep results’ ⓘ: “Run records are kept either way; off keeps no new rows.”', 'Nothing removed: six controls before, six after.'] });
+    /* Family: the shared Always allow, at real width on each page, side by side. */
+    var famL = [p.R([p.hint('Preferences › Agents (content 712)')])].concat([p.head('Agents', 'Allowed clients, and what each may run without asking')]).concat(p.group(agentsTable()))
+      .concat([p.head('While agents work')]).concat(p.group([p.set('Notify me when an agent waits', 'Only while Jnana is in the background', [p.sw(true)])]));
+    var famR = [p.R([p.hint('Connection dialog › Safety and agents, Shop (content 608)')])].concat(connAllow(false)).concat([p.head('Writes')]).concat(p.group([p.set('Read-only', 'Reads only, for you and agents', [p.sw(false)])]))
+      .concat([p.R([p.hint('Orders’ dialog would list Claude Code; a connection with no grants shows the empty state:')], [], 'margin-top: 18px;')]).concat(connAllow(true).slice(1));
+    var fam = X.sheet(t, { w: W1, h: 470, noTab: true, cap: 'One family: the same Agents row, section head and setting row on both pages (Qa21Bot’s grant on Shop shows in both)', items: [], ov: [at(24, 712, 6, famL), at(772, 608, 6, famR)] });
+    var shared = X.sheet(t, { w: W1, h: 640, noTab: true, cap: 'Shared elements, and where each appears', items: P.table(t, [['Element', 270], ['Preferences › Agents', 400], ['Connection dialog › Safety and agents', 420], ['Component', 374]], [
+      ['Section head', 'Title + one-line lead (Agents, Your Always allow, While agents work, Code runs)', 'Same (Writes, Agents, Sessions and results)', 'SectionHead: 13 px semibold title, 12 px muted lead'],
+      ['Setting row', 'Every setting', 'Every setting', 'SettingRow: label, one-line hint, control on the right spine; rows in a hairline group'],
+      ['Agents table', 'First section; one row per allowed client: program, status, Agent mode, “Writes on N connections”, Remove; ⌄ opens per-connection rows', 'Second section; the same row for each agent with a grant here, filtered to this connection', 'AgentsTable / AgentRow (Allowed clients and Always allow merged, the user 16 Dec)'],
+      ['Always allow writes, Since, Revoke, › questions', 'Per-connection sub-row under the agent', 'In the agent’s row (one connection)', 'Switch small + muted Since; Revoke in the 72 px lane'],
+      ['Always allow ⓘ', 'Writes keyword list tooltip', 'Same tooltip', 'Tooltip'],
+      ['Empty state', '“None yet. A client appears when you allow it.”', '“None yet. A write card’s Always allow adds one.”', 'One muted row in the group'],
+      ['Agent mode, Remove', 'In the agent’s row (Remove also drops its grants: tooltip says how many)', 'Not shown: not per connection', 'Switch; outline xs button'],
+      ['Your Always allow', 'Its own small table (it isn’t an agent)', 'Not shown', 'Same group component'],
+      ['Read-only, Confirm commits, Reconnect, Row limit, Statement timeout, Keep results', 'Not shown', 'Writes; Sessions and results', 'SettingRow'],
+      ['Let agents connect, Add to Claude Code, notify, front, terminals, code runs', 'Header top-right (Let agents connect); Agents foot row (Add to Claude Code); While agents work; Code runs', 'Not shown (the dialog has no equivalent switch)', 'SettingRow'],
+      ['ⓘ for description', 'What agents can do; Always allow; Yours; Agent mode', 'Always allow; Reconnect; Keep results', 'Tooltip']
+    ]) });
+    var copy = X.sheet(t, { w: W1, h: 900, noTab: true, cap: 'The copy: old text → new text (for the builder)', items: P.table(t, [['Where', 300], ['Old', 620], ['New', 544]], [
+      ['Prefs › Agents lead', 'Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, …', 'AI agents such as Claude Code, over MCP (+ ⓘ “What agents can do”)'],
+      ['Prefs › Always allow + Allowed clients', 'Always allow / What runs without asking, per connection. … ; Allowed clients (separate)', 'Agents / Allowed clients, and what each may run without asking (one table); Your Always allow (own table)'],
+      ['Prefs › Agents table note', 'One agent on one connection. A write allowed carries its commit: …', '(gone; the table says it)'],
+      ['Writes column header', 'Writes · INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, and committing them', 'Always allow ⓘ (tooltip: Writes: the list, code blocks, and committing them); cell “Writes on 2 connections”'],
+      ['Yours note / empty', 'Set with Always allow on your own Commit bar … / Nothing yet: your commits and Jnana’s questions ask every time.', 'Yours ⓘ (“Your commits and Jnana’s questions. Never on Production.”) / None yet. Always allow on your Commit bar or Jnana’s questions adds one.'],
+      ['Agents empty state', 'Nothing yet. An agent’s write card offers Always allow.', 'None yet. A write card’s Always allow adds one.'],
+      ['Bring Jnana to the front', 'When an agent asks you to run something. Never while you have a dialog open.', 'Never while a dialog is open'],
+      ['Notify me …', 'Notify me when an agent waits for me / Only while Jnana is in the background. On by default.', 'Notify me when an agent waits / Only while Jnana is in the background'],
+      ['Terminals per agent per connection', '(no hint)', '1 to 5'],
+      ['Code runs lead', 'An agent’s code run stops when it reaches one of these. Waiting for you doesn’t count.', 'A run stops at the first limit it reaches'],
+      ['Limit hint / Reset', 'Default 30 s. / Reset to default', 'Default 30 s / Reset'],
+      ['Saved code', 'Agents saved 4 pieces of code for reuse · Clear', 'Saved code / 4 pieces kept for reuse / Clear…'],
+      ['Connect Claude Code', 'Connect Claude Code / Run this once in a shell. Other MCP clients start the same command over stdio. / Copy', 'Add to Claude Code / (the command, one line) / Copy command'],
+      ['Allowed clients', 'None yet. A client shows here once you allow it … / A client you remove has to ask again …', 'None yet. A client appears when you allow it. / Remove’s tooltip: “Disconnects it and drops its Always allow on N connections. It asks again next time.”'],
+      ['Agent mode without asking', 'Turns agent mode on for it on every connection except Production, after restarts too. What it may run …', 'Agent mode ⓘ (“Turns agent mode on for this client on every connection except Production, after restarts too.”)'],
+      ['What an agent can do', 'Three bullets and a closing sentence', '(the title’s ⓘ)'],
+      ['Dialog intro', 'Commits, lost sessions, big results, and what agents may do.', 'Writes, sessions and results on this connection'],
+      ['Read-only / Confirm commits', 'Only statements that read run here. Writes are blocked. / Writes run in a transaction and wait for Commit or Roll back.', 'Reads only, for you and agents / Writes wait for Commit or Roll back'],
+      ['Reconnect', 'Manual: after a lost session nothing runs until … Production connections start on Manual.', 'Production starts on Manual (+ ⓘ with the rest)'],
+      ['Statement timeout / Keep results', 'Statement timeout (optional) / History keeps small read results of this connection on this machine. …', 'Statement timeout, hint Optional / Small read results, on this machine (+ ⓘ)']
+    ]) });
+    var plan = planSheet(t, 300, 'Remove the access-by-environment section (“keep it uniform”); then, on AC: “Long text sections in the agents preferences are looking bad, overall composition is bad” and “looks more like documentation than controls”.',
+      '• Colour and type: Jnana’s tokens only; 15 px page title, 13 px section titles and labels, 12 px muted hints. No new colour: primary only on switches that are on.\n• Layout: the real dialog (940×712). One column, one spine: labels on the left edge, controls on the right edge; Let agents connect in the header’s top-right corner (as today); four short sections (Agents: Allowed clients and Always allow merged, first, not last; Your Always allow; While agents work; Code runs), each a hairline group of rows; tables are the same group with a header row. The connection dialog uses the same rows and the same Agents row, filtered to its connection.\n• The one bold idea: controls first. Every row is a label, at most one short hint, and its control; description (what agents can do, keyword lists, the Production rule) moves into ⓘ tooltips. Restraint: no cards, no accents, no new controls.',
+      '• Preferences before (AC2, AC3) and after (AC4, AC5); the connection dialog before (AC6) and after (AC7, AC8) in the same system; the shared Always allow side by side (AC9); shared elements (AC10); copy old → new (AC11). Every control kept; only words moved or cut.\n• Defaults avoided: no two-column settings page, no paragraphs under titles, no box inside a box, no 90-character column header.');
+    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'AC · No access levels', sub: 'On every connection, Production included, an agent’s reads run at once and each write asks with the card; Always allow works the same everywhere; only a connection’s own Read-only switch limits agents (and you) to reads; your own Always allow still never applies on Production.', frames: [plan, bOpen, bEnd, aOpen, aEnd, cBefore, cOpen, cEnd, fam, shared, copy, rule, ep] };
+  };
+
+  /* ---------- WC: one write card ---------- */
+  MAKE.card = function (t) {
+    var z = TK(t);
+    var blk = function (title, reason, sql, extra) { return z.block(Object.assign({ by: 'agent', st: ['wait'], title: title, reason: reason, sql: sql, live: true, first: true, rows: z.writeCard(extra || {}) }, {})); };
+    var f1 = z.term({ h: 200, cap: 'An UPDATE: the write card, Always allow hovered', note: 'One card for every write. Its tag and Allow are ochre (writes, as the margin’s uncommitted ring); Deny keeps its red outline. Always allow’s tooltip says what it grants: “Always allow writes”.', items: [blk('QA6 agent write', 'QA6 agent write autocommit', 'update jnana_tt set amount = amount + 1 where id = 2;', { hover: true })] });
+    var f2 = z.term({ h: 160, cap: 'A DELETE: the same card (was the red Delete card)', items: [blk('Delete nothing', 'Run 5 C4 · C4 delete card', 'delete from jnana_tt where id = 99;')] });
+    var f3 = z.term({ h: 160, cap: 'A CREATE TABLE: the same card (was the violet Schema change card)', items: [blk('Temp table', 'Run 5 C5 · C5 schema card', 'create table jnana_tt_tmp (id int);')] });
+    /* The user, 16 Dec (on WC): “Separate type is not needed for code block. This should also be covered under write.” */
+    var f4 = z.term({ h: 160, cap: 'A DO block: the same write card, with Always allow (was the cyan Code block card)', note: 'A code block is a write like any other: the ochre card, Deny · Always allow · Allow, and Always allow writes covers it.', items: [blk('Do block', 'Run 5 C6 · C6 code block', 'do $$ begin perform 1; end $$;')] });
+    var f5 = z.term({ h: 310, cap: 'After a choice: the line under the block', note: 'Allow: “You chose Allow · time”, as today. Always allow: the grant is named by what it covers, writes, on this connection.', items: [
+      z.block({ by: 'agent', at: '18:40:46', ms: '3 ms', st: ['auto'], title: 'Bump row 1', reason: 'Run 5 C2b', sql: 'update jnana_tt set amount = amount + 1 where id = 1;', edge: 'ochre', first: true, after: [z.faded('-- committed by Autocommit · 18:40:46'), z.box('UPDATE 1'), z.chose('You chose Allow · 18:40')] }),
+      z.block({ by: 'agent', at: '18:41:10', ms: '2 ms', st: ['auto'], title: 'Delete nothing', reason: 'Run 5 C4', sql: 'delete from jnana_tt where id = 99;', edge: 'ochre', after: [z.faded('-- committed by Autocommit · 18:41:10'), z.box('DELETE 0'), z.chose('Always allow Qa21Bot’s writes · from now on its writes on Shop run without asking · 18:41')] })] });
+    var R = function (l, r, s) { return row(l, r || [], 'display: flex; align-items: center; gap: 8px; white-space: normal;', 'display: flex; align-items: center; gap: 8px;', 'align-items: center;' + (s || '')); };
+    var sw = function (on) { var x = S('', 'position: relative; display: inline-block; flex: none; width: 30px; height: 18px; border-radius: 9px; background: ' + (on ? t.primary : t.muted) + ';' + (on ? '' : 'box-shadow: inset 0 0 0 1px ' + t.border + ';')); x.inner = S('', 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';'); return x; };
+    var w = function (x, n, col, f) { return S(x, c(col || t.fg, (f || z.s13) + 'flex: none; width: ' + n + 'px; white-space: normal;')); };
+    var hdc = function (x, n) { return w(x, n, t.mutedFg, 'font: 500 12px/16px ' + t.sans + ';'); };
+    /* The user, 16 Dec (on WC): “the commit toggle for asking is not required in agent preferences.” One Writes toggle per
+       agent; Always allow writes also covers the agent's COMMIT. */
+    var prefs = X.sheet(t, { w: W1, h: 214, noTab: true, cap: 'Preferences › Agents › Always allow: one Writes toggle per agent and connection; it also covers the agent’s COMMIT (no Commits column)', items: [{ s: 'padding: 16px 20px;', ms: 'display: none;', m: [], bs: 'display: flex; flex-direction: column; gap: 6px;', rows: [
+      R([S('Agents', c(t.fg, 'font: 600 13px/20px ' + t.sans + ';')), S('One agent on one connection. Always allow writes also covers the agent’s COMMIT: its writes and its commits run without asking.', c(t.mutedFg, z.s13))]),
+      R([P.ico('triangle-alert', 14, t.ochre), S('Jnana updated: Always allow now covers all writes and the agent’s COMMIT, so the earlier Edits, Deletes, Schema and Commits grants were dropped. Grant writes again from a write card’s Always allow, or here.', c(t.fg, z.s13))], [], 'padding: 8px 12px; border: 1px solid ' + J.alpha(t.ochre, 0.5) + '; border-radius: 8px; background: ' + J.alpha(t.ochre, t.dark ? 0.08 : 0.06) + ';'),
+      R([hdc('', 14), hdc('Agent, connection', 196), hdc('Writes · UPDATE, INSERT, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, …, and its COMMIT', 480)], [], 'margin-top: 6px; padding: 8px 12px; background: ' + t.chrome + '; border: 1px solid ' + t.border + '; border-radius: 8px 8px 0 0;'),
+      R([w('›', 14, t.mutedFg), S('Qa21Bot', c(t.primary, z.s13 + 'flex: none; width: 70px;')), S('Shop · Development', c(t.mutedFg, z.mm + 'flex: none; width: 118px; white-space: nowrap;')), sw(true), w('Since 16 Dec', 434, t.primary, z.mm), S('', 'flex: 1;'), X.btn(t, 'Revoke', 'xs')], [], 'padding: 8px 12px; border: 1px solid ' + t.border + '; border-top: none; border-radius: 0 0 8px 8px;')
+    ] }] });
+    /* WC9: the agent's own open transaction (Run 5 C8/C9): no Commit bar at all; nobody waits, the agent ends it with its COMMIT.
+       Line 2 is LN6's form, the status bar LN6's words. */
+    var aBegin = z.block({ by: 'agent', at: '13:45:20', ms: '1 ms', title: 'Begin transaction', reason: 'QA8 own transaction', sql: 'begin;', edge: 'ochre', first: true, after: [z.box('BEGIN')] });
+    var aUpd = z.block({ by: 'agent', at: '13:45:22', ms: '2 ms', st: ['unc'], title: 'QA8 bump', reason: 'QA8 own transaction', sql: 'update jnana_tt set amount = amount + 5 where id = 1;', edge: 'ochre', after: [z.box('UPDATE 1'), z.chose('You chose Allow · 13:45')] });
+    aUpd.s = aUpd.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
+    var own = z.win({ h: 440, front: 2, agentState: 'open', t1State: null, manual: true, l2: z.l2('agentTxn'),
+      sb: [S('', 'display: inline-block; flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.75px solid ' + t.ochre + '; margin-right: 6px;'), S('Qa21Bot has a transaction open on Shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + '; margin-right: 18px; white-space: nowrap;')), S('Limit 10,000 rows', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))],
+      cap: 'The agent’s own open transaction: no Commit bar', note: 'Nobody waits: the agent ends its transaction with its own COMMIT, which its allowed write already permits. Line 2 is LN6’s “Qa21Bot · Transaction open 0:12”; the status bar says “Qa21Bot has a transaction open on Shop”. No bar, no button, no question about the commit.',
+      items: [aBegin, aUpd, z.prompt({ auto: false, ms: '2 ms' })] });
+    /* WC10: the Commit bar on your own transaction while the agent waits on it (LN4, LK): Roll back · timer · Commit only. */
+    var cbar = z.boxRows([
+      [P.ico('triangle-alert', 14, t.ochre, { s: 'margin-right: 8px;' }), S('Open transaction · 1 write · 1 row · uncommitted in Shop', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; flex: 1; min-width: 0;')), X.btn(t, 'Roll back · 4:36', 'outline', 'border-color: ' + J.alpha(t.red, 0.6) + '; color: ' + t.red + ';'), X.btn(t, 'Commit', 'warning')],
+      [S('', 'display: inline-block; flex: none; width: 22px;'), S('Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;', c(t.mutedFg, z.mm))],
+      [S('', 'display: inline-block; flex: none; width: 22px;'), X.glyph('bot', t.primary, 14), S('Qa21Bot is waiting for your Commit or Roll back · Bump row 1', c(t.fg, z.s13))]
+    ], { bd: J.alpha(t.ochre, 0.55), w: 900 });
+    var held = z.term({ h: 220, cap: 'The Commit bar on your transaction, while the agent waits on it: no “Always allow … commits”', note: 'The bar is yours (LN4, LK): Roll back with its timer, and Commit. It offers no commit grant to anyone; the agent’s held write runs once you end your transaction.', items: [
+      z.block({ by: 'you', at: '13:45:02', ms: '2 ms', st: ['unc'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount + 5 where id = 1;', edge: 'ochre', first: true, after: [z.box('UPDATE 1')], rows: cbar })] });
+    var words = X.sheet(t, { w: W1, h: 400, noTab: true, cap: 'The words, and the entry points', items: P.table(t, [['', 260], ['Today', 560], ['After', 520], ['Status', 124]], [
+      ['Card for an UPDATE, INSERT, MERGE', 'Edit (ochre) · “Qa21Bot wants to edit rows in Shop”', 'Write (ochre) · “Qa21Bot wants to write in Shop”', stc(t, 'changed')],
+      ['Card for a DELETE, TRUNCATE', 'Delete (red) · “… wants to delete rows in Shop”', 'The same write card', stc(t, 'changed')],
+      ['Card for CREATE, ALTER, DROP', 'Schema change (violet)', 'The same write card', stc(t, 'changed')],
+      ['Always allow (card)', 'Grants the card’s kind', 'Grants writes; tooltip “Always allow writes”', stc(t, 'changed')],
+      ['Card for a code block (DO, PL/SQL, CALL)', 'Code block (cyan) · Deny · Allow, “Code blocks ask every time”', 'The same write card, with Always allow; covered by Always allow writes', stc(t, 'changed')],
+      ['Preferences › Agents › Always allow', 'Edits · Deletes · Schema columns (and a Commits grant)', 'One Writes toggle, covering the agent’s COMMIT; a one-time note after the update', stc(t, 'changed')],
+      ['“Always allow Qa21Bot’s commits” (Commit bar)', 'Offered beside Roll back and Commit', 'Gone: the agent’s own transaction has no bar; your bar while it waits has Roll back · timer · Commit', stc(t, 'removed')],
+      ['Revoke (Preferences row)', 'Takes back every kind', 'Takes back writes (and with them its COMMIT)', stc(t, 'same')],
+      ['Shortcuts', 'None on the card', 'None added; no clash', stc(t, 'same')]
+    ]) });
+    var rule = X.sheet(t, { w: W1, h: 184, noTab: true, cap: 'The rule (the user, 16 Dec): an agent never asks for commit', items: [
+      P.para(t, '“Agent never asks for commit, it only asks for write permission, which automatically gives it commit permission.”', { pad: '14px 20px 4px', col: t.fg }),
+      P.para(t, '• Every write, code blocks (DO, PL/SQL, CALL) included, gets the one write card and is covered by Always allow writes. No separate Code block card.\n• An allowed write, by Allow (once) or Always allow writes, includes permission to commit it: the agent’s COMMIT, or its Autocommit, runs without asking.\n• No card ever asks about an agent’s COMMIT, a DDL’s implicit commit included. The only question is the write card.\n• Preferences has one Writes toggle per agent (WC8). The agent’s own open transaction has no Commit bar (WC9); the bar shows only on your transaction while the agent waits on it, with no commit grant (WC10).', { col: t.fg })] });
+    var plan = planSheet(t, 280, 'Merge the insert/update/schema/delete prompt cards into one write-access card.',
+      '• Colour: ochre only (the write colour: the Write tag, Allow, the card’s edge); Deny’s red outline as today. Red, violet and the Code block’s cyan leave the cards: red means errors and Deny, violet is the terminal tab’s hue.\n• Type and layout: today’s card exactly (QA r6-19): tag and title, hairline, foot and three buttons.\n• The one bold idea: one card, one grant, one word, “writes”, from the card to Preferences. Restraint: no per-kind wording, no new button.',
+      '• The rule: an agent never asks for commit (WC2). UPDATE, DELETE, CREATE TABLE and a DO block (WC3–WC6) show the same card; the choices (WC7); Preferences (WC8); the agent’s own transaction, no bar (WC9); your Commit bar while it waits (WC10); words and entry points (WC11).\n• Defaults avoided: no danger colour for DELETE or DDL (uniform, the user’s call); the statement itself shows what it does.');
+    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'WC · One write card', sub: 'The Edit (ochre), Delete (red) and Schema change (violet) cards become one ochre write card. One Always allow grant for writes per agent and connection, which also covers the agent’s COMMIT (the user, 16 Dec: no Commits toggle); the Commit bar no longer offers “Always allow Qa21Bot’s commits”. Code blocks get the same write card (no cyan Code block card).', frames: [plan, rule, f1, f2, f3, f4, f5, prefs, own, held, words] };
+  };
+
+  /* ---------- AL: the Autocommit end line ---------- */
+  MAKE.autoline = function (t) {
+    var z = TK(t);
+    var you = z.term({ h: 200, cap: 'Your write, Autocommit ticked: the faded line ends the block', note: 'A comment, not a statement: Jnana sent no COMMIT (the server committed the write itself), so the line says who committed it and when, and copies as runnable SQL.', items: [
+      z.block({ by: 'you', at: '18:40:12', ms: '3 ms', st: ['auto'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount - 1 where id = 1;', edge: 'ochre', first: true, after: [z.faded('-- committed by Autocommit · 18:40:12'), z.box('UPDATE 1')] }), z.prompt({ auto: true, ms: '3 ms' })] });
+    var agent = z.term({ h: 226, cap: 'The agent’s write, Autocommit ticked: the same line', items: [
+      z.block({ by: 'agent', at: '13:42:29', ms: '7 ms', st: ['auto'], title: 'QA6 agent write', sql: 'update jnana_tt set amount = amount + 1 where id = 2;', edge: 'ochre', first: true, after: [z.faded('-- committed by Autocommit · 13:42:29'), z.box('UPDATE 1'), z.chose('You chose Allow · 13:42')] }), z.prompt({ auto: true, ms: '7 ms' })] });
+    var none = z.term({ h: 420, cap: 'No line: a read, a failed write, a dry run', note: 'Nothing was committed, so nothing says it was.', items: [
+      z.block({ by: 'you', at: '18:41:04', ms: '1 ms', st: ['auto'], title: 'QA6 one-line select', sql: 'select * from jnana_tt order by id;', first: true, after: [z.box(' id │ label │ amount\n────┼───────┼───────\n  1 │ one   │      1\n  2 │ two   │      0\n(2 rows)')] }),
+      z.block({ by: 'you', at: '18:41:07', ms: '2 ms', st: ['failed'], title: 'Update nosuchcol on jnana tt 1', sql: 'update jnana_tt set nosuchcol = 1 where id = 1;', edge: 'red', after: [z.box('ERROR:  column "nosuchcol" of relation "jnana_tt" does not exist', 'red')] }),
+      z.block({ by: 'you', at: '18:41:20', ms: '4 ms', st: ['dry', 'rolled'], title: 'Bump row 1', reason: 'dry run', sql: 'update jnana_tt set amount = amount + 1 where id = 1;', edge: 'rose', after: [z.box('UPDATE 1')] })] });
+    var wr = z.term({ h: 290, cap: 'A write, then a read: the line on the write’s block only', items: [
+      z.block({ by: 'you', at: '18:41:10', ms: '3 ms', st: ['auto'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount - 1 where id = 1;', edge: 'ochre', first: true, after: [z.faded('-- committed by Autocommit · 18:41:10'), z.box('UPDATE 1')] }),
+      z.block({ by: 'you', at: '18:41:10', ms: '0 ms', st: ['auto'], title: 'QA6 one-line select', sql: 'select * from jnana_tt order by id;', after: [z.box(' id │ label │ amount\n  1 │ one   │      0\n(1 row)')] })] });
+    var unt = z.term({ h: 260, cap: 'Unticked, the agent on Autocommit: Jnana’s real COMMIT, unchanged', note: 'Here Jnana did send COMMIT after the allowed write (the agent’s Autocommit, your box unticked), so the line is the statement itself, with its comment.', items: [
+      z.block({ by: 'agent', at: '13:42:54', ms: '8 ms', st: ['auto'], title: 'QA6 agent write 2', reason: 'QA6 agent write, box unticked', sql: 'update jnana_tt set amount = amount - 1 where id = 2;', edge: 'ochre', first: true, after: [z.faded('COMMIT;  -- committed by Jnana · Autocommit · 13:42:54'), z.box('UPDATE 1\nCOMMIT'), z.chose('You chose Allow · 13:42')] }), z.prompt({ auto: false, ms: '8 ms' })] });
+    var rules = X.sheet(t, { w: W1, h: 340, noTab: true, cap: 'When the line shows, and the entry points', items: P.table(t, [['Block', 420], ['Autocommit ticked', 520], ['Unticked', 524]], [
+      ['A write that succeeded (yours or the agent’s)', '-- committed by Autocommit · 18:40:12', 'Yours: none (it waits for Commit). The agent on Autocommit: COMMIT;  -- committed by Jnana · Autocommit · time'],
+      ['A read', 'None', 'None'],
+      ['A write that failed', 'None', 'None'],
+      ['A dry run', 'None (it rolled back)', 'None'],
+      ['A write, then a read', 'On the write’s block', 'As above'],
+      ['Copy block', 'Copies the line as a comment', 'Copies COMMIT; with its comment']
+    ]).concat([P.para(t, 'Entry points: none new. The line is text in the block (selectable, copied with Copy block); no click, no shortcut.', { pad: '12px 20px', col: t.fg })]) });
+    var plan = planSheet(t, 190, 'With Autocommit ticked, a successful write block ends with a faded comment line “-- committed by Autocommit · time”, yours and the agent’s.',
+      '• Colour and type: Jnana’s own faded line (line-number grey, the query mono), as its COMMIT and ROLLBACK lines today; no new style.\n• Layout: under the SQL, before the result, as the COMMIT; line sits today (QA r6-23c).\n• The one bold idea: the block says who committed a write and when, even when no statement did it. Restraint: no COMMIT keyword (none was sent), no line where nothing was committed.');
+    return { kicker: 'Phase 18 terminal · ' + DEC, title: 'AL · The Autocommit end line', sub: 'With Autocommit ticked, a successful write block ends with “-- committed by Autocommit · 18:40:12” (no COMMIT keyword: none was sent), yours and the agent’s. None on a read, a failed write or a dry run. Unticked with the agent on Autocommit, Jnana’s real COMMIT line is unchanged. (A phase 18 terminal board, shown here because the terminal canvas can’t be reached.)', frames: [plan, you, agent, none, wr, unt, rules] };
+  };
+
+  /* ---------- LK: a write waiting on your lock ---------- */
+  MAKE.lock = function (t) {
+    var z = TK(t);
+    var sql = 'update jnana_tt set amount = amount + 1 where id = 1;';
+    var agentBlock = function (today) {
+      var after = today ? [[S('Still running · ⌃C or Esc cancels', c(t.mutedFg, z.s13))]]
+        : [[X.pause(t), S('Waits for your Commit or Roll back in Terminal 1: your transaction holds this row.  ', c(t.ochre, z.s13)), S('Show Terminal 1', c(t.primary, 'font: 500 13px/20px ' + t.sans + ';')), S('   ⌃C or Esc cancels', c(t.mutedFg, z.s13))]];
+      return z.block({ by: 'agent', at: '18:52:10', ms: '41.2 s', run: today, st: today ? [] : ['wait'], title: 'Bump row 1', reason: 'QA9 lock wait', sql: sql, edge: 'ochre', first: true, after: after });
+    };
+    var older = z.block({ by: 'agent', at: '18:51:02', ms: '2 ms', st: ['auto'], title: 'Read row 1', reason: 'QA9 lock wait', sql: 'select amount from jnana_tt where id = 1;', first: true, after: [z.box(' amount\n      6\n(1 row)')] });
+    var pillToday = [X.glyph('bot', t.primary, 13), S('Qa21Bot · active on Shop', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 10px;')), S('Disconnect', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 18px;')), S('Limit 10,000 rows', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))];
+    var pillNew = [X.glyph('bot', t.primary, 13), X.pause(t), S('Qa21Bot is waiting for your Commit or Roll back on Shop', c(t.ochre, 'font: 500 12px/24px ' + t.sans + '; margin-right: 10px;')), S('Disconnect', c(t.fg, 'font: 500 12px/24px ' + t.sans + '; margin-right: 18px;')), S('Limit 10,000 rows', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + ';'))];
+    var older2 = function () { var b = z.block({ by: 'agent', at: '18:51:02', ms: '2 ms', st: ['auto'], title: 'Read row 1', reason: 'QA9 lock wait', sql: 'select amount from jnana_tt where id = 1;', first: true, after: [z.box(' amount\n      6\n(1 row)')] }); return b; };
+    var a = agentBlock(true); a.s = a.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
+    var today = z.win({ h: 460, front: 2, agentState: 'run', l2: z.l2('txn'), sb: pillToday, cap: 'Today: the agent’s UPDATE blocks on your row lock and only says “Still running”', note: 'Line 2 says “Transaction open” (yours); nothing says the agent is stuck behind it, or what would free it.',
+      items: [older, a, z.prompt({ auto: true, ms: '2 ms' })] });
+    var b = agentBlock(false); b.s = b.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
+    var neu = z.win({ h: 470, front: 2, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, cap: 'New: the agent’s block waits for you, and says for what', note: 'The margin shows Waiting for you with the pause mark; the clock keeps running beside it (41.2 s), and ⌃C or Esc still cancel the statement. Line 2 is LN4’s “Qa21Bot waits for your Commit”; the status bar says “waiting for your Commit or Roll back on Shop”. Show Terminal 1, line 2 and the status bar all bring your Terminal 1 forward, at its Commit bar.',
+      items: [older2(), b, z.prompt({ auto: true, ms: '2 ms' })] });
+    var bar = z.boxRows([
+      [P.ico('triangle-alert', 14, t.ochre, { s: 'margin-right: 8px;' }), S('Open transaction · 1 write · 1 row · uncommitted in Shop', c(t.fg, 'font: 500 13px/20px ' + t.sans + '; flex: 1; min-width: 0;')), X.btn(t, 'Roll back · 4:36', 'outline', 'border-color: ' + J.alpha(t.red, 0.6) + '; color: ' + t.red + ';'), X.btn(t, 'Commit', 'warning')],
+      [S('', 'display: inline-block; flex: none; width: 22px;'), S('Keep running reads and writes; Commit commits them all. Or type COMMIT; or ROLLBACK;', c(t.mutedFg, z.mm))],
+      [S('', 'display: inline-block; flex: none; width: 22px;'), X.glyph('bot', t.primary, 14), S('Qa21Bot is waiting for your Commit or Roll back · Bump row 1', c(t.fg, z.s13 + 'margin-right: 10px;')), S('its UPDATE on jnana_tt needs this row', c(t.mutedFg, z.mm + 'margin-right: 10px;')), S('Show', c(t.primary, 'font: 500 12px/18px ' + t.sans + ';'))]
+    ], { bd: J.alpha(t.ochre, 0.55), w: 900 });
+    var mine = z.block({ by: 'you', at: '18:51:30', ms: '2 ms', st: ['unc'], title: 'Update amount on jnana tt 1', sql: 'update jnana_tt set amount = amount + 5 where id = 1;', edge: 'ochre', first: true, after: [z.box('UPDATE 1')], rows: bar });
+    var mineB = z.block({ by: 'you', at: '18:51:28', ms: '1 ms', title: 'Begin transaction', sql: 'begin;', edge: 'ochre', first: true, after: [z.box('BEGIN')] });
+    mine.s = mine.s.replace('padding', 'border-top: 1px solid ' + t.border + '; padding');
+    var yours = z.win({ h: 500, front: 1, agentState: 'wait', l2: z.l2('commit'), sb: pillNew, txnWord: 'In transaction · 1 write · open 1 min 21 s', cap: 'New: your transaction’s Commit bar names who waits on it, and for which step', note: 'The Commit bar stays yours (Roll back with its timer, Commit); its third line names the agent and its step, Bump row 1, and why: its UPDATE needs your row. Show takes you to the agent’s waiting block. No Always allow here: it is your transaction.',
+      items: [mineB, mine, z.prompt({ auto: false, ms: '2 ms', txn: true })] });
+    var ext = z.term({ w: W1, h: 120, cap: 'A lock held by someone outside Jnana: it stays “Still running”, no claim', note: 'When the blocker is not one of Jnana’s own sessions (another client, a job), Jnana can’t say who or what would free it, so it says nothing more than today: the clock runs, ⌃C or Esc cancel.', items: [agentBlock(true)] });
+    var how = X.sheet(t, { w: W1, h: 290, noTab: true, cap: 'How Jnana knows, and the entry points', items: P.table(t, [['', 300], ['How', 760], ['Status', 404]], [
+      ['Postgres', 'pg_blocking_pids(pid) of the agent’s session, checked while its statement runs', 'The blocker is one of your sessions in Jnana (a terminal or query tab): “waits for you”'],
+      ['MySQL, MariaDB', 'The lock-wait tables (performance_schema.data_lock_waits; information_schema.innodb_lock_waits on MariaDB)', 'Same rule'],
+      ['Oracle', 'v$session.blocking_session of the agent’s session', 'Same rule'],
+      ['Entry points', 'The block’s Show Terminal 1, line 2, the status bar words: your tab at its Commit bar. The Commit bar’s Show: the agent’s block', 'Show links new; line 2 and status bar as LN4'],
+      ['Shortcuts', '⌃C or Esc cancel the agent’s statement, as today; none added', 'No clash']
+    ]) });
+    var plan = planSheet(t, 200, 'An agent’s write that blocks on your open transaction should say it waits for you, and for what, instead of “Still running”.',
+      '• Colour and type: the waiting language already approved (two still ochre bars, “Waiting for you”, LN4’s line 2, the Commit bar); nothing new.\n• Layout: today’s window (QA r6-31/r6-32): the agent’s block, line 2, the status bar, your Commit bar.\n• The one bold idea: a lock wait is a wait for you, so it uses the same mark and words as every other wait for you, and both ends point at each other. Restraint: no claim when the blocker isn’t yours.');
+    return { kicker: 'Phase 21 · agents · ' + DEC, title: 'LK · A write waiting on your lock', sub: 'Your transaction is open in your terminal or query tab; the agent’s UPDATE on the same row blocks on the row lock. Its block, line 2, the status bar and your Commit bar now say the agent waits for your Commit or Roll back. A lock held outside Jnana stays “Still running”.', frames: [plan, today, neu, yours, ext, how] };
+  };
+
+  /* ---------- AF: also fixed ---------- */
+  MAKE.also = function (t) {
+    var z = TK(t);
+    var bars = [['One word', 0.5, 'select'], ['One line', 1, 'select * from jnana_tt;'], ['Three lines', 1.5, '1 s + 2 × 0.25 s'], ['Five lines', 2, '1 s + 4 × 0.25 s'], ['Twelve lines', 2, 'capped at 2 s']];
+    var chart = { s: 'padding: 14px 20px 6px;', ms: 'display: none;', m: [], bs: 'display: flex; flex-direction: column; gap: 6px;', rows: bars.map(function (b) {
+      return row([S(b[0], c(t.fg, z.s13 + 'flex: none; width: 120px;')), S('', 'display: inline-block; flex: none; height: 12px; width: ' + (b[1] * 220) + 'px; border-radius: 3px; background: ' + z.TIME + ';'), S(b[1] + ' s', c(t.fg, 'font: 600 13px/20px ' + t.sans + '; margin-left: 10px; flex: none; width: 40px;')), S(b[2], c(t.mutedFg, z.mm))], [], 'display: flex; align-items: center; gap: 0;', 'display: none;', 'align-items: center;'); }) };
+    var type = X.sheet(t, { w: W2, h: 190, noTab: true, cap: 'An agent’s statement types in at a speed set by its size', note: '0.5 s for one word, 1 s for one line, 0.25 s more per extra line, never over 2 s. You can follow it, and a long script doesn’t hold the terminal.', items: [chart] });
+    var tabT = X.sheet(t, { w: W2, h: 60, noTab: true, cap: 'An agent’s terminal tab: “Qa21Bot · Terminal 1”', note: 'The agent’s name, then the terminal’s number (the bare bot after the kind icon, as approved).', top: [P.oneBar(t, [{ kind: 'scratch', title: 'Shop scratch', c: 'shop' }, { kind: 'terminal', title: 'Qa21Bot · Terminal 1', agent: true, c: 'shop', active: true, tw: 180 }], { count: 2, compact: true })], items: [] });
+    var list = X.sheet(t, { w: W1, h: 236, noTab: true, cap: 'Also fixed (QA Run 6), no new design', items: P.table(t, [['Fix', 360], ['Now', 1104]], [
+      ['Typing speed', 'An agent’s statement types in by size: 0.5 s one word, 1 s one line, +0.25 s per line, 2 s ceiling (AF1)'],
+      ['Agent terminal title', '“Qa21Bot · Terminal 1”: the agent’s name, then the terminal’s number (AF2)'],
+      ['Preferences keeps the keyboard', 'While Preferences is open, what you type goes to Preferences, not to the terminal behind it'],
+      ['The agent’s name after resume', 'After a resume the agent keeps its own name (Qa21Bot) on its tab, its blocks and the Agent panel']
+    ]).concat([P.para(t, 'Entry points: none new; no shortcuts added.', { pad: '12px 20px', col: t.fg })]) });
+    return { kicker: 'Phase 21 · ' + DEC, title: 'AF · Also fixed', sub: 'Small fixes from QA Run 6 that ride along with the boards above. None changes a design; noted so the canvas matches the app.', frames: [type, tabT, list] };
+  };
+
+  var CODE = { plan: 'PL', database: 'DB', scripts: 'SC', agent: 'AG', connections: 'CN', moves: 'MV', entry: 'EP', tabs: 'TB', access: 'AC', card: 'WC', autoline: 'AL', lock: 'LK', also: 'AF' };
+  var H = { plan: 1400, database: 2560, scripts: 1880, agent: 3700, connections: 2040, moves: 1800, entry: 1680, tabs: 2900, access: 8500, card: 3810, autoline: 2680, lock: 2760, also: 780 };
   window.BOARDS21B = { make: function (name, t) {
     /* LN (line 2 states, QA Run 5) is a phase 21 board (lib/tabs.js MAKE.line2), shown here at the coordinator's request. */
     if (name === 'line2') return window.BOARDS.make('line2', t);
