@@ -158,6 +158,10 @@ there, together.
 | Disclosure open · closed | `chevron-down` · `chevron-right` | Result history rows |
 | Results not kept (Keep results off) | `eye-off` | Result history |
 | A statement that writes | `pencil` | Result history |
+| Compute a value (Aggregation's Σ) | `sigma` | a table tab's column menu (Count, Sum, Average) |
+| Sort mark: not sorted · ascending · descending | `arrow-up-down` · `arrow-up` · `arrow-down` | a table tab's column headers (marks grid) |
+| A column's filter mark | `funnel` | a table tab's column headers; the query bar's own Filter stays `list-filter` |
+| Open as query | the Query kind icon (`file-code`, query hue) | a table tab's path row, tab menu and palette |
 
 Rules:
 
