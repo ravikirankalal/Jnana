@@ -224,6 +224,36 @@ impl Ui {
         });
     }
 
+    /// Phase 21: a connection closes from the connection header's ▾
+    /// (Disconnect…), which asks once; this brings `id` forward, picks
+    /// Disconnect… and answers Disconnect.
+    pub fn disconnect(&self, cx: &mut TestAppContext, id: uuid::Uuid) {
+        let ws = self.workspace.clone();
+        self.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.switch_connection(id, window, cx)));
+        self.click(cx, "connection-switcher");
+        self.click_label(cx, "Disconnect…");
+        self.confirm_disconnect(cx);
+    }
+
+    /// The state words of the front connection `id` ("Connected", "Not
+    /// connected", "Session lost"). Phase 21 dropped the connection tabs that
+    /// carried them as a label; the header's line 2, the status bar and the
+    /// rail's mark all draw from this state, and the header must name `id`.
+    pub fn state_words(&self, cx: &mut TestAppContext, id: uuid::Uuid) -> String {
+        let name = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()));
+        self.look(cx, |window, _| {
+            assert_eq!(window.find("connection-header-name").label(), name.as_deref(), "the header shows {id}");
+        });
+        self.workspace.read_with(cx, |ws, cx| ws.connection_state(id, cx).words().to_string())
+    }
+
+    /// Answers the open Disconnect question (phase 21: every close of a
+    /// connection asks once) with Disconnect.
+    pub fn confirm_disconnect(&self, cx: &mut TestAppContext) {
+        self.look(cx, |window, _| assert!(window.try_find("disconnect-go").is_some(), "the Disconnect question is open"));
+        self.click(cx, "disconnect-go");
+    }
+
     pub fn front(&self, cx: &mut TestAppContext) -> Entity<QueryTab> {
         self.workspace.read_with(cx, |ws, _| ws.front_query()).expect("a query tab in front")
     }

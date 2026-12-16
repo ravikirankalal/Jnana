@@ -22,12 +22,17 @@ const DRAFT: &str = "SELECT 'kept while closed';";
 const HISTORY: &str = "select count(*) from customers";
 
 fn close(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    // Phase 21: closing asks once (the Disconnect question); answer it.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_connection(id, window, cx)));
+    ui.confirm_disconnect(cx);
     cx.run_until_parked();
 }
 
 fn close_and_forget(ui: &Ui, cx: &mut TestAppContext, id: Uuid) {
+    // The same question with "Forget these tabs" ticked.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.request_close_and_forget(id, window, cx)));
+    ui.look(cx, |w, _| assert_eq!(w.find("disconnect-forget").checked(), Some(true), "Forget these tabs starts ticked"));
+    ui.confirm_disconnect(cx);
     cx.run_until_parked();
 }
 
@@ -202,18 +207,22 @@ fn close_and_forget_tabs_forgets(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_tab_menu_offers_close_and_forget_tabs(cx: &mut TestAppContext) {
+fn the_disconnect_question_offers_forget_these_tabs(cx: &mut TestAppContext) {
+    // Phase 21 (EP board): the connection header's ▾ has Disconnect…, and
+    // "Close and forget tabs" is the question's "Forget these tabs" box.
     let ui = boot(cx);
     ui.settle_connection(cx);
     let id = profile().id;
-    ui.act(cx, |window, cx| {
-        window.right_click(gpui_kit::ElementId::Name(format!("connection-state-{id}").into()), cx)
-    });
+    ui.click(cx, "connection-switcher");
+    ui.look(cx, |window, _| assert!(has_visible_label(window, "Disconnect…"), "Disconnect… in the header's menu"));
+    ui.click_label(cx, "Disconnect…");
     ui.look(cx, |window, _| {
-        for label in ["Close connection", "Close and forget tabs"] {
-            assert!(has_visible_label(window, label), "{label}");
-        }
+        let forget = window.find("disconnect-forget");
+        assert_eq!(forget.checked(), Some(false), "Forget these tabs, not ticked by default");
+        assert!(has_visible_label(window, "Forget these tabs"));
     });
+    ui.click(cx, "disconnect-cancel");
+    assert!(is_open(&ui, cx, id), "Cancel keeps it open");
 }
 
 #[gpui_kit::test]

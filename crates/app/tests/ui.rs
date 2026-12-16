@@ -287,9 +287,15 @@ fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_run_finishing_out_of_sight_marks_its_tab_until_seen(cx: &mut TestAppContext) {
     let ui = boot(cx);
+    // Phase 21: the tab in front at launch is the scratch tab, drawn as its
+    // icon alone with the spinner as its one state mark (board PL), so the
+    // tab behind is a query tab.
+    // Known gap from phase 21 (mockup question): no unseen-run mark on the scratch tab.
+    ui.click(cx, "new-tab");
     let behind = ui.front(cx);
     ui.click(cx, "new-tab");
     let front = ui.front(cx);
+    assert_ne!(behind, front);
     ui.look(cx, |w, _| assert!(!shown(w, dot_id(&behind))));
 
     ui.replay_customers(cx, &behind);
@@ -370,7 +376,7 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
 fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.disconnect(cx, id);
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_none());
     let row = ElementId::Name(format!("start-row-{id}").into());
     ui.look(cx, |w, _| {
@@ -840,6 +846,8 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
 
     // Double-clicking a column inserts it too.
     ui.type_text(cx, ", ");
+    let customer_id = ElementId::Name("inspector-col-customer_id".into());
+    ui.look(cx, |w, _| assert!(shown(w, customer_id.clone()), "customer_id listed in the query tab"));
     ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#);
 
@@ -848,11 +856,15 @@ fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
     ui.click(cx, "navigate-back");
     assert_eq!(ui.front(cx), table);
     // The table tab in front points the inspector at its table again, which
-    // reloads it; with no database, its details are given once more.
+    // reloads it; with no database, let that load end, then give its
+    // details once more.
+    ui.settle_connection(cx);
+    cx.run_until_parked();
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     ui.act(cx, move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
     ui.act(cx, |w, cx| w.hover(ElementId::Name("inspector-col-status".into()), cx));
     ui.look(cx, |w, _| assert!(!shown(w, "inspector-insert-status"), "no Insert in a table tab"));
+    ui.look(cx, |w, _| assert!(shown(w, customer_id.clone()), "customer_id listed in the table tab"));
     ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
     assert_eq!(table.read_with(cx, |t, cx| t.sql(cx)), "", "nothing reaches a table tab");
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#, "nor the query tab behind it");
@@ -926,9 +938,11 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenConnection(second), window, cx)));
     let front = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.front_connection());
     assert_eq!(front(cx), Some(second));
-    ui.press(cx, "secondary-]");
+    // ⌃⌘] and ⌃⌘[ (Ctrl+Alt off macOS); ⌘] ⌘[ are Back and Forward now.
+    let keys = jnana_ui::actions::CONNECTION_KEYS;
+    ui.press(cx, &format!("{keys}-]"));
     assert_eq!(front(cx), Some(first), "wraps from the last to the first");
-    ui.press(cx, "secondary-[");
+    ui.press(cx, &format!("{keys}-["));
     assert_eq!(front(cx), Some(second), "wraps from the first to the last");
     // Leave the shared settings as they were for the other tests.
     ui.act(cx, |_, cx| {
@@ -1007,7 +1021,8 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     ui.look(cx, |w, _| {
         assert_eq!(w.find("explorer-name").label(), Some("Database"));
         let rail = w.find("sidebar-rail").bounds();
-        assert_eq!(rail.size.width, gpui_kit::px(40.), "the rail is 40px wide");
+        // Phase 21: 36px rail buttons in a 44px rail.
+        assert_eq!(rail.size.width, gpui_kit::px(44.), "the rail is 44px wide");
     });
 
     ui.click(cx, "rail-scripts");
@@ -1173,7 +1188,7 @@ fn preferences_scripts_sets_where_new_scripts_are_saved(cx: &mut TestAppContext)
 fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.disconnect(cx, id);
     ui.press(cx, "secondary-shift-e");
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
 }

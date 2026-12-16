@@ -198,10 +198,10 @@ fn switching_to_a_waiting_production_connection_only_brings_it_forward(cx: &mut 
     ui.press(cx, "enter");
     ui.settle_connection(cx);
     // A connect attempt would fail (nothing listens) and say “Couldn’t connect”.
-    let state = ui.look(cx, |w, _| {
-        w.find(gpui_kit::ElementId::Name(format!("connection-state-{prod}").into())).label().unwrap_or_default().to_string()
-    });
+    let state = ui.state_words(cx, prod);
     assert_eq!(state, "Not connected", "the palette's switch does not connect a waiting Production connection");
+    // The header's line 2 says so too, with Connect.
+    ui.look(cx, |w, _| assert_eq!(w.find("connection-header-state").label(), Some("Not connected")));
     assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "it comes forward and still asks");
     assert!(ui.front(cx).read_with(cx, |t, _| t.is_held()), "its tab stays held");
 }

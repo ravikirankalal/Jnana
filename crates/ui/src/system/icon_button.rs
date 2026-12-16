@@ -330,6 +330,10 @@ impl IconButton {
             .id(SharedString::from(format!("{id}-hover")))
             .relative()
             .flex_none()
+            // A flex row, so the button keeps its own size in any parent
+            // (a block parent would stretch it).
+            .flex()
+            .items_center()
             .on_hover(on_hover)
             .child(button)
             .when(self.dot, |wrap| {

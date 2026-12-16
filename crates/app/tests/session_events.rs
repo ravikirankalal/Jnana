@@ -16,9 +16,7 @@ use jnana_db::{Link, SessionEvent, SessionSnapshot};
 use uuid::Uuid;
 
 fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
-    ui.look(cx, |window, _| {
-        window.find(gpui_kit::ElementId::Name(format!("connection-state-{id}").into())).label().unwrap_or_default().to_string()
-    })
+    ui.state_words(cx, id)
 }
 
 fn snap(rev: u64, link: Link) -> SessionSnapshot {

@@ -60,9 +60,7 @@ fn restore_with_prod_in_front(ui: &Ui, cx: &mut TestAppContext) -> Uuid {
 }
 
 fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
-    ui.look(cx, |window, _| {
-        window.find(gpui_kit::ElementId::Name(format!("connection-state-{id}").into())).label().unwrap_or_default().to_string()
-    })
+    ui.state_words(cx, id)
 }
 
 /// A connection that confirms commits (not Production, not read-only),
@@ -206,10 +204,11 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
     assert!(remaining > Duration::from_secs(290) && remaining <= Duration::from_secs(300), "{remaining:?}");
     // No server behind the session: Roll back drops the pending commit, and with it the strip.
     ui.click(cx, "commit-strip-rollback");
-    ui.look(cx, |window, _| {
-        assert!(!shown(window, "commit-strip"));
-        assert!(!shown(window, "connection-header-txn"), "the header no longer shows a transaction");
-    });
+    ui.look(cx, |window, _| assert!(!shown(window, "commit-strip")));
+    // The header follows the session, which says the transaction ended (a
+    // server would publish this after the rollback).
+    push(cx, id, vec![SessionEvent::State(snap(2, None))]);
+    ui.look(cx, |window, _| assert!(!shown(window, "connection-header-txn"), "the header no longer shows a transaction"));
     assert_ne!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
 }
 
@@ -394,15 +393,16 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_tab_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext) {
+fn the_header_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext) {
+    // Phase 21: the connection tab's menu is the connection header's ▾
+    // (the switcher), whose last part is the current connection's commands;
+    // Close connection is Disconnect… there (EP board).
     let ui = boot(cx);
     ui.settle_connection(cx);
-    let id = profile().id;
-    ui.act(cx, |window, cx| {
-        window.right_click(gpui_kit::ElementId::Name(format!("connection-state-{id}").into()), cx)
-    });
+    ui.click(cx, "connection-switcher");
     ui.look(cx, |window, _| {
-        for label in ["Reconnect", "Edit connection…", "Duplicate connection…", "Close connection"] {
+        let edit = format!("Edit {PROFILE_NAME}…");
+        for label in ["Reconnect", edit.as_str(), "Duplicate connection…", "Disconnect…"] {
             assert!(has_visible_label(window, label), "{label}");
         }
     });
@@ -433,17 +433,15 @@ fn restore_with_staging_in_front(ui: &Ui, cx: &mut TestAppContext) {
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
 }
 
-/// Canvas 6.16 v14: one line on the connection strip and one on the
-/// documents bar, both in the front connection's environment colour (one
-/// colour, from one place), muted while the window is inactive.
+/// Canvas 6.16 v14, as phase 21 left it: the connection strip is gone (the
+/// connection header names the connection), so one line, on the selected
+/// document tab, in the front connection's environment colour (one colour,
+/// from one place), muted while the window is inactive.
 fn assert_tab_lines(ui: &Ui, cx: &mut TestAppContext, env: Environment, expected: fn(&gpui_kit::component::Theme) -> gpui_kit::Hsla) {
-    let strip = gpui_kit::ElementId::Name("connection-strip".into());
     let ws = ui.workspace.clone();
     ui.look(cx, |window, cx| {
         let visible: Vec<_> = window.find_all(jnana_ui::ACTIVE_TAB_LINE_ID).into_iter().filter(|e| e.visible()).collect();
-        let in_strip = visible.iter().filter(|e| e.path().contains(&strip)).count();
-        assert_eq!(in_strip, 1, "only the selected connection tab has a line");
-        assert_eq!(visible.len() - in_strip, 1, "only the selected document tab has a line");
+        assert_eq!(visible.len(), 1, "only the selected document tab has a line");
         let ws = ws.read(cx);
         assert_eq!(ws.front_environment(cx), Some(env));
         let theme = cx.theme().clone();

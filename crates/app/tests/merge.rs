@@ -384,7 +384,7 @@ fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut Tes
     let kept = profile().id;
     // A copy that differs in safety: the pass asks instead of merging.
     let twin = save_twin(cx, "Shop read only", |p| p.read_only = !profile().read_only);
-    ui.click(cx, gpui_kit::ElementId::Name(format!("close-connection-{kept}").into()));
+    ui.disconnect(cx, kept);
     ui.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
     assert!(saved(cx, twin).is_some(), "not merged: it asks");
     ui.look(cx, |w, _| assert!(shown(w, "start-twin-notice"), "the start view says so"));
@@ -409,9 +409,10 @@ fn the_start_view_notice_compares_hides_and_is_back_after_a_restart(cx: &mut Tes
     });
     cx.run_until_parked();
     let ui2 = Ui { window, workspace };
-    let close = gpui_kit::ElementId::Name(format!("close-connection-{kept}").into());
-    if ui2.look(cx, |w, _| shown(w, close.clone())) {
-        ui2.click(cx, close);
+    // The headless suite keeps no session file, so nothing comes back at
+    // this launch; disconnect only if the connection is open after all.
+    if ui2.workspace.read_with(cx, |ws, _| ws.open_connections().contains(&kept)) {
+        ui2.disconnect(cx, kept);
     }
     ui2.act(cx, |_, cx| ProfileStore::global(cx).update(cx, |s, cx| s.run_pass(cx)));
     ui2.look(cx, |w, _| assert!(shown(w, "start-twin-notice"), "the notice is back after a restart"));
