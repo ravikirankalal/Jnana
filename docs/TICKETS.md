@@ -143,3 +143,30 @@ Done in v2 so far: column types hidden by default (Preferences › Results, tool
 - Inspector columns: Copy name, Insert at cursor (also double-click), Copy all names.
 - Adaptive tab titles: front tab full; others shortened in the middle down to ~96px; tooltip with the full name.
 - Tab switching: ⌘[ ⌘] connection tabs, ⌘⇧[ ⌘⇧] query tabs (not ⌘`, macOS window switching); the editor loses ⌘[ ⌘] outdent/indent. ⌘0 is the table query; ⌘1–⌘9 run statement n; ⌘E lists the open file's statements (like ⌘Y).
+
+## Phase 22: the table tab is for viewing data (docs/PHASE22.md, canvas boards TT and DS22)
+
+Branch `phase22/table-tab`. Each owner confirmed the plan against the code on 16 Dec.
+
+**shell-owner** (`crates/ui`, `crates/app`). Do S22-1..7 first, because query-owner builds on them.
+- S22-1: AppIcon gains Sigma, the sort marks, ColumnMenu, Edit and OpenAsQuery.
+- S22-2: `IconButton::in_bar` with `RevealLabel`: a hover/focus label, 120 ms intent, a reduced-motion variant, and primary, dot, shortcut tooltip, disabled reason, selected and count (DS22 part 1).
+- S22-3: `CountBadge`, with accent fill, dark figures and 99+ (part 3).
+- S22-4: `ColumnHeader` with `HeaderMarks`: a 2×2 grid of pin, sort, filter and menu, with rest/hover/active states and right-aligned name and type (part 2).
+- S22-5: `ViewRow`, `ViewsHeader` and `ViewsFooter`: one line or expanded SQL with a gradient fade, current ✓, and Previous/Next (part 4).
+- S22-6: `DockedPanel` with `docked_split`: a resize grip that has keys, Esc only from inside, and `PaneLayout.docked_height` (part 5).
+- S22-7: `ValueRow` and `ValueFooter`, with Idle, Running, Value, Failed and Off states (part 6).
+- S22-8: the path row's actions: time, Edit, Raw, Copy ▾, Export…, a divider, and Open as query. Open as query replaces Duplicate for table tabs, in the tab menu and the bar-end ⋯; query tabs keep Duplicate.
+- S22-9: a `TableTab` key context, where ⌘↵ re-runs the table query and ⌘F reuses find in results from anywhere in the tab.
+- S22-10: the Activity toggle and the docked Activity panel.
+
+**query-owner** (`crates/query`, `crates/activity`)
+- Q22-1: the table tab without the editor, splitter, output bar or Messages. Strips move above the query bar. `render_path_actions` and `open_as_query_sql` for S22-8.
+- Q22-2: Couldn't load, Couldn't connect, lost connection, refused or held run, Cancelled and Couldn't cancel, each shown in place of the grid with Retry and Copy error. Run's not-yet-run dot. Server notices go to this tab's Activity.
+- Q22-3: header marks, right-aligned mono cells ending in one "…", and types always shown. This applies to table tabs only.
+- Q22-4: Group by, where the limit still applies and the paging line reads "N groups · double-click one to see its rows". Move left/right and dragging columns. The "n hidden" chip.
+- Q22-5: recent views: `table-views.json`, the Views list, the ask when edits are unsaved, and ⌥⌘[ ⌥⌘] (Alt+[ ] off macOS).
+- Q22-6: Aggregation (Count, Sum, Average) in the column menu (Popover + List with ValueRow). One query per button, shown in Activity as the user's, with cancel and error states and the "as of" footer.
+- Q22-7: the paging line's Activity toggle, and hosting the DockedPanel.
+
+**Not yet assigned:** the palette entry Open as query, and making a double-click in Table details do nothing in a table tab (explorer-owner paths).
