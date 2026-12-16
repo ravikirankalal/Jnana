@@ -3,7 +3,7 @@
 //! - The header: the title with an ⓘ ("What agents can do"), a one-line
 //!   hint, and "Let agents connect" in its top-right corner.
 //! - Agents: one table, one row per allowed client, first
-//!   (`always_allow`): Agent mode and one Always allow writes switch each,
+//!   (`always_allow`): one Always allow writes switch each,
 //!   Remove; its foot row adds Jnana to Claude Code.
 //! - While agents work: Notify me, Bring Jnana to the front, Terminals per
 //!   agent per connection.
@@ -212,17 +212,4 @@ mod tests {
         assert!(WHAT_AGENTS_CAN_DO.starts_with("What agents can do\n"));
     }
 
-    /// Phase 14: the switch sets Agent mode for that client only.
-    #[test]
-    fn the_agent_mode_switch_is_per_client() {
-        let client = |name: &str, path: &str| jnana_db::AllowedClient { name: name.into(), path: path.into(), allowed_at: String::new(), last_seen: None, always_allow: false };
-        let mut prefs = jnana_db::AgentPrefs::default();
-        prefs.clients = vec![client("Claude Code", "/usr/local/bin/claude"), client("Claude Code", "/opt/claude")];
-        assert!(crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", true));
-        assert!(prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
-        assert!(!prefs.always_allows("Claude Code", "/opt/claude"), "same name, other program");
-        assert!(!crate::agents::turn_on::set_always_allow(&mut prefs, "Cursor", "/x", true), "not an allowed client");
-        crate::agents::turn_on::set_always_allow(&mut prefs, "Claude Code", "/usr/local/bin/claude", false);
-        assert!(!prefs.always_allows("Claude Code", "/usr/local/bin/claude"));
-    }
 }

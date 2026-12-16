@@ -1366,7 +1366,6 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
     let scroll = ui.workspace.read_with(cx, |ws, _| ws.agent_activity_scroll());
@@ -1374,7 +1373,7 @@ fn agent_activity_follows_new_entries_from_the_bottom(cx: &mut TestAppContext) {
 
     push(cx, 60, 0);
     let view = ui.workspace.read_with(cx, |ws, cx| (ws.shown_sidebar_view(cx), ws.is_sidebar_visible()));
-    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "agent mode shows the Agent page (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
+    ui.look(cx, |w, _| assert!(shown(w, "agent-activity"), "an agent's record shows the Agent page (page shown: {}, found: {}/{}, rail: {}, sidebar: {view:?})", shown(w, "agent-page"), w.find_all("agent-page").len(), w.find_all("agent-activity").len(), shown(w, "rail-connections")));
     ui.look(cx, |_, _| ());
     assert!(scroll.max_offset().y > gpui_kit::px(0.), "60 entries overflow the list");
     assert!(at_bottom(&scroll), "first shown: the latest entry is in view");
@@ -1415,7 +1414,6 @@ fn agent_list_filters_and_says_what_was_told(cx: &mut TestAppContext) {
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.push(id, entry(1, "Opened Terminal 2", "find the late refunds", None, None, None), cx);
             let told = Told { sub: "Shop answered on the second try.".into(), answer: r#"{"status":"connected","attempts":2}"#.into(), at: chrono::Local::now(), failed: false };
@@ -1498,13 +1496,12 @@ fn a_log_with_two_heads_of_one_agent_draws(cx: &mut TestAppContext) {
     let refused = || Entry { by: jnana_terminal::RunBy::Agent, actor: Some("Codex".into()), title: "Was refused".into(), outcome: Some("not run: connection busy".into()), ..Entry::default() };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.push(id, step(1, "Claude Code", "update orders set paid = true", Some("approved")), cx);
             s.push(id, refused(), cx);
             s.push(id, step(2, "Claude Code", "update orders set paid = true", Some("approved")), cx);
             s.push(id, refused(), cx);
-            s.push(id, Entry::presence(jnana_terminal::RunBy::Jnana, None, "Turned agent mode on".into(), "At once, because you always allow Claude Code on Shop."), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Jnana, None, "Claude Code connected".into(), ""), cx);
             s.push(id, step(3, "Claude Code", "update orders set paid = true", Some("approved")), cx);
         });
     });
@@ -1549,10 +1546,9 @@ fn the_users_lines_between_an_agents_threads_draw(cx: &mut TestAppContext) {
     let yours = |title: &str| Entry { by: jnana_terminal::RunBy::You, title: title.into(), ..Entry::default() };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
             // 5: presence first.
-            s.push(id, Entry::presence(jnana_terminal::RunBy::You, None, "You turned agent mode on".into(), ""), cx);
+            s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code stopped".into(), ""), cx);
             s.push(id, Entry::presence(jnana_terminal::RunBy::Agent, Some("Claude Code"), "Claude Code connected".into(), ""), cx);
             s.push(id, step(1, "select count(*) from orders", None, Some("1 row")), cx);
             s.push(id, step(2, "update orders set status = status", Some("dry run"), Some("UPDATE 3")), cx);
@@ -1596,7 +1592,6 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
     let weak = terminal.downgrade();
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
         AgentSteps::global(cx).update(cx, |s, cx| {
             let entry = Entry {
                 step: Some(1),
@@ -1643,8 +1638,9 @@ fn agent_header_links_stops_picks_and_confirms_release(cx: &mut TestAppContext) 
 }
 
 /// Entry points (canvas agent activity, EntryPoints): "Show agent
-/// activity" brings the Agent page back from another view, only while the
-/// connection in front is in agent mode; a block's label opens the page
+/// activity" brings the Agent page back from another view, only while an
+/// agent is connected or worked on the connection in front (board AN); a
+/// block's label opens the page
 /// with its step selected and its exact answer open.
 #[gpui_kit::test]
 fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppContext) {
@@ -1655,14 +1651,13 @@ fn show_agent_activity_and_a_block_label_open_the_agent_page(cx: &mut TestAppCon
     let run = |ui: &Ui, cx: &mut TestAppContext| ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::ShowAgentActivity, window, cx)));
     ui.press(cx, "secondary-shift-d");
     run(&ui, cx);
-    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database, "not in agent mode: nothing to show");
+    assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database, "no agent here: nothing to show");
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| {
             s.set_agent(id, "Claude Code", cx);
             let told = Told { sub: String::new(), answer: r#"{"status":"done"}"#.into(), at: chrono::Local::now(), failed: false };
             s.push_told(id, Entry { step: Some(1), by: jnana_terminal::RunBy::Agent, title: "Opened Terminal 2".into(), ..Entry::default() }, told, cx);
         });
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     ui.press(cx, "secondary-shift-d");
     assert_eq!(ui.workspace.read_with(cx, |ws, cx| ws.shown_sidebar_view(cx)), SidebarView::Database);
@@ -1699,7 +1694,6 @@ fn agent_activity_follows_a_file_run_with_a_query_tab_in_front(cx: &mut TestAppC
     };
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, "Claude Code", cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     let weak = tab.downgrade();
     let last = cx.update(|cx| {

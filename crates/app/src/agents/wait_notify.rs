@@ -42,7 +42,7 @@ pub enum WaitKind {
     Ok,
     /// Commit or Roll back (the Commit bar).
     Commit,
-    /// A dialog: agent mode, a client asking to connect.
+    /// A dialog: a client asking to connect (its first connect).
     #[default]
     Dialog,
 }
@@ -124,10 +124,11 @@ pub fn commit_words(agent: &str, connection: &str, writes: Option<usize>, place:
     (format!("{agent} is waiting for your Commit"), format!("Its transaction on {connection} is open{writes}. Commit or Roll back in {place}."))
 }
 
-/// "RaviBot asks to turn on agent mode" / "On postgres on localhost.
-/// Answer in Jnana." (EP5).
-pub fn agent_mode_words(agent: &str, connection: &str) -> (String, String) {
-    (format!("{agent} asks to turn on agent mode"), format!("On {connection}. Answer in Jnana."))
+/// Board AN4: an allowed agent connected while Jnana is behind: "Qa21Bot
+/// connected", one line (no body, no buttons). Board AN: there is no
+/// agent mode to ask about.
+pub fn connected_words(agent: &str) -> (String, String) {
+    (format!("{agent} connected"), String::new())
 }
 
 /// A client asking to connect (the allow-client dialog).
@@ -191,6 +192,6 @@ mod tests {
             commit_words("RaviBot", "postgres on localhost", Some(1), "Terminal 2"),
             ("RaviBot is waiting for your Commit".to_string(), "Its transaction on postgres on localhost is open (1 write). Commit or Roll back in Terminal 2.".to_string())
         );
-        assert_eq!(agent_mode_words("RaviBot", "postgres on localhost"), ("RaviBot asks to turn on agent mode".to_string(), "On postgres on localhost. Answer in Jnana.".to_string()));
+        assert_eq!(connected_words("RaviBot"), ("RaviBot connected".to_string(), String::new()));
     }
 }

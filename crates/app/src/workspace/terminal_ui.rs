@@ -54,14 +54,11 @@ impl Workspace {
         self.terminals.iter().filter(|(c, _)| *c == connection).map(|(_, t)| t.clone()).collect()
     }
 
-    /// The user's own terminals on connections in agent mode: the agent may
-    /// read their blocks and annotate them (phase 9; not run in them).
+    /// The user's own terminals: an allowed agent may read, annotate and
+    /// run in them, under the same rules as in its own (board AN: no agent
+    /// mode).
     pub(crate) fn shared_terminals(&self, cx: &gpui_kit::App) -> Vec<Entity<TerminalTab>> {
-        self.terminals
-            .iter()
-            .filter(|(c, t)| crate::agent_mode::AgentMode::is_on(*c, cx) && t.read(cx).agent().is_none())
-            .map(|(_, t)| t.clone())
-            .collect()
+        self.terminals.iter().filter(|(_, t)| t.read(cx).agent().is_none()).map(|(_, t)| t.clone()).collect()
     }
 
     /// The terminal tab in front of the connection in front, if one is.
@@ -146,8 +143,6 @@ impl Workspace {
             this.on_terminal_event(tab, event, window, cx)
         });
         self.terminal_subscriptions.insert(tab.entity_id(), subscription);
-        let mode = crate::agent_mode::AgentMode::available(cx).then(|| crate::agent_mode::AgentMode::is_on(connection, cx));
-        tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
         self.terminals.push((connection, tab.clone()));
         // After the bar's last tab, like any tab.
         self.place_in_bar(connection, tab.entity_id());
@@ -404,15 +399,10 @@ impl Workspace {
                 let engine = tab.read(cx).engine();
                 crate::preferences::open_terminal_preferences_for(engine, window, cx);
             }
-            // Phase 9: a block's Step chip and the header's Agent mode
-            // switch.
+            // Phase 9: a block's Step chip (board AN: no Agent mode switch).
             TerminalEvent::ShowStep(step) => {
                 let connection = tab.read(cx).connection();
                 self.show_agent_step(connection, *step, window, cx);
-            }
-            TerminalEvent::SetAgentMode(on) => {
-                let connection = tab.read(cx).connection();
-                self.set_agent_mode(connection, *on, cx);
             }
             // QA P20-5: the user's own runs in an agent's terminal are in
             // the Agent panel too, from the moment they start; the panel

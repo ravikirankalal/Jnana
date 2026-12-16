@@ -938,8 +938,6 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
         (_, "declined") => Some(format!("You chose Deny{}.", at(finished.as_ref().or(Some(&f.clock))))),
         (_, o) if o.starts_with("not run · you chose") => Some(format!("You chose Deny{}.", at(finished.as_ref().or(Some(&f.clock))))),
         (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
-        (_, "not now") => Some("You chose Not now.".to_string()),
-        (_, "turned on") => Some("You turned agent mode on.".to_string()),
         _ => None,
     };
     let reason = if tag == PRESENCE { None } else { Some(f.reason.trim().to_string()).filter(|r| !r.is_empty()) };
@@ -1390,11 +1388,11 @@ mod tests {
 
     #[test]
     fn presence_reads_and_edits() {
-        let mut on = facts(Who::You, None, "You turned agent mode on");
+        let mut on = facts(Who::You, None, "Claude Code connected");
         on.tag = Some(PRESENCE.into());
         on.place = None;
         let r = row(&on);
-        assert_eq!((r.what.as_str(), r.quiet, r.state.clone(), r.detail.go.clone()), ("You turned agent mode on", true, None, None));
+        assert_eq!((r.what.as_str(), r.quiet, r.state.clone(), r.detail.go.clone()), ("Claude Code connected", true, None, None));
         let mut read = facts(rb(), None, "Read");
         read.tag = Some(READ.into());
         read.repeat = 2;

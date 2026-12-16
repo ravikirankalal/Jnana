@@ -378,7 +378,7 @@ pub(crate) fn request_json(s: &Step, place: Option<&WaitPlace>) -> Value {
         _ => None,
     };
     let (card, message) = match (s.waits_for, s.tool.as_str()) {
-        // A dialog in front of the user (agent mode, allowing the client),
+        // A dialog in front of the user (allowing the client),
         // in Jnana's own words for it.
         _ if s.asks_user.is_some() => ("dialog", s.asks_user.clone().unwrap_or_default()),
         _ if question.is_some() => ("confirmation", format!("Jnana asks the user about the statement{at} ({}); it has not run.", question.unwrap_or_default())),
@@ -1305,54 +1305,12 @@ pub(crate) fn request_answered(request: &str, answer: &Result<Value, AgentError>
     }
 }
 
-/// The user answered "turn on agent mode" for agent `name` (program
-/// `program`): a run step of that agent that ended waiting on it ends done
-/// (turned on) or declined (Not now), and its run recounts.
-pub(crate) fn agent_mode_answered(name: &str, program: &str, yes: bool, cx: &mut App) {
-    let Some(runs) = CodeRuns::try_global(cx) else { return };
-    let end = if yes { StepEnd::Done } else { StepEnd::Declined };
-    let changed = runs.update(cx, |r, cx| {
-        let ids = mark_agent_mode_answered(r, name, program, end);
-        for id in &ids {
-            cx.emit(RunsEvent::Step(*id));
-        }
-        if !ids.is_empty() {
-            cx.notify();
-        }
-        ids
-    });
-    for id in changed {
-        push_summary(id, cx);
-    }
-}
-
 /// A step answered after its run ended ends now: the time it ran (a late
 /// Allow) or was declined, for "last ran 17:12" (QA pass 5, A09).
 fn stamp_late(s: &mut Step, late: bool) {
     if late {
         s.ended = Some(Local::now());
     }
-}
-
-fn mark_agent_mode_answered(r: &mut CodeRuns, name: &str, program: &str, end: StepEnd) -> Vec<CodeRunId> {
-    let mut ids = Vec::new();
-    for run in r.runs.iter_mut().filter(|run| run.agent == name || run.client_name == program) {
-        let mut hit = false;
-        let late = run.ended.is_some();
-        for s in run.steps.iter_mut().filter(|s| s.end == Some(StepEnd::Waiting) && s.error.as_ref().and_then(|e| e.get("needs")).and_then(Value::as_str) == Some("agent_mode")) {
-            s.end = Some(end);
-            stamp_late(s, late);
-            if end == StepEnd::Done {
-                s.error = None;
-            }
-            hit = true;
-        }
-        if hit {
-            run.answered_late |= run.ended.is_some();
-            ids.push(run.id);
-        }
-    }
-    ids
 }
 
 fn mark_request_answered(r: &mut CodeRuns, request: &str, end: StepEnd, error: Option<Value>, page: Option<u32>) -> Vec<CodeRunId> {
@@ -1516,14 +1474,13 @@ mod tests {
         assert!(mark_answered(&mut runs, on, 40, StepEnd::Done).is_empty(), "answered once");
     }
 
-    /// QA pass 3 (c30, c32): a step that paused on a card or on "turn on
-    /// agent mode" ends as answered, never "waiting".
+    /// QA pass 3 (c30, c32): a step that paused on a card ends as
+    /// answered, never "waiting".
     #[test]
     fn a_paused_step_ends_when_its_card_is_answered() {
         let mut run = test_run(32);
-        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting)), test_step(2, "open_terminal", Some(StepEnd::Waiting))];
+        run.steps = vec![test_step(1, "run", Some(StepEnd::Waiting)), test_step(2, "open_terminal", Some(StepEnd::Done))];
         run.steps[0].error = Some(json!({ "request": "r7", "status": "needs_user", "pending": true }));
-        run.steps[1].error = Some(json!({ "status": "needs_user", "needs": "agent_mode" }));
         let mut runs = CodeRuns { runs: vec![run] };
         // Allowed, and it ran.
         let (end, error, page) = host::request_end(&Ok(json!({ "status": "approved", "step": 4, "blocks": [{ "block": 1, "status": "ok" }] })));
@@ -1535,8 +1492,6 @@ mod tests {
         assert_eq!(host::request_end(&Ok(json!({ "status": "declined" }))).0, StepEnd::Declined);
         // Still running: nothing to say yet.
         assert_eq!(host::request_end(&Ok(json!({ "status": "running", "timed_out": true }))).0, StepEnd::Waiting);
-        // Agent mode turned on: done.
-        assert_eq!(mark_agent_mode_answered(&mut runs, "RaviBot", "Claude Code", StepEnd::Done), vec![CodeRunId(32)]);
         let c = runs.runs[0].counts();
         assert_eq!((c.done, c.waiting), (2, 0));
     }
@@ -1907,17 +1862,17 @@ mod tests {
     #[test]
     fn a_dialog_holds_the_step_and_a_confirmation_does_not() {
         use serde_json::json;
-        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "agent_mode", "retry_after_ms": 3000 })));
-        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "allow_client" })));
+        assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "allow_client", "retry_after_ms": 3000 })));
         assert!(host::needs_dialog(&json!({ "status": "needs_user", "needs": "dialog_open" })));
-        assert!(!host::needs_dialog(&json!({ "status": "needs_user", "needs": "agent_mode", "request": "r4" })));
+        assert!(!host::needs_dialog(&json!({ "status": "needs_user", "needs": "agent_mode" })), "board AN: no agent mode");
+        assert!(!host::needs_dialog(&json!({ "status": "needs_user", "needs": "allow_client", "request": "r4" })));
         assert!(!host::needs_dialog(&json!({ "status": "needs_user", "request": "r4" })));
         assert!(!host::needs_dialog(&json!({ "status": "ok", "terminal": "t1" })));
         let mut s = test_step(2, "open_terminal", None);
-        s.asks_user = Some("Jnana asks the user to turn on agent mode for shop.".into());
+        s.asks_user = Some("Jnana asks the user to allow Claude Code to use it.".into());
         s.waits_for = Some("approval");
         let r = request_json(&s, None);
-        assert_eq!((r["card"].as_str(), r["message"].as_str()), (Some("dialog"), Some("Jnana asks the user to turn on agent mode for shop.")));
+        assert_eq!((r["card"].as_str(), r["message"].as_str()), (Some("dialog"), Some("Jnana asks the user to allow Claude Code to use it.")));
     }
 
     /// Live QA, Phase 17 (c6): the agent stopped its run and the statement

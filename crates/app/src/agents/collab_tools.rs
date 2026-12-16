@@ -1,4 +1,4 @@
-//! The tools of agent mode (phase 9, docs/PHASE9.md): ask the user to run,
+//! The agent's tools with the user (phase 9, docs/PHASE9.md): ask the user to run,
 //! highlight and explain results, search the shared
 //! history, list its terminals, come to the front. Thin: each checks its
 //! arguments, calls the terminal or the record, and shapes the JSON. They
@@ -340,15 +340,16 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     None if yours => "you".into(),
                     None => "the user".into(),
                 };
-                // 16 Dec: an agent runs only in its own terminals.
-                let can_run = yours;
+                // Board AN5: an allowed agent runs in any terminal, the
+                // user's too, under the same rules.
+                let can_run = true;
                 // A transaction in a tab you can't run in is the user's:
                 // nothing to wait on or commit (live retest 5: it said
                 // next: wait_transaction after Release).
                 // {open: false} when none is open, as files say it (live
                 // MariaDB retest: terminals said null).
                 let transaction = super::tools::transaction_of(t.session_key(), t.connection(), cx)
-                    .map_or_else(|| json!({ "open": false }), |txn| if can_run { txn } else { users_transaction(txn) });
+                    .map_or_else(|| json!({ "open": false }), |txn| if yours { txn } else { users_transaction(txn) });
                 json!({
                     // 14k: what you have, before opening more; 14g: t1, t2…
                     "handle": Hub::global(cx).read(cx).handle_of(client, super::handles::Kind::Terminal, tab.entity_id().as_u64()),
@@ -356,12 +357,11 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                     "session": if yours { "yours" } else { "not yours" },
                     "idle_for": idle_for(t.is_running(), idle.get(&tab.entity_id()).copied().flatten(), chrono::Local::now()),
                     "opened_by": opened_by,
-                    // Your own terminals only (16 Dec).
+                    // Any terminal (board AN5).
                     "can_run": can_run,
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),
                     "connection": registry.profile(t.connection()).map(|p| p.display_name()),
-                    "agent_mode": crate::agent_mode::AgentMode::is_on(t.connection(), cx),
                     "running": t.is_running(),
                     "user_typing": !t.input(cx).trim().is_empty(),
                     "blocks": t.blocks().len(),
@@ -414,42 +414,8 @@ fn list_tabs(client: ClientId, args: &Value, target: &Target, cx: &mut AsyncApp)
                 })
                 .collect()
         };
+        // Board AN: every tab is listed (no agent mode hides any).
         let mut out = json!({ "terminals": tabs, "files": files, "session": Hub::global(cx).read(cx).session_token(client) });
-        // The user's tabs on connections not in agent mode aren't listed:
-        // say how many and why (live Oracle retest: an empty list read as
-        // "the user has no tabs").
-        if let Some(ws) = &ws {
-            let off = |id: uuid::Uuid| !crate::agent_mode::AgentMode::is_on(id, cx);
-            let w = ws.read(cx);
-            let mut hidden: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
-            let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-            // Only the user's: yours are listed above (live MariaDB retest:
-            // your resumed file counted as the user's).
-            let my_files = Hub::global(cx).read(cx).files(client);
-            let my_terminals = Hub::global(cx).read(cx).terminals(client);
-            for t in w.terminal_tabs() {
-                let id = t.read(cx).connection();
-                if off(id) && t.read(cx).agent().is_none() && !my_terminals.contains(&t) {
-                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().0 += 1;
-                }
-            }
-            for f in w.query_tabs() {
-                if let Some(id) = f.read(cx).connection(cx)
-                    && off(id)
-                    && !my_files.contains(&f)
-                    // The connection's scratch is Jnana's, not the user's.
-                    && !f.read(cx).is_scratch()
-                {
-                    hidden.entry(registry.profile(id).map(|p| p.display_name()).unwrap_or_default()).or_default().1 += 1;
-                }
-            }
-            if !hidden.is_empty() {
-                out["not_listed"] = json!({
-                    "connections": hidden.iter().map(|(name, (terminals, files))| json!({ "connection": name, "terminals": terminals, "files": files })).collect::<Vec<_>>(),
-                    "message": "The user has tabs open on these connections, but agent mode is off there, so they aren't listed (you can't see or use them). open_terminal on one of them asks the user to turn agent mode on; then list_tabs lists them.",
-                });
-            }
-        }
         // 14j: sessions of yours that no socket holds, to resume.
         if resumable {
             out["resumable"] = super::resume::resumable(client, target, cx);
@@ -573,8 +539,8 @@ fn close_answer(title: &str, rolled_back: bool, cancelled: Option<Vec<String>>) 
 
 /// The answers of a step that never ran its statement: its dry run
 /// failed or is still running, the user declined or didn't answer, or its
-/// approval was cancelled (terminal closed, stop, agent mode off).
-const NOT_RUN: [&str; 5] = ["dry_run_failed", "running", "declined", "no_answer", "cancelled"];
+/// approval was cancelled (terminal closed, stop, the agent left).
+const NOT_RUN: [&str; 6] = ["dry_run_failed", "running", "declined", "no_answer", "cancelled", "not_run"];
 
 /// Whether a step's answer `v` never ran its statement.
 fn not_run(v: &Value) -> bool {
@@ -629,39 +595,42 @@ fn resume(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res 
         .to_string();
     cx.update(|cx| {
         Hub::global(cx).update(cx, |h, _| h.resume(client, &token))?;
-        always_allow_resumed(client, cx);
         Ok(super::resume::answer(client, &token, t, cx))
     })
 }
 
-/// Phase 14, Always allow after a restart: the connections of the
-/// terminals `resume` gave back come back in agent mode for an
-/// always-allowed client (never Production, nor where the user turned it
-/// off), as `open_terminal` would; `list_tabs` then says so.
-fn always_allow_resumed(client: ClientId, cx: &mut gpui_kit::App) {
-    let Some((name, program)) = Hub::global(cx).read(cx).client_of(client) else { return };
-    let always = AppPrefs::global(cx).prefs().agents.always_allows(&name, &program);
-    if !always {
-        return;
+/// Where ask_to_run asks (board AN7): the user's terminal, since it is the
+/// user's run. `terminal` names one (the user's or the agent's own); else
+/// the user's terminal in front; else the agent's own latest. The second
+/// value is the agent's name when the terminal isn't its own.
+fn ask_target(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), AgentError> {
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_default();
+    let guest_of = |tab: &Entity<TerminalTab>, cx: &mut AsyncApp| {
+        let mine = cx.update(|cx| Hub::global(cx).read(cx).terminals(client).contains(tab));
+        (!mine).then(|| name.clone())
+    };
+    if args.get("terminal").is_some_and(|v| !v.is_null()) {
+        let tab = super::tools::readable_terminal(client, args, t, cx)?;
+        let guest = guest_of(&tab, cx);
+        return Ok((tab, guest));
     }
-    let mut connections: Vec<uuid::Uuid> = Hub::global(cx).read(cx).terminals(client).iter().map(|t| t.read(cx).connection()).collect();
-    connections.sort();
-    connections.dedup();
-    for id in connections {
-        let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned();
-        if let Some(profile) = profile {
-            super::turn_on::turn_on_if_always(always, &name, &profile, cx);
-        }
+    let front = cx.update(|cx| t.startup.read(cx).workspace()).and_then(|ws| cx.update(|cx| ws.read(cx).front_terminal().filter(|tab| tab.read(cx).agent().is_none())));
+    if let Some(tab) = front {
+        return Ok((tab, Some(name)));
     }
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    Ok((tab, None))
 }
 
-/// Puts a statement in the user's prompt with the agent's request; waits
-/// for Run or Don't run (decision 7).
+/// Puts a statement in the user's prompt with the agent's request, under
+/// it the box with Run ↵ (board AN7); waits for Run. Nobody ran it by the
+/// end of the wait: the box goes and the agent hears not_run, no_answer
+/// (AN9), never "waiting".
 async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad_args("sql", "\"sql\" is required"))?.to_string();
     let reason = reason_arg(args)?;
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let (tab, guest) = ask_target(client, args, t, cx)?;
     let engine = cx.update(|cx| tab.read(cx).engine());
     let names = super::names::require(args, &sql, engine)?;
     let name = names.first().cloned().unwrap_or_default();
@@ -682,7 +651,7 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, waiting, cx);
             super::record::claim_tab(args, &tab, ix, cx);
             name_step(&tab, ix, super::tools::step_name(&names), Some(sql.clone()), Some("waiting"), cx);
-            cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), window, cx)))
+            cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &name, &reason, Some(step), guest.as_deref(), window, cx)))
                 .map_err(window_gone)?
                 .map_err(tab_refusal)?;
             (step, ix)
@@ -707,16 +676,40 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
             }));
         }
         if started.elapsed() > wait {
-            break None;
+            // Board AN9: the wait ended with no Run. The box goes and the
+            // statement leaves the prompt (↑ brings it back); the block
+            // says "Not run · no answer". The user's run may have started
+            // just now: that outcome wins.
+            let ended = cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.end_request_unanswered(&sql, window, cx))).unwrap_or(false);
+            let late = cx.update(|cx| tab.update(cx, |t, _| t.take_ask_outcome()));
+            break late.or(ended.then_some(AskOutcome::NoAnswer));
         }
         sleep(cx, POLL).await;
     };
     match outcome {
-        None => Ok(json!({
-            "step": step,
-            "status": "waiting",
-            "hint": "The statement stays in the user's prompt. Call ask_to_run again with the same sql to keep waiting (or get the outcome if the user acted meanwhile).",
-        })),
+        None | Some(AskOutcome::NoAnswer) => {
+            cx.update(|cx| {
+                AgentSteps::global(cx).update(cx, |s, cx| {
+                    s.update(
+                        connection,
+                        ix,
+                        |e| {
+                            e.outcome = Some("not run: no answer".into());
+                            e.tag = Some(crate::agent_log::ASKED.into());
+                        },
+                        cx,
+                    );
+                    s.set_state(connection, AgentState::Idle, cx);
+                })
+            });
+            Ok(json!({
+                "step": step,
+                "status": "not_run",
+                "why": "no_answer",
+                "message": "The user didn't run it before the wait ended: the request was taken out of their prompt and nothing ran. Ask again if it is still needed.",
+                "not_run": [sql],
+            }))
+        }
         Some(AskOutcome::Declined) => {
             cx.update(|cx| {
                 AgentSteps::global(cx).update(cx, |s, cx| {
@@ -852,12 +845,12 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results; you run in your own terminal, open_terminal). Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
+            "description": "Every terminal: yours (opened_by you) and the user's own (opened_by the user). You may read, annotate and run in any of them (can_run) under the same rules: reads run at once, each write waits on the write card unless the user always allows your writes, and a read-only connection refuses your writes. Each with handle (t1, t2…: pass it as terminal; files have f1, f2…), session (yours or not yours), idle_for (seconds since its last run ended, from its blocks for a reopened terminal, or since Jnana first listed it when nothing ran yet; 0 while it runs), id, title, connection, whether it runs now, whether the user is typing in its prompt, and its open transaction (as run answers it; writes null with uncounted true when the server holds writes Jnana couldn't count). Also your session token. With resumable: true, also your earlier sessions that no connected agent holds (same client and program, within 15 minutes of their disconnect), with their terminals and files: take one back with resume. saving: autosave's write is pending; unsaved stays true until it lands.",
             "inputSchema": { "type": "object", "properties": { "resumable": { "type": "boolean", "description": "Also list your sessions you may resume." } } },
         }),
         json!({
             "name": "ask_to_run",
-            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Only for when you want the user to run a statement themselves: by default you run your own statements in your own terminal with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do. The prompt shows your name as the -- jnana: line above it. Returns status ran / declined / waiting, and the block when it ran (edited: whether the user changed it). After waiting, call it again with the same sql to keep waiting for that ask. async: true returns a request at once; collect it with wait.",
+            "description": "Puts a statement in the user's prompt, in their terminal (the one in front, or terminal), with your reason in a box under it, and waits for the user to run it (maybe edited). Only for when you want the user to run a statement themselves: by default you run your statements yourself with run (reads at once, writes on the write card). The run is the user's (\"assisted\"): your access and Always allow don't apply to it; only the user's own rules do (their Autocommit, their read-only). Returns status ran with the block (edited: whether the user changed it), or, when the user didn't run it before wait_ms ended, status not_run with why no_answer: the request is taken out of their prompt and nothing ran (ask again if it is still needed). async: true returns a request at once; collect it with wait.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -873,7 +866,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "annotate",
-            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read: your runs or the user's, in your terminals or the user's own terminals on connections in agent mode (pass terminal). rows are 0-based in result order.",
+            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read: your runs or the user's, in your terminals or the user's (pass terminal). rows are 0-based in result order.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1011,7 +1004,8 @@ mod close_tests {
     /// The user, 16 Dec: ask_to_run is only for when the agent wants the
     /// user to run something, and that run is the user's: no agent
     /// permission applies to it (no write card, no Always allow, no hold).
-    /// The agent's own terminal comes first everywhere.
+    /// Board AN: any tab, the user's included, under the same rules; no
+    /// agent mode anywhere; an unanswered ask ends as not_run, no_answer.
     #[test]
     fn ask_to_run_is_the_users_run_and_not_the_default_path() {
         let tools = super::tool_list();
@@ -1019,8 +1013,13 @@ mod close_tests {
         let ask = desc("ask_to_run");
         assert!(ask.contains("Only for when you want the user to run a statement themselves"), "{ask}");
         assert!(ask.contains("your access and Always allow don't apply to it"), "{ask}");
+        assert!(ask.contains("status not_run with why no_answer") && !ask.contains("waiting"), "{ask}");
         let tabs = desc("list_tabs");
-        assert!(tabs.contains("you run in your own terminal, open_terminal") && !tabs.contains("ask_to_run"), "{tabs}");
+        assert!(tabs.contains("You may read, annotate and run in any of them") && !tabs.contains("ask_to_run"), "{tabs}");
+        for t in &tools {
+            let d = t["description"].as_str().unwrap_or_default();
+            assert!(!d.contains("agent mode"), "{}: {d}", t["name"]);
+        }
     }
 
     #[test]

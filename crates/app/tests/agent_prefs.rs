@@ -44,9 +44,11 @@ fn the_page_puts_the_switch_in_the_header_and_the_agents_table_first(cx: &mut Te
         assert!(table.top() < while_working.top() && while_working.top() < code.top());
         // One row per allowed client, each with its switches and Remove.
         for i in 0..2 {
-            for part in ["agents-row", "agents-mode", "agents-writes", "agents-remove"] {
+            for part in ["agents-row", "agents-writes", "agents-remove"] {
                 assert!(shown(w, gpui_kit::SharedString::from(format!("{part}-{i}"))), "{part}-{i}");
             }
+            // Board AN: no Agent mode column.
+            assert!(w.try_find(gpui_kit::SharedString::from(format!("agents-mode-{i}"))).is_none(), "agents-mode-{i} is gone");
         }
         assert!(w.try_find("agents-row-2").is_none(), "one row per client");
         assert!(shown(w, "agents-copy-command"), "the foot row adds Jnana to Claude Code");

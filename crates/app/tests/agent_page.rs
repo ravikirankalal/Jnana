@@ -47,7 +47,6 @@ fn agent_on(cx: &mut TestAppContext) {
     let id = profile().id;
     cx.update(|cx| {
         AgentSteps::global(cx).update(cx, |s, cx| s.set_agent(id, AGENT, cx));
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
 }
@@ -72,7 +71,6 @@ fn agent_with_terminal(ui: &Ui, cx: &mut TestAppContext) -> Entity<TerminalTab> 
             s.set_agent(id, AGENT, cx);
             s.arrive(id, cx);
         });
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
     tab
@@ -133,7 +131,7 @@ fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestApp
             s.push(id, codex, cx);
             s.push(id, step(3, "count today’s orders"), cx);
             s.push(id, step(4, "check which are paid"), cx);
-            s.push(id, Entry::presence(RunBy::Jnana, None, "Turned agent mode on".into(), stamp), cx);
+            s.push(id, Entry::presence(RunBy::Agent, Some("Claude Code"), "Claude Code connected".into(), stamp), cx);
             s.push(id, step(5, "mark the paid ones"), cx);
             s.push(id, step(6, "mark the paid ones"), cx);
             // Seconds apart, then 12 quiet minutes before step 6.
@@ -156,7 +154,7 @@ fn the_list_is_flat_with_marks_breaks_and_reasons_in_the_detail(cx: &mut TestApp
         assert!(w.try_find("agent-entry-2-mark").is_some() && codex >= 1, "Codex's refusal leads with its own mark");
         assert!(has(w, "Refused"), "it says it was refused: {all:?}");
         assert_eq!(w.find("agent-break-7").label(), Some("12 min later"), "the break between steps 5 and 6");
-        assert!(has(w, "Turned agent mode on"), "the presence line, one line: {all:?}");
+        assert!(has(w, "Claude Code connected"), "the presence line, one line: {all:?}");
         assert_eq!(count(w, "check which are paid"), 0, "reasons stay in the detail until a row is selected");
     });
     select(cx, 4);
@@ -264,7 +262,7 @@ fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: 
     // The real run of a write on Production waits for its name.
     ui.act(cx, |window, cx| {
         terminal
-            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, Some(PROFILE_NAME.into()), window, cx))
+            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, Some(PROFILE_NAME.into()), None, window, cx))
             .expect("the card waits");
     });
     let at = tab_name(&terminal, cx);
@@ -291,28 +289,26 @@ fn a_read_only_refusal_is_not_run_and_a_production_write_points_to_its_name(cx: 
     });
 }
 
-/// 4. Presence: the user turns agent mode off on the terminal's switch
-/// ("You turned agent mode off", then "Claude Code stopped"), back on, it
-/// connects again, and its client goes ("left").
+/// 4. Presence: the agent stopped there ("Claude Code stopped"), it
+/// connects again, and its client goes ("left"). Board AN: no "You turned
+/// agent mode" lines, there is no mode.
 #[cfg(unix)]
 #[gpui_kit::test]
-fn presence_says_mode_off_stopped_and_left(cx: &mut TestAppContext) {
+fn presence_says_stopped_connected_and_left(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
-    let terminal = agent_with_terminal(&ui, cx);
-    ui.act(cx, |_, cx| terminal.update(cx, |_, cx| cx.emit(jnana_terminal::TerminalEvent::SetAgentMode(false))));
+    let _terminal = agent_with_terminal(&ui, cx);
     let titles = |cx: &mut TestAppContext| cx.update(|cx| AgentSteps::global(cx).read(cx).entries(id).iter().map(|e| e.title.clone()).collect::<Vec<_>>());
-    let now = titles(cx);
-    let off = now.iter().position(|t| t == "You turned agent mode off").expect("your line");
-    assert_eq!(now.get(off + 1).map(String::as_str), Some("Claude Code stopped"), "then the agent stopped: {now:?}");
-    ui.act(cx, |_, cx| terminal.update(cx, |_, cx| cx.emit(jnana_terminal::TerminalEvent::SetAgentMode(true))));
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.stopped(id, cx)));
+    assert_eq!(titles(cx).last().map(String::as_str), Some("Claude Code stopped"));
     cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.arrive(id, cx)));
     cx.update(jnana::agents::leave_for_test);
     cx.run_until_parked();
     assert_eq!(titles(cx).last().map(String::as_str), Some("Claude Code left (its session ended)"));
+    assert!(!titles(cx).iter().any(|t| t.contains("agent mode")), "no agent mode lines: {:?}", titles(cx));
     ui.look(cx, |w, _| {
         let all = labels(w);
-        for words in ["You turned agent mode off", "Claude Code stopped", "You turned agent mode on", "Claude Code connected", "Claude Code left (its session ended)"] {
+        for words in ["Claude Code stopped", "Claude Code connected", "Claude Code left (its session ended)"] {
             assert!(all.iter().any(|l| l == words), "{words:?} in the log, one line: {all:?}");
         }
     });
@@ -1115,7 +1111,6 @@ fn an_agents_open_transaction_on_a_real_session_runs_into_the_prompt(cx: &mut Te
             s.set_agent(id, AGENT, cx);
             s.arrive(id, cx);
         });
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
     for (sql, why, step) in [("begin;", "Open a transaction", 3), ("update customers set full_name = full_name where id = 1;", "Bump row 1", 4)] {
@@ -1251,7 +1246,6 @@ fn live_agent_terminal(cx: &mut TestAppContext, name: &str) -> Option<(Ui, Entit
             s.set_agent(id, AGENT, cx);
             s.arrive(id, cx);
         });
-        jnana::agent_mode::AgentMode::set(id, true, cx);
     });
     cx.run_until_parked();
     Some((ui, terminal))
@@ -1277,7 +1271,7 @@ fn line_2_names_the_agent_waiting_for_your_ok(cx: &mut TestAppContext) {
     let terminal = agent_with_terminal(&ui, cx);
     ui.act(cx, |window, cx| {
         terminal
-            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, None, window, cx))
+            .update(cx, |t, cx| t.ask_approval("delete from orders where id = 4", "void order 4", Some(2), jnana_terminal::ApprovalKind::Real { commits: false }, None, None, window, cx))
             .expect("the card waits");
     });
     let words = line2(&ui, cx, "connection-header-waiting").expect("line 2 says who waits");

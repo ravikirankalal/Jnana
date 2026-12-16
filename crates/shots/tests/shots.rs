@@ -963,12 +963,12 @@ mod shots {
     const HANDED: &str = "insert into orders_2024 select * from orders where shipped and created < '2025-01-01';";
 
     impl Shot {
-        /// shop and warehouse connected, shop in agent mode, the Agent page
-        /// in the sidebar.
+        /// shop and warehouse connected, an agent's record on shop, the
+        /// Agent page in the sidebar (board AN: no agent mode).
         fn agent_page(&mut self) {
             self.connect();
             let shop = self.shop();
-            self.cx.update(|cx| jnana::agent_mode::AgentMode::set(shop, true, cx));
+            self.cx.update(|cx| jnana::agent_steps::AgentSteps::global(cx).update(cx, |s, cx| s.touch(shop, cx)));
             self.settle();
             self.command(ShellCommand::ShowAgentActivity);
             self.look(|w, _| assert!(w.try_find("agent-page").is_some(), "the Agent page shows"));
@@ -1076,7 +1076,6 @@ mod shots {
         fn agent_few_steps(&mut self) -> Entity<TerminalTab> {
             self.agent_page();
             let tab = self.agent_terminal();
-            self.push(Entry::presence(RunBy::You, None, "You turned agent mode on".into(), ""), None);
             let shop = self.shop();
             self.steps(move |s, cx| s.arrive(shop, cx));
             self.agent_step(&tab, "First customers", "select id, name, email from customers order by id limit 4;", "check who ordered today", told_ok(r#"{"step":1,"status":"done","rows":4}"#));
@@ -1100,7 +1099,6 @@ mod shots {
                 .unwrap_or_default();
 
             // Presence: one actor per line.
-            self.push(Entry::presence(RunBy::You, None, "You turned agent mode on".into(), ""), None);
             self.steps(move |s, cx| s.arrive(shop, cx));
             // The first thread: open its terminal, reads (folded), a run, a
             // dry run, an allowed write and Jnana's COMMIT.

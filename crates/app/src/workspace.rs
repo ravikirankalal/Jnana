@@ -119,8 +119,9 @@ pub enum ShellCommand {
     /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
     ShowDatabaseView,
     ShowScriptsView,
-    /// Shows the Agent page of the connection in front, while it is in
-    /// agent mode (the palette's "Show agent activity"); nothing otherwise.
+    /// Shows the Agent page of the connection in front, while an agent is
+    /// connected or worked there (the palette's "Show agent activity");
+    /// nothing otherwise.
     ShowAgentActivity,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
@@ -151,8 +152,8 @@ pub enum SidebarView {
     #[default]
     Database,
     Scripts,
-    /// The agent's page, while the connection in front is in agent mode
-    /// (phase 9).
+    /// The agent's page, while an agent is connected or worked on the
+    /// connection in front (phase 9; board AN).
     Agent,
 }
 
@@ -231,7 +232,7 @@ pub struct Workspace {
     /// Which view the sidebar shows; each keeps its own filter, scroll and
     /// expanded nodes.
     sidebar_view: SidebarView,
-    /// Connections in agent mode where the user chose another sidebar view
+    /// Connections an agent worked on where the user chose another sidebar view
     /// than the Agent page (which is shown there by default).
     agent_page_closed: std::collections::HashSet<Uuid>,
     /// The last save's outcome in the status bar, and the timer that clears it.
@@ -423,7 +424,7 @@ impl Workspace {
         let agent_list_focus = cx.focus_handle();
         agent_filter.update(cx, |f, _| f.return_focus_to(agent_list_focus.clone()));
         let connections = ConnectionRegistry::global(cx);
-        let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
+        let agent_steps = crate::agent_steps::AgentSteps::global(cx);
         let subscriptions = vec![
             // The Agent panel's filter: opened, folded or typed in.
             cx.observe(&agent_filter, |_, _, cx| cx.notify()),
@@ -552,11 +553,10 @@ impl Workspace {
                 }
                 cx.notify();
             }),
-            // Agent mode (phase 9): the terminals' switch, the rail and the
-            // Agent page follow the mode, Preferences and the agents' record.
-            cx.observe(&agent_mode, |this, _, cx| this.sync_agent_mode(cx)),
+            // The rail and the Agent page follow the agents' record (board
+            // AN: no agent mode); Always allow follows Preferences.
             cx.observe(&agent_steps, |_, _, cx| cx.notify()),
-            cx.observe_global::<AppPrefs>(|this, cx| this.sync_agent_mode(cx)),
+            cx.observe_global::<AppPrefs>(|this, cx| this.sync_agents(cx)),
             cx.observe_window_appearance(window, |_, window, cx| {
                 if AppPrefs::global(cx).prefs().theme == jnana_db::ThemeMode::System {
                     jnana_ui::apply_theme_mode(jnana_db::ThemeMode::System, Some(window), cx);
@@ -787,8 +787,8 @@ impl Workspace {
         self.sidebar_view
     }
 
-    /// The view the sidebar shows now: on a connection in agent mode the
-    /// Agent page, unless the user chose another view there.
+    /// The view the sidebar shows now: on a connection an agent worked on
+    /// the Agent page, unless the user chose another view there.
     /// The Agent page's Activity scroll (UI tests).
     #[doc(hidden)]
     pub fn agent_activity_scroll(&self) -> gpui_kit::ScrollHandle {
@@ -796,10 +796,11 @@ impl Workspace {
     }
 
     pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
-        let agent_on = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx));
-        match agent_on {
+        let front = self.conns.active_id();
+        let worked = front.filter(|c| agent_ui::agent_worked_here(*c, cx));
+        match worked {
             Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
-            None if self.sidebar_view == SidebarView::Agent => SidebarView::Database,
+            _ if self.sidebar_view == SidebarView::Agent && !front.is_some_and(|c| agent_ui::agent_page_here(c, cx)) => SidebarView::Database,
             _ => self.sidebar_view,
         }
     }
@@ -1047,7 +1048,7 @@ impl Workspace {
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
-        if let Some(c) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx)) {
+        if let Some(c) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx)) {
             if view == SidebarView::Agent {
                 self.agent_page_closed.remove(&c);
             } else {
@@ -2690,8 +2691,9 @@ impl Workspace {
             .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
-            // The Agent page, while the connection in front is in agent mode.
-            .when(self.conns.active_id().is_some_and(|c| crate::agent_mode::AgentMode::is_on(c, cx)), |d| {
+            // The Agent page, while an agent is connected or worked on the
+            // connection in front (board AN: no agent mode).
+            .when(self.conns.active_id().is_some_and(|c| agent_ui::agent_page_here(c, cx)), |d| {
                 let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
@@ -2720,7 +2722,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let view = self.shown_sidebar_view(cx);
         if view == SidebarView::Agent
-            && let Some(connection) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx))
+            && let Some(connection) = self.conns.active_id().filter(|c| agent_ui::agent_page_here(*c, cx))
         {
             return self.render_agent_page(connection, cx);
         }

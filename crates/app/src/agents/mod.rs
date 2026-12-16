@@ -19,6 +19,7 @@ mod approval;
 mod attention;
 pub mod bridge;
 mod check_tools;
+pub(crate) mod asks;
 mod catalog_tools;
 pub mod code;
 pub(crate) mod details;
@@ -41,7 +42,6 @@ mod resume;
 mod requests;
 pub mod sessions;
 pub mod tools;
-pub(crate) mod turn_on;
 mod wait_tools;
 pub(crate) mod wait_notify;
 
@@ -172,7 +172,7 @@ impl Hub {
     }
 
     /// The client's program name ("Claude Code"): how allowed clients,
-    /// Always allow and agent mode know it.
+    /// and Always allow know it.
     pub fn client_name(&self, id: ClientId) -> Option<String> {
         self.clients.iter().find(|c| c.id == id).map(|c| c.name.clone())
     }
@@ -1570,7 +1570,11 @@ fn hello(name: String, path: String, session: Option<String>, peer: HelloPeer, s
                 c.last_seen = Some(now);
             }
         });
+        let (n, p) = (name.clone(), path.clone());
         let welcome = admit(name, path, session, peer, stream, t, cx);
+        // Board AN3/AN4: never a silent connect.
+        let label = Hub::global(cx).read(cx).agent_label(welcome.client).unwrap_or_else(|| n.clone());
+        cx.default_global::<ConnectedNews>().connected(&n, &p, label);
         let _ = reply.send(Ok(welcome));
         return;
     }
@@ -1588,27 +1592,27 @@ fn ask_to_allow(name: String, path: String, peer: &HelloPeer, t: &Target, cx: &m
     // 17g (decision 38): the dialog names the agent when its first call
     // was register, with its program and folder.
     let shown_as = ShownAs { agent: peer.agent.clone(), folder: peer.folder.as_ref().map(|f| f.display().to_string()) };
-    let state = cx.default_global::<turn_on::Asks>().check(&key);
+    let state = cx.default_global::<asks::Asks>().check(&key);
     let Ok(in_front) = t.window.update(cx, |_, window, cx| window.has_active_dialog(cx)) else {
         return err(Code::JnanaGone, "Jnana's window is closed");
     };
     match state {
-        turn_on::Ask::Declined => return err(Code::Declined, format!("The user didn't allow {name} to use Jnana.")),
-        turn_on::Ask::Asking if in_front => {}
-        turn_on::Ask::Asking | turn_on::Ask::New => {
-            cx.default_global::<turn_on::Asks>().forget(&key);
+        asks::Ask::Declined => return err(Code::Declined, format!("The user didn't allow {name} to use Jnana.")),
+        asks::Ask::Asking if in_front => {}
+        asks::Ask::Asking | asks::Ask::New => {
+            cx.default_global::<asks::Asks>().forget(&key);
             if in_front {
-                return turn_on::needs_error("dialog_open", format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to allow {name}."));
+                return asks::needs_error("dialog_open", format!("A dialog is open in Jnana. Once the user closes it, call again and Jnana asks them to allow {name}."));
             }
-            cx.default_global::<turn_on::Asks>().start(&key);
+            cx.default_global::<asks::Asks>().start(&key);
             let shown = t.window.update(cx, |_, window, cx| approval_dialog(name.clone(), path, shown_as, key.clone(), window, cx));
             if shown.is_err() {
-                cx.default_global::<turn_on::Asks>().forget(&key);
+                cx.default_global::<asks::Asks>().forget(&key);
                 return err(Code::JnanaGone, "Jnana's window is closed");
             }
         }
     }
-    turn_on::needs_error("allow_client", format!("Jnana asks the user to allow {name} to use it. Call again (after retry_after_ms) once they have."))
+    asks::needs_error("allow_client", format!("Jnana asks the user to allow {name} to use it. Call again (after retry_after_ms) once they have."))
 }
 
 // ---------------------------------------------------------------------------
@@ -1622,112 +1626,163 @@ struct ShownAs {
     folder: Option<String>,
 }
 
-/// The dialog's words: what it calls the agent (its registered name, else
-/// the program's), the title, the Allow button, the program's name under
-/// a registered name, and the folder line.
+/// The dialog's words (board AN2, crisp: "he just need to take an
+/// action"): the title (the registered name, else the program's), the
+/// program the hello came from, the one sentence, and the ⓘ's lines.
 #[derive(Debug, PartialEq, Eq)]
 struct DialogWords {
-    called: String,
     title: String,
-    allow: String,
-    program_name: Option<String>,
-    folder: Option<String>,
+    /// The program's name; its path follows in mono ("Claude Code ·
+    /// /usr/local/bin/claude").
+    program_name: String,
+    what: String,
+    /// The title's ⓘ: everything else the dialog used to say.
+    info: String,
 }
+
+/// AN2's one sentence.
+const CAN_DO: &str = "It can read any connection; each write asks you.";
 
 fn dialog_words(program: &str, shown_as: &ShownAs) -> DialogWords {
     let called = shown_as.agent.clone().unwrap_or_else(|| program.to_string());
-    DialogWords {
-        title: format!("Allow {called} to use Jnana?"),
-        allow: format!("Allow {called}"),
-        program_name: shown_as.agent.as_ref().map(|_| program.to_string()),
-        folder: shown_as.folder.as_ref().map(|f| format!("Working in {f}")),
-        called,
+    let mut info = vec![
+        "Check that you started this program: the name is what it says it is; the path is where it really runs from.".to_string(),
+    ];
+    if let Some(f) = &shown_as.folder {
+        info.push(format!("It works in {f}."));
     }
+    info.push("Reads run in any tab, yours included. Each write asks you first, unless you Always allow its writes. A read-only connection refuses its writes.".into());
+    info.push("It never sees your passwords. Each statement shows its name and reason where it runs.".into());
+    info.push("Change this later in Preferences › Agents.".into());
+    DialogWords { title: format!("Allow {called} to use Jnana?"), program_name: program.to_string(), what: CAN_DO.into(), info: info.join("\n") }
+}
+
+/// A key's hint inside a dialog button ("↵", "Esc"), faded like the
+/// write card's.
+fn key_hint(key: &'static str) -> impl IntoElement {
+    div().ml_1p5().text_xs().opacity(0.72).child(key)
 }
 
 /// The dialog only records the answer (14b): the client hears it at its
 /// next hello. The answer is kept for the program (`name`, `path`); the
 /// agent's name is only shown (decision 38).
 fn approval_dialog(name: String, path: String, shown_as: ShownAs, key: String, window: &mut Window, cx: &mut App) {
-    let width = rems(31.).to_pixels(window.rem_size());
+    let width = rems(27.5).to_pixels(window.rem_size());
     window.activate_window();
     let words = dialog_words(&name, &shown_as);
-    let called = words.called;
     let title: SharedString = words.title.into();
-    let allow_label: SharedString = words.allow.into();
+    let info: SharedString = words.info.into();
+    let what: SharedString = words.what.into();
+    let program_name: SharedString = format!("{} · ", words.program_name).into();
     let program: SharedString = if path.is_empty() { "Jnana couldn't read which program this is".into() } else { path.clone().into() };
-    // The program under the agent's name ("Claude Code"), when it has one.
-    let program_name: Option<SharedString> = words.program_name.map(SharedString::from);
-    let folder: Option<SharedString> = words.folder.map(SharedString::from);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let answer = |allow: bool| {
+        // Each way of answering records once: a button, Esc or ↵.
+        let record = |allow: bool| {
             let (key, name, path) = (key.clone(), name.clone(), path.clone());
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                window.close_dialog(cx);
-                cx.default_global::<turn_on::Asks>().answered(&key, allow);
-                if !allow {
-                    return;
-                }
-                let client = AllowedClient {
-                    name: name.clone(),
-                    path: path.clone(),
-                    allowed_at: chrono::Utc::now().to_rfc3339(),
-                    last_seen: Some(chrono::Utc::now().to_rfc3339()),
-                    // A newly allowed client asks for agent mode per connection;
-                    // the agent mode dialog's box (or Preferences) sets this.
-                    always_allow: false,
-                };
-                AppPrefs::update(cx, move |p| {
-                    p.agents.clients.retain(|c| !(c.name == client.name && c.path == client.path));
-                    p.agents.clients.push(client);
-                });
-            }
+            move |cx: &mut App| answer_client(allow, &key, &name, &path, cx)
         };
+        let (no, yes, no_key, yes_key) = (record(false), record(true), record(false), record(true));
         let theme = cx.theme();
-        // Only its buttons close it: the agent waits for an answer.
+        // Only its buttons and keys close it: the agent waits for an answer.
         dialog
             .w(width)
             .centered()
             .close_button(false)
-            .keyboard(false)
             .overlay_closable(false)
-            .title(title.clone())
+            .on_cancel(move |_, _, cx| {
+                no_key(cx);
+                true
+            })
+            .on_ok(move |_, _, cx| {
+                yes_key(cx);
+                true
+            })
+            .title(h_flex().items_center().gap_2().child(title.clone()).child(jnana_ui::InfoMark::new("agent-allow-info", info.clone())))
             .child(
                 v_flex()
-                    .gap_3()
+                    .gap_3p5()
                     .text_sm()
-                    .child(div().text_color(theme.muted_foreground).child(
-                        "A program on this computer is asking to connect. Check that you started it: the name is what the program says it is, the path is where it really runs from.",
-                    ))
                     .child(
-                        v_flex()
-                            .gap_0p5()
-                            .px_3()
-                            .py_2()
-                            .rounded(theme.radius_lg)
-                            .bg(theme.muted)
-                            .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(SharedString::from(called.clone())))
-                            .when_some(program_name.clone(), |c, p| c.child(div().text_xs().text_color(theme.muted_foreground).child(p)))
-                            .child(div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(program.clone()))
-                            .when_some(folder.clone(), |c, f| c.child(div().text_xs().text_color(theme.muted_foreground).child(f))),
+                        h_flex()
+                            .min_w_0()
+                            .text_color(theme.muted_foreground)
+                            .child(div().flex_none().child(program_name.clone()))
+                            .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_xs().child(program.clone())),
                     )
-                    // The same on every connection, Production included
-                    // (16 Dec): no access by environment.
-                    .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(
-                        "If you allow it, it can read on every connection in agent mode; each write asks you first, unless you always allow it there. A read-only connection refuses its writes.",
-                    ))
-                    .child(div().text_color(theme.muted_foreground).child(
-                        "It never sees your passwords. It works in terminal tabs named after it and gives a reason for every statement, so you can follow along. You can change this later in Preferences › Agents.",
-                    )),
+                    .child(div().child(what.clone())),
             )
             .footer(
                 DialogFooter::new()
                     .w_full()
                     .child(div().flex_1())
-                    .child(Button::new("agent-deny").outline().label("Don’t allow").on_click(answer(false)))
-                    .child(Button::new("agent-allow").primary().label(allow_label.clone()).on_click(answer(true))),
+                    .child(Button::new("agent-deny").outline().label("Don’t allow").child(key_hint("Esc")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        no(cx);
+                    }))
+                    .child(Button::new("agent-allow").primary().label("Allow").child(key_hint("↵")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        yes(cx);
+                    })),
             )
     });
+}
+
+/// The first connect's answer, kept for the program (`name`, `path`):
+/// Allow lists it in Preferences › Agents (it connects at its next hello);
+/// Don't allow refuses it once.
+fn answer_client(allow: bool, key: &str, name: &str, path: &str, cx: &mut App) {
+    cx.default_global::<asks::Asks>().answered(key, allow);
+    if !allow {
+        return;
+    }
+    // The dialog was the notice: its next hello shows no toast.
+    cx.default_global::<ConnectedNews>().skip_next(name, path);
+    let client = AllowedClient {
+        name: name.to_string(),
+        path: path.to_string(),
+        allowed_at: chrono::Utc::now().to_rfc3339(),
+        last_seen: Some(chrono::Utc::now().to_rfc3339()),
+        always_allow: false,
+    };
+    AppPrefs::update(cx, move |p| {
+        p.agents.clients.retain(|c| !(c.name == client.name && c.path == client.path));
+        p.agents.clients.push(client);
+    });
+}
+
+/// Board AN3/AN4: each connect of an allowed agent is told once, "{agent}
+/// connected": a toast while Jnana is in front, else a macOS notification.
+/// The hello queues it; the workspace's tick shows it.
+#[derive(Default)]
+pub struct ConnectedNews {
+    queued: Vec<String>,
+    /// Programs whose next connect follows the first connect's Allow.
+    skip: std::collections::HashSet<String>,
+}
+
+impl Global for ConnectedNews {}
+
+impl ConnectedNews {
+    fn skip_next(&mut self, name: &str, path: &str) {
+        self.skip.insert(format!("{name}\n{path}"));
+    }
+
+    /// An allowed agent connected, shown as `label`.
+    pub(crate) fn connected(&mut self, name: &str, path: &str, label: String) {
+        if !self.skip.remove(&format!("{name}\n{path}")) {
+            self.queued.push(label);
+        }
+    }
+
+    /// The connects not told yet, oldest first.
+    pub fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.queued)
+    }
+}
+
+/// "Qa21Bot connected" (board AN3, AN4).
+pub fn connected_line(agent: &str) -> String {
+    format!("{agent} connected")
 }
 
 // ---------------------------------------------------------------------------
@@ -1881,17 +1936,31 @@ mod tests {
     #[test]
     fn the_first_connection_dialog_names_a_registered_agent() {
         let named = super::dialog_words("Claude Code", &super::ShownAs { agent: Some("RaviBot".into()), folder: Some("/home/ravi/shop".into()) });
-        assert_eq!(
-            named,
-            super::DialogWords {
-                called: "RaviBot".into(),
-                title: "Allow RaviBot to use Jnana?".into(),
-                allow: "Allow RaviBot".into(),
-                program_name: Some("Claude Code".into()),
-                folder: Some("Working in /home/ravi/shop".into()),
-            }
-        );
+        assert_eq!(named.title, "Allow RaviBot to use Jnana?");
+        assert_eq!(named.program_name, "Claude Code");
+        // Board AN2: one sentence; the rest in the title's ⓘ.
+        assert_eq!(named.what, "It can read any connection; each write asks you.");
+        assert!(named.info.contains("It works in /home/ravi/shop."));
+        assert!(named.info.contains("Change this later in Preferences › Agents."));
+        assert!(!named.info.contains("agent mode") && !named.what.contains("agent mode"), "no agent mode anywhere");
         let plain = super::dialog_words("Claude Code", &super::ShownAs { agent: None, folder: None });
-        assert_eq!((plain.title.as_str(), plain.allow.as_str(), plain.program_name, plain.folder), ("Allow Claude Code to use Jnana?", "Allow Claude Code", None, None));
+        assert_eq!(plain.title, "Allow Claude Code to use Jnana?");
+        assert!(!plain.info.contains("It works in"));
+    }
+
+    /// Board AN3: every connect is told once, except the one right after
+    /// the first connect's Allow (the dialog told it).
+    #[test]
+    fn each_connect_is_told_once_but_not_right_after_allow() {
+        let mut news = super::ConnectedNews::default();
+        news.connected("Claude Code", "/usr/local/bin/claude", "Qa21Bot".into());
+        assert_eq!(news.take(), vec!["Qa21Bot".to_string()]);
+        assert!(news.take().is_empty(), "told once");
+        news.skip_next("Claude Code", "/usr/local/bin/claude");
+        news.connected("Claude Code", "/usr/local/bin/claude", "Qa21Bot".into());
+        assert!(news.take().is_empty(), "the Allow was the notice");
+        news.connected("Claude Code", "/usr/local/bin/claude", "Qa21Bot".into());
+        assert_eq!(news.take().len(), 1, "every connect after that");
+        assert_eq!(super::connected_line("Qa21Bot"), "Qa21Bot connected");
     }
 }

@@ -73,8 +73,8 @@ actions!(
         ShowDatabaseView,
         /// Show the sidebar's Scripts view (⌘⇧E).
         ShowScriptsView,
-        /// Show the Agent page of the connection in front, while it is in
-        /// agent mode (the palette's "Show agent activity"; ⌘⇧A since
+        /// Show the Agent page of the connection in front, while an agent
+        /// is connected or worked there (the palette's "Show agent activity"; ⌘⇧A since
         /// phase 20, in every context: ⌘J stays a query tab's Activity).
         ShowAgentActivity,
         /// Refresh the sidebar's active view (⌘R, F5).

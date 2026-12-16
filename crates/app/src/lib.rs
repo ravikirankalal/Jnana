@@ -8,11 +8,8 @@
 /// listens only while Preferences › Agents allows it.
 #[cfg(unix)]
 pub mod agents;
-/// Agent mode per connection (phase 9): which connections an agent may
-/// work on now.
-pub mod agent_mode;
-/// What agents did on each connection in agent mode: steps and state (the
-/// Agent page's record).
+/// What agents did on each connection: steps and state (the Agent page's
+/// record).
 pub mod agent_steps;
 /// The agent's status per session (canvas agent-status): working, active,
 /// waiting, idle, left but holding, as every surface shows it.

@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
@@ -25,6 +25,12 @@ use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, ra
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::release::{Hold, Released};
 use crate::agents::wait_notify::{self, Wait, WaitKind};
+
+/// The tag of a "{agent} connected" macOS notification (board AN4).
+const CONNECTED_TAG: &str = "jnana-connected:";
+
+/// The id of a "{agent} connected" toast, one per agent (board AN3).
+struct ConnectedToast;
 
 /// What the Agent page and the strips show for one connection, read once.
 pub(super) struct AgentView {
@@ -229,6 +235,7 @@ impl Workspace {
                     let active = window.is_window_active();
                     this.tick_agent_status(cx);
                     this.tick_wait_notices(active, cx);
+                    this.tick_connected_news(active, window, cx);
                 });
                 if ticked.is_err() {
                     break;
@@ -275,14 +282,11 @@ impl Workspace {
                 out.push(Wait { key: format!("commit:{}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Commit, agent: Some(crate::agents::shown_name(Some(connection), &waiter, cx)) });
             }
         }
-        if let Some(asks) = cx.try_global::<crate::agents::turn_on::Asks>() {
+        // Board AN: the first connect's question is the only dialog an agent
+        // waits on (no agent mode).
+        if let Some(asks) = cx.try_global::<crate::agents::asks::Asks>() {
             for key in asks.asking() {
-                if let Some(id) = key.strip_prefix("agent_mode:").and_then(|id| Uuid::parse_str(id).ok()) {
-                    let conn = registry.profile(id).map(|p| p.display_name()).unwrap_or_default();
-                    let agent = connected_agent(id, cx).unwrap_or_else(|| "An agent".to_string());
-                    let (title, body) = wait_notify::agent_mode_words(&agent, &conn);
-                    out.push(Wait { key: key.to_string(), connection: id, entry: None, title, body, kind: WaitKind::Dialog, agent: Some(agent) });
-                } else if let Some(rest) = key.strip_prefix("client:") {
+                if let Some(rest) = key.strip_prefix("client:") {
                     let client = rest.split('\n').next().unwrap_or_default();
                     let (title, body) = wait_notify::client_words(client);
                     out.push(Wait { key: key.replace('\n', " "), connection: Uuid::nil(), entry: None, title, body, kind: WaitKind::Dialog, agent: None });
@@ -307,10 +311,44 @@ impl Workspace {
         }
     }
 
+    /// Board AN3/AN4: each connect of an allowed agent, told once: the kit
+    /// toast "{agent} connected" while Jnana is in front, else the macOS
+    /// notification (under Notify me when an agent waits). A click opens
+    /// the Agent panel.
+    pub(super) fn tick_connected_news(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let news = cx.default_global::<crate::agents::ConnectedNews>().take();
+        for agent in news {
+            // Activity's "{agent} connected" comes when it arrives on a
+            // connection (AgentSteps::arrive), where it works.
+            let line = crate::agents::connected_line(&agent);
+            if active {
+                let ws = cx.entity().downgrade();
+                let note = gpui_kit::component::notification::Notification::new()
+                    .id1::<ConnectedToast>(gpui_kit::SharedString::from(agent.clone()))
+                    .icon(Icon::new(AppIcon::Agent))
+                    .title(gpui_kit::SharedString::from(line))
+                    .placement(gpui_kit::Anchor::BottomRight)
+                    .on_click(move |_, window, cx| {
+                        _ = ws.update(cx, |this, cx| this.open_agent_activity(window, cx));
+                    });
+                window.push_notification(note, cx);
+            } else if AppPrefs::global(cx).prefs().agents.notify_waits {
+                let tag = format!("{CONNECTED_TAG}{agent}");
+                let (title, body) = wait_notify::connected_words(&agent);
+                cx.show_system_notification(gpui_kit::SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: Vec::new() });
+            }
+        }
+    }
+
     /// A wait notification clicked: the Agent panel with its step
     /// selected, its terminal in front and its block flashed; a dialog's
     /// brings Jnana forward, where the dialog is.
     fn answer_wait_notice(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Board AN4: "{agent} connected" brings Jnana forward at the Agent panel.
+        if tag.starts_with(CONNECTED_TAG) {
+            self.open_agent_activity(window, cx);
+            return;
+        }
         let Some(wait) = self.wait_notices.wait_of(tag).cloned() else { return };
         if wait.connection.is_nil() || self.conns.get(wait.connection).is_none() {
             return;

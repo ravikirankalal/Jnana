@@ -1,6 +1,6 @@
 //! Preferences › Agents › Agents (board AC, approved 16 Dec 2026): one
 //! table, one row per allowed client: the bot glyph with its name and
-//! program, its status, its Agent mode switch, its one Always allow writes
+//! program, its status, its one Always allow writes
 //! switch with since when (or "Asks"), and Remove. The foot row is the
 //! command that adds Jnana to Claude Code. No › and no Jnana's questions
 //! (the user, 16 Dec, item 3): Jnana's safety questions never ask on an
@@ -33,12 +33,8 @@ pub const REMOVE_TIP: &str = "Disconnects it and drops its Always allow. It asks
 pub const WRITES_INFO: &str =
     "INSERT, UPDATE, MERGE, DELETE, TRUNCATE, CREATE, ALTER, DROP, code blocks, and committing them, on every connection. A read-only connection still refuses them.";
 
-/// Agent mode's ⓘ.
-pub const MODE_INFO: &str = "Turns agent mode on for this client on every connection except Production, after restarts too.";
-
 /// The table's column widths: the agent takes the rest.
 const STATUS_W: f32 = 6.5;
-const MODE_W: f32 = 6.;
 const WRITES_W: f32 = 9.;
 const ACTION_W: f32 = 4.75;
 
@@ -71,7 +67,8 @@ pub fn status_words(connected: bool, c: &AllowedClient) -> String {
     }
 }
 
-/// The head row: Agent, Status, Agent mode ⓘ, Always allow writes ⓘ.
+/// The head row: Agent, Status, Always allow writes ⓘ (board AN: no Agent
+/// mode column).
 fn head(cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let col = |w: Option<f32>| match w {
@@ -88,7 +85,6 @@ fn head(cx: &App) -> AnyElement {
         .text_color(muted)
         .child(col(None).child("Agent"))
         .child(col(Some(STATUS_W)).child("Status"))
-        .child(col(Some(MODE_W)).child("Agent mode").child(InfoMark::new("agents-head-mode-info", MODE_INFO)))
         .child(col(Some(WRITES_W)).child("Always allow writes").child(InfoMark::new("agents-head-writes-info", WRITES_INFO)))
         .child(div().w(rems(ACTION_W)).flex_none())
         .into_any_element()
@@ -119,19 +115,6 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
                 .text_color(muted)
                 .child(if c.path.is_empty() { "Program unknown".to_string() } else { c.path.clone() }),
         );
-    let mode = {
-        let (n, p) = (name.clone(), path.clone());
-        Switch::new(SharedString::from(format!("agents-mode-{i}")))
-            .small()
-            .checked(c.always_allow)
-            .accessibility_label(format!("{}: agent mode", c.name))
-            .on_change(move |on: &bool, _, cx| {
-                let (on, n, p) = (*on, n.clone(), p.clone());
-                AppPrefs::update(cx, move |prefs| {
-                    crate::agents::turn_on::set_always_allow(&mut prefs.agents, &n, &p, on);
-                });
-            })
-    };
     let writes_cell = {
         let n = name.clone();
         h_flex()
@@ -173,7 +156,6 @@ fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
         .items_center()
         .child(agent)
         .child(div().w(rems(STATUS_W)).flex_none().truncate().text_xs().text_color(muted).child(status_words(connected, &c)))
-        .child(h_flex().w(rems(MODE_W)).flex_none().child(mode))
         .child(writes_cell)
         .child(h_flex().w(rems(ACTION_W)).flex_none().justify_end().child(remove))
         .into_any_element()

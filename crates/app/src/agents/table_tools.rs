@@ -39,8 +39,8 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
 /// What to do when the table tab isn't there: only the user opens one.
 const NO_TABLE_TAB: &str = "ask the user (in your own chat) to open the table from the sidebar, then list_tabs shows it with kind table";
 
-/// A table tab the agent may use (one the user has open on a connection in
-/// agent mode, or one it opened), in front and counted as the agent's.
+/// A table tab the agent may use (one the user has open, or one it
+/// opened), in front and counted as the agent's.
 fn table_tab(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     let tab = table_tab_to_read(client, args, t, cx)?;
     cx.update(|cx| super::claim_file(client, &tab, cx))?;
@@ -257,9 +257,6 @@ fn cells_arg(args: &Value) -> Result<Vec<(usize, String, Option<String>)>, Agent
 
 async fn table_query(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab_to_read(client, args, t, cx)?;
-    if let Some(answer) = super::tools::gate_tab(client, &tab, args, t, cx).await? {
-        return Ok(answer);
-    }
     let filters = filters_arg(args)?;
     let sorts = sorts_arg(args)?;
     let limit = limit_arg(args)?;
@@ -327,9 +324,6 @@ async fn table_mark(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
 async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let tab = table_tab(client, args, t, cx)?;
-    if let Some(answer) = super::tools::gate_tab(client, &tab, args, t, cx).await? {
-        return Ok(answer);
-    }
     ensure_rows(&tab, t, cx).await?;
     let access = cx.update(|cx| {
         let connection = tab.read(cx).connection(cx)?;

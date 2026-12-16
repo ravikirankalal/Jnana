@@ -268,7 +268,7 @@ pub(crate) fn thrown_for(end: StepEnd, tool: &str, v: &Value) -> Option<(&'stati
 }
 
 /// Calls `tool` for step `n`; while its answer says a dialog waits for the
-/// user (agent mode, allowing the client), the step waits there inside the
+/// user (allowing the client), the step waits there inside the
 /// run, as at a Run it card (PHASE17, paused runs), and asks again until the
 /// user answers, the run is stopped or the agent leaves. Live QA, Phase 17:
 /// open_terminal's agent-mode dialog came back to the code as a plain
@@ -640,18 +640,18 @@ fn cancelled_by_user(x: &Value) -> bool {
     by(x).is_some_and(|b| b == "user")
 }
 
-/// A `needs_user` answer for a dialog in front of the user (agent mode,
-/// allowing the client, another dialog first): asking again picks up their
-/// answer. Not one that carries a `request` (a confirmation: `wait` collects
-/// it; asking again would send the statement again).
+/// A `needs_user` answer for a dialog in front of the user (allowing the
+/// client, another dialog first): asking again picks up their answer. Not
+/// one that carries a `request` (a confirmation: `wait` collects it; asking
+/// again would send the statement again).
 pub(crate) fn needs_dialog(v: &Value) -> bool {
     v.get("status").and_then(Value::as_str) == Some("needs_user")
         && v.get("request").is_none()
-        && matches!(v.get("needs").and_then(Value::as_str), Some("agent_mode" | "allow_client" | "dialog_open"))
+        && matches!(v.get("needs").and_then(Value::as_str), Some("allow_client" | "dialog_open"))
 }
 
-/// An answer saying the step still waits for the user (open_terminal
-/// waiting for agent mode, a request left pending): never done.
+/// An answer saying the step still waits for the user (a request left
+/// pending): never done.
 pub(crate) fn waits_for_user(v: &Value) -> bool {
     matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting")) || v.get("pending") == Some(&json!(true))
 }

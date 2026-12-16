@@ -1,8 +1,8 @@
 //! The agent and the user in one file (phase 9b, docs/PHASE9.md, boards
 //! "The agent opens a file" and "Editing a file together"): `open_file`
 //! opens (or creates) a `.sql` file in the connection's Jnana folder, in a
-//! query tab in front with the agent's strip; `read_file` reads any file on
-//! a connection in agent mode, unsaved text included; `edit_file` replaces
+//! query tab in front with the agent's strip; `read_file` reads any open
+//! file, the user's too, unsaved text included; `edit_file` replaces
 //! lines through the editor (one ⌘Z undoes it, the user's cursor stays);
 //! `save_file` saves; `run_file` runs the file or one statement as the
 //! user's ⌘⇧↵ would (its writes ask on the card; not on a read-only
@@ -361,7 +361,7 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
     })
 }
 
-/// A file the agent may read: its own, or any on a connection in agent mode.
+/// A file the agent may read: its own, or any the user has open (board AN).
 pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, AgentError> {
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(still_opening)?;
     cx.update(|cx| {
@@ -370,7 +370,7 @@ pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut
         let mine = Hub::global(cx).read(cx).files(client);
         tabs.retain(|q| !mine.contains(q));
         tabs.extend(mine);
-        pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no file you may read by that id, path or title: yours, or one open on a connection in agent mode"))
+        pick(client, tabs, args, cx).ok_or_else(|| err(Code::NoFile, "no open file by that id, path or title (see list_tabs; the user may have closed it)"))
     })
 }
 
@@ -1175,9 +1175,6 @@ fn save_answer(step: u32, saved: bool, error: Option<String>, path: Option<Strin
 /// ⌘⇧↵; not on a read-only connection.
 async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
-    if let Some(answer) = super::tools::gate_tab(client, &file, args, t, cx).await? {
-        return Ok(answer);
-    }
     let reason = str_arg(args, "reason").ok_or_else(|| bad_args("reason", "\"reason\" is required: one sentence the user reads in Activity"))?.to_string();
     // The connection waits for the macOS keychain: nothing can run, so no
     // card is shown and the answer says so at once, as run does (live
@@ -2143,7 +2140,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "read_file",
-            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any open on a connection in agent mode (the user's). queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
+            "description": "A file's text with 1-based line numbers, unsaved changes included: one you opened, or any the user has open. queries lists each statement with its line and name (its -- jnana: comment; label is Query N for one without a name).",
             "inputSchema": { "type": "object", "properties": {
                 "file": file,
                 "since_version": { "type": "string", "description": "A version from an earlier read_file or edit_file: changed_since says whether the text changed since then (default: since your last read or edit of this file). Every answer has the text's version; user_typing is true while the user's cursor is in the editor and the text moved since you last saw it." },

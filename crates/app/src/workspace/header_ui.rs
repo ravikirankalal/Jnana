@@ -590,7 +590,7 @@ impl Workspace {
         // line 2 leaves the agent and Release… to it (its title and ⋯).
         let agent_panel_open = self.is_sidebar_visible()
             && self.shown_sidebar_view(cx) == super::SidebarView::Agent
-            && crate::agent_mode::AgentMode::is_on(id, cx);
+            && super::agent_ui::agent_page_here(id, cx);
         let hold = crate::agents::hold_of(id, cx).filter(|_| !agent_panel_open);
         let mut first: AnyElement = div().into_any_element();
         // Board LN: a wait leads the line, then your transaction, then the

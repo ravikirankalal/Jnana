@@ -1,4 +1,4 @@
-//! What the agent did on each connection in agent mode (phase 9,
+//! What the agent did on each connection (phase 9,
 //! docs/PHASE9.md decision 3): its numbered steps, the user's own runs in
 //! the same terminals, and the agent's state. Only the
 //! record: the Agent page draws it, the agents' tools and the workspace
@@ -73,15 +73,14 @@ pub struct Entry {
     pub code_step: Option<(String, u32)>,
 }
 
-/// The tag of a presence line: agent mode on or off, an agent connected,
-/// stopped or left.
+/// The tag of a presence line: an agent connected, stopped or left.
 pub const PRESENCE: &str = "presence";
 /// The tag of an agent's reads of one place, folded into one line.
 pub const READ: &str = "read";
 
 impl Entry {
     /// A presence line by `by` (and `actor`, an agent's): `title` names
-    /// the actor first ("You turned agent mode on", "Claude Code left");
+    /// the actor first ("Claude Code connected", "Claude Code left");
     /// `stamp` says why, when it isn't the user's doing.
     pub fn presence(by: RunBy, actor: Option<&str>, title: String, stamp: &str) -> Entry {
         Entry { by, actor: actor.map(str::to_string), title, reason: stamp.to_string(), tag: Some(PRESENCE.into()), ..Entry::default() }
@@ -183,6 +182,20 @@ impl AgentSteps {
         cx.notify();
     }
 
+    /// Whether an agent touched `connection` this run (any record there):
+    /// its Agent page is shown there by default (board AN: no agent mode).
+    pub fn has(&self, connection: Uuid) -> bool {
+        self.by_connection.contains_key(&connection)
+    }
+
+    /// Opens `connection`'s record with nothing in it yet (headless tests:
+    /// the Agent page as if an agent had come).
+    #[doc(hidden)]
+    pub fn touch(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        self.conn(connection);
+        cx.notify();
+    }
+
     pub fn agent(&self, connection: Uuid) -> Option<&str> {
         self.by_connection.get(&connection).map(|c| c.agent.as_str()).filter(|n| !n.is_empty())
     }
@@ -269,7 +282,7 @@ impl AgentSteps {
         self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} connected"), ""), cx);
     }
 
-    /// Agent mode went off: the agent there "stopped", when it was there.
+    /// The agent was stopped there: it "stopped", when it was there.
     pub fn stopped(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         if !std::mem::take(&mut c.present) {
@@ -488,7 +501,7 @@ impl AgentSteps {
             .or_else(|| self.waiting_commit().map(|(id, agent)| (id, agent, true)))
     }
 
-    /// Agent mode went off, or the agent left: its state is idle.
+    /// The agent was stopped, or left: its state is idle.
     pub fn end(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         c.state = AgentState::Idle;
