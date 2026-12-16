@@ -1206,6 +1206,7 @@ impl ResultsGrid {
         let table = cx.entity().downgrade();
         let hidden = self.hidden.len();
         let name = col.name.clone();
+        // Types always show in table tabs, whatever the preference (PHASE22 #8).
         let type_name = col.type_name.to_ascii_lowercase();
         // The pad the kit gives every cell: the header draws its own.
         let pad = gpui_kit::component::Size::Small.table_cell_padding();

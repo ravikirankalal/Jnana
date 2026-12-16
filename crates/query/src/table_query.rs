@@ -1719,7 +1719,7 @@ impl ResultsControls {
                 jnana_ui::IconButton::in_bar("run-table-query", AppIcon::Run, "Run")
                     .primary()
                     .dot(self.run_pending)
-                    .tooltip(if self.run_pending { "Run table query, not yet run" } else { "Run table query" })
+                    .tooltip(if self.run_pending { "Run, not yet run" } else { "Run" })
                     .shortcut(Box::new(RunTableQuery), Some(QUERY_CONTEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
             )
