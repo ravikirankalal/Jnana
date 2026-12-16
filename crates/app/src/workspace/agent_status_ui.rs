@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
@@ -24,7 +24,13 @@ use super::{SidebarView, Workspace};
 use crate::agent_status::{HoldFacts, RAIL_SLOTS, Status, hold_line, hold_sub, rail, status, write_verbs};
 use crate::agent_steps::{AgentState, AgentSteps};
 use crate::agents::release::{Hold, Released};
-use crate::agents::wait_notify::{self, Wait};
+use crate::agents::wait_notify::{self, Wait, WaitKind};
+
+/// The tag of a "{agent} connected" macOS notification (board AN4).
+const CONNECTED_TAG: &str = "jnana-connected:";
+
+/// The id of a "{agent} connected" toast, one per agent (board AN3).
+struct ConnectedToast;
 
 /// What the Agent page and the strips show for one connection, read once.
 pub(super) struct AgentView {
@@ -78,11 +84,18 @@ fn yours_words(terminals: &[String], files: &[String]) -> String {
     }
 }
 
-/// The open transaction among the holder's tabs: where, and its words
-/// ("DELETE, 3 rows").
+/// The agent's own open transaction among the holder's tabs: where, and
+/// its words ("DELETE, 3 rows"). In a terminal only one the agent began
+/// (its BEGIN, or its write with its Autocommit off: `agent_own_txn`, the
+/// answers' opened_by "agent"); the user's transaction in the agent's
+/// terminal is the user's, not the agent's hold (Run 5 D1–D10).
 fn open_txn(hold: &Hold, cx: &App) -> Option<(String, Vec<String>, Option<u64>)> {
     let registry = ConnectionRegistry::global(cx).read(cx);
-    let terminals = hold.terminals.iter().filter_map(|t| Some((t.read(cx).title().to_string(), t.read(cx).session_key()?)));
+    let terminals = hold
+        .terminals
+        .iter()
+        .filter(|t| t.read(cx).agent_own_txn().is_some())
+        .filter_map(|t| Some((t.read(cx).title().to_string(), t.read(cx).session_key()?)));
     let files = hold.files.iter().filter_map(|f| Some((file_name(f, cx), f.read(cx).session_key(cx)?)));
     terminals.chain(files).find_map(|(at, key)| {
         let txn = registry.txn(key)?;
@@ -138,7 +151,9 @@ impl Workspace {
         if !matches!(facts.state, AgentState::WaitingOk(_) | AgentState::WaitingCommit(_) | AgentState::Waiting(_))
             && let Some(held) = self.terminals_of(connection).into_iter().find(|t| t.read(cx).holds_write())
         {
-            facts.state = AgentState::WaitingOk(format!("It waits for your Commit or Roll back in {}", held.read(cx).title()));
+            // Board LN4: it waits for a Commit, not an OK (the status bar
+            // said "your OK" here).
+            facts.state = AgentState::WaitingCommit(held.read(cx).title().to_string());
         }
         // A write or a handed statement of the agent's waits in its terminal.
         let asks = hold.as_ref().map(|h| waiting_things(h, cx)).unwrap_or_default();
@@ -220,6 +235,7 @@ impl Workspace {
                     let active = window.is_window_active();
                     this.tick_agent_status(cx);
                     this.tick_wait_notices(active, cx);
+                    this.tick_connected_news(active, window, cx);
                 });
                 if ticked.is_err() {
                     break;
@@ -254,7 +270,7 @@ impl Workspace {
                 let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
                 let (title, body) = wait_notify::ok_words(&agent, &what, w.step, dry, &conn, &place);
                 let step = w.step.map(|s| s.to_string()).unwrap_or_else(|| what.clone());
-                out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body });
+                out.push(Wait { key: format!("ok:{}:{step}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Ok, agent: Some(agent.clone()) });
             }
             if let Some(waiter) = t.commit_waiter().map(|a| a.to_string()).or_else(|| t.holds_write().then(|| agent.clone())) {
                 let writes = t.session_key().and_then(|k| registry.txn(k)).filter(|x| !x.uncounted()).map(|x| x.writes.to_vec().len());
@@ -263,20 +279,17 @@ impl Workspace {
                     let s = s.read(cx);
                     s.entries(connection).iter().rposition(|e| e.title == crate::agent_log::WAITS_FOR_COMMIT && e.outcome.is_none())
                 });
-                out.push(Wait { key: format!("commit:{}@{since}", tab.entity_id()), connection, entry, title, body });
+                out.push(Wait { key: format!("commit:{}@{since}", tab.entity_id()), connection, entry, title, body, kind: WaitKind::Commit, agent: Some(crate::agents::shown_name(Some(connection), &waiter, cx)) });
             }
         }
-        if let Some(asks) = cx.try_global::<crate::agents::turn_on::Asks>() {
+        // Board AN: the first connect's question is the only dialog an agent
+        // waits on (no agent mode).
+        if let Some(asks) = cx.try_global::<crate::agents::asks::Asks>() {
             for key in asks.asking() {
-                if let Some(id) = key.strip_prefix("agent_mode:").and_then(|id| Uuid::parse_str(id).ok()) {
-                    let conn = registry.profile(id).map(|p| p.display_name()).unwrap_or_default();
-                    let agent = connected_agent(id, cx).unwrap_or_else(|| "An agent".to_string());
-                    let (title, body) = wait_notify::agent_mode_words(&agent, &conn);
-                    out.push(Wait { key: key.to_string(), connection: id, entry: None, title, body });
-                } else if let Some(rest) = key.strip_prefix("client:") {
+                if let Some(rest) = key.strip_prefix("client:") {
                     let client = rest.split('\n').next().unwrap_or_default();
                     let (title, body) = wait_notify::client_words(client);
-                    out.push(Wait { key: key.replace('\n', " "), connection: Uuid::nil(), entry: None, title, body });
+                    out.push(Wait { key: key.replace('\n', " "), connection: Uuid::nil(), entry: None, title, body, kind: WaitKind::Dialog, agent: None });
                 }
             }
         }
@@ -298,10 +311,44 @@ impl Workspace {
         }
     }
 
+    /// Board AN3/AN4: each connect of an allowed agent, told once: the kit
+    /// toast "{agent} connected" while Jnana is in front, else the macOS
+    /// notification (under Notify me when an agent waits). A click opens
+    /// the Agent panel.
+    pub(super) fn tick_connected_news(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let news = cx.default_global::<crate::agents::ConnectedNews>().take();
+        for agent in news {
+            // Activity's "{agent} connected" comes when it arrives on a
+            // connection (AgentSteps::arrive), where it works.
+            let line = crate::agents::connected_line(&agent);
+            if active {
+                let ws = cx.entity().downgrade();
+                let note = gpui_kit::component::notification::Notification::new()
+                    .id1::<ConnectedToast>(gpui_kit::SharedString::from(agent.clone()))
+                    .icon(Icon::new(AppIcon::Agent))
+                    .title(gpui_kit::SharedString::from(line))
+                    .placement(gpui_kit::Anchor::BottomRight)
+                    .on_click(move |_, window, cx| {
+                        _ = ws.update(cx, |this, cx| this.open_agent_activity(window, cx));
+                    });
+                window.push_notification(note, cx);
+            } else if AppPrefs::global(cx).prefs().agents.notify_waits {
+                let tag = format!("{CONNECTED_TAG}{agent}");
+                let (title, body) = wait_notify::connected_words(&agent);
+                cx.show_system_notification(gpui_kit::SystemNotification { tag: tag.into(), title: title.into(), body: body.into(), actions: Vec::new() });
+            }
+        }
+    }
+
     /// A wait notification clicked: the Agent panel with its step
     /// selected, its terminal in front and its block flashed; a dialog's
     /// brings Jnana forward, where the dialog is.
     fn answer_wait_notice(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Board AN4: "{agent} connected" brings Jnana forward at the Agent panel.
+        if tag.starts_with(CONNECTED_TAG) {
+            self.open_agent_activity(window, cx);
+            return;
+        }
         let Some(wait) = self.wait_notices.wait_of(tag).cloned() else { return };
         if wait.connection.is_nil() || self.conns.get(wait.connection).is_none() {
             return;
@@ -661,13 +708,16 @@ impl Workspace {
     /// What the agent may run here without asking (canvas AllowChip): one
     /// item per kind, checked when allowed (with since when), else "asks
     /// each time"; Preferences › Agents…; Revoke takes back every Always
-    /// allow of this agent here. None when nothing is allowed (never on
-    /// Production: the stored check says no there).
+    /// allow of this agent (Jnana-wide, board AC). None when nothing is
+    /// allowed, and on a read-only connection, which refuses writes anyway.
     fn allow_chip(&self, connection: Uuid, agent: &str, cx: &mut Context<Self>) -> Option<AllowChip> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned()?;
+        if profile.read_only {
+            return None;
+        }
         let prefs = AppPrefs::global(cx).prefs().agents.clone();
         let since: Vec<(jnana_db::AllowKind, Option<String>)> =
-            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, &profile, k).map(crate::agents::tools::since_clock))).collect();
+            jnana_db::AllowKind::ALL.into_iter().map(|k| (k, prefs.allowed(agent, k).map(crate::agents::tools::since_clock))).collect();
         let on: Vec<&str> = since.iter().filter(|(_, at)| at.is_some()).map(|(k, _)| k.word()).collect();
         if on.is_empty() {
             return None;
@@ -680,12 +730,12 @@ impl Workspace {
             };
             let (who, was) = (agent.to_string(), at.is_some());
             chip = chip.item(format!("{} without asking", capital(kind.word())), detail, was, move |_, cx| {
-                crate::agents::allow::set_agent_kind(&who, connection, kind, !was, cx);
+                crate::agents::allow::set_agent_kind(&who, Some(connection), kind, !was, cx);
             });
         }
         let who = agent.to_string();
         Some(chip.on_preferences(|window, cx| crate::preferences::open_agent_preferences(window, cx)).on_revoke(move |_, _, cx| {
-            crate::agents::allow::take_back_agent(&who, connection, cx);
+            crate::agents::allow::take_back_agent(&who, Some(connection), cx);
         }))
     }
 }
@@ -761,14 +811,6 @@ pub(super) fn pill_words(ws: &Workspace, cx: &App) -> Option<(String, AgentTone)
         return Some((format!("{agent} · {}", jnana_terminal::prompt::running(elapsed)), tone));
     }
     (!view.status.pill.is_empty()).then_some((view.status.pill, tone))
-}
-
-/// "Confirm commits · your commits always allowed" (the coordinator's
-/// decision): in a plain terminal or query tab, when the user's own
-/// commits are always allowed on this connection. Never on Production.
-pub(super) fn your_commits_allowed(connection: Uuid, cx: &App) -> bool {
-    let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned() else { return false };
-    AppPrefs::global(cx).prefs().agents.you_allowed(&profile, jnana_db::YourAllow::Commits).is_some()
 }
 
 #[cfg(test)]

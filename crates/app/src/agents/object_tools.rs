@@ -238,7 +238,7 @@ async fn explain(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 }
 
 /// The statement inside a transaction that is rolled back: what it would
-/// change, with nothing changed. Needs read and write access. With a
+/// change, with nothing changed. Not on a read-only connection. With a
 /// transaction open (14e) it runs under a savepoint instead, and what a
 /// savepoint can't undo is refused (`transaction_open`).
 async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -250,18 +250,13 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     });
     let (name, by) = super::names::fill_one(args, &sql, engine)?;
     if read_only {
-        return Err(err(Code::ReadOnly, "your access here is read only, so even a dry run's write is refused; use explain, or ask_to_run so the user runs it"));
+        return Err(err(Code::ReadOnly, "this connection is read only, so even a dry run's write is refused; use explain (ask_to_run only if you want the user to run it)"));
     }
     if open && let Some(refusal) = in_transaction_refusal(&sql, engine) {
         return Err(refusal);
     }
     if let Some(refusal) = procedural_refusal(&sql, engine) {
         return Err(refusal);
-    }
-    // Phase 14: the agent mode gate first, so its answer comes back as is.
-    let connection = cx.update(|cx| tab.read(cx).connection());
-    if let Some(answer) = super::tools::gate(client, connection, args, t, cx).await? {
-        return Ok(answer);
     }
     let (input, added) = dry_run_input(engine, &sql, open);
     let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
@@ -393,7 +388,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "dry_run",
-            "description": "Runs one write and undoes it, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. Outside a transaction it runs inside BEGIN and ROLLBACK; while the terminal has a transaction open, under the savepoint jnana_dry (ROLLBACK TO SAVEPOINT, and RELEASE where the engine has it), so the open transaction keeps its earlier writes and loses nothing of the dry run. A statement a savepoint can't undo is refused there with transaction_open: DDL that commits implicitly (Oracle, MySQL), COMMIT, ROLLBACK or SAVEPOINT, and on PostgreSQL VACUUM and the like. name is the write's name, as for run (optional: Jnana names it when you leave it out); the real run takes the same name. Needs read and write access. Returns the block like run.",
+            "description": "Runs one write and undoes it, in your terminal: the user sees what it would change (rows affected, RETURNING output), and nothing changes. Outside a transaction it runs inside BEGIN and ROLLBACK; while the terminal has a transaction open, under the savepoint jnana_dry (ROLLBACK TO SAVEPOINT, and RELEASE where the engine has it), so the open transaction keeps its earlier writes and loses nothing of the dry run. A statement a savepoint can't undo is refused there with transaction_open: DDL that commits implicitly (Oracle, MySQL), COMMIT, ROLLBACK or SAVEPOINT, and on PostgreSQL VACUUM and the like. name is the write's name, as for run (optional: Jnana names it when you leave it out); the real run takes the same name. Refused on a read-only connection. Returns the block like run.",
             "inputSchema": { "type": "object", "properties": {
                 "sql": { "type": "string" }, "name": super::names::schema(), "terminal": terminal, "reason": reason,
             }, "required": ["sql"] },

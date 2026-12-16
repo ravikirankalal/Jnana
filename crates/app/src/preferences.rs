@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
+use gpui_kit::base::TestSupportExt as _;
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,7 +67,23 @@ struct PreferencesView {
     history: Entity<history::HistoryPane>,
     /// Preferences › Terminal (phase 6, decision 14).
     terminal: Entity<terminal::TerminalPane>,
+    /// The dialog's own focus: where the keyboard stays when a focused
+    /// field goes away (switching section), so it never falls to the tab
+    /// behind (the user, 15 Dec).
+    focus: gpui_kit::FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The Preferences open last; it is open while its view lives (the dialog
+/// holds it).
+struct PreferencesOpen(gpui_kit::WeakEntity<PreferencesView>);
+
+impl gpui_kit::Global for PreferencesOpen {}
+
+/// Preferences is open (the user's rule: no agent action starts until it
+/// closes).
+pub(crate) fn preferences_open(cx: &App) -> bool {
+    cx.try_global::<PreferencesOpen>().is_some_and(|p| p.0.upgrade().is_some())
 }
 
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
@@ -104,6 +121,8 @@ fn open_at(section: Section, window: &mut Window, cx: &mut App) -> Entity<Prefer
         view.section = section;
         view
     });
+    // While it is open no agent action starts (Workspace::user_is_deciding).
+    cx.set_global(PreferencesOpen(view.downgrade()));
     let dialog_view = view.clone();
     // 940×712 as the phase 6 and 7 canvases draw it (Terminal's four-column
     // table needs the width), at Jnana's 15px rem, centred on the scrim; a
@@ -154,7 +173,7 @@ impl PreferencesView {
         ];
         let history = cx.new(|cx| history::HistoryPane::new(window, cx));
         let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
-        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, _subscriptions: subscriptions }
+        Self { section: Section::Shortcuts, row_limit, font_size, agent_terminals, history, terminal, focus: cx.focus_handle(), _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -182,8 +201,13 @@ impl PreferencesView {
                     .text_sm()
                     .selected(self.section == section)
                     .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.section = section;
+                        // Run 6: the dialog takes the keyboard now, before
+                        // the focused field of the old section goes away, so
+                        // no frame is left with nothing (or the editor
+                        // behind) focused and a key typed at once stays here.
+                        this.focus.focus(window, cx);
                         cx.notify();
                     }))
             }))
@@ -214,7 +238,7 @@ impl PreferencesView {
                             .description(
                                 "Jnana stops fetching here and asks the server to cancel the rest, so a big SELECT never floods memory.",
                             )
-                            .child(div().w(rems(10.)).child(NumberInput::new(&self.row_limit))),
+                            .child(div().id("pref-row-limit").test_support().w(rems(10.)).child(NumberInput::new(&self.row_limit))),
                     )
                     .child(
                         Field::new().label("Appearance").child(
@@ -546,7 +570,19 @@ impl Render for PreferencesView {
         };
         // 712 px tall as drawn, less in a short window.
         let height = rems(47.5).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.85);
+        // A focused field that went away (another section) leaves nothing
+        // focused: the dialog keeps the keyboard.
+        if window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                if window.focused(cx).is_none() {
+                    focus.focus(window, cx);
+                }
+            });
+        }
         h_flex()
+            .id("preferences-view")
+            .track_focus(&self.focus)
             .items_stretch()
             .h(height)
             .child(self.render_nav(cx))

@@ -45,6 +45,10 @@ const COMPONENTS: &[(&str, &[&str])] = &[
     ("AnswerFacts::new", &["caption", "on_copy"]),
     ("LineDiff::new", &["more", "on_open"]),
     ("NumberSetting::new", &["note", "range", "default_value", "on_change", "error"]),
+    // Board AC: the settings row system.
+    ("SettingRow::new", &["hint", "hint_tone", "info", "control", "below"]),
+    ("SettingGroup::new", &["title", "lead", "head", "row", "foot"]),
+    ("InfoMark::new", &[]),
     (
         "AgentDetails::new",
         &["trigger", "program", "folder", "purpose", "started", "session", "holds", "renaming", "rename_error", "on_renaming", "on_rename"],

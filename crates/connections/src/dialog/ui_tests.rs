@@ -252,7 +252,7 @@ fn the_environment_follows_the_host_until_chosen(cx: &mut TestAppContext) {
     typed(cx, window, &view, |d| &d.inputs.database, "shop");
     view.read_with(cx, |d, cx| {
         assert_eq!(d.profile.environment, Some(Environment::Production));
-        assert!(d.profile.confirm_commits);
+        assert!(d.profile.confirms_commits(), "Production always confirms");
         assert_eq!(d.profile.reconnect, ReconnectMode::Manual, "Production starts on Manual (D9)");
         assert_eq!(d.name_placeholder(cx), "shop on db.prod.internal");
     });
@@ -361,7 +361,7 @@ fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
                 return None;
             }
             // Scroll over a control on the page that is in view.
-            ["confirm-commits", "agent-access", "keep-results", "statement-timeout", "row-limit"].into_iter().find(|id| shown(id))
+            ["keep-results", "statement-timeout", "row-limit"].into_iter().find(|id| shown(id))
         });
         let Some(over) = over else { break };
         let step = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(60.)));
@@ -435,42 +435,114 @@ fn the_connections_page_shows_its_hint_and_applies_at_once(cx: &mut TestAppConte
     });
 }
 
-/// P0: editing a connection, changing Agents and pressing Save keeps the
-/// agents' access (it used to be lost: only Connect's finish saved it);
-/// "As its environment" removes the connection's own entry.
+/// 16 Dec (the user): agents' access is the same on every connection, so
+/// the dialog has no Agents field, on Production too.
 #[gpui_kit::test]
-fn save_on_edit_keeps_the_agents_access(cx: &mut TestAppContext) {
+fn the_dialog_has_no_agent_access_field(cx: &mut TestAppContext) {
     let window = setup(cx);
     let mut p = ConnectionProfile::new(Engine::Postgres);
     p.name = "Local Postgres".into();
     p.host = "localhost".into();
     p.database = "shop".into();
     p.user = "postgres".into();
-    p.environment = Some(jnana_db::Environment::Staging);
+    p.environment = Some(jnana_db::Environment::Production);
     let saved = p.clone();
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
-    let own = |cx: &mut TestAppContext| cx.update(|cx| jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&p.id).copied());
-
-    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
+    let _view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
     cx.run_until_parked();
-    act(cx, window, |window, cx| {
-        view.update(cx, |d, cx| {
-            d.agent_access = Some(jnana_db::AgentAccess::AskWrites);
-            d.save_edit(window, cx);
-        })
-    });
-    assert_eq!(own(cx), Some(jnana_db::AgentAccess::AskWrites), "Save keeps Agents › Ask before writes");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-access").is_none(), "no Agents field");
+    })
+    .unwrap();
+}
 
-    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, None), window, cx)).unwrap();
+/// Board AC: Confirm commits is the Autocommit tick, not a dialog setting:
+/// the user unticks Autocommit in a terminal while Edit is open, and Save
+/// keeps that tick as stored.
+#[gpui_kit::test]
+fn saving_an_edit_keeps_the_stored_autocommit_tick(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Staging Postgres".into();
+    p.host = "db.internal".into();
+    p.database = "shop".into();
+    p.confirm_commits = false;
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |d, _| d.agent_access), Some(jnana_db::AgentAccess::AskWrites), "the dialog opens with it");
-    act(cx, window, |window, cx| {
-        view.update(cx, |d, cx| {
-            d.agent_access = None;
-            d.save_edit(window, cx);
-        })
+    // The terminal's Autocommit tick, unticked meanwhile.
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(p.id, true, cx)));
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_edit(window, cx)));
+    let stored = cx.update(|cx| ProfileStore::global(cx).read(cx).profile(p.id).map(|p| p.confirm_commits));
+    assert_eq!(stored, Some(true), "Save didn't write the dialog's stale copy over the tick");
+}
+
+/// Run 7: Autocommit unticked (Confirm commits) and nothing touched in
+/// between: Save keeps it unticked; the user ticking Autocommit while Edit
+/// is open makes Save keep that instead.
+#[gpui_kit::test]
+fn saving_an_edit_leaves_confirm_commits_as_the_tick_says(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Shop".into();
+    p.host = "127.0.0.1".into();
+    p.database = "shop".into();
+    p.confirm_commits = true;
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let stored = |cx: &mut TestAppContext| cx.update(|cx| ProfileStore::global(cx).read(cx).profile(p.id).map(|p| p.confirm_commits));
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_edit(window, cx)));
+    assert_eq!(stored(cx), Some(true), "Save never unticks Confirm commits by itself");
+    // Autocommit ticked in a terminal while Edit is open: that is kept.
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.set_confirm_commits(p.id, false, cx)));
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.save_edit(window, cx)));
+    assert_eq!(stored(cx), Some(false), "the user's tick, as it was at Save");
+}
+
+/// Board AC: the Safety page is one group of the connection's own
+/// settings, in order: Read-only, Reconnect, Row limit, Statement timeout,
+/// Keep results. No agent settings, no Confirm commits (commits follow the
+/// Autocommit tick); Production says its Reconnect default in the hint.
+#[gpui_kit::test]
+fn the_safety_page_is_one_group_without_agents_or_confirm_commits(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "Prod Postgres".into();
+    p.host = "db.internal".into();
+    p.database = "shop".into();
+    p.environment = Some(jnana_db::Environment::Production);
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let _view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    look(cx, window, |window, _| {
+        assert!(window.try_find("safety-group").is_some(), "one group");
+        let rows = [
+            ("safety-read-only", "Read-only"),
+            ("safety-reconnect", "Reconnect after a lost session"),
+            ("safety-row-limit", "Row limit"),
+            ("safety-timeout", "Statement timeout"),
+            ("safety-keep-results", "Keep results"),
+        ];
+        let mut tops = Vec::new();
+        for (id, label) in rows {
+            let row = window.find(id);
+            assert_eq!(row.label(), Some(label), "{id}");
+            tops.push(row.bounds().top());
+        }
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "in order: {tops:?}");
+        for gone in ["confirm-commits", "agent-access"] {
+            assert!(window.try_find(gone).is_none(), "{gone} is gone");
+        }
+        assert!(window.try_find("safety-reconnect-info").is_some(), "Reconnect's ⓘ holds its sentences");
+        assert!(window.try_find("safety-keep-results-info").is_some());
     });
-    assert_eq!(own(cx), None, "As its environment removes the connection's own entry");
 }
 
 /// Types `text` into one of the form's fields.

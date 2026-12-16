@@ -56,8 +56,13 @@ pub struct ConnectionProfile {
     /// Refuse statements that write, and open the session read-only where the
     /// engine supports it.
     pub read_only: bool,
-    /// Runs with writes stay in a transaction until Commit or Roll back.
-    /// Production connections always confirm (see [`ConnectionProfile::confirms_commits`]).
+    /// Runs with writes stay in a transaction until Commit or Roll back:
+    /// the Autocommit tick unticked (board AC). No longer a setting in the
+    /// connection dialog; the terminal's and editor's Autocommit tick sets
+    /// it and it is kept so the tick reopens as the user left it. Older
+    /// profiles that set Confirm commits in the dialog open unticked.
+    /// Production has no tick and always confirms (see
+    /// [`ConnectionProfile::confirms_commits`], [`ConnectionProfile::autocommit_tick`]).
     pub confirm_commits: bool,
     /// Per-connection row limit; `None` uses the app preference.
     pub row_limit: Option<usize>,
@@ -663,6 +668,13 @@ impl ConnectionProfile {
         self.confirm_commits || self.environment == Some(Environment::Production)
     }
 
+    /// The Autocommit tick a terminal or editor opens with: ticked
+    /// (`Some(true)`) unless the user unticked it ([`Self::confirm_commits`]);
+    /// `None` on Production, which has no tick and always confirms.
+    pub fn autocommit_tick(&self) -> Option<bool> {
+        (self.environment != Some(Environment::Production)).then_some(!self.confirm_commits)
+    }
+
     /// Query connections this connection's pool may hold: `max_sessions`,
     /// clamped to [`MAX_SESSIONS_RANGE`], for every connection.
     pub fn session_limit(&self) -> u8 {
@@ -891,6 +903,21 @@ mod opt_millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Board AC: commits follow the Autocommit tick; Production has none.
+    #[test]
+    fn the_autocommit_tick_follows_confirm_commits_and_production_has_none() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        assert_eq!(p.autocommit_tick(), Some(true), "ticked by default");
+        p.confirm_commits = true;
+        assert_eq!(p.autocommit_tick(), Some(false), "unticked, as left (or an older dialog setting)");
+        p.environment = Some(Environment::Production);
+        assert_eq!(p.autocommit_tick(), None);
+        p.confirm_commits = false;
+        assert!(p.confirms_commits(), "Production always confirms");
+        let old: ConnectionProfile = serde_json::from_str(r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","engine":"MySql","confirm_commits":true}"#).unwrap();
+        assert_eq!(old.autocommit_tick(), Some(false));
+    }
 
     #[test]
     fn max_sessions_defaults_and_clamps() {

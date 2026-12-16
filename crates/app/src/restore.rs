@@ -241,6 +241,11 @@ fn tab_lines(out: &mut String, c: &SavedConnection) {
                     let name = last_agent.as_ref().map(|a| escape(&a.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "-".into());
                     let session = last_agent.as_ref().and_then(|a| a.session.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into());
                     out.push_str(&format!("\t{writes}\t{name}\t{session}"));
+                    // Run 6: its registered name ("Qa21Bot"), so the restored
+                    // terminal says who it was; older files have none.
+                    if let Some(display) = last_agent.as_ref().and_then(|a| a.display.as_deref()).filter(|d| !d.is_empty()) {
+                        out.push_str(&format!("\t{}", escape(display)));
+                    }
                 }
                 out.push('\n');
             }
@@ -405,7 +410,8 @@ fn parse_tab(kind: &str, value: &str) -> Option<SavedTab> {
             let open_writes = opt(fields.next()).and_then(|w| w.parse().ok());
             let name = opt(fields.next()).map(unescape);
             let session = opt(fields.next()).map(str::to_string);
-            let last_agent = name.map(|name| LastAgent { name, session });
+            let display = opt(fields.next()).map(unescape);
+            let last_agent = name.map(|name| LastAgent { name, session, display });
             SavedTab::Terminal { id, last_agent, open_writes }
         }
         "history" => {
@@ -684,7 +690,7 @@ mod tests {
         let (open, closed) = (Uuid::new_v4(), Uuid::new_v4());
         let agent_terminal = SavedTab::Terminal {
             id: Uuid::new_v4(),
-            last_agent: Some(LastAgent { name: "Claude\tCode".into(), session: Some("as_7f3k".into()) }),
+            last_agent: Some(LastAgent { name: "Claude\tCode".into(), session: Some("as_7f3k".into()), display: Some("Qa\t21Bot".into()) }),
             open_writes: Some(2),
         };
         let file = SessionFile {

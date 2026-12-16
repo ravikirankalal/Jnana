@@ -369,7 +369,15 @@ impl RenderOnce for AnswerFacts {
         // Verbatim: the answer as the agent got it, never drawn.
         let exact = self.answer.to_string();
         let on_copy = self.on_copy;
-        let facts = AnswerText::facts(&self.answer).into_iter().fold(FactList::new(format!("{}-facts", self.id)), |list, f| match f.look {
+        // B2 (Run 7): "by: agent" names the agent by its registered name.
+        let agent = self.agent.clone();
+        let named = move |mut f: Fact| {
+            if f.label == "By" && f.value == "The agent" && !agent.is_empty() {
+                f.value = agent.to_string();
+            }
+            f
+        };
+        let facts = AnswerText::facts(&self.answer).into_iter().map(named).fold(FactList::new(format!("{}-facts", self.id)), |list, f| match f.look {
             FactLook::Plain => list.fact(f.label, f.value),
             FactLook::Toned(tone) => list.fact_tone(f.label, f.value, tone),
             FactLook::Mono => list.fact_mono(f.label, f.value),

@@ -1,4 +1,4 @@
-//! What the agent did on each connection in agent mode (phase 9,
+//! What the agent did on each connection (phase 9,
 //! docs/PHASE9.md decision 3): its numbered steps, the user's own runs in
 //! the same terminals, and the agent's state. Only the
 //! record: the Agent page draws it, the agents' tools and the workspace
@@ -71,17 +71,20 @@ pub struct Entry {
     /// (a read: "Read Terminal 5"): its run ("c135") and its number there,
     /// so it sits under that run's head (QA build 5).
     pub code_step: Option<(String, u32)>,
+    /// How long the user was asked before it ended with no answer: the
+    /// card's wait, or ask_to_run's wait_ms (5 minutes by default). The
+    /// detail says this real time.
+    pub waited: Option<std::time::Duration>,
 }
 
-/// The tag of a presence line: agent mode on or off, an agent connected,
-/// stopped or left.
+/// The tag of a presence line: an agent connected, stopped or left.
 pub const PRESENCE: &str = "presence";
 /// The tag of an agent's reads of one place, folded into one line.
 pub const READ: &str = "read";
 
 impl Entry {
     /// A presence line by `by` (and `actor`, an agent's): `title` names
-    /// the actor first ("You turned agent mode on", "Claude Code left");
+    /// the actor first ("Claude Code connected", "Claude Code left");
     /// `stamp` says why, when it isn't the user's doing.
     pub fn presence(by: RunBy, actor: Option<&str>, title: String, stamp: &str) -> Entry {
         Entry { by, actor: actor.map(str::to_string), title, reason: stamp.to_string(), tag: Some(PRESENCE.into()), ..Entry::default() }
@@ -183,6 +186,20 @@ impl AgentSteps {
         cx.notify();
     }
 
+    /// Whether an agent touched `connection` this run (any record there):
+    /// its Agent page is shown there by default (board AN: no agent mode).
+    pub fn has(&self, connection: Uuid) -> bool {
+        self.by_connection.contains_key(&connection)
+    }
+
+    /// Opens `connection`'s record with nothing in it yet (headless tests:
+    /// the Agent page as if an agent had come).
+    #[doc(hidden)]
+    pub fn touch(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        self.conn(connection);
+        cx.notify();
+    }
+
     pub fn agent(&self, connection: Uuid) -> Option<&str> {
         self.by_connection.get(&connection).map(|c| c.agent.as_str()).filter(|n| !n.is_empty())
     }
@@ -269,7 +286,7 @@ impl AgentSteps {
         self.push(connection, Entry::presence(RunBy::Agent, Some(&agent), format!("{agent} connected"), ""), cx);
     }
 
-    /// Agent mode went off: the agent there "stopped", when it was there.
+    /// The agent was stopped there: it "stopped", when it was there.
     pub fn stopped(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         if !std::mem::take(&mut c.present) {
@@ -472,7 +489,23 @@ impl AgentSteps {
         })
     }
 
-    /// Agent mode went off, or the agent left: its state is idle.
+    /// The wait the status bar names (Run 6, LN7): the `front`
+    /// connection's first, as header line 2 does; else an OK anywhere, else
+    /// a Commit anywhere. `(connection, agent, commit)`: `commit` is a
+    /// wait for the user's Commit or Roll back, else for their OK.
+    pub fn wait_first(&self, front: Option<Uuid>) -> Option<(Uuid, String, bool)> {
+        let of = |id: &Uuid, c: &Connection| match &c.state {
+            AgentState::WaitingOk(_) => Some((*id, c.agent.clone(), false)),
+            AgentState::WaitingCommit(_) => Some((*id, c.agent.clone(), true)),
+            _ => None,
+        };
+        front
+            .and_then(|f| self.by_connection.get(&f).and_then(|c| of(&f, c)))
+            .or_else(|| self.waiting_ok().map(|(id, agent, _)| (id, agent, false)))
+            .or_else(|| self.waiting_commit().map(|(id, agent)| (id, agent, true)))
+    }
+
+    /// The agent was stopped, or left: its state is idle.
     pub fn end(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
         c.state = AgentState::Idle;
@@ -507,6 +540,30 @@ fn answered_end(outcome: &str) -> Option<crate::agents::code::run::StepEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run 6 (LN7): Shop waits for the user's Commit and Orcl for an OK.
+    /// The status bar names the front connection's wait first, whichever
+    /// kind; with nothing waiting in front, an OK anywhere comes first.
+    #[gpui_kit::test]
+    fn the_front_connections_wait_comes_first(cx: &mut gpui_kit::TestAppContext) {
+        let (shop, orcl, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let steps = cx.update(AgentSteps::global);
+        steps.update(cx, |s, cx| {
+            s.set_agent(shop, "Qa21Bot", cx);
+            s.set_agent(orcl, "Qa22Bot", cx);
+            s.set_state(shop, AgentState::WaitingCommit("Terminal 1".into()), cx);
+            s.set_state(orcl, AgentState::WaitingOk("It wants to write in Terminal 1".into()), cx);
+            assert_eq!(s.wait_first(Some(shop)), Some((shop, "Qa21Bot".to_string(), true)), "Shop in front: its Commit");
+            assert_eq!(s.wait_first(Some(orcl)), Some((orcl, "Qa22Bot".to_string(), false)), "Orcl in front: its OK");
+            assert_eq!(s.wait_first(Some(other)), Some((orcl, "Qa22Bot".to_string(), false)), "nothing in front: an OK anywhere");
+            s.set_state(orcl, AgentState::Idle, cx);
+            assert_eq!(s.wait_first(Some(other)), Some((shop, "Qa21Bot".to_string(), true)), "then a Commit anywhere");
+        });
+        assert_eq!(
+            crate::agents::status_wait_words("Qa21Bot", "Shop", true),
+            "Qa21Bot is waiting for your Commit or Roll back on Shop"
+        );
+    }
 
     /// Canvas agent-status: a step is timed, Working is remembered after
     /// it ends (shown at least 1 s), and a new step ends "released".

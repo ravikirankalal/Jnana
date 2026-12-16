@@ -310,7 +310,7 @@ fn keep_both_keeps_the_two_and_a_copy_that_becomes_production_asks_before_commit
     let (a, b) = (saved(cx, kept).expect("the fixture stays"), saved(cx, twin).expect("the copy stays"));
     assert_eq!(a.environment, Some(jnana_db::Environment::Production), "both take the environment the sheet picked");
     assert_eq!(b.environment, Some(jnana_db::Environment::Production));
-    assert!(a.confirm_commits, "the copy that became Production asks before commits");
+    assert!(a.confirms_commits(), "the copy that became Production asks before commits (by itself, board AC)");
     assert!(cx.update(|cx| ProfileStore::global(cx).read(cx).kept_both_with(kept)).contains(&twin), "the pair is kept both");
 
     cx.update(|cx| {

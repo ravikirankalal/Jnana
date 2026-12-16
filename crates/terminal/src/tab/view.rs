@@ -281,6 +281,13 @@ fn statement_styles(sql: &str, engine: jnana_db::Engine, theme: &Theme) -> SqlSt
     let mut highlighter = SyntaxHighlighter::new("sql");
     highlighter.update(None, &rope, None);
     let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+    // QA Run 5 C8/C10: a COMMIT or ROLLBACK without its BEGIN in the same
+    // text (a joined end after Autocommit off) is a keyword too, drawn as
+    // the grammar draws one after a BEGIN.
+    let base = match theme.highlight_theme.style("keyword") {
+        Some(keyword) => highlight::overlay(&base, &highlight::txn_control_words(sql), keyword),
+        None => base,
+    };
     // Phase 18 QA T10: every double-quoted identifier in ink.
     let ink = HighlightStyle { color: Some(theme.foreground), ..Default::default() };
     let base = highlight::overlay(&base, &highlight::quoted_idents(sql, engine), ink);
@@ -299,8 +306,10 @@ impl TerminalTab {
     pub(super) fn open_copy_menu(&mut self, ix: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(block) = self.blocks.get(ix) else { return };
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let shown = (Some(block.id), Some(block.show_as));
+        let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let tab = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, window, cx));
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| copy_menu(menu, tab.clone(), ix, format, has_table, has_sql, shown, rename, window, cx));
         menu.focus_handle(cx).focus(window, cx);
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.copy_menu = None;
@@ -371,7 +380,6 @@ impl TerminalTab {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
             .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
-            // 13 Dec (the user's call): the header's Agent mode switch is gone.
             .when(production, |d| d.child(tag("Production", theme.danger, Some(jnana_ui::Tone::Danger.tint(cx)), false, theme)))
             .child(self.render_settings_button(cx))
     }
@@ -539,7 +547,7 @@ impl TerminalTab {
         let narrow = self.narrow();
         let margin = self.block_margin(ix, block, by, kinds, gate.is_some(), cx);
         // Phase 19: every write keeps a side bar at the margin's edge.
-        let (_, write_bar) = self.block_txn(ix, block, cx);
+        let (txn, write_bar) = self.block_txn(ix, block, cx);
         // Canvas P11: every block of a rolled-back transaction fades, not
         // only its writes (BEGIN, reads, the ROLLBACK itself).
         let rolled_back = block::fades(block, write_bar);
@@ -594,16 +602,50 @@ impl TerminalTab {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(StyledText::new(text).with_highlights(highlights)))
                 .into_any_element()
         }));
-        let statement = statement.w_full();
+        // C2 (the user's call): a write the session autocommitted ends with
+        // a faded comment-only line where a joined COMMIT would be: no
+        // COMMIT was sent, so only the comment shows. Not in its SQL.
+        let autocommitted = block.autocommit_note(txn, block.writes(self.engine)).map(|note| {
+            h_flex()
+                .id(("terminal-autocommit-note", block.id as usize))
+                .test_support()
+                .h(query_h)
+                .whitespace_nowrap()
+                .text_color(rule_color(theme))
+                .child(lead(lines.len()))
+                .child(note)
+        });
+        // Board AN8: a statement the agent asked you to run says so, faded,
+        // above its Autocommit line. Not in its SQL either.
+        let assisted = block.assisted_note().map(|note| {
+            h_flex()
+                .id(("terminal-assisted-note", block.id as usize))
+                .test_support()
+                .aria_label(note.clone())
+                .h(query_h)
+                .whitespace_nowrap()
+                .text_color(rule_color(theme))
+                .child(lead(lines.len()))
+                .child(note)
+        });
+        let statement = statement.children(assisted).children(autocommitted).w_full();
         let input_rows = div().w_full().font_family(theme.mono_font_family.clone()).child(statement);
         // Past 1 s a running block adds one quiet line under the query: how
         // to stop it (ER5). The motion stays in the margin: no second
         // spinner here.
         let ran_for = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-        let running = (block.mark == Mark::Running && ran_for >= STILL_RUNNING_AFTER).then(|| {
-            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().pt(rems(0.2667)), theme)
+        // Blocked by your open transaction: it says so (it isn't working,
+        // it waits for you), and how to stop it all the same.
+        let blocked = self.run_blocked(block.id);
+        let running = (block.mark == Mark::Running && (blocked || ran_for >= STILL_RUNNING_AFTER)).then(|| {
+            let words = if blocked {
+                format!("Waits for your open transaction: Commit or Roll back · {} or Esc cancels", key("⌃C", "Ctrl+C"))
+            } else {
+                format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C"))
+            };
+            meta_text(h_flex().id(("terminal-still-running", block.id as usize)).test_support().aria_label(words.clone()).pt(rems(0.2667)), theme)
                 .text_color(theme.muted_foreground)
-                .child(format!("Still running · {} or Esc cancels", key("⌃C", "Ctrl+C")))
+                .child(words)
         });
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
@@ -648,7 +690,7 @@ impl TerminalTab {
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
         let note = block.note.as_ref().map(|n| {
-            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.shown_name().to_string())).or_else(|| self.agent_display_name());
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| self.block_agent_shown(a))).or_else(|| self.agent_display_name());
             prose_text(h_flex(), theme)
                 .items_start()
                 .gap(rems(0.4))
@@ -677,6 +719,8 @@ impl TerminalTab {
         // status says it, and the result shows the count.
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
+        let menu_block = (Some(block.id), Some(block.show_as));
+        let rename = block.statements.iter().any(|s| !crate::names::is_command(s));
         let menu_tab = cx.weak_entity();
         // The selected block's bar (phase 7 board 7.2): Open in grid and ⋯,
         // the block's menu. Phase 19 (the user, live QA 13 Dec): its Copy ▾
@@ -712,7 +756,7 @@ impl TerminalTab {
                         .xsmall()
                         .icon(Icon::new(AppIcon::More))
                         .accessibility_label("More")
-                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, window, cx)),
+                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx)),
                 )
         });
         // The result surface (6, style A): the client's output on the
@@ -881,7 +925,7 @@ impl TerminalTab {
             .children(margin.map(|m| margin_column(theme).children(m)))
             .child(body)
             .children(bar)
-            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
+            .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, menu_block, rename, window, cx))
             .into_any_element()
     }
 
@@ -1121,27 +1165,10 @@ impl TerminalTab {
         let simulated = self.simulated_txn().then(|| super::TxnSummary { writes: 1, uncounted: false, rows: 1, first_write: None, pid: None, opened_at: std::time::Instant::now() });
         let txn = self.txn(cx).or(simulated)?;
         let production = self.is_production(cx);
-        // Always allow, named by whose writes the transaction holds (the
-        // agent's or yours; both always ask, so neither is offered).
-        let (agent, you) = self.txn_writers();
-        let always = super::commit_always(agent, you);
+        // No Always allow here (the user's call): an agent's commits are
+        // covered by its Always allow writes, and yours by the prompt's
+        // Autocommit checkbox.
         let mut buttons = vec![roll_back(false)];
-        if let Some(whose) = always {
-            let (label, tip) = super::commit_always_copy(whose.as_deref(), &name, production);
-            buttons.push(
-                Button::new("terminal-commit-always")
-                    .label(label)
-                    .small()
-                    .outline()
-                    .disabled(production)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.emit(TerminalEvent::AlwaysAllowCommits { agent: whose.clone() });
-                        this.end_transaction(true, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
         buttons.push(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))).into_any_element());
         // Phase 19: a standing summary. You keep running reads and writes
         // in it; one Commit commits them all.
@@ -1170,18 +1197,20 @@ impl TerminalTab {
         (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
     }
 
-    /// The prompt's Autocommit checkbox: ticked when Confirm commits is off
-    /// on this connection. Ticking it turns Confirm commits off (saved, from
-    /// the next statement); a transaction already open still waits for
-    /// Commit or Roll back, and BEGIN still opens one that is yours to end.
-    /// None on Production and while there is no profile.
-    fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The prompt's Autocommit checkbox, the one control for your commits
+    /// (board AC): ticked when the profile's `confirm_commits` is off.
+    /// Ticking it turns that off (saved, from the next statement); a
+    /// transaction already open still waits for Commit or Roll back, and
+    /// BEGIN still opens one that is yours to end. None on Production
+    /// (always confirms, no checkbox) and while there is no profile.
+    pub(super) fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
-        if self.is_production(cx) || profile.read_only {
+        if profile.read_only {
             return None;
         }
+        // db's tick: None on Production (always confirms, no checkbox).
+        let on = profile.autocommit_tick()?;
         let id = profile.id;
-        let on = !profile.confirm_commits;
         Some(
             Checkbox::new("terminal-autocommit")
                 .label("Autocommit")
@@ -1248,7 +1277,8 @@ impl TerminalTab {
         // 13 Dec (canvas Permissions, proposal B, the user's pick): the
         // Autocommit checkbox at the line's end, Confirm commits' opposite,
         // from the next statement. Never on Production (it always confirms).
-        let autocommit = self.render_autocommit(cx);
+        // While a card waits the tick moves into it (WC, AN7).
+        let autocommit = if self.card_waits() { None } else { self.render_autocommit(cx) };
         let right: Option<AnyElement> = match (right, autocommit) {
             (Some(r), Some(a)) => Some(h_flex().items_center().gap_4().child(r).child(a).into_any_element()),
             (r, a) => r.or(a),
@@ -1308,6 +1338,7 @@ impl TerminalTab {
         };
         h_flex()
             .id("terminal-prompt-line")
+            .test_support()
             .relative()
             .items_start()
             .gap_3()
@@ -1386,12 +1417,14 @@ fn failed_txn_what(write: Option<(String, u64)>) -> String {
     }
 }
 
-/// The Autocommit checkbox's tooltip.
+/// The Autocommit checkbox's tooltip. Board AC: it is the one control for
+/// your commits (Confirm commits left the connection dialog), so it names
+/// no other setting.
 fn autocommit_tip(on: bool) -> &'static str {
     if on {
-        "Each write commits as it runs. Untick to keep writes open until you Commit (Confirm commits). BEGIN still opens a transaction you end."
+        "Each write commits as it runs. Untick to keep writes open until you Commit. BEGIN still opens a transaction you end."
     } else {
-        "Writes wait for your Commit (Confirm commits). Tick to commit each write as it runs, from your next statement."
+        "Writes wait for your Commit. Tick to commit each write as it runs, from your next statement."
     }
 }
 
@@ -1502,6 +1535,10 @@ fn copy_menu(
     format: CopyFormat,
     has_table: bool,
     has_sql: bool,
+    // The block's id and how it shows: read by the caller, as the tab may
+    // be the one opening this menu (Run 8: reading it here panicked).
+    (block_id, shown_as): (Option<u64>, Option<block::ShowAs>),
+    rename: bool,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -1510,7 +1547,7 @@ fn copy_menu(
     let show_tab = tab.clone();
     let rename_tab = tab.clone();
     // A query's block can be renamed (phase 12d); commands can't.
-    let rename_id = tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).filter(|b| b.statements.iter().any(|s| !crate::names::is_command(s))).map(|b| b.id));
+    let rename_id = block_id.filter(|_| rename);
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
         .when_some(rename_id, |menu, id| {
@@ -1523,8 +1560,8 @@ fn copy_menu(
         }))
         .when(has_table, |menu| {
             let show_tab = show_tab.clone();
-            menu.submenu("Show as", window, cx, move |mut submenu, _, cx| {
-                let current = show_tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).map(|b| (b.id, b.show_as)));
+            menu.submenu("Show as", window, cx, move |mut submenu, _, _| {
+                let current = block_id.zip(shown_as);
                 for f in block::ShowAs::ALL {
                     let tab = show_tab.clone();
                     submenu = submenu.item(PopupMenuItem::new(f.label()).checked(current.is_some_and(|(_, s)| s == f)).on_click(move |_, _, cx| {
@@ -1716,7 +1753,15 @@ impl TerminalTab {
         let theme = cx.theme();
         let mut out: Vec<AnyElement> = Vec::new();
         // 17i: the registered name the block was made under ("RaviBot").
-        let name = block.agent.as_ref().map(|a| a.shown_name().to_string()).or_else(|| self.agent_display_name()).unwrap_or_else(|| "Agent".into());
+        // Run 7 (B2): the registered name, a guest's included (the block's
+        // own, else the one the app gave for its program), never the
+        // program's while a name is known.
+        let name = block
+            .agent
+            .as_ref()
+            .map(|a| self.block_agent_shown(a))
+            .or_else(|| self.agent_display_name())
+            .unwrap_or_else(|| self.held_write_agent());
         let ink = |t: &'static str| div().flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(t);
         let you = || margin_line(theme).child(jnana_ui::YouMark::new(format!("terminal-you-{}", block.id))).child(ink("You"));
         if kinds || by == RunBy::Jnana {
@@ -1740,15 +1785,54 @@ impl TerminalTab {
                 .child(div().flex_none().child(prompt::duration(block.elapsed)))
         });
         if block.finished.is_some() || ran.is_some() {
-            out.push(
-                margin_line(theme)
-                    .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
-                    .children(ran)
+            // Run 8: the time is what you waited; the server's own time
+            // (and where the rest went) is in its tooltip.
+            let tip = block.took.clone().or_else(|| block.server.map(|s| format!("{} on the server", prompt::duration(s))));
+            let line = margin_line(theme)
+                .children(block.finished.map(|at| div().flex_none().child(at.format("%H:%M:%S").to_string())))
+                .children(ran);
+            out.push(match tip {
+                Some(tip) => line
+                    .id(("terminal-block-time", block.id))
+                    .test_support()
+                    .aria_label(tip.clone())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .into_any_element(),
-            );
+                None => line.into_any_element(),
+            });
         }
         if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
+        }
+        // A run your open transaction holds: its ticking clock under
+        // "Waiting for you", where the margin has room for it (Run 7).
+        if block.mark == Mark::Running && self.run_blocked(block.id) {
+            let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
+            out.push(
+                margin_line(theme)
+                    .id(("terminal-block-wait-clock", block.id))
+                    .test_support()
+                    .aria_label(format!("Waiting {}", prompt::clock(elapsed)))
+                    .text_color(jnana_ui::Accent::RunTime.color(cx))
+                    .child(div().flex_none().child("◷"))
+                    .child(div().flex_none().font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
+                    .into_any_element(),
+            );
+        }
+        // Board WC5: under a run's own state, what was decided on its card
+        // ("Allowed · 18:40", "Always allowed · 18:41"); a block that never
+        // ran says it as its state (block_status).
+        if block.mark != Mark::Cancelled
+            && let Some(decided) = block.decided.clone()
+        {
+            out.push(
+                margin_line(theme)
+                    .id(("terminal-block-decided", block.id))
+                    .test_support()
+                    .aria_label(decided.clone())
+                    .child(div().flex_none().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(decided))
+                    .into_any_element(),
+            );
         }
         // Its status already is Waiting for you when the card asks about
         // this very statement (it hasn't run): never the line twice.
@@ -1843,6 +1927,11 @@ impl TerminalTab {
         let line = margin_line(theme).id(("terminal-block-state", block.id)).test_support();
         let line = match block.mark {
             _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
+            // Your open transaction holds what it needs (a row lock): the
+            // waiting mark, as a held write's; its clock still runs, on its
+            // own line under it (block_margin; Run 7: beside the words it
+            // was clipped by the margin column).
+            Mark::Running if self.run_blocked(block.id) => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
             Mark::Running => {
                 // ER5: the one spinner and the ticking clock, steel blue,
                 // tabular; it becomes the end state's mark the frame it ends.
@@ -1853,6 +1942,12 @@ impl TerminalTab {
                     .child(div().flex_none().text_color(time).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
             }
             Mark::Refused => line.aria_label("Refused").child(StateMark::new(MarkKind::Refused).with_word("Refused", theme.warning)),
+            // Boards WC, AN: a card's outcome is the block's own state
+            // ("⊘ Denied · 18:42" in red, "⊘ Not run · no answer").
+            Mark::Cancelled if let Some(decided) = block.decided.clone() => {
+                let ink = if decided.starts_with(super::approval::DENIED_WORD) { theme.danger } else { theme.muted_foreground };
+                line.aria_label(decided.clone()).child(StateMark::new(MarkKind::NotRun).with_word(decided, ink))
+            }
             Mark::Cancelled => {
                 let not_run = block.denied || block.lines.first().is_some_and(|l| l.text.starts_with("Not run"));
                 let word = if not_run { "Not run" } else { "Cancelled" };
@@ -2008,7 +2103,8 @@ impl TerminalTab {
     /// came from when recalled from history.
     fn render_agent_line(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
         let line = self.agent_line()?;
-        let name = self.agent_display_name()?;
+        // A guest's line in your own terminal names it (AN5).
+        let name = self.card_agent_shown()?;
         let theme = cx.theme();
         // Phase 18 (14): while it types, the part typed so far, coloured as
         // the whole (final) statement colours it.
@@ -2061,7 +2157,10 @@ impl TerminalTab {
         let _ = line_h;
         // Its title · reason, whole from the first frame (as the block's
         // title line will show them).
-        let described = (line.title.is_some() || line.reason.is_some()).then(|| {
+        // WC: while its card waits the reason is the card's line, not
+        // repeated here.
+        let reason = line.reason.clone().filter(|_| !waits);
+        let described = (line.title.is_some() || reason.is_some()).then(|| {
             prose_text(h_flex(), theme)
                 .w_full()
                 .min_w_0()
@@ -2070,7 +2169,7 @@ impl TerminalTab {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .children(line.title.clone().map(|t| div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(t.clone()).test_text(t)))
-                .children(line.reason.clone().map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r.clone()).test_text(r)))
+                .children(reason.map(|r| div().min_w_0().truncate().text_color(theme.muted_foreground).child(r.clone()).test_text(r)))
         });
         let statement = div()
             .flex_1()
@@ -2110,78 +2209,6 @@ impl TerminalTab {
         )
     }
 
-    /// The agent's ask to run, above the prompt it filled (phase 9
-    /// decision 7): its reason, Don't run, and Run.
-    fn render_ask(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let ask = self.ask()?;
-        let name = self.agent_display_name()?;
-        let theme = cx.theme();
-        // Phase 18 (10): a card with the agent's blue hairline on the
-        // popover surface; the margin has the agent's mark (it opens
-        // AgentDetails) and the ochre ring: it waits on you.
-        let header = h_flex()
-            .gap(rems(0.5333))
-            .items_center()
-            .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
-            // Board TerminalAsk: the query's name, then its reason below
-            // (unless it says the same).
-            .when(!ask.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(ask.name.clone())))
-            .when(ask.name.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(ask.reason.clone())))
-            .when_some(ask.step, |d, step| {
-                d.child(
-                    Button::new("ask-step")
-                        .outline()
-                        .xsmall()
-                        .label(format!("Step {step}"))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
-                )
-            });
-        let guidance = div().text_size(rems(META_SIZE)).text_color(theme.muted_foreground).child(format!(
-            "{name} put it in your prompt below, name and all. Edit either; ↑ brings back what you had typed."
-        ));
-        // A hairline above the buttons.
-        let footer = h_flex()
-            .gap_2()
-            .items_center()
-            .justify_end()
-            .mt(rems(0.5333))
-            .pt(rems(0.5333))
-            .border_t_1()
-            .border_color(jnana_ui::tokens::agent_line(cx))
-            .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
-            .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
-        let _ = line_h;
-        Some(
-            h_flex()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .pb_3()
-                .child(self.card_margin("terminal-ask-agent", &name, true, cx))
-                .child(
-                    prose_text(v_flex(), theme)
-                        .mt(rems(0.5333))
-                        .max_w(rems(50.6667))
-                        .flex_1()
-                        .min_w_0()
-                        .px(rems(0.9333))
-                        .pt(rems(0.6667))
-                        .pb(rems(0.6667))
-                        .rounded(rems(0.5333))
-                        .border_1()
-                        .border_color(jnana_ui::tokens::agent_line(cx))
-                        .bg(theme.popover)
-                        .whitespace_normal()
-                        .child(header)
-                        .when(!ask.name.is_empty() && !ask.reason.is_empty() && !crate::names::reason_repeats_name(&ask.name, &ask.reason), |d| {
-                            d.child(div().text_color(theme.muted_foreground).child(ask.reason.clone()))
-                        })
-                        .child(guidance)
-                        .child(footer),
-                )
-                .into_any_element(),
-        )
-    }
 }
 
 impl TerminalTab {
@@ -2192,7 +2219,9 @@ impl TerminalTab {
     /// "{name} · not connected", on the chrome; the terminal is the user's.
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
         // 17i: the registered name while the agent is here.
-        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.name.clone()))?;
+        // Run 6: a restored terminal's remembered agent by its registered
+        // name ("Qa21Bot · not connected").
+        let name = self.agent_display_name().or_else(|| self.memory.last.as_ref().map(|l| l.shown_name().to_string()))?;
         let connected = self.agent.is_some() && self.agent_connected;
         // Its AgentMark opens AgentDetails (the name in the sentence stays
         // words). While a code run of it lives here, a RunMark before the
@@ -2383,6 +2412,11 @@ impl Render for TerminalTab {
         // child, so the scroll handle's items are the blocks by index after
         // the opening lines ([`FIRST_BLOCK_ITEM`]).
         self.ensure_ticking(cx);
+        // A card was answered or ended: the prompt is back, with the keys if
+        // the tab had them.
+        if std::mem::take(&mut self.collab.refocus_prompt) && self.collab.approval.is_none() && self.focus.is_focused(window) {
+            cx.defer_in(window, |this, window, cx| this.focus_prompt(window, cx));
+        }
         let (gate_block, mut gate) = match self.render_gate(cx) {
             Some((block, gate)) => (block, Some(gate)),
             None => (None, None),
@@ -2417,8 +2451,14 @@ impl Render for TerminalTab {
         }
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_approval(cx));
-        transcript.extend(self.render_ask(line_h, cx));
-        transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
+        // Boards WC, AN (the user, 16 Dec): while the write card waits the
+        // terminal ends at it, the prompt line hidden; the Run box sits
+        // under the prompt that holds its statement. Once a card is
+        // answered or ends it goes, and the prompt is back.
+        if self.collab.approval.is_none() {
+            transcript.push(self.render_prompt_line(txn_lines.open.or_else(|| (!self.line_now(cx).is_idle()).then_some((txn_lines.next, block::LineTone::Open))), cx));
+        }
+        transcript.extend(self.render_run_box(cx));
         // Why ↵ didn't run while not connected, under the prompt, in the
         // opening lines' indent.
         if let Some(note) = self.render_offline_note(cx) {
@@ -2434,9 +2474,13 @@ impl Render for TerminalTab {
         }
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
+        // While a card waits its keys (↵, ⌘↵) outrank the tab's own.
+        let context = if self.card_waits() { format!("{} {}", crate::CONTEXT, crate::CARD_CONTEXT) } else { crate::CONTEXT.to_string() };
         v_flex()
-            .key_context(crate::CONTEXT)
+            .key_context(context.as_str())
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_card_allow))
+            .on_action(cx.listener(Self::on_card_always))
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_new_line))
             .on_action(cx.listener(Self::on_complete))
@@ -2602,8 +2646,33 @@ mod ui_tests {
 
     use super::{TerminalEvent, TerminalTab};
     use crate::block::{Block, BlockAgent, CodeRunStep, Mark, RunBy};
-    use crate::tab::collab::Ask;
-    use crate::tab::{AgentIdentity, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+    use crate::tab::collab::{Ask, AskOutcome};
+    use crate::tab::{AgentIdentity, ApprovalAnswer, ApprovalKind, CODE_RUN_ENDED, CODE_RUN_STOPPED};
+
+    /// QA Run 5 C8/C10: the agent's joined `commit;` is drawn in the same
+    /// keyword style whether its transaction began in the block (`begin;`
+    /// … `commit;`) or earlier (Autocommit off, then `update …;` and the
+    /// joined `commit;  -- sent by …`).
+    #[gpui_kit::test]
+    fn a_joined_end_is_a_keyword_with_or_without_its_begin(cx: &mut TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+        cx.update(|cx| gpui_kit::init(cx));
+        let style_at = |styles: &super::SqlStyles, at: usize| styles.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| s.clone());
+        let with_begin = "begin;\nupdate orders set status = 'paid' where id = 7;\ncommit;  -- sent by Qa21Bot · 18:40:02";
+        let without = "update orders set status = 'paid' where id = 7;\ncommit;  -- sent by Qa21Bot · 18:43:13";
+        cx.update(|cx| {
+            let theme = cx.theme();
+            let keyword = theme.highlight_theme.style("keyword").expect("the theme styles keywords");
+            let c8 = super::statement_styles(with_begin, jnana_db::Engine::Postgres, theme);
+            let c10 = super::statement_styles(without, jnana_db::Engine::Postgres, theme);
+            let c8_commit = with_begin.rfind("commit").expect("commit");
+            let c10_commit = without.find("commit").expect("commit");
+            assert_eq!(style_at(&c8, 0), Some(keyword), "C8: begin; is a keyword");
+            assert_eq!(style_at(&c8, c8_commit), Some(keyword), "C8: its commit; is a keyword");
+            assert_eq!(style_at(&c10, c10_commit), Some(keyword), "C10: the joined commit; is a keyword too, not plain");
+            assert_eq!(style_at(&c10, c10_commit), style_at(&c8, c8_commit), "the same either way");
+        });
+    }
 
     /// Live QA (12 Dec): "begin;" and its UPDATE are two rows; the Commit
     /// bar sits under the UPDATE (the transaction's last row), not BEGIN.
@@ -2638,7 +2707,6 @@ mod ui_tests {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: None,
             display: None,
             autocommit: None,
@@ -2648,17 +2716,683 @@ mod ui_tests {
 
     #[gpui_kit::test]
     fn the_margin_s_step_button_shows_its_step(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).expect("create a temp folder");
-        // SAFETY: set before this test's App reads them; the crate's only
-        // headless test.
-        unsafe {
-            std::env::set_var("JNANA_CONFIG_DIR", &dir);
-            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
-            std::env::set_var("JNANA_NO_SESSION", "1");
-            std::env::set_var("JNANA_NO_DISCOVERY", "1");
-            std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
+        let (window, tab) = open_tab(cx);
+        steps_test(cx, window, tab);
+    }
+
+    /// C2 (the user's call): with Autocommit ticked, a write's block ends
+    /// with the faded "-- committed by Autocommit · its time" line (no
+    /// COMMIT was sent); a read's block has none; Copy keeps only the SQL.
+    #[gpui_kit::test]
+    fn an_autocommitted_write_shows_its_commit_comment(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let at = chrono::Local::now();
+        let mk = |id: u64, sql: &str| {
+            let mut b = Block::new(id, "shop=#".into(), sql.into());
+            b.statements = vec![sql.into()];
+            b.mark = Mark::Ok;
+            b.finished = Some(at);
+            b.at = Some(crate::block::BlockAt::default());
+            b.autocommit = true;
+            b
+        };
+        let update = "update orders set status = 'paid' where id = 7;";
+        tab.update(cx, |t, cx| {
+            t.blocks.push(mk(1, update));
+            t.blocks.push(mk(2, "select count(*) from orders;"));
+            t.next_block = 3;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let line = format!("-- committed by Autocommit · {}", at.format("%H:%M:%S"));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(ElementId::from(("terminal-autocommit-note", 1usize))).is_some(), "the write ends with its line");
+            assert!(window.try_find(ElementId::from(("terminal-autocommit-note", 2usize))).is_none(), "the read has none");
+        })
+        .expect("the test window is open");
+        // The line's words, as the view draws them for that block.
+        let drawn = tab.read_with(cx, |t, cx| {
+            let (state, _) = t.block_txn(0, &t.blocks[0], cx);
+            t.blocks[0].autocommit_note(state, t.blocks[0].writes(t.engine))
+        });
+        assert_eq!(drawn.as_deref(), Some(line.as_str()));
+        let copied = tab.read_with(cx, |t, _| t.blocks[0].copy(crate::block::CopyPart::Statement));
+        assert_eq!(copied, update, "never part of its SQL");
+    }
+
+    /// An agent's running statement your open transaction blocks (a row
+    /// lock): its margin says Waiting for you with its clock, the line
+    /// under it says why and how to cancel; back to running when it clears.
+    #[gpui_kit::test]
+    fn a_run_your_transaction_blocks_waits_for_you(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, cx| {
+            let mut b = agent_block(1, Some(3));
+            b.mark = Mark::Running;
+            b.finished = None;
+            b.input = "update orders set status = 'paid' where id = 7;".into();
+            b.statements = vec![b.input.clone()];
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.set_run_blocked(1, true, cx);
+            assert!(t.run_blocked(1));
+            // A block that isn't running is never marked.
+            t.set_run_blocked(9, true, cx);
+            assert!(t.run_blocked(1) && !t.run_blocked(9));
+        });
+        cx.run_until_parked();
+        let state = ElementId::NamedInteger("terminal-block-state".into(), 1);
+        let under = ElementId::from(("terminal-still-running", 1usize));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.find(state.clone()).label().map(str::to_string).unwrap_or_default();
+            assert_eq!(label, "Waiting for you", "the waiting mark alone on its line");
+            // Run 7: the clock on its own line under it, never clipped.
+            let clock = window.find(ElementId::NamedInteger("terminal-block-wait-clock".into(), 1)).label().map(str::to_string).unwrap_or_default();
+            assert!(clock.starts_with("Waiting ") && clock.ends_with(" s"), "the clock line: {clock}");
+            let why = window.find(under.clone()).label().map(str::to_string).unwrap_or_default();
+            assert!(why.starts_with("Waits for your open transaction: Commit or Roll back · ") && why.ends_with("or Esc cancels"), "{why}");
+        })
+        .expect("the test window is open");
+        tab.update(cx, |t, cx| t.set_run_blocked(1, false, cx));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.find(state).label().map(str::to_string).unwrap_or_default();
+            assert!(label.starts_with("Running · "), "the lock cleared: running again: {label}");
+            assert!(window.try_find(under).is_none(), "under 1 s of running: no line");
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 6: a resumed agent shows its registered name, and a restored
+    /// terminal remembers it ("Qa21Bot · not connected"); the Commit bar's
+    /// Always allow names it too, never the program.
+    #[gpui_kit::test]
+    fn a_resumed_or_restored_agent_keeps_its_registered_name(cx: &mut TestAppContext) {
+        let (_window, tab) = open_tab(cx);
+        let saved = tab.update(cx, |t, cx| {
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before it registers");
+            t.set_agent_identity(Some(AgentIdentity { name: "Qa21Bot".into(), program: "Claude Code".into(), ..Default::default() }), cx);
+            assert_eq!(t.agent_display_name().as_deref(), Some("Qa21Bot"));
+            assert_eq!(t.shown_agent_name("Claude Code"), "Qa21Bot", "a transaction's writer is named by it");
+            t.last_agent().expect("remembered")
+        });
+        assert_eq!((saved.name.as_str(), saved.display.as_deref()), ("Claude Code", Some("Qa21Bot")), "saved with the tab");
+        // A restart: the restored terminal has no live agent, only its memory.
+        let (_window2, restored) = open_tab(cx);
+        restored.update(cx, |t, cx| {
+            t.set_last_agent(Some(saved.clone()), cx);
+            assert_eq!(t.last_agent().as_ref().map(|l| l.shown_name().to_string()).as_deref(), Some("Qa21Bot"), "Qa21Bot · not connected");
+        });
+    }
+
+    /// The user's rule (16 Dec): a statement the agent asked the user to run
+    /// is the user's run. On a terminal whose agent has no grant (it asks
+    /// before writes), the user's Enter on its UPDATE gets no write card,
+    /// no agent Always allow or Autocommit, runs as the user, is still asked
+    /// the user's own safety questions, and its write opens the user's
+    /// transaction, never the agent's. The attribution stays: You + agent.
+    #[gpui_kit::test]
+    fn an_assisted_write_is_the_user_s_run_with_no_agent_permission(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'paid' where id = 7;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                assert_eq!(t.allowances().agent, None, "no grant");
+                t.ask_to_run(sql, "Mark paid", "the customer paid", Some(4), None, window, cx).expect("the ask goes in the prompt");
+                let text = t.input(cx);
+                t.take_ask_for_submit(&text);
+                let mut b = crate::Block::new(1, "shop=#".into(), text.clone());
+                b.statements = vec![sql.into()];
+                t.stamp_block(&mut b);
+                assert_eq!(b.run_by, RunBy::Assisted, "the user's run");
+                let agent = b.agent.as_ref().expect("its attribution stays");
+                assert_eq!((agent.approved.as_ref(), agent.always_allowed.as_ref(), agent.autocommit), (None, None, None), "no card, no agent Always allow, no agent Autocommit");
+                assert_eq!(b.by().label("Claude Code"), "You + Claude");
+                t.blocks.push(b);
+                t.next_block = 2;
+                assert!(t.approval_summary().is_none(), "no write card");
+                assert!(!t.skips_question(1), "the user's own questions still ask");
+                assert_eq!(super::super::writers(t.blocks.iter(), t.engine), (None, true), "its write is the user's transaction");
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Whether the window drew element `id` this frame.
+    fn drawn(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, id: &'static str) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(ElementId::from(id)).is_some()
+        })
+        .expect("the test window is open")
+    }
+
+    /// Boards AN5, WC (16 Dec): an agent's write in your own terminal (no
+    /// agent mode, no `set_agent`): the write card is the guest's, crisp
+    /// ("Qa21Bot wants to write in …", its reason as the one line), the
+    /// prompt line hidden while it waits; ↵ allows, and then the card goes,
+    /// keeps nothing, and the prompt is back. Deny leaves the struck block
+    /// "Denied · time"; a wait that ends leaves "Not run · no answer".
+    #[gpui_kit::test]
+    fn the_write_card_waits_alone_and_its_outcome_is_the_block_s_state(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.ask_approval(sql, "The courier confirmed 1042 left", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("the card waits");
+                assert!(t.card_waits());
+                let a = t.collab.approval.as_ref().expect("its card");
+                assert_eq!(a.reason, "The courier confirmed 1042 left");
+                assert_eq!(a.tick, None, "no profile here: no tick, as on Production or read-only");
+                assert_eq!(t.card_agent_shown().as_deref(), Some("Qa21Bot"), "the guest's card");
+            });
+        })
+        .expect("the test window is open");
+        assert!(drawn(cx, window, "terminal-approval"), "the card");
+        assert!(!drawn(cx, window, "terminal-prompt-line"), "the prompt line is hidden while the card waits");
+        // ↵ (the card's key) allows it.
+        cx.update_window(window, |_, window, cx| window.dispatch_action(Box::new(crate::CardAllow), cx)).expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert_eq!(t.approval_answer(), Some(ApprovalAnswer::Run));
+            assert!(t.collab.approval.is_none() && t.collab.answers.is_empty(), "the card goes and keeps nothing");
+            assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Allowed · ")), "the run's margin will say Allowed");
+            assert_eq!(t.card_autocommit(), None, "no tick, no tick's answer");
+        });
+        assert!(!drawn(cx, window, "terminal-approval"));
+        assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt is back");
+        // Deny: the struck block says so.
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a second card");
+                t.answer_approval(false, cx);
+                let b = t.blocks.last().expect("the denied statement's block");
+                assert!(b.denied && b.mark == Mark::Cancelled);
+                assert!(b.decided.as_deref().is_some_and(|d| d.starts_with("Denied · ")), "{:?}", b.decided);
+                assert_eq!(b.agent.as_ref().map(|a| a.name.as_str()), Some("Qa21Bot"));
+                // The wait ends: "Not run · no answer".
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Qa21Bot"), window, cx).expect("a third card");
+                t.withdraw_approval(cx);
+                assert_eq!(t.blocks.last().and_then(|b| b.decided.clone()).as_deref(), Some(super::super::approval::NO_ANSWER));
+                assert!(t.collab.approval.is_none() && t.collab.answers.is_empty());
+            });
+        })
+        .expect("the test window is open");
+        let state = ElementId::NamedInteger("terminal-block-state".into(), tab.read_with(cx, |t, _| t.blocks.last().map(|b| b.id).unwrap_or_default()));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(state).label(), Some(super::super::approval::NO_ANSWER), "the block's own state says it");
+        })
+        .expect("the test window is open");
+    }
+
+    /// WC: the tick as it shows at Allow decides that write, and the app
+    /// reads it after (card_autocommit); ⌘↵ is Always allow writes.
+    #[gpui_kit::test]
+    fn the_card_s_tick_decides_the_write_and_cmd_enter_always_allows(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
+                // As if the connection showed a tick, started on; the user unticks it.
+                t.collab.approval.as_mut().expect("its card").tick = Some(true);
+                t.set_card_tick(false, cx);
+            });
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(crate::CardAlwaysAllow), cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| {
+            assert!(matches!(t.approval_answer(), Some(ApprovalAnswer::RunAlways(_))), "⌘↵: Always allow writes");
+            assert_eq!(t.card_autocommit(), Some(false), "what the tick showed");
+            assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
+            assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
+        });
+    }
+
+    /// A lab.cart_lines-shaped result: `rows` rows of 12 columns (ids,
+    /// numbers, a bool, jsonb, text, timestamps) as Postgres sends them.
+    fn cart_lines(rows: usize) -> jnana_db::StatementResult {
+        use jnana_db::{Column, Outcome, ResultSet, StatementKind, StatementResult};
+        let columns = vec![
+            Column::new("id", "int8"),
+            Column::new("cart_id", "int8"),
+            Column::new("item_id", "int8"),
+            Column::new("sort_order", "int2"),
+            Column::new("qty", "int2"),
+            Column::new("unit_price", "numeric"),
+            Column::new("line_total", "numeric"),
+            Column::new("gift_wrap", "bool"),
+            Column::new("options", "jsonb"),
+            Column::new("note", "text"),
+            Column::new("added_at", "timestamptz"),
+            Column::new("updated_at", "timestamp"),
+        ];
+        let mut cells: Vec<Option<Box<str>>> = Vec::with_capacity(rows * columns.len());
+        for i in 0..rows {
+            let row = [
+                Some(format!("{}", i + 1)),
+                Some(format!("{}", 1 + i / 7)),
+                Some(format!("{}", 1 + (i * 37) % 900)),
+                Some(format!("{}", i % 7)),
+                Some(format!("{}", 1 + i % 5)),
+                Some(format!("{}.{:02}", 3 + i % 90, i % 100)),
+                Some(format!("{}.{:02}", 9 + i % 400, i % 100)),
+                Some(if i % 3 == 0 { "t" } else { "f" }.to_string()),
+                (i % 4 != 0).then(|| format!("{{\"size\": \"M\", \"color\": \"c{}\", \"engraving\": \"for line {i}\", \"tags\": [\"a\", \"b\", \"c\"]}}", i % 11)),
+                (i % 5 != 0).then(|| format!("Leave at the side door, ring twice · line {i} · deliver after 5 pm")),
+                Some(format!("2026-11-{:02} 10:{:02}:{:02}.123456+00", 1 + i % 28, i % 60, (i * 7) % 60)),
+                (i % 2 == 0).then(|| format!("2026-12-{:02} 08:{:02}:{:02}.5", 1 + i % 28, i % 60, (i * 3) % 60)),
+            ];
+            cells.extend(row.into_iter().map(|c| c.map(String::into_boxed_str)));
         }
+        StatementResult {
+            sql: "select * from lab.cart_lines;".into(),
+            outcome: Outcome::Rows(ResultSet { columns, cells, truncated: false }),
+            elapsed: std::time::Duration::from_millis(40),
+            error_kind: None,
+            note: None,
+            kind: StatementKind::Read,
+            warnings: 0,
+            sent: None,
+        }
+    }
+
+    /// Run 8: `select * from lab.cart_lines` (7,000 rows) said 40 ms and
+    /// took 20–30 s. What the terminal does with the rows once they are
+    /// here: format and keep them, then draw the block (and draw again,
+    /// as each tick does), each well under a second.
+    #[gpui_kit::test]
+    fn a_7000_row_result_is_taken_and_drawn_quickly(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, tab) = open_tab(cx);
+        let result = cart_lines(7000);
+        let mut took: Vec<(&str, std::time::Duration)> = Vec::new();
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+                b.mark = Mark::Running;
+                t.blocks.push(b);
+                t.next_block = 2;
+                let at = Instant::now();
+                let formatted = t.console.format_lines(&result, false);
+                took.push(("format", at.elapsed()));
+                drop(formatted);
+                let at = Instant::now();
+                let (lines, mark, _) = t.take_result(1, &result, false, false, cx);
+                took.push(("take", at.elapsed()));
+                let at = Instant::now();
+                t.push_lines(1, lines, mark, cx);
+                took.push(("push", at.elapsed()));
+            });
+            let at = Instant::now();
+            window.render_frame(cx);
+            took.push(("first frame", at.elapsed()));
+            let at = Instant::now();
+            for _ in 0..5 {
+                window.refresh();
+                window.render_frame(cx);
+            }
+            took.push(("5 frames", at.elapsed()));
+            tab.update(cx, |t, cx| {
+                let at = Instant::now();
+                let id = t.blocks.last().map(|b| b.id).unwrap_or_default();
+                t.end_block(id, Mark::Ok, cx);
+                took.push(("end", at.elapsed()));
+                let at = Instant::now();
+                let _ = t.blocks.last().map(|b| b.output_text());
+                took.push(("output text", at.elapsed()));
+            });
+            let at = Instant::now();
+            window.render_frame(cx);
+            took.push(("ended frame", at.elapsed()));
+        })
+        .expect("the test window is open");
+        // Measured 16 Dec (debug build): format 79 ms · take 73 ms · first
+        // frame 78 ms · 5 frames 37 ms · end 248 ms. Generous bounds: a
+        // regression to per-row work shows as seconds.
+        let words = took.iter().map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect::<Vec<_>>().join(" · ");
+        assert!(took.iter().all(|(_, d)| *d < std::time::Duration::from_secs(3)), "too slow: {words}");
+    }
+
+    /// Run 8: a run's time is what the user waited (↵ to the last line),
+    /// never only the server's; the server's time is kept, and the
+    /// tooltip says where the rest went.
+    #[gpui_kit::test]
+    fn a_run_s_time_is_the_wait_with_the_server_s_in_its_tooltip(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        tab.update(cx, |t, cx| {
+            let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+            b.mark = Mark::Running;
+            t.blocks.push(b);
+            t.next_block = 2;
+            t.start_running(1, gpui_kit::Task::ready(()), cx);
+            let r = t.running.as_mut().expect("running");
+            // As if ↵ was 24.3 s ago, sent at once, answered 24.18 s later.
+            r.started -= std::time::Duration::from_millis(24_300);
+            r.sent = Some(r.started + std::time::Duration::from_millis(5));
+            r.server = Some(std::time::Duration::from_millis(40));
+            r.answered = std::time::Duration::from_millis(24_180);
+            r.rows = 7000;
+            let running = t.running.take().expect("running");
+            t.stamp_times(&running);
+            t.end_block(1, Mark::Ok, cx);
+            let b = t.blocks.last().expect("the block");
+            assert!(b.elapsed >= std::time::Duration::from_millis(24_300), "the wait, not 40 ms: {:?}", b.elapsed);
+            assert_eq!(b.server, Some(std::time::Duration::from_millis(40)));
+            assert_eq!(b.took.as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        });
+        let time = ElementId::NamedInteger("terminal-block-time".into(), 1);
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(time).label(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"), "the tooltip's words");
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 8: saving a terminal with a 7,000-row block. Before: the whole
+    /// file was written on the UI thread at every block end. Now a block
+    /// end only schedules a save; saves within 500 ms make one write,
+    /// copied on the UI thread and written in the background; close and
+    /// quit write at once; a forgotten file never comes back.
+    #[gpui_kit::test]
+    fn saving_is_debounced_and_off_the_ui_thread(cx: &mut TestAppContext) {
+        use std::time::Instant;
+        let (window, tab) = open_tab(cx);
+        let result = cart_lines(7000);
+        let mut took: Vec<(&str, std::time::Duration)> = Vec::new();
+        let file = cx.update(|cx| crate::store::file(tab.read(cx).id, cx));
+        cx.update_window(window, |_, _, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = Block::new(1, "shop=#".into(), "select * from lab.cart_lines;".into());
+                b.mark = Mark::Running;
+                t.blocks.push(b);
+                t.next_block = 2;
+                let (lines, mark, _) = t.take_result(1, &result, false, false, cx);
+                t.push_lines(1, lines, mark, cx);
+                if let Some(b) = t.blocks.last_mut() {
+                    b.mark = Mark::Ok;
+                }
+                // Before: the old synchronous save, as every block end did.
+                let at = Instant::now();
+                crate::store::save(t.id, &t.blocks, &t.recall, Some(&t.cwd), Some(t.console.snapshot()), crate::store::Display { colour_results: t.colour_results }, cx);
+                took.push(("sync save (before)", at.elapsed()));
+                let _ = std::fs::remove_file(&file);
+                // After: a block end's save only schedules one.
+                let at = Instant::now();
+                t.save(cx);
+                t.save(cx);
+                took.push(("save x2 (after, UI thread)", at.elapsed()));
+                assert!(t.save_due.is_some(), "one save waits out the debounce");
+                let at = Instant::now();
+                t.write_saved(false, cx);
+                took.push(("due write: copy on the UI thread", at.elapsed()));
+            });
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        assert!(file.exists(), "written in the background");
+        // Coalescing: two saves, one write when the debounce ends.
+        let _ = std::fs::remove_file(&file);
+        tab.update(cx, |t, cx| {
+            t.save(cx);
+            t.save(cx);
+        });
+        assert!(!file.exists(), "nothing yet");
+        cx.executor().advance_clock(super::super::SAVE_AFTER);
+        cx.run_until_parked();
+        assert!(file.exists(), "written once the debounce ends");
+        // Close keeps it at once; forgetting wins over a save still due.
+        tab.update(cx, |t, cx| {
+            t.save(cx);
+            t.forget(cx);
+        });
+        cx.executor().advance_clock(super::super::SAVE_AFTER);
+        cx.run_until_parked();
+        assert!(!file.exists(), "a forgotten terminal's file never comes back");
+        let at = Instant::now();
+        tab.update(cx, |t, cx| t.close(true, cx));
+        took.push(("close (written at once)", at.elapsed()));
+        assert!(file.exists(), "close writes before it returns");
+        // Measured 16 Dec (debug build, one 7,000-row block): the old
+        // synchronous save 256 ms on the UI thread at every block end; now
+        // 0 ms to schedule and 5 ms to copy when due, the write elsewhere.
+        // Close still writes at once (236 ms).
+        let words = took.iter().map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect::<Vec<_>>().join(" · ");
+        assert!(took[1].1 < std::time::Duration::from_millis(50) && took[2].1 < std::time::Duration::from_millis(150), "the UI thread's part stays small: {words}");
+    }
+
+    /// Run 8: an asked statement you changed before Run says so.
+    #[test]
+    fn an_edited_ask_says_edited_and_run_by_you() {
+        let mut b = Block::new(1, "shop=#".into(), "update t set n = 2 where id = 1;".into());
+        b.run_by = RunBy::Assisted;
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: Some("Qa23Bot".into()), autocommit: None });
+        b.finished = None;
+        assert_eq!(b.assisted_note().as_deref(), Some("-- written by Qa23Bot · run by you"));
+        b.edited = true;
+        assert_eq!(b.assisted_note().as_deref(), Some("-- written by Qa23Bot · edited and run by you"));
+    }
+
+    /// Run 8: the Run box's statement changed before Run marks its block
+    /// edited; run as asked, it is not.
+    #[gpui_kit::test]
+    fn a_run_box_statement_you_change_is_marked_edited(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                for edited in [false, true] {
+                    t.ask_to_run(sql, "Mark it shipped", "r", None, Some("Qa21Bot"), window, cx).expect("the ask is in the prompt");
+                    // What the prompt holds (its name line included), as is or changed.
+                    let held = t.input(cx);
+                    let typed = if edited { held.replace("1042", "1043") } else { held };
+                    let typed = typed.as_str();
+                    t.take_ask_for_submit(typed);
+                    let mut b = Block::new(t.next_block, "shop=#".into(), typed.into());
+                    t.stamp_block(&mut b);
+                    t.next_block += 1;
+                    assert_eq!((b.run_by, b.edited), (RunBy::Assisted, edited), "{typed}");
+                }
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 8 item 5: the user's tick changes the connection's default, and
+    /// an agent's mode in effect never follows it. Attaching, being asked
+    /// about a write, or running one pins the agent's mode here; the
+    /// default flipping after that changes nothing for it.
+    #[gpui_kit::test]
+    fn the_user_s_tick_never_changes_an_agent_s_autocommit(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                // No profile here: the default is Autocommit (Confirm commits off).
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                let before = t.own_agent_autocommit(cx);
+                assert_eq!(t.agent_autocommit.get("Claude Code").copied(), before, "pinned when it attached");
+                // The user ticks: the default flips (Confirm commits on).
+                assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", true), before.expect("an agent"), "its own mode stays");
+                assert_eq!(super::super::autocommit_of(&t.agent_autocommit, "Claude Code", false), before.expect("an agent"));
+                // A guest's mode is pinned when its write is asked about.
+                t.agent = None;
+                t.ask_approval("update t set n = 1 where id = 1;", "r", None, ApprovalKind::Real { commits: false }, None, Some("Codex"), window, cx).expect("the card waits");
+                assert!(t.agent_autocommit.contains_key("Codex"), "the guest's mode is its own from its first card");
+                // The agent itself still changes it.
+                t.set_agent_autocommit("Codex", false, cx).expect("no transaction of its own");
+                assert_eq!(t.agent_autocommit("Codex", cx), false);
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 8: an Esc that closes a menu cancels nothing. With a statement
+    /// running (waiting on a lock), Esc in the block's open menu closes the
+    /// menu; Esc on the tab while the menu is still open closes it too; only
+    /// an Esc with nothing open cancels the run.
+    #[gpui_kit::test]
+    fn esc_that_closes_a_menu_never_cancels_the_run(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                let mut b = agent_block(1, None);
+                b.mark = Mark::Running;
+                b.finished = None;
+                t.blocks.push(b);
+                t.next_block = 2;
+                t.start_running(1, gpui_kit::Task::ready(()), cx);
+                t.open_copy_menu(0, None, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("escape", cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        tab.read_with(cx, |t, _| assert!(t.running.as_ref().is_some_and(|r| !r.cancelling), "the menu's Esc cancels nothing"));
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                // The menu open while the tab has the keys.
+                t.open_copy_menu(0, None, window, cx);
+                window.focus(&t.focus, cx);
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.copy_menu.is_none(), "Esc closes the menu");
+                assert!(t.running.as_ref().is_some_and(|r| !r.cancelling), "and only the menu");
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.running.as_ref().is_none_or(|r| r.cancelling), "nothing open: Esc cancels the run");
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 7 (B2): a guest in your terminal comes under its program's name
+    /// ("Claude Code"); the app gives its registered name, and the card,
+    /// the struck block, the held-write lines and the block headers say
+    /// that name, never the program's and never "The agent".
+    #[gpui_kit::test]
+    fn a_guest_is_named_by_its_registered_name_everywhere(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                assert_eq!(t.held_write_agent(), "Agent", "no agent known yet: never \"The agent\"");
+                t.set_guest_name("Claude Code", Some("Qa23Bot".into()), cx);
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Claude Code"), window, cx).expect("the card waits");
+                assert_eq!(t.card_agent_shown().as_deref(), Some("Qa23Bot"), "the card's title");
+                assert_eq!(t.held_write_agent(), "Qa23Bot");
+                t.answer_approval(false, cx);
+                let b = t.blocks.last().expect("the denied statement's block");
+                let a = b.agent.as_ref().expect("the guest's block");
+                assert_eq!((a.name.as_str(), a.shown_name()), ("Claude Code", "Qa23Bot"), "the key stays the program; the block shows the name");
+                assert_eq!(t.block_agent_shown(a), "Qa23Bot");
+                // A block stamped before the name came shows it too.
+                let mut old = a.clone();
+                old.display = None;
+                assert_eq!(t.block_agent_shown(&old), "Qa23Bot");
+                t.set_guest_name("Claude Code", None, cx);
+                assert_eq!(t.shown_agent_name("Claude Code"), "Qa23Bot", "forgotten: the latest block's own name");
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 7: one click on the card's ▾ opens its menu (Always allow
+    /// writes), and focus stays off the hidden prompt while the card waits.
+    #[gpui_kit::test]
+    fn one_click_on_the_card_s_caret_opens_its_menu(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+        use gpui_kit::test::TestQueryExt as _;
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
+            });
+            window.render_frame(cx);
+            assert!(window.find_all_by_role(gpui_kit::Role::Menu).is_empty(), "closed at first");
+            window.within("approval-allow").click("popup", cx);
+            window.render_frame(cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_role(gpui_kit::Role::Menu).len(), 1, "one click opens the menu");
+            tab.update(cx, |t, cx| {
+                // What the app's bring-forward does: never the hidden prompt.
+                t.focus_prompt(window, cx);
+                assert!(!t.editor.read(cx).focus_handle(cx).contains_focused(window, cx), "the prompt is hidden: it never takes the keys");
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_role(gpui_kit::Role::Menu).len(), 1, "and it stays open");
+        })
+        .expect("the test window is open");
+    }
+
+    /// Board AN7: ask_to_run's Run box sits under the statement in your
+    /// prompt (the prompt stays), says "{agent} asks you to run this", and
+    /// Esc does nothing; its wait ending leaves "Not run · no answer", the
+    /// statement out of the prompt and the box gone (AN9).
+    #[gpui_kit::test]
+    fn the_run_box_waits_under_your_prompt_and_ends_unanswered(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.ask_to_run(sql, "Mark 1042 shipped", "Please make this change yourself", Some(3), Some("Qa21Bot"), window, cx).expect("the ask is in the prompt");
+                assert!(t.card_waits());
+            });
+        })
+        .expect("the test window is open");
+        assert!(drawn(cx, window, "terminal-run-box"), "the Run box");
+        assert!(drawn(cx, window, "terminal-prompt-line"), "the prompt holding the statement stays");
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.on_interrupt(&crate::Interrupt, window, cx);
+                assert!(t.ask().is_some(), "Esc does nothing on the Run box");
+                assert!(!t.end_request_unanswered("select 1;", window, cx), "not that ask");
+                assert!(t.end_request_unanswered(sql, window, cx));
+                assert!(t.ask().is_none() && t.input(cx).is_empty(), "the box goes; the statement leaves the prompt");
+                assert_eq!(t.take_ask_outcome(), Some(AskOutcome::NoAnswer));
+                let b = t.blocks.last().expect("the asked statement's block");
+                assert_eq!(b.decided.as_deref(), Some(super::super::approval::NO_ANSWER));
+                assert_eq!((b.run_by, b.agent.as_ref().map(|a| a.name.as_str())), (RunBy::Agent, Some("Qa21Bot")));
+            });
+        })
+        .expect("the test window is open");
+        assert!(!drawn(cx, window, "terminal-run-box"));
+    }
+
+    /// A restored terminal on no saved connection, in a window of its own
+    /// (nothing opens, no server): the kit, Jnana and its files set up in a
+    /// temp folder.
+    fn open_tab(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<TerminalTab>) {
+        static CONFIG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let config = CONFIG.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("jnana-terminal-ui-tests-{}", Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).expect("create a temp folder");
+            // SAFETY: set once, before any App of this process reads them.
+            unsafe {
+                std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+                std::env::set_var("JNANA_NO_SESSION", "1");
+                std::env::set_var("JNANA_NO_DISCOVERY", "1");
+                std::env::set_var("JNANA_NO_LAUNCH_MERGE", "1");
+            }
+            dir
+        });
+        let dir = config.join(format!("tab-{}", Uuid::new_v4().simple()));
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -2677,7 +3411,10 @@ mod ui_tests {
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| TerminalTab::new(Uuid::new_v4(), Uuid::new_v4(), true, window, cx)))
                 .expect("open the test window")
         });
-        let window: gpui_kit::AnyWindowHandle = window.into();
+        (window.into(), tab)
+    }
+
+    fn steps_test(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle, tab: gpui_kit::Entity<TerminalTab>) {
         let shown = Rc::new(RefCell::new(Vec::new()));
         let seen = shown.clone();
         let _watch = cx.update(|cx| {
@@ -2747,7 +3484,7 @@ mod ui_tests {
 
         // 17i: the registered name shows; the program's stays the key.
         tab.update(cx, |t, cx| {
-            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false, environment: String::new() }, cx);
+            t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: false }, cx);
             t.set_agent_connected(true, cx);
             assert_eq!(t.agent_display_name().as_deref(), Some("Claude Code"), "before register: the program");
             let who = AgentIdentity { name: "RaviBot".into(), program: "Claude Code".into(), path: "/usr/bin/claude".into(), session: Some("as_7f3a91c2".into()), ..Default::default() };
@@ -2768,7 +3505,6 @@ mod ui_tests {
                 ask_name: None,
                 always_allowed: None,
                 sent_by: None,
-                confirmed: None,
                 autocommit: None,
                 code_run: None,
             });
@@ -2840,19 +3576,20 @@ mod ui_tests {
         })
         .expect("the test window is open");
         let left = tab.read_with(cx, |t, _| t.agent_line_typing_left());
-        assert!(left >= std::time::Duration::from_secs(2) && left <= std::time::Duration::from_millis(2_100), "the run waits for its 2 s of typing: {left:?}");
-        cx.executor().advance_clock(std::time::Duration::from_millis(1_000));
+        // One line: 1 s (2 s is only the ceiling, for 5 lines and more).
+        assert!(left >= std::time::Duration::from_secs(1) && left <= std::time::Duration::from_millis(1_100), "the run waits for its 1 s of typing: {left:?}");
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let part = painted(window).expect("the agent's statement is painted");
-            assert!(!part.is_empty() && part.len() < sql.len() && sql.starts_with(&part), "1 s: part of it, unchanged: {part:?}");
-            assert_eq!(part.len(), sql.len() / 2, "1 s: half of it");
+            assert!(!part.is_empty() && part.len() < sql.len() && sql.starts_with(&part), "500 ms: part of it, unchanged: {part:?}");
+            assert_eq!(part.len(), sql.len() / 2, "500 ms: half of it");
         })
         .expect("the test window is open");
-        cx.executor().advance_clock(std::time::Duration::from_millis(1_100));
+        cx.executor().advance_clock(std::time::Duration::from_millis(600));
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(painted(window).as_deref(), Some(sql), "past 2 s: all of it");
+            assert_eq!(painted(window).as_deref(), Some(sql), "past 1 s: all of it");
         })
         .expect("the test window is open");
         assert_eq!(tab.read_with(cx, |t, _| t.agent_line_typing_left()), std::time::Duration::ZERO);
@@ -2890,7 +3627,7 @@ mod ui_tests {
             tab.update(cx, |t, cx| {
                 t.set_code_run_step(Some(CodeRunStep::new("c4", 8)));
                 assert_eq!(t.code_run_step(), Some(&CodeRunStep::new("c4", 8)));
-                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned() });
+                t.collab.ask = Some(Ask { sql: "SELECT 2;".into(), asked: "SELECT 2;".into(), name: String::new(), reason: "r".into(), step: Some(265), code_run: t.code_run_step().cloned(), guest: None });
                 t.set_input("SELECT 2;", window, cx);
                 // Another run's end leaves it.
                 assert!(t.end_code_run("c5", window, cx).is_empty());

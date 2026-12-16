@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Engine marks in place</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <sc-for list="{{blocks}}" as="b" hint-placeholder-count="3">
+    <section style="display: flex; flex-direction: column; gap: 8px">
+      <div style="{{s.label}}">{{b.label}}</div>
+      <div style="{{s.titleBar}}">
+        <span style="{{s.logo}}"></span>
+        <sc-for list="{{b.tabs}}" as="tb" hint-placeholder-count="4">
+          <span style="{{tb.style}}">
+            <dc-import name="Mark" engine="{{tb.engine}}" size="{{tb.size}}" color="{{tb.color}}" tile="{{tb.tile}}" tile-color="{{tb.tileColor}}" hint-size="14px,14px"></dc-import>
+            <span>{{tb.name}}</span><span style="{{tb.envStyle}}">{{tb.env}}</span><span style="{{tb.dot}}"></span>
+          </span>
+        </sc-for>
+        <span style="flex: 1"></span>
+      </div>
+      <div style="display: flex; gap: 24px; align-items: flex-start">
+        <div style="{{s.list}}">
+          <div style="{{s.listHead}}"><span style="font-weight: 600">Connections</span></div>
+          <sc-for list="{{b.rows}}" as="r" hint-placeholder-count="4">
+            <div style="{{r.style}}">
+              <span style="width: 8px; display: flex; justify-content: center"><span style="{{r.live}}"></span></span>
+              <dc-import name="Mark" engine="{{r.engine}}" size="{{r.size}}" color="{{r.color}}" tile="{{r.tile}}" tile-color="{{r.tileColor}}" hint-size="14px,14px"></dc-import>
+              <span style="{{r.nameStyle}}">{{r.name}}</span>
+              <span style="{{r.envStyle}}">{{r.env}}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+          <div style="{{s.sideHead}}">
+            <span style="font-weight: 600">Database</span>
+            <span style="display: inline-flex; align-items: center; gap: 4px; color: {{t.mutedFg}}; font-size: 12px"><dc-import name="Mark" engine="oracle" size="{{b.small.size}}" color="{{b.small.oracle}}" tile="{{b.small.tile}}" tile-color="{{b.small.oracleTile}}" hint-size="12px,12px"></dc-import>ledger</span>
+          </div>
+          <div style="{{s.status}}">
+            <span style="{{s.dotG}}"></span>
+            <span style="display: inline-flex; align-items: center; gap: 4px; color: {{t.fg}}"><dc-import name="Mark" engine="oracle" size="{{b.small.size}}" color="{{b.small.oracle}}" tile="{{b.small.tile}}" tile-color="{{b.small.oracleTile}}" hint-size="12px,12px"></dc-import>Oracle 23.0.0.0</span>
+            <span>FREEPDB1</span><span>jnana</span><span>Auto-commit</span><span style="flex: 1"></span><span>Limit 10,000 rows</span>
+          </div>
+          <div style="{{s.status}}">
+            <span style="{{s.dotG}}"></span>
+            <span style="display: inline-flex; align-items: center; gap: 4px; color: {{t.fg}}"><dc-import name="Mark" engine="pg" size="{{b.small.size}}" color="{{b.small.pg}}" tile="{{b.small.tile}}" tile-color="{{b.small.pgTile}}" hint-size="12px,12px"></dc-import>PostgreSQL 16.15</span>
+            <span>shop</span><span>public</span><span>postgres</span><span>Auto-commit</span><span style="flex: 1"></span><span>Limit 10,000 rows</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', primary: '#7D9BF0', selBg: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', ochre: '#E0AE5C', red: '#F07C72', popover: '#1E2128'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', primary: '#2D56C8', selBg: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', ochre: '#8F5A0D', red: '#B3362F', popover: '#FBFBF9'
+    };
+    // Brand fills, tuned per theme to stay 3:1 or better on chrome and bg.
+    const brand = dark ? { pg: '#7FA6D6', mysql: '#4DB3CC', maria: '#D58C6E', oracle: '#E06452' }
+                       : { pg: '#336791', mysql: '#00758F', maria: '#A9634A', oracle: '#C74634' };
+    const tileC = { pg: '#336791', mysql: '#00758F', maria: '#C0765A', oracle: '#C74634' };
+    const conns = [
+      { engine: 'pg', name: 'Shop Postgres', env: '', envColor: '', live: true },
+      { engine: 'maria', name: 'crm', env: 'Staging', envColor: t.ochre, live: true },
+      { engine: 'oracle', name: 'ledger', env: 'Production', envColor: t.red, live: true, active: true },
+      { engine: 'mysql', name: 'events', env: '', envColor: '', live: false }
+    ];
+    const markFor = (v, c, on, size) => ({
+      engine: c.engine, size,
+      tile: v === 'tile',
+      tileColor: tileC[c.engine],
+      color: v === 'now' ? (on ? t.fg : t.mutedFg) : brand[c.engine]
+    });
+    const block = (v, label) => ({
+      label,
+      tabs: conns.map((c) => ({ ...markFor(v, c, !!c.active, 14), name: c.name, env: c.env,
+        envStyle: c.env ? 'font-size: 11px; font-weight: 500; color: ' + c.envColor + ';' : 'display: none;',
+        dot: 'width: 6px; height: 6px; border-radius: 50%; ' + (c.live ? 'background: ' + t.green + ';' : 'border: 1px solid ' + t.mutedFg + '; box-sizing: border-box;'),
+        style: 'display: flex; align-items: center; gap: 8px; padding: 0 14px; border-right: 1px solid ' + t.border + '; font-size: 12.5px; '
+          + (c.active ? 'background: ' + t.bg + '; color: ' + t.fg + '; font-weight: 500; box-shadow: inset 0 -2px 0 ' + t.red + ';' : 'color: ' + t.mutedFg + ';') })),
+      rows: conns.map((c) => ({ ...markFor(v, c, c.active || c.engine === 'pg', 14), name: c.name, env: c.env,
+        live: c.live ? 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';' : '',
+        nameStyle: 'flex: 1; min-width: 0; color: ' + t.fg + ';',
+        envStyle: 'font-size: 11px; font-weight: 500; color: ' + (c.envColor || t.mutedFg) + ';',
+        style: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border-radius: 6px; font-size: 13px;' + (c.active ? ' background: ' + t.selBg + ';' : '') })),
+      small: { size: 12, tile: v === 'tile',
+        oracle: v === 'now' ? t.mutedFg : brand.oracle, pg: v === 'now' ? t.mutedFg : brand.pg,
+        oracleTile: tileC.oracle, pgTile: tileC.pg }
+    });
+    const blocks = [block('now', 'Today: one colour, the text’s'), block('mark', 'A: the mark in its brand colour'), block('tile', 'B: a white mark on a brand-colour tile')];
+    const s = {
+      root: 'width: 1280px; height: 900px; box-sizing: border-box; padding: 24px 44px; display: flex; flex-direction: column; gap: 22px; background: ' + t.bg + '; color: ' + t.fg + '; font-family: Inter, sans-serif; font-size: 13px; line-height: 20px; overflow: hidden;',
+      label: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      titleBar: 'display: flex; align-items: stretch; height: 40px; border: 1px solid ' + t.border + '; border-radius: 8px; overflow: hidden; background: ' + t.chrome + ';',
+      logo: 'width: 40px;',
+      list: 'flex: none; width: 320px; box-sizing: border-box; padding: 6px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+      listHead: 'padding: 2px 8px 4px; font-size: 13px;',
+      sideHead: 'display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + ';',
+      status: 'display: flex; align-items: center; gap: 16px; height: 28px; padding: 0 12px; border: 1px solid ' + t.border + '; border-radius: 8px; background: ' + t.chrome + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      dotG: 'width: 6px; height: 6px; border-radius: 50%; background: ' + t.green + ';'
+    };
+    return { t, s, blocks };
+  }
+}
+</script>
+</body>
+</html>

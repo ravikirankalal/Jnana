@@ -139,7 +139,7 @@ pub enum AppIcon {
     Terminal,
     /// A terminal tab an agent works in (Lucide bot).
     Agent,
-    /// An agent's access level (the agent mode dialog; Lucide shield).
+    /// An agent's access level (Lucide shield).
     Access,
     /// Something the user can watch (Lucide eye).
     Watch,

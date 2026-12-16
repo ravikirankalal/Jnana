@@ -390,7 +390,13 @@ pub(super) fn activity_read(args: &Value, cx: &mut AsyncApp) -> Res {
                     "seq": e.seq,
                     "at": e.at.to_rfc3339(),
                     "connection": e.connection,
-                    "origin": if e.origin == Origin::User { "you" } else { "jnana" },
+                    // Run 8: an agent's statement is the agent's, named
+                    // as it registered (else its program), never "you".
+                    "origin": match (&e.agent, e.origin == Origin::User) {
+                        (Some(a), _) => a.agent_name.as_deref().filter(|n| !n.is_empty()).unwrap_or(a.name.as_ref()).to_string(),
+                        (None, true) => "you".to_string(),
+                        (None, false) => "jnana".to_string(),
+                    },
                     "sql": e.sql,
                     "elapsed_ms": e.elapsed.as_secs_f64() * 1000.0,
                     "ok": e.status.is_ok(),

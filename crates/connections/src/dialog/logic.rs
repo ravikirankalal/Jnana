@@ -139,7 +139,12 @@ pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
     })
 }
 
-/// The hint under "Reconnect after a lost session" (approved mockup 3.0d).
+/// Board AC: the Safety page's one-line hints (the rest is in each ⓘ).
+pub const READ_ONLY_HINT: &str = "Reads only, for you and agents";
+pub const RECONNECT_SHORT: &str = "Production starts on Manual";
+pub const KEEP_RESULTS_SHORT: &str = "Small read results, on this machine";
+
+/// Reconnect's ⓘ (approved mockup 3.0d's hint).
 pub const RECONNECT_HINT: &str = "Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.";
 
 /// A settings section, shown on a page (see [`Page::sections`]).
@@ -201,7 +206,8 @@ impl Page {
     pub fn title(self, engine: Engine) -> String {
         match self {
             Page::Connection => "Connection".into(),
-            Page::Safety => "Safety and agents".into(),
+            // Board AC: no agent settings here (they are Jnana's).
+            Page::Safety => "Safety".into(),
             Page::Ssh => "SSH tunnel".into(),
             Page::Tls => "TLS".into(),
             Page::Session => format!("{} session", engine.label()),
@@ -213,7 +219,7 @@ impl Page {
     pub fn intro(self) -> &'static str {
         match self {
             Page::Connection => "Where Jnana connects and who it signs in as.",
-            Page::Safety => "Commits, lost sessions, big results, and what agents may do.",
+            Page::Safety => "Read-only, sessions and results on this connection.",
             Page::Ssh => "Reach a database that is only open to a gateway host.",
             Page::Tls => "Encrypt the connection and check who the server is.",
             Page::Session => "Settings Jnana applies each time it opens a session.",
@@ -477,9 +483,8 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             if p.read_only {
                 parts.push(read_only_summary(p.engine).into());
             }
-            if p.confirm_commits {
-                parts.push("Confirm commits".into());
-            }
+            // Board AC: commits follow the Autocommit tick in the terminal
+            // and editor, not a setting here.
             if p.reconnect == ReconnectMode::Manual {
                 parts.push("Manual reconnect".into());
             }
@@ -624,7 +629,7 @@ impl Change {
     /// The page the changed setting is on.
     pub fn page(&self) -> Page {
         match self.label {
-            "Read-only" | "Confirm commits" | "Keep results" | "Reconnect" | "Row limit" | "Timeout" => Page::Safety,
+            "Read-only" | "Keep results" | "Reconnect" | "Row limit" | "Timeout" => Page::Safety,
             "Query connections" => Page::Connections,
             "TLS" | "CA certificate" | "Client cert" | "Client key" => Page::Tls,
             l if l.starts_with("SSH") || l == "Jump hosts" => Page::Ssh,
@@ -698,7 +703,6 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Client key", opt(&old.client_key), opt(&new.client_key));
     let on = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
     push("Read-only", on(old.read_only), on(new.read_only));
-    push("Confirm commits", on(old.confirm_commits), on(new.confirm_commits));
     push("Keep results", on(old.keep_results), on(new.keep_results));
     push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
     push("Query connections", old.max_sessions.to_string(), new.max_sessions.to_string());
@@ -967,11 +971,17 @@ mod tests {
         p.confirm_commits = true;
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
-        assert_eq!(page_summary(Page::Safety, &p, "ask before writes"), "Confirm commits · Manual reconnect · agents ask before writes");
+        // Board AC: Confirm commits is the Autocommit tick, not a setting
+        // of this page: neither its summary nor its changes name it.
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Manual reconnect");
+        assert_eq!(page_summary(Page::Safety, &p, ""), "Manual reconnect");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
-        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
+        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Defaults");
+        let mut q = old.clone();
+        q.confirm_commits = false;
+        assert!(changes(&old, &q).is_empty(), "{:?}", changes(&old, &q));
+        assert_eq!((Page::Safety.title(Engine::Postgres), Page::Safety.intro()), ("Safety".to_string(), "Read-only, sessions and results on this connection."));
     }
 
     #[test]

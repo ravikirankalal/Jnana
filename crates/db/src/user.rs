@@ -283,6 +283,14 @@ impl UserSession {
         self.info.read().clone()
     }
 
+    /// The server's id for this session, as lock waits name it
+    /// ([`crate::Connection::blockers`]): PostgreSQL's backend pid, MySQL's /
+    /// MariaDB's connection id, Oracle's SID. Follows a reconnect; `None`
+    /// when the server didn't say.
+    pub fn server_session_id(&self) -> Option<i64> {
+        server_session_id_of(self.pid.read().as_deref()?)
+    }
+
     /// The session's current schema as last read (see
     /// [`UserSession::refresh_current_schema`]).
     pub fn current_schema(&self) -> Option<String> {
@@ -2150,6 +2158,36 @@ fn reads_no_output(stmt: &str) -> bool {
     let lead = crate::sql::leading_keywords(stmt, 2);
     let plsql_with = lead.first().is_some_and(|w| w == "WITH") && lead.get(1).is_some_and(|w| w == "FUNCTION" || w == "PROCEDURE");
     !plsql_with && crate::sql::first_keyword(stmt) == "SELECT"
+}
+
+/// A session's server id from the id it was opened with: a pid, a
+/// connection id, or Oracle's `sid,serial` (the SID is what lock waits
+/// name).
+fn server_session_id_of(pid: &str) -> Option<i64> {
+    pid.split(',').next()?.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod server_id_tests {
+    use super::server_session_id_of;
+    use crate::control::{BlockedBy, blocker_queries};
+    use crate::Engine;
+
+    #[test]
+    fn server_ids_and_the_blockers_questions() {
+        assert_eq!(server_session_id_of("4123"), Some(4123));
+        assert_eq!(server_session_id_of("57,31207"), Some(57), "Oracle: the SID");
+        assert_eq!(server_session_id_of(""), None);
+        assert_eq!(server_session_id_of("x"), None);
+        assert_eq!(blocker_queries(Engine::Postgres, 42), ["SELECT unnest(pg_blocking_pids(42))::text"]);
+        let my = blocker_queries(Engine::MySql, 7);
+        assert!(my[0].contains("performance_schema.data_lock_waits") && my[0].ends_with("WHERE r.PROCESSLIST_ID = 7"), "{}", my[0]);
+        assert!(my[1].contains("information_schema.innodb_lock_waits") && my[1].ends_with("WHERE r.trx_mysql_thread_id = 7"), "{}", my[1]);
+        assert_eq!(blocker_queries(Engine::Oracle, 57), ["SELECT TO_CHAR(blocking_session) FROM v$session WHERE sid = 57"]);
+        assert_eq!(BlockedBy::from_rows(vec![Some("12".into()), None, Some("9".into()), Some("12".into())]), BlockedBy::Ids(vec![9, 12]));
+        assert_eq!(BlockedBy::from_rows(vec![None]), BlockedBy::NotBlocked, "Oracle: NULL blocking_session");
+        assert_eq!(BlockedBy::from_rows(Vec::new()), BlockedBy::NotBlocked);
+    }
 }
 
 #[cfg(test)]

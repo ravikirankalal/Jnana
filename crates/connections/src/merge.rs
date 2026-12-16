@@ -6,12 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use jnana_db::{AgentAccess, ConnectionProfile, Environment, TlsMode};
+use jnana_db::{ConnectionProfile, Environment, TlsMode};
 use uuid::Uuid;
 
 /// What is open right now, for [`plan`]: the connected profiles, those
-/// with a transaction running, those an agent has a request open on, and
-/// each profile's agent access (`AgentPrefs::access_to`).
+/// with a transaction running, and those an agent has a request open on.
+/// (Agent access is no longer compared: it is the same everywhere, 16 Dec.)
 #[derive(Debug, Clone, Default)]
 pub struct OpenState {
     pub connected: Vec<Uuid>,
@@ -20,7 +20,6 @@ pub struct OpenState {
     /// Held by an agent: the merge waits when the two are held by different
     /// agents (decision 10).
     pub held_by: BTreeMap<Uuid, String>,
-    pub access: BTreeMap<Uuid, AgentAccess>,
 }
 
 /// Which password stays.
@@ -40,8 +39,8 @@ pub enum Difference {
     /// Only when one side is Production (decision 2).
     Environment { kept: Option<Environment>, dropped: Option<Environment> },
     ReadOnly { kept: bool, dropped: bool },
-    ConfirmCommits { kept: bool, dropped: bool },
-    AgentAccess { kept: AgentAccess, dropped: AgentAccess },
+    // Board AC: Confirm commits is the Autocommit tick in the terminal and
+    // editor, not a safety setting: never a difference.
     /// TLS mode, CA or client certificate (decision 13).
     Tls { kept: TlsMode, dropped: TlsMode },
 }
@@ -52,8 +51,6 @@ impl Difference {
         match self {
             Difference::Environment { .. } => "Environment",
             Difference::ReadOnly { .. } => "Read only",
-            Difference::ConfirmCommits { .. } => "Confirm commits",
-            Difference::AgentAccess { .. } => "Agent access",
             Difference::Tls { .. } => "TLS",
         }
     }
@@ -104,8 +101,6 @@ impl MergePlan {
 pub struct Safety {
     pub environment: Option<Environment>,
     pub read_only: bool,
-    pub confirm_commits: bool,
-    pub access: AgentAccess,
     /// The TLS mode with the certificates that go with it, from one copy.
     pub tls_from: Uuid,
 }
@@ -142,7 +137,6 @@ pub struct MergeUndo {
     /// The pair was kept both before ("Merge with…" on it removed that).
     pub was_kept_both: bool,
     pub history: Option<jnana_db::history::MovedHistory>,
-    pub agents: Option<jnana_db::agents::MovedAgentPrefs>,
     /// Merged by itself (the toast) or by the user (the sheet).
     pub automatic: bool,
 }
@@ -191,16 +185,6 @@ pub fn named(p: &ConnectionProfile) -> bool {
     p.origin.is_none() && !p.name.trim().is_empty()
 }
 
-/// Strictness of an agent's access: lower is stricter.
-fn access_rank(a: AgentAccess) -> u8 {
-    match a {
-        AgentAccess::None => 0,
-        AgentAccess::ReadOnly => 1,
-        AgentAccess::AskWrites => 2,
-        AgentAccess::ReadWrite => 3,
-    }
-}
-
 /// Strictness of TLS: higher is stricter.
 fn tls_rank(t: TlsMode) -> u8 {
     match t {
@@ -217,22 +201,13 @@ fn is_prod(e: Option<Environment>) -> bool {
 }
 
 /// The safety settings `kept` and `dropped` disagree on (decision 2, 13).
-pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, open: &OpenState) -> Vec<Difference> {
+pub fn differences(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open: &OpenState) -> Vec<Difference> {
     let mut out = Vec::new();
     if is_prod(kept.environment) != is_prod(dropped.environment) {
         out.push(Difference::Environment { kept: kept.environment, dropped: dropped.environment });
     }
     if kept.read_only != dropped.read_only {
         out.push(Difference::ReadOnly { kept: kept.read_only, dropped: dropped.read_only });
-    }
-    if kept.confirm_commits != dropped.confirm_commits {
-        out.push(Difference::ConfirmCommits { kept: kept.confirm_commits, dropped: dropped.confirm_commits });
-    }
-    let access = |id: Uuid| open.access.get(&id).copied();
-    if let (Some(a), Some(b)) = (access(kept.id), access(dropped.id))
-        && a != b
-    {
-        out.push(Difference::AgentAccess { kept: a, dropped: b });
     }
     if jnana_db::found::tls_differs(kept, dropped) {
         out.push(Difference::Tls { kept: kept.tls_mode, dropped: dropped.tls_mode });
@@ -314,14 +289,10 @@ pub fn plan(a: &ConnectionProfile, b: &ConnectionProfile, order: &[Uuid], open: 
 }
 
 /// The stricter of each safety setting (the sheet's default, "Stricter").
-pub fn stricter(kept: &ConnectionProfile, dropped: &ConnectionProfile, open: &OpenState) -> Safety {
-    let access = |id: Uuid| open.access.get(&id).copied().unwrap_or(AgentAccess::None);
-    let (ak, ad) = (access(kept.id), access(dropped.id));
+pub fn stricter(kept: &ConnectionProfile, dropped: &ConnectionProfile, _open: &OpenState) -> Safety {
     Safety {
         environment: if is_prod(kept.environment) || is_prod(dropped.environment) { Some(Environment::Production) } else { named_first(kept, dropped).environment },
         read_only: kept.read_only || dropped.read_only,
-        confirm_commits: kept.confirm_commits || dropped.confirm_commits,
-        access: if access_rank(ak) <= access_rank(ad) { ak } else { ad },
         tls_from: if tls_rank(dropped.tls_mode) > tls_rank(kept.tls_mode) { dropped.id } else { kept.id },
     }
 }
@@ -358,7 +329,8 @@ pub fn merged_profile(kept: &ConnectionProfile, dropped: &ConnectionProfile, saf
     out.ssh = kept.ssh.clone();
     out.environment = safety.environment;
     out.read_only = safety.read_only;
-    out.confirm_commits = safety.confirm_commits;
+    // The kept copy's Autocommit tick (board AC: not a safety setting).
+    out.confirm_commits = kept.confirm_commits;
     let tls = if safety.tls_from == dropped.id { dropped } else { kept };
     out.tls_mode = tls.tls_mode;
     out.ca_cert = tls.ca_cert.clone();
@@ -412,18 +384,16 @@ pub fn safety_of(choice: &MergeChoice, kept: &ConnectionProfile, dropped: &Conne
     }
 }
 
-/// Keep both: the environment both variants get, and Confirm commits on
-/// for one that becomes Production (decision 5).
+/// Keep both: the environment both variants get (decision 5; one that
+/// becomes Production confirms its commits by itself, board AC).
 pub fn keep_both_profiles(a: &ConnectionProfile, b: &ConnectionProfile, env: EnvChoice) -> (ConnectionProfile, ConnectionProfile) {
     let mut a = a.clone();
     let mut b = b.clone();
     if let EnvChoice::Both(e) = env {
+        // Board AC: a copy that becomes Production confirms its commits by
+        // itself; its Autocommit tick is left as it was.
         for p in [&mut a, &mut b] {
-            let becomes_prod = is_prod(e) && !is_prod(p.environment);
             p.environment = e;
-            if becomes_prod {
-                p.confirm_commits = true;
-            }
         }
     }
     (a, b)
@@ -514,20 +484,21 @@ mod tests {
     #[test]
     fn each_safety_setting_asks() {
         let a = profile("Shop", "localhost");
-        for change in 0..3 {
+        for change in 0..2 {
             let mut b = profile("Shop 2", "localhost");
             match change {
                 0 => b.read_only = true,
-                1 => b.confirm_commits = true,
                 _ => b.tls_mode = TlsMode::VerifyFull,
             }
             assert!(matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "change {change}");
         }
+        // Board AC: the Autocommit tick differing is never asked about.
+        let mut b = profile("Shop 2", "localhost");
+        b.confirm_commits = !a.confirm_commits;
+        assert!(differences(&a, &b, &OpenState::default()).is_empty(), "Confirm commits is not a safety difference");
+        // Agent access is the same everywhere (16 Dec): never a difference.
         let b = profile("Shop 2", "localhost");
-        let mut open = OpenState::default();
-        open.access.insert(a.id, AgentAccess::ReadWrite);
-        open.access.insert(b.id, AgentAccess::ReadOnly);
-        assert!(matches!(plan(&a, &b, &order(&[&a, &b]), &open), MergePlan::Ask { .. }), "agent access");
+        assert!(!matches!(plan(&a, &b, &order(&[&a, &b]), &OpenState::default()), MergePlan::Ask { .. }), "nothing to ask");
     }
 
     #[test]
@@ -571,7 +542,6 @@ mod tests {
             dropped_index: 1,
             was_kept_both: false,
             history: None,
-            agents: None,
             automatic: true,
         };
         let own = undo(profile("Oracle (old)", "127.0.0.1"));
@@ -663,11 +633,8 @@ mod tests {
         let mut b = profile("Ledger 2", "localhost");
         b.environment = Some(Environment::Production);
         b.tls_mode = TlsMode::VerifyFull;
-        let mut open = OpenState::default();
-        open.access.insert(a.id, AgentAccess::ReadWrite);
-        open.access.insert(b.id, AgentAccess::None);
-        let s = stricter(&a, &b, &open);
-        assert_eq!((s.environment, s.access, s.tls_from), (Some(Environment::Production), AgentAccess::None, b.id));
+        let s = stricter(&a, &b, &OpenState::default());
+        assert_eq!((s.environment, s.tls_from), (Some(Environment::Production), b.id));
         assert_eq!(merged_profile(&a, &b, &s, PasswordPick::Kept).tls_mode, TlsMode::VerifyFull);
     }
 
@@ -676,7 +643,8 @@ mod tests {
         let a = profile("Ledger", "localhost");
         let b = profile("ledger-dev", "localhost");
         let (a2, b2) = keep_both_profiles(&a, &b, EnvChoice::Both(Some(Environment::Production)));
-        assert!(a2.confirm_commits && b2.confirm_commits);
+        assert!(a2.confirms_commits() && b2.confirms_commits(), "Production confirms by itself");
+        assert_eq!((a2.confirm_commits, b2.confirm_commits), (a.confirm_commits, b.confirm_commits), "the ticks are left as they were");
         assert_eq!((a2.environment, b2.environment), (Some(Environment::Production), Some(Environment::Production)));
         assert!(suggested_rename(&b2, &a2).is_some(), "ledger-dev on Production contradicts its name");
         assert!(suggested_rename(&a2, &b2).is_none());

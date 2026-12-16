@@ -14,11 +14,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Entity, Focusable as _, FontWeight, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, Styled as _,
+    App, AppContext as _, Entity, Focusable as _, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 
@@ -102,7 +102,8 @@ impl NumberSetting {
 
     /// "{label}. Default 64 MB." as the note reads.
     pub fn note_text(&self) -> String {
-        let default = self.default.map(|d| if self.unit.is_empty() { format!("Default {d}.") } else { format!("Default {d} {}.", self.unit) });
+        // Board AC: a one-line hint, no full stop ("Default 30 s").
+        let default = self.default.map(|d| if self.unit.is_empty() { format!("Default {d}") } else { format!("Default {d} {}", self.unit) });
         match (&self.note, default) {
             (Some(note), Some(default)) => format!("{note} {default}"),
             (Some(note), None) => note.to_string(),
@@ -170,9 +171,10 @@ impl RenderOnce for NumberSetting {
         let reset = self.default.map(|default| {
             let (input, on_change) = (input.clone(), self.on_change.clone());
             Button::new(NumberSetting::part(&id, "reset"))
-                .outline()
+                .ghost()
                 .xsmall()
-                .label("Reset to default")
+                .label("Reset")
+                .accessibility_label(format!("Reset {} to its default", self.label))
                 .disabled(at_default)
                 .on_click(move |_, window, cx| {
                     input.update(cx, |state, cx| state.set_value(default.to_string(), window, cx));
@@ -196,14 +198,16 @@ impl RenderOnce for NumberSetting {
             .w_full()
             .items_center()
             .gap_4()
-            .px_3()
-            .py_2()
+            // The settings row's spacing (SettingRow, board AC).
+            .min_h(rems(2.75))
+            .px_3p5()
+            .py_1p5()
             .text_sm()
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(words(self.label.clone()).id(NumberSetting::part(&id, "label")).font_weight(FontWeight::MEDIUM))
+                    .child(words(self.label.clone()).id(NumberSetting::part(&id, "label")))
                     .when(!note.is_empty(), |d| d.child(words(note).id(NumberSetting::part(&id, "note")).text_xs().text_color(theme.muted_foreground)))
                     .children(error.clone().map(|e| words(e).id(NumberSetting::part(&id, "error")).text_xs().text_color(Tone::Danger.fg(cx)))),
             )
@@ -237,8 +241,8 @@ mod tests {
     #[test]
     fn the_note_names_the_default() {
         let s = NumberSetting::new("m", "Memory", 96, "MB").note("A ceiling on the run’s memory, not a reservation. 16 to 256 MB.").default_value(64);
-        assert_eq!(s.note_text(), "A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB.");
-        assert_eq!(NumberSetting::new("s", "Steps", 200, "").default_value(200).note_text(), "Default 200.");
+        assert_eq!(s.note_text(), "A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB");
+        assert_eq!(NumberSetting::new("s", "Steps", 200, "").default_value(200).note_text(), "Default 200");
         assert_eq!(parse(" 1,200 "), Some(1200));
         assert_eq!(parse("abc"), None);
     }
@@ -260,7 +264,7 @@ mod tests {
         });
         harness::look(cx, window, |window, _| {
             let labels = harness::labels(window);
-            assert!(labels.starts_with(&["Memory".into(), "A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB.".into()]), "{labels:?}");
+            assert!(labels.starts_with(&["Memory".into(), "A ceiling on the run’s memory, not a reservation. 16 to 256 MB. Default 64 MB".into()]), "{labels:?}");
             assert!(window.try_find("memory-error").is_none(), "in range: no error");
             assert_eq!(window.find("memory").label(), Some("Memory"));
         });

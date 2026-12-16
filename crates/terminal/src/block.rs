@@ -353,8 +353,23 @@ pub struct Block {
     /// The statements it sent (Copy statement, Open in grid).
     #[serde(default)]
     pub statements: Vec<String>,
+    /// Run 8: what the user waited, from ↵ (an agent's: from when it was
+    /// sent) to its last line on screen. Never only the server's time.
     #[serde(with = "millis", default)]
     pub elapsed: Duration,
+    /// The server's own time for its statements (what Activity and the db
+    /// log measure; fetching included), when one reached the server. The
+    /// answers give it as `server_ms` beside `elapsed_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_millis")]
+    pub server: Option<Duration>,
+    /// Where the wait went, for the time's tooltip ("40 ms on the server ·
+    /// 24.1 s fetching 7,000 rows"); `None` when there is nothing to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<String>,
+    /// Run 8: a statement an agent asked you to run that you changed
+    /// before Run: "edited and run by you".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
     /// When it finished ("14:30:21").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished: Option<chrono::DateTime<chrono::Local>>,
@@ -411,12 +426,6 @@ pub struct Block {
     /// (`statements` keeps them as typed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ran_as: Vec<RanAs>,
-    /// Jnana's question this block ran past without asking, because the
-    /// user always allows it (the muted line it shows): "Run without
-    /// asking · DROP is always allowed for Claude Code's schema changes ·
-    /// since 17:20". The agent's answer says `by: "always_allow"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_past: Option<String>,
     /// How the transaction this block ran in ended (every block from the
     /// one that opened it to the one that ended it): its rail turns to
     /// the outcome's tone, and a write block says it.
@@ -443,6 +452,18 @@ pub struct Block {
     /// ([`Block::since`]), so the run that ended it answers with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folded: Vec<u64>,
+    /// It ran with the terminal's Autocommit ticked: the session committed
+    /// each statement by itself, and Jnana sent no COMMIT. A write that
+    /// ends so draws [`Block::autocommit_note`] under its query. False in
+    /// blocks saved before it (they get no such line).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autocommit: bool,
+    /// What the user decided on the card that asked about this agent's
+    /// statement (boards WC, AN, 16 Dec): "Allowed · 18:40", "Always
+    /// allowed · 18:41", "Denied · 18:42", "Not run · no answer". The card
+    /// goes once answered and keeps nothing; the margin says this instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<String>,
 }
 
 /// A transaction-control line folded into a one-write block: its SQL as
@@ -757,10 +778,6 @@ pub struct BlockAgent {
     /// commits for Claude Code").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_by: Option<String>,
-    /// The gate's reasons the user already answered Run anyway to on the
-    /// agent's card: the run goes past exactly that question. Not saved.
-    #[serde(skip)]
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
     /// The agent's code run this block is a step of (phase 17d): its agent
     /// line ends "· code run c4, step 6". Kept with the block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1532,6 +1549,9 @@ impl Block {
             table: None,
             statements: Vec::new(),
             elapsed: Duration::ZERO,
+            server: None,
+            took: None,
+            edited: false,
             finished: None,
             shown: PAGE_LINES,
             from_settings: false,
@@ -1546,13 +1566,31 @@ impl Block {
             name: None,
             db_error: None,
             ran_as: Vec::new(),
-            allowed_past: None,
             txn_end: None,
             agent_note: false,
             denied: false,
             joined: Vec::new(),
             folded: Vec::new(),
+            autocommit: false,
+            decided: None,
         }
+    }
+
+    /// The faded attribution line of a statement the agent asked you to
+    /// run (board AN8): "-- written by Qa21Bot · run by you · 18:47:09",
+    /// under the query, above its Autocommit line. Never part of its SQL
+    /// (Copy leaves it out). None for every other block.
+    pub fn assisted_note(&self) -> Option<String> {
+        if self.run_by != RunBy::Assisted {
+            return None;
+        }
+        let name = self.agent.as_ref()?.shown_name().to_string();
+        // Run 8: changed in the prompt before Run: it says so.
+        let ran = if self.edited { "edited and run by you" } else { "run by you" };
+        Some(match self.finished {
+            Some(at) => format!("-- written by {name} · {ran} · {}", at.format("%H:%M:%S")),
+            None => format!("-- written by {name} · {ran}"),
+        })
     }
 
     /// Whether the block is new since block `id` (a run's blocks after its
@@ -1597,6 +1635,33 @@ impl Block {
             _ => what.to_string(),
         };
         Some(LineNote { note, by: LineBy::Jnana })
+    }
+
+    /// The comment-only end line of a write the session autocommitted
+    /// (the terminal's Autocommit ticked, so no COMMIT was sent):
+    /// "-- committed by Autocommit · 18:40:12", at its finish time. Drawn
+    /// faded under the query where a joined COMMIT would be, for your
+    /// writes and an agent's alike; never part of its SQL (Copy, the
+    /// agent's answers). `state` and `writes` as the margin has them
+    /// ([`txn_state`], [`Block::writes`]). None for reads, failures, a
+    /// transaction someone ended (its own end line), a dry run, and blocks
+    /// saved before the flag.
+    pub fn autocommit_note(&self, state: Option<TxnState>, writes: bool) -> Option<String> {
+        let jnana_lines = self.agent.as_ref().is_some_and(|a| a.dry_run || !a.added.is_empty());
+        let shows = self.autocommit
+            && writes
+            && self.mark == Mark::Ok
+            && state == Some(TxnState::Autocommitted)
+            && self.txn_end.is_none()
+            && self.joined.is_empty()
+            && !jnana_lines;
+        if !shows {
+            return None;
+        }
+        Some(match self.finished {
+            Some(at) => format!("-- committed by Autocommit · {}", at.format("%H:%M:%S")),
+            None => "-- committed by Autocommit".to_string(),
+        })
     }
 
     /// The input as the block draws it: each noted line followed by its
@@ -1817,6 +1882,133 @@ mod millis {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         Ok(Duration::from_millis(u64::deserialize(d)?))
+    }
+}
+
+mod opt_millis {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(d: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_some(&(d.as_millis() as u64)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+        Ok(Option::<u64>::deserialize(d)?.map(Duration::from_millis))
+    }
+}
+
+/// Run 8: where a run's wait went, measured by the tab: the server's own
+/// time, the wait before its first statement was sent (the connection,
+/// opening a session), the time from each send to its answer arriving
+/// (the server's, then fetching and decoding the rows), and the rest
+/// (taking the rows in and showing them).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RunTiming {
+    pub server: Option<Duration>,
+    pub before_send: Duration,
+    pub answered: Duration,
+    pub rows: usize,
+}
+
+/// A part of the wait worth naming: at least 0.5 s, or a quarter of it.
+fn worth_naming(part: Duration, waited: Duration) -> bool {
+    part >= Duration::from_millis(500) || (part >= Duration::from_millis(50) && part.as_secs_f64() >= waited.as_secs_f64() / 4.)
+}
+
+/// "7,000": thousands with commas.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl RunTiming {
+    /// The time tooltip's words when the wait (`waited`) was more than the
+    /// server's time: "40 ms on the server · 24.1 s fetching 7,000 rows ·
+    /// 1.2 s showing them". `None` when the server's time is the wait (or
+    /// nothing reached the server and nothing else is worth saying).
+    pub fn words(&self, waited: Duration) -> Option<String> {
+        let server = self.server?;
+        let gap = waited.saturating_sub(server);
+        if !worth_naming(gap, waited) {
+            return None;
+        }
+        let rows = match self.rows {
+            0 => String::new(),
+            1 => " 1 row".to_string(),
+            n => format!(" {} rows", grouped(n)),
+        };
+        let fetching = self.answered.saturating_sub(server);
+        let showing = waited.saturating_sub(self.before_send).saturating_sub(self.answered);
+        let mut parts = vec![format!("{} on the server", crate::prompt::duration(server))];
+        if worth_naming(self.before_send, waited) {
+            parts.push(format!("{} before it was sent", crate::prompt::duration(self.before_send)));
+        }
+        if worth_naming(fetching, waited) {
+            parts.push(format!("{} fetching{rows}", crate::prompt::duration(fetching)));
+        }
+        if worth_naming(showing, waited) {
+            let what = if self.rows > 0 { "showing the rows" } else { "showing the result" };
+            parts.push(format!("{} {what}", crate::prompt::duration(showing)));
+        }
+        Some(parts.join(" · "))
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Run 8: 40 ms on the server, 24 s in all: the tooltip says where
+    /// the rest went, by name and size.
+    #[test]
+    fn a_long_wait_says_where_it_went() {
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(10), answered: ms(24_140), rows: 7000 };
+        assert_eq!(t.words(ms(24_300)).as_deref(), Some("40 ms on the server · 24.1 s fetching 7,000 rows"));
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(5), answered: ms(60), rows: 7000 };
+        assert_eq!(t.words(ms(3_065)).as_deref(), Some("40 ms on the server · 3.0 s showing the rows"));
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(2_000), answered: ms(45), rows: 1 };
+        assert_eq!(t.words(ms(2_050)).as_deref(), Some("40 ms on the server · 2.0 s before it was sent"));
+    }
+
+    /// When the server's time is the wait, or nothing reached the server,
+    /// there is nothing to add.
+    #[test]
+    fn a_wait_that_is_the_server_s_time_adds_nothing() {
+        let t = RunTiming { server: Some(ms(40)), before_send: ms(1), answered: ms(42), rows: 3 };
+        assert_eq!(t.words(ms(48)), None);
+        assert_eq!(RunTiming::default().words(ms(5_000)), None, "a client command: its time is the wait");
+        assert_eq!(grouped(7000), "7,000");
+        assert_eq!(grouped(1_234_567), "1,234,567");
+        assert_eq!(grouped(999), "999");
+    }
+
+    /// The server's time is kept with the block and read back.
+    #[test]
+    fn a_block_keeps_its_server_time() {
+        let mut b = Block::new(1, "shop=#".into(), "select 1;".into());
+        b.elapsed = ms(24_300);
+        b.server = Some(ms(40));
+        b.took = Some("40 ms on the server · 24.1 s fetching 7,000 rows".into());
+        let back: Block = serde_json::from_str(&serde_json::to_string(&b).expect("saves")).expect("reads");
+        assert_eq!((back.elapsed, back.server, back.took), (ms(24_300), Some(ms(40)), b.took.clone()));
+        let old: Block = serde_json::from_str(&serde_json::to_string(&Block::new(2, "p".into(), "x".into())).expect("saves")).expect("reads");
+        assert_eq!(old.server, None);
     }
 }
 
@@ -2060,7 +2252,6 @@ mod join_tests {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: None,
             display: Some(name.into()),
             autocommit: None,
@@ -2360,7 +2551,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None, autocommit: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
         assert_eq!(b.by(), RunBy::Agent);
         assert_eq!(b.agent.as_ref().unwrap().shown_name(), "Claude Code", "a block from before 17i shows the program");
         b.agent.as_mut().unwrap().display = Some("RaviBot".into());
@@ -2369,6 +2560,11 @@ mod tests {
         assert_eq!(back.agent.as_ref().map(|a| (a.name.as_str(), a.shown_name())), Some(("Claude Code", "RaviBot")), "the key and the name are both kept");
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);
+        // Board AN8: the faded attribution line, never part of its SQL.
+        b.finished = Some(chrono::Local::now());
+        let note = b.assisted_note().expect("an assisted block says who wrote it");
+        assert!(note.starts_with("-- written by RaviBot · run by you · "), "by its registered name: {note}");
+        assert!(!b.copy(CopyPart::Statement).contains("written by"), "Copy leaves it out");
         assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
         assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
     }
@@ -2382,7 +2578,7 @@ mod tests {
         assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
         assert_eq!(super::CodeRunStep::step_label(None, None), None);
         let mut b = Block::new(3, "p".into(), "select 1;".into());
-        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()), display: None, autocommit: None });
+        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(tag.clone()), display: None, autocommit: None });
         let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back.agent.and_then(|a| a.code_run), Some(tag));
         // Blocks saved before 17d read with no run.
@@ -2476,6 +2672,45 @@ mod tests {
         // The last block takes the terminal's transaction now; old blocks have none.
         let old = Block::new(6, String::new(), String::new());
         assert_eq!(rails(&[old], open), [(TxnShown::Idle, open)]);
+    }
+
+    /// C2 (the user's call): with Autocommit ticked, a write (yours or an
+    /// agent's) ends with "-- committed by Autocommit · its time"; reads,
+    /// failures, a transaction someone ended and old blocks get none, and
+    /// the line is never part of the block's SQL.
+    #[test]
+    fn an_autocommitted_write_ends_with_its_comment_line() {
+        const PG: jnana_db::Engine = jnana_db::Engine::Postgres;
+        let at = chrono::Local::now();
+        let mk = |sql: &str, mark: Mark| {
+            let mut b = Block::new(1, String::new(), sql.into());
+            b.statements = sql.split_inclusive(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            b.mark = mark;
+            b.finished = Some(at);
+            b.autocommit = true;
+            b
+        };
+        let state = |b: &Block| txn_state(b, b.writes(PG), TxnShown::Idle).0;
+        let line = format!("-- committed by Autocommit · {}", at.format("%H:%M:%S"));
+        let update = mk("update t set a = 1 where id = 1;", Mark::Ok);
+        assert_eq!(update.autocommit_note(state(&update), update.writes(PG)), Some(line.clone()), "your write");
+        let mut agent = update.clone();
+        agent.run_by = RunBy::Agent;
+        agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
+        assert_eq!(agent.autocommit_note(state(&agent), agent.writes(PG)), Some(line.clone()), "the agent's write alike");
+        let several = mk("select 1; update t set a = 2; select 2;", Mark::Ok);
+        assert_eq!(several.autocommit_note(state(&several), several.writes(PG)), Some(line.clone()), "one line for an entry with a write");
+        let select = mk("select 1;", Mark::Ok);
+        assert_eq!(select.autocommit_note(state(&select), select.writes(PG)), None, "a read: none");
+        let failed = mk("update t set a = 1;", Mark::Error);
+        assert_eq!(failed.autocommit_note(state(&failed), failed.writes(PG)), None, "a failed write: none");
+        let mut old = update.clone();
+        old.autocommit = false;
+        assert_eq!(old.autocommit_note(state(&old), old.writes(PG)), None, "Autocommit unticked, or saved before: none");
+        let open = TxnShown::Open { writes: 1, uncounted: false };
+        assert_eq!(update.autocommit_note(txn_state(&update, true, open).0, true), None, "in an open transaction: none");
+        // Never SQL: Copy statement is the input as sent.
+        assert_eq!(update.copy(CopyPart::Statement), "update t set a = 1 where id = 1;");
     }
 
     #[test]

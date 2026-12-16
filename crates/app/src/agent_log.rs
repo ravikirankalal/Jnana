@@ -79,6 +79,20 @@ pub struct Facts {
     pub block: Option<BlockFacts>,
     /// The agent's name, for "RaviBot was told".
     pub agent: String,
+    /// How long the user was asked before it ended with no answer.
+    pub waited: Option<std::time::Duration>,
+}
+
+/// "5 minutes", "1 minute", "45 seconds", "1 min 30 s": how long a request
+/// waited for the user, as the detail says it.
+pub fn wait_words(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    let plural = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    match (s / 60, s % 60) {
+        (0, sec) => plural(sec, "second"),
+        (min, 0) => plural(min, "minute"),
+        (min, sec) => format!("{min} min {sec} s"),
+    }
 }
 
 /// Which filter an entry also shows under.
@@ -937,9 +951,11 @@ fn detail(f: &Facts, state: &Option<State>, sql: &str, edit: Option<String>, wai
         ("Always allowed by you", _) => Some("Ran at once, because you always allow it here.".to_string()),
         (_, "declined") => Some(format!("You chose Deny{}.", at(finished.as_ref().or(Some(&f.clock))))),
         (_, o) if o.starts_with("not run · you chose") => Some(format!("You chose Deny{}.", at(finished.as_ref().or(Some(&f.clock))))),
-        (ASKED, o) if o.contains("no answer") => Some("You didn’t answer in 10 minutes.".to_string()),
-        (_, "not now") => Some("You chose Not now.".to_string()),
-        (_, "turned on") => Some("You turned agent mode on.".to_string()),
+        // The real wait (ask_to_run's wait_ms, the card's), never a fixed one.
+        (ASKED, o) if o.contains("no answer") => Some(match f.waited {
+            Some(d) => format!("You didn’t answer in {}.", wait_words(d)),
+            None => "You didn’t answer before the wait ended.".to_string(),
+        }),
         _ => None,
     };
     let reason = if tag == PRESENCE { None } else { Some(f.reason.trim().to_string()).filter(|r| !r.is_empty()) };
@@ -1153,7 +1169,27 @@ mod tests {
             clock: "18:19:21".into(),
             block: None,
             agent: "RaviBot".into(),
+            waited: None,
         }
+    }
+
+    /// The detail of an unanswered ask says the real wait (ask_to_run's
+    /// wait_ms, 5 minutes by default), never a fixed "10 minutes".
+    #[test]
+    fn an_unanswered_ask_says_how_long_it_waited() {
+        assert_eq!(wait_words(std::time::Duration::from_secs(300)), "5 minutes");
+        assert_eq!(wait_words(std::time::Duration::from_secs(60)), "1 minute");
+        assert_eq!(wait_words(std::time::Duration::from_secs(45)), "45 seconds");
+        assert_eq!(wait_words(std::time::Duration::from_secs(90)), "1 min 30 s");
+        let mut f = facts(rb(), Some(7), "Mark 1042 shipped");
+        f.tag = Some(ASKED.into());
+        f.outcome = "not run: no answer".into();
+        f.waited = Some(std::time::Duration::from_secs(300));
+        assert_eq!(row(&f).detail.stamp.as_deref(), Some("You didn’t answer in 5 minutes."));
+        f.waited = Some(std::time::Duration::from_secs(45));
+        assert_eq!(row(&f).detail.stamp.as_deref(), Some("You didn’t answer in 45 seconds."));
+        f.waited = None;
+        assert_eq!(row(&f).detail.stamp.as_deref(), Some("You didn’t answer before the wait ended."), "never a made-up time");
     }
 
     fn rb() -> Who {
@@ -1390,11 +1426,11 @@ mod tests {
 
     #[test]
     fn presence_reads_and_edits() {
-        let mut on = facts(Who::You, None, "You turned agent mode on");
+        let mut on = facts(Who::You, None, "Claude Code connected");
         on.tag = Some(PRESENCE.into());
         on.place = None;
         let r = row(&on);
-        assert_eq!((r.what.as_str(), r.quiet, r.state.clone(), r.detail.go.clone()), ("You turned agent mode on", true, None, None));
+        assert_eq!((r.what.as_str(), r.quiet, r.state.clone(), r.detail.go.clone()), ("Claude Code connected", true, None, None));
         let mut read = facts(rb(), None, "Read");
         read.tag = Some(READ.into());
         read.repeat = 2;

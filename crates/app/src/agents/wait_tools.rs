@@ -138,7 +138,7 @@ pub(super) fn on_registry(event: &RegistryEvent, t: &Target, cx: &mut App) {
                         // allowance ("Committed · Always allow …"): that one
                         // is the agent's.
                         b.agent.as_ref().is_some_and(|a| a.always_allowed.is_some() && a.reason.starts_with("Committed automatically"))
-                            && jnana_db::AllowKind::of_statement(&b.input, engine) == Some(jnana_db::AllowKind::Commits)
+                            && jnana_db::AllowKind::is_commit(&b.input, engine)
                     })
                 });
             // A dry run's own BEGIN … ROLLBACK is no transaction of the
@@ -590,7 +590,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     // The Commit bar says "{agent} is waiting for your Commit or Roll back"
     // while this call waits: its registered name (Qa19Bot), as the status
     // bar says it, never its client's (live check: "Claude Code").
-    let agent = cx.update(|cx| Hub::global(cx).read(cx).agent_label(client)).unwrap_or_else(|| "The agent".into());
+    let agent = cx.update(|cx| super::name_of_agent(client, &tab, cx));
     // Its commits always allowed here (and only its writes in it): the tab
     // commits by itself, with its visible line, instead of waiting.
     cx.update(|cx| super::allow::sync_tab(&tab, cx));
@@ -607,7 +607,7 @@ async fn wait_transaction(client: ClientId, args: &Value, t: &Target, cx: &mut A
     if auto && answer["status"] == json!("committed") {
         answer["by"] = json!("always_allow");
         answer["ended_by"] = json!("jnana");
-        answer["message"] = json!("Committed without asking: the user chose Always allow your commits on this connection. The terminal says \"Committed automatically\".");
+        answer["message"] = json!("Committed without asking: the user chose Always allow your writes on this connection, which carries their commit. The terminal says \"Committed automatically\".");
     }
     if answer["status"] != "still_open" {
         let outcome = match answer["status"].as_str() {

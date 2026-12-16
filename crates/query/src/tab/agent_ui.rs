@@ -262,12 +262,10 @@ impl QueryTab {
             return Some(self.render_released(text, cx));
         }
         let strip = self.agent_strip.as_ref()?;
-        // Always allow (phase 14): what the agent, and the user, are always
-        // allowed on this connection; each chip opens its switches.
+        // Always allow: what the agent is always allowed (Jnana-wide); the
+        // chip opens its switches. The user has no Always allow.
         let connection = self.connection(cx);
-        let profile = connection.and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).cloned());
-        let agent_kinds = profile.as_ref().and_then(|p| crate::allow::allowed_kinds(p, Some(&strip.agent), cx));
-        let yours = profile.as_ref().is_some_and(|p| crate::allow::allowed_kinds(p, None, cx).is_some());
+        let agent_kinds = crate::allow::allowed_kinds(&strip.agent, cx);
         let step = strip.step;
         let chip = |id: &'static str, text: String, agent: Option<String>, tinted: bool, cx: &mut Context<Self>| {
             let theme = cx.theme();
@@ -287,7 +285,7 @@ impl QueryTab {
                 .when(tinted, |d| d.border_color(jnana_ui::Tone::Agent.line(cx)).bg(jnana_ui::Tone::Agent.tint(cx)).text_color(jnana_ui::Tone::Agent.fg(cx)))
                 .when(!tinted, |d| d.border_color(theme.border).bg(theme.muted).text_color(theme.foreground))
                 .hover(|s| s.opacity(0.85))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what is always allowed here").build(window, cx))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change what this agent is always allowed").build(window, cx))
                 .child(SharedString::from(text))
                 .when_some(connection, |d, connection| {
                     d.on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::OpenAllowances { connection, agent: agent.clone() })))
@@ -295,7 +293,6 @@ impl QueryTab {
                 .into_any_element()
         };
         let agent_chip = agent_kinds.map(|kinds| chip("query-agent-allowed", format!("{}: {kinds}", strip.agent), Some(strip.agent.clone()), true, cx));
-        let your_chip = yours.then(|| chip("query-you-allowed", "Your commits: always allowed".to_string(), None, false, cx));
         let state_chip = self.agent_chip.as_ref().map(|c| jnana_ui::agent_status::agent_chip(c, cx));
         // ⋯: Show on the Agent page, then Release connection…, which only
         // asks: the app opens the Agent page's confirmation and releases
@@ -381,7 +378,6 @@ impl QueryTab {
                 // the user should know ("Its edits are undone with ⌘Z").
                 .child(div().id("query-agent-strip-text").test_support().flex_1().min_w_0().whitespace_normal().child(SharedString::from(text)))
                 .children(state_chip)
-                .children(your_chip)
                 .children(agent_chip)
                 .children(step.map(|s| {
                     // During a code run the chip names the run's step, as the

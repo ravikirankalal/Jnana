@@ -128,7 +128,6 @@ impl TerminalTab {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run,
             display,
             autocommit: None,
@@ -238,7 +237,7 @@ mod tests {
 
         let mut c = Collab::default();
         assert_eq!(c.code_run_waits("c4"), (false, false));
-        c.ask = Some(Ask { sql: "SELECT 1".into(), asked: "SELECT 1".into(), name: String::new(), reason: "r".into(), step: Some(9), code_run: Some(tag) });
+        c.ask = Some(Ask { sql: "SELECT 1".into(), asked: "SELECT 1".into(), name: String::new(), reason: "r".into(), step: Some(9), code_run: Some(tag), guest: None });
         assert_eq!(c.code_run_waits("c4"), (false, true));
         assert_eq!(c.code_run_waits("c3"), (false, false));
         c.ask.as_mut().unwrap().code_run = None;

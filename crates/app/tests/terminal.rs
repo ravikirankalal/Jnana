@@ -797,12 +797,10 @@ fn a_plsql_dry_run_sends_the_block_then_rolls_back(cx: &mut TestAppContext) {
     assert_ne!(last, jnana_terminal::Mark::Error, "not an incomplete input");
 }
 
-/// The user's rule, end to end: an agent's run of three statements whose
-/// second is a DROP stops at Jnana's question; the third is not_run. Esc
-/// leaves it, and nothing resumes. Run again with Run anyway: only the DROP
-/// runs, and the statement after it still doesn't.
+/// The user, 16 Dec: an agent's run of three statements whose second is a
+/// DROP Jnana would ask about runs all three, with no question.
 #[gpui_kit::test]
-fn an_agent_run_stops_at_jnana_s_question_and_nothing_resumes(cx: &mut TestAppContext) {
+fn an_agent_run_goes_past_jnana_s_question(cx: &mut TestAppContext) {
     use std::cell::{Cell, RefCell};
     let ui = boot(cx);
     ui.press(cx, "ctrl-`");
@@ -842,40 +840,21 @@ fn an_agent_run_stops_at_jnana_s_question_and_nothing_resumes(cx: &mut TestAppCo
         cx.run_until_parked();
     };
 
-    // 1. The question opens on the DROP; the third statement waits as not_run.
+    // The user, 16 Dec (item 3): Jnana's question never stops an agent's
+    // statement: the run goes past it (its write card or Always allow
+    // decided), and every statement runs in order.
     run(cx);
-    let (block, question, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the DROP");
-    assert!(question.to_ascii_lowercase().contains("drop table old_orders"), "{question}");
-    assert_eq!(not_run.len(), 1, "{not_run:?}");
-    assert!(not_run[0].contains("select 3"), "{not_run:?}");
-    assert_eq!(sent.borrow().len(), 1, "only the statement before it ran: {:?}", sent.borrow());
-    assert!(sent.borrow()[0].contains("select 1"), "{:?}", sent.borrow());
-    assert!(sent.borrow().iter().all(|s| !s.contains("select 3")), "nothing after the question ran: {:?}", sent.borrow());
-
-    // 2. Esc: the DROP doesn't run, and nothing resumes.
-    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.dismiss_confirm(cx)));
-    cx.run_until_parked();
-    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::Esc));
-    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_none());
-    assert_eq!(sent.borrow().len(), 1, "only select 1 ever ran: {:?}", sent.borrow());
-
-    // 3. The agent runs it again; Run anyway runs only the DROP.
-    asked.set(false);
-    run(cx);
-    let (block, _, not_run) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("asked again");
-    assert_eq!(not_run.len(), 1);
-    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.confirm_run(window, cx)));
-    cx.run_until_parked();
-    assert_eq!(tab.read_with(cx, |t, _| t.confirm_answer(block)), Some(jnana_terminal::ConfirmAnswer::RunAnyway));
+    assert!(asked.get(), "the gate did ask about the DROP");
+    assert!(tab.read_with(cx, |t, _| t.pending_confirm()).is_none(), "no question opens for the agent's run");
     let ran = sent.borrow().clone();
-    assert_eq!(ran.len(), 3, "select 1, select 1 again, then the DROP: {ran:?}");
-    assert!(ran[2].to_ascii_lowercase().contains("drop table old_orders"), "{ran:?}");
-    assert!(ran.iter().all(|s| !s.contains("select 3")), "the statement after the DROP never ran: {ran:?}");
-    assert!(!tab.read_with(cx, |t, _| t.is_running()), "nothing resumes after the answer");
+    assert_eq!(ran.len(), 3, "select 1, the DROP, select 3: {ran:?}");
+    assert!(ran[0].contains("select 1") && ran[1].to_ascii_lowercase().contains("drop table old_orders") && ran[2].contains("select 3"), "{ran:?}");
+    assert!(!tab.read_with(cx, |t, _| t.is_running()), "the run ended");
 }
 
 /// A terminal whose DROP always asks (Jnana's question), recording every
-/// statement the server got; the agent's run is open at the question.
+/// statement the server got; the user's own run is open at the question
+/// (an agent's run never stops there, 16 Dec).
 fn question_open(cx: &mut TestAppContext) -> (Ui, Entity<TerminalTab>, Rc<std::cell::RefCell<Vec<String>>>, u64) {
     let ui = boot(cx);
     ui.press(cx, "ctrl-`");
@@ -909,9 +888,11 @@ fn question_open(cx: &mut TestAppContext) -> (Ui, Entity<TerminalTab>, Rc<std::c
             })
         });
     }
-    ui.act(cx, |window, cx| tab.update(cx, |t, cx| assert!(t.run_as_agent("drop table old_orders;", "Clean up", Some(1), Some("Claude Code"), window, cx))));
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+    ui.type_text(cx, "drop table old_orders;");
+    ui.press(cx, "enter");
     cx.run_until_parked();
-    let (block, ..) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the DROP");
+    let (block, ..) = tab.read_with(cx, |t, _| t.pending_confirm()).expect("Jnana asks about the user's DROP");
     (ui, tab, sent, block)
 }
 

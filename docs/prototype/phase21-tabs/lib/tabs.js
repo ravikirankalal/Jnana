@@ -606,6 +606,90 @@
     return { kicker: 'Phase 21 · states', title: 'The header’s states, the tab’s states, connections that need you', sub: 'Agreed model. The connection’s states move from its tab to the header; a tab’s own marks stay as approved (✓✓ never on a tab). Priority in the slot: Waiting > Running > Uncommitted > error > unsaved > new results > read-only. A connection that isn’t current reaches you through the header, its switcher row and the status bar.', frames: H.concat([doc, sw, sbF]) };
   };
 
+  /* ---------- LN: line 2 says who waits, and for what (QA Run 5, 15 Dec: "Waiting for you · Qa21Bot" in four situations) ---------- */
+  CONNS.shop = { name: 'Shop', short: 'Shop', host: 'localhost:5432', env: null, tabs: 3 };
+  MAKE.line2 = function (t, opt) {
+    /* opt.noToday (phase 21b only, the user 16 Dec: no before mocks): hide the “Today (QA Run 5)” cells and shorten those cards.
+       Phase 21 passes nothing, so its board is unchanged. */
+    var NO_TODAY = !!(opt && opt.noToday), TODAY_H = 100;
+    var B ='font: 500 12px/18px ' + t.sans + ';', M = 'font: 400 12px/18px ' + t.sans + ';';
+    var och = function (x) { return S(x, c(t.ochre, B + 'white-space: nowrap;')); };
+    var bot = function (name) { var a = [ico('bot', 14, t.primary, { s: 'margin-right: 4px; flex: none;' })]; if (name) a.push(S(name, c(t.primary, 'font: 600 12px/18px ' + t.sans + '; flex: none; margin-right: 4px;'))); return a; };
+    var pz = function () { var p = X.pause(t); return p; };
+    var rg = function () { return S('', 'display: inline-block; flex: none; width: 9px; height: 9px; box-sizing: border-box; border-radius: 50%; border: 1.75px solid ' + t.ochre + '; margin-right: 6px;'); };
+    /* Line 2 by form. n = narrow (< 220 px). */
+    var L2 = function (form, n) {
+      if (form === 'today') return [pz(), och(n ? 'Waiting' : 'Waiting for you'), S('', 'display: inline-block; width: 12px;')].concat(bot(n ? null : 'Qa21Bot'));
+      if (form === 'own') return [rg(), och(n ? 'Txn open 2:14' : 'Transaction open 2:14 · 1 write')];
+      if (form === 'ok') return n ? [pz(), och('Waiting'), S('', 'display: inline-block; width: 8px;')].concat(bot()) : [pz()].concat(bot('Qa21Bot'), [och('waits for your OK')]);
+      if (form === 'commit') return n ? [pz(), och('Waiting'), S('', 'display: inline-block; width: 8px;')].concat(bot()) : [pz()].concat(bot(L2.short ? null : 'Qa21Bot'), [och(L2.short ? 'Waits for your Commit' : 'waits for your Commit')]);
+      if (form === 'agentTxn') return n ? [rg()].concat(bot(), [och('Txn 0:12')]) : [rg()].concat(bot('Qa21Bot'), [S('·', c(t.mutedFg, M + 'margin: 0 6px 0 2px;')), och('Transaction open 0:12')]);
+      return [];
+    };
+    var head = function (form, n, others) {
+      var rs = headerRows(t, 'shop', { narrow: n });
+      /* With a named wait on the left, the right end shortens to "1 other" at every width, so the left keeps its words. */
+      var R = others ? [pz(), och(n || form === 'ok' || form === 'commit' || form === 'agentTxn' ? '1 other' : '1 other needs you')] : [];
+      L2.short = !!others; var left = L2(form, n); L2.short = false;
+      rs[1] = row(left, R, 'display: flex; align-items: center; overflow: hidden;', 'display: flex; align-items: center; flex: none; margin-left: 10px;', 'align-items: center; padding: 2px 12px 10px 14px; border-bottom: 1px solid ' + t.border + ';');
+      return rs;
+    };
+    var box = function (rows, w) { return { s: 'padding: 0;', ms: 'display: none;', m: [], bs: 'width: ' + w + 'px; zoom: 1.25; background: ' + WASH(t) + '; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: rows }; };
+    var lab = function (x) { return row([S(x, c(t.mutedFg, 'font: 500 12px/18px ' + t.sans + ';'))], [], 'white-space: normal;', '', 'padding: 10px 0 4px;'); };
+    var status = function (pill) {
+      var l = [S('PostgreSQL 16 · Shop · public', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + '; white-space: nowrap;'))];
+      var r = pill ? pill : [S('no agent words', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + '; font-style: italic;'))];
+      return row(l, r, 'display: flex; align-items: center;', 'display: flex; align-items: center; gap: 0;', 'align-items: center; height: 26px; padding: 0 12px; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';');
+    };
+    var pillW = function (x) { return [pz(), S(x, c(t.ochre, 'font: 500 12px/24px ' + t.sans + '; white-space: nowrap;'))]; };
+    var card = function (o) {
+      var items = [{ s: 'padding: 12px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [row([S(o.when, c(t.fg, 'font: 400 13px/20px ' + t.sans + ';'))], [], 'white-space: normal;')] }];
+      if (o.today && !NO_TODAY) { items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Today (QA Run 5): the same words as every other row on this board')] }); items.push(Object.assign(box(head('today', false), 272), { s: 'padding: 0 20px;' })); }
+      items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Line 2, normal width')] });
+      items.push(Object.assign(box(head(o.form, false, o.others), 272), { s: 'padding: 0 20px;' }));
+      items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Line 2, narrow panel (under 220 px)')] });
+      items.push(Object.assign(box(head(o.form, true, o.others), 200), { s: 'padding: 0 20px;' }));
+      items.push({ s: 'padding: 4px 20px 0;', ms: 'display: none;', m: [], bs: '', rows: [lab('Status bar, its right end')] });
+      items.push({ s: 'padding: 0 20px;', ms: 'display: none;', m: [], bs: 'width: 560px; border: 1px solid ' + t.border + '; border-radius: 4px; overflow: hidden;', rows: [status(o.pill)] });
+      items.push(para(t, o.click, { pad: '12px 20px 14px', col: t.fg }));
+      return X.sheet(t, { w: W2, h: (o.h || 520) - (o.today && NO_TODAY ? TODAY_H : 0), noTab: true, cap: o.cap, items: items });
+    };
+    var plan = X.sheet(t, { w: W1, h: 330, noTab: true, cap: 'The rule: the pause mark means someone waits for you to decide; the ring means a transaction is open. Line 2 names who and what.', items: [
+      heading(t, 'Plan (frontend-design process)', { pad: '14px 20px 4px' }),
+      para(t, '• Colour: the approved tokens only. Ochre for both states (they both need you sooner or later); the agent’s name and bot in lapis, as everywhere; muted for the connection’s plain state. No new colour.\n• Type: line 2 as built, 12 px; the state words 500, the agent’s name 600. Narrow keeps the mark and one word, as today.\n• Layout: unchanged. Line 2 is one line; “1 other needs you” stays at its right end. Only the mark and the words change.\n• The one bold idea: the mark tells you what kind of thing it is before you read: two bars = someone waits for your decision (an OK, a Commit or Roll back); a ring = a transaction is open and nobody waits. The words then say who and for what, in the same words as the place the click lands (the Allow card says OK, the Commit bar says Commit or Roll back).\n• Restraint: no new component, no new line, no new colour, no new shortcut.', { col: t.fg }),
+      heading(t, 'Checked against the brief and against generic defaults', { rule: true, pad: '12px 20px 4px' }),
+      para(t, '• Every QA Run 5 situation drawn (LN2 to LN5), plus the agent’s own transaction (LN6) and both at once (LN7); normal and narrow; the status bar for each.\n• Defaults avoided: no generic “Waiting for you” when we know who and for what; no pause mark when nobody waits; no agent name on your own transaction.', { col: t.fg })
+    ] });
+    var f = [
+      card({ cap: 'Your own transaction, nobody waiting (QA Run 5, case 1)', when: 'Autocommit unticked; you typed an UPDATE in your terminal. No agent is waiting.', today: true, form: 'own', pill: null,
+        click: 'Click: brings your terminal forward at its prompt (today’s behaviour). No pause mark, no agent name: nothing waits, and the transaction is yours.', h: 560 }),
+      card({ cap: 'An agent’s write card waits for Allow or Deny (case 2)', when: 'Qa21Bot sent a write; its card in the terminal waits for Allow or Deny.', today: true, form: 'ok', pill: pillW('Qa21Bot is waiting for your OK on Shop'),
+        click: 'Click: opens the waiting step (the card, in its terminal, in front). The words match the card (“Allow”) and the status bar (“your OK”).', h: 560 }),
+      card({ cap: 'An agent’s held write waits for your Commit or Roll back (case 3)', when: 'Qa21Bot’s write ran inside a transaction it can’t finish; the Commit bar says “Qa21Bot is waiting for your Commit or Roll back · Bump row 3”.', today: true, form: 'commit', pill: pillW('Qa21Bot is waiting for your Commit or Roll back on Shop'),
+        click: 'Click: brings the terminal with the Commit bar forward. Status bar fixed: it said “waiting for your OK on Shop” here; it now says Commit or Roll back, as the Commit bar does.', h: 580 }),
+      card({ cap: 'After the agent stopped its run: only your transaction is left (case 4)', when: 'You stopped Qa21Bot’s run; your own UPDATE is still uncommitted.', today: true, form: 'own', pill: null,
+        click: 'Same as LN2: the ring and “Transaction open”, no agent name, no pause mark. Click: your terminal at its prompt.', h: 560 }),
+      card({ cap: 'The agent’s own open transaction, nobody waits (C8/C9)', when: 'Qa21Bot ran BEGIN and an UPDATE in its terminal and is still working; nothing asks you yet.', form: 'agentTxn', pill: [rg(), S('Qa21Bot has a transaction open on Shop', c(t.mutedFg, 'font: 400 12px/24px ' + t.sans + '; white-space: nowrap;'))],
+        click: 'Click: brings the agent’s terminal forward (where the transaction is). Same words as the Agent panel’s hold line, which says “Holds a transaction open: UPDATE, 1 row” under Qa21Bot. When it ends or asks you, line 2 changes to LN3 or LN4’s form.', h: 500 }),
+      card({ cap: 'Both at once, and another connection needs you', when: 'Your UPDATE is open and Qa21Bot’s held write waits for your Commit; shop-prod also needs you.', form: 'commit', others: true, pill: pillW('Qa21Bot is waiting for your Commit or Roll back on Shop'),
+        click: 'The wait wins line 2 (priority: Waiting > Running > Uncommitted, as ST). Your transaction still shows its ring on your terminal’s tab. “1 other needs you” stays at the end, shortened to “1 other”; beside it the left drops the agent’s name and keeps the bot and the words (as narrow drops the name today). A click there switches to shop-prod.', h: 500 })
+    ];
+    var notes = X.sheet(t, { w: W1, h: 300, noTab: true, cap: 'What each click does, the words that must match, and the Agent panel’s hold line', items: table(t, [['Line 2 says', 300], ['A click goes to', 420], ['Same words as', 420], ['New?', 320]], [
+      ['○ Transaction open 2:14 · 1 write', 'Your terminal, at its prompt', 'The status bar’s “Transaction open”; your tab’s ring', 'Words: “· 1 write” added. Mark: unchanged'],
+      ['⏸ Qa21Bot waits for your OK', 'The waiting step: the card in its terminal', 'The card (Allow / Deny); status bar “waiting for your OK”', 'Words new (was “Waiting for you · Qa21Bot”)'],
+      ['⏸ Qa21Bot waits for your Commit', 'The terminal with the Commit bar', 'The Commit bar (“waiting for your Commit or Roll back”); status bar fixed to match', 'Words new; status bar wording fixed'],
+      ['○ Qa21Bot · Transaction open 0:12', 'The agent’s terminal', 'The Agent panel hold line (“Holds a transaction open: …”)', 'New form (was not drawn)'],
+      ['Agent panel row: “Waiting for you”', 'Unchanged', 'Stays as it is: inside the Agent panel the agent is already named', 'No change']
+    ]).concat([para(t, 'Behaviour fix, no drawing: the Agent panel’s title-line hold text must not say Qa21Bot “Holds a transaction open” for your own transaction. It says that only for a transaction the agent began (LN6); your own shows in line 2 (LN2) and on your terminal’s tab.', { pad: '10px 20px 12px', col: t.fg })]) });
+    var ep = X.sheet(t, { w: W1, h: 210, noTab: true, cap: 'Entry points: nothing new opens; each existing click lands where the words point', items: table(t, [['Entry point', 360], ['Opens', 560], ['New?', 540]], [
+      ['Line 2 (click)', 'Your terminal; the waiting step; the Commit bar’s terminal; the agent’s terminal (per form above)', 'The landing is today’s, except the agent’s own transaction (new form)'],
+      ['Status bar agent words (click)', 'The same place as line 2', 'Wording fixed for the held write'],
+      ['“1 other needs you” (click)', 'Switches to that connection and fronts its tab', 'Unchanged'],
+      ['Shortcuts', 'None added; no clash', '—']
+    ]) });
+    return { kicker: 'Phase 21 · line 2 states', title: 'Line 2 says who waits, and for what', sub: 'QA Run 5 (15 Dec): line 2 read “Waiting for you · Qa21Bot” with the pause mark in four different situations, and the status bar said “waiting for your OK” for a held write that waits for Commit or Roll back. Proposal, waiting for the user’s approval: the pause mark only when someone waits for your decision, and the words say who and for what, matching the place a click lands.', frames: [plan].concat(f, [notes, ep]) };
+  };
+
   /* ---------- EP: entry points ---------- */
   MAKE.entry = function (t) {
     var moved = [
@@ -825,8 +909,8 @@
   };
 
   /* ---------- numbering ---------- */
-  var CODE = { plan: 'PL', inventory: 'IN', proposal: 'PR', kinds: 'KD', behaviour: 'BH', panels: 'PN', states: 'ST', entry: 'EP', icons: 'IC', glyphs: 'GL', appicon: 'AI' };
-  var H = {panels: 5730, plan: 1540, inventory: 1380, proposal: 3570, kinds: 3140, behaviour: 3270, states: 2820, entry: 2510, icons: 1900, glyphs: 3430, appicon: 3850};
+  var CODE = { plan: 'PL', inventory: 'IN', proposal: 'PR', kinds: 'KD', behaviour: 'BH', panels: 'PN', states: 'ST', line2: 'LN', entry: 'EP', icons: 'IC', glyphs: 'GL', appicon: 'AI' };
+  var H = {panels: 5730, plan: 1540, inventory: 1380, proposal: 3570, kinds: 3140, behaviour: 3270, states: 2820, line2: 3080, entry: 2510, icons: 1900, glyphs: 3430, appicon: 3850};
   function numbered(name, b) {
     (b.frames || []).forEach(function (f, i) { f.cap = CODE[name] + (i + 1) + (f.cap ? '  ·  ' + f.cap : ''); if (f.capS) f.capS = f.capS.replace('display: none;', ''); });
     return b;
@@ -976,5 +1060,5 @@
   };
   /* The builders, for canvases that extend this one (phase 21b: panel headers). */
   window.P21 = { ico: ico, ib: ib, tab: tab, oneBar: oneBar, headerRows: headerRows, appWin: appWin, PG: PG, TIME: TIME, khue: khue, CONNS: CONNS, WASH: WASH, heading: heading, para: para, table: table, menu: menu, gap: gap, ring: ring, bars: bars, spin: spin, W1: W1, W2: W2 };
-  window.BOARDS = { make: function (name, t) { var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name); var b = fn(t); b.h = H[name]; return numbered(name, b); }, names: Object.keys(CODE), H: H };
+  window.BOARDS = { make: function (name, t, opt) { var fn = MAKE[name]; if (!fn) throw new Error('No board ' + name); var b = fn(t, opt); b.h = H[name]; return numbered(name, b); }, names: Object.keys(CODE), H: H };
 })();

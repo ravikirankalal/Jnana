@@ -1,6 +1,6 @@
 //! Agent names in the terminal (phase 17, part 17i). The agent's session
 //! (`AgentSession.name`) keeps the program's name: it is the key for Always
-//! allow, allowed clients and agent mode. The registered name ("RaviBot")
+//! allow and allowed clients. The registered name ("RaviBot")
 //! is for showing only: the block heads, the strip and the cards draw it,
 //! and its AgentMark (or name) opens AgentDetails, filled from what the app
 //! pushes here. Rename… is the app's: the terminal emits
@@ -35,6 +35,8 @@ pub(crate) struct Identity {
     pub agent: Option<AgentIdentity>,
     pub renaming: bool,
     pub rename_error: Option<String>,
+    /// Guests' registered names by program ([`TerminalTab::set_guest_name`]).
+    pub guests: std::collections::HashMap<String, String>,
 }
 
 /// Relabels the blocks (and notes) shown under `old` to `new`; whether any
@@ -79,6 +81,11 @@ impl TerminalTab {
             if let Some(session) = self.session() {
                 session.set_agent_name(identity.as_ref().map(|i| i.name.as_ref()));
             }
+            // Run 6: remembered with the tab, so a restored or resumed
+            // terminal says the registered name, not the program's.
+            if let Some(program) = self.agent.as_ref().map(|a| a.name.to_string()) {
+                self.memory.named(&program, identity.as_ref().map(|i| i.name.as_ref()));
+            }
             self.identity.agent = identity;
             cx.notify();
         }
@@ -93,6 +100,56 @@ impl TerminalTab {
     pub fn agent_display_name(&self) -> Option<String> {
         let client = self.agent.as_ref().map(|a| a.name.to_string())?;
         Some(self.identity.agent.as_ref().map(|i| i.name.to_string()).filter(|n| !n.is_empty()).unwrap_or(client))
+    }
+
+    /// Run 7 (B2): the registered name ("Qa23Bot") of an agent working in
+    /// this terminal as a guest (your own terminal, no `set_agent`), under
+    /// its program's name (`program`, the key its runs, cards and asks
+    /// carry). The app sets it before the guest's first run, card or ask
+    /// here, so the terminal never shows the program's name ("Claude
+    /// Code") or "The agent" for it. `None` forgets it.
+    pub fn set_guest_name(&mut self, program: &str, name: Option<String>, cx: &mut Context<Self>) {
+        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && n != program);
+        let changed = match name {
+            Some(n) => self.identity.guests.insert(program.to_string(), n.clone()).as_deref() != Some(n.as_str()),
+            None => self.identity.guests.remove(program).is_some(),
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// The name a block's agent shows: the registered name it was stamped
+    /// with, else the one known now for its program (a guest's from the
+    /// app), else its program's.
+    pub(crate) fn block_agent_shown(&self, a: &crate::BlockAgent) -> String {
+        a.display.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| self.shown_agent_name(&a.name))
+    }
+
+    /// A guest's registered name, when the app gave one.
+    pub(crate) fn guest_name(&self, program: &str) -> Option<String> {
+        self.identity.guests.get(program).cloned()
+    }
+
+    /// The name to show for the agent whose program is `program` (a key,
+    /// e.g. a transaction's writer): this terminal's agent by its
+    /// registered name, else the latest block of that program's own shown
+    /// name, else the program (Run 6: never the program while a name is
+    /// known).
+    pub(crate) fn shown_agent_name(&self, program: &str) -> String {
+        if self.agent.as_ref().is_some_and(|a| a.name.as_ref() == program) {
+            return self.agent_display_name().unwrap_or_else(|| program.to_string());
+        }
+        if let Some(name) = self.guest_name(program) {
+            return name;
+        }
+        self.blocks
+            .iter()
+            .rev()
+            .filter_map(|b| b.agent.as_ref())
+            .find(|a| a.name == program)
+            .map(|a| a.shown_name().to_string())
+            .unwrap_or_else(|| program.to_string())
     }
 
     /// The app's answer to [`TerminalEvent::RenameAgent`]: done (the field

@@ -26,6 +26,7 @@ use jnana_ui::actions::{CloseTab, ReopenClosedTab};
 use jnana_ui::{AppIcon, MarkKind, StateMark, TabKind};
 use uuid::Uuid;
 
+use super::bar_order::BarTab;
 use super::menu_search::{self, matches};
 use super::reopen_ui::Closed;
 use super::{ShellCommand, Workspace};
@@ -54,7 +55,28 @@ impl Workspace {
         let Some(conn) = self.conns.active() else { return Vec::new() };
         let other_front = conn.other_front;
         let mut rows = Vec::new();
-        for (ix, q) in conn.all().enumerate() {
+        let front_query = conn.front_query().cloned();
+        // The scratch first, then every kind in the bar's one order.
+        for tab in conn.scratch.iter().cloned().map(BarTab::Query).chain(self.bar_tabs(conn.id)) {
+            let q = match tab {
+                BarTab::Query(q) => q,
+                BarTab::Terminal(term) => {
+                    rows.push(self.terminal_row(&term, other_front, cx));
+                    continue;
+                }
+                BarTab::History(h) => {
+                    rows.push(ListRow {
+                        title: h.read(cx).title(),
+                        icon: AppIcon::ResultHistory,
+                        kind: TabKind::History,
+                        front: other_front == Some(h.entity_id().as_u64()),
+                        mark: None,
+                        pick: Pick::History(h.clone()),
+                    });
+                    continue;
+                }
+            };
+            let q = &q;
             let t = q.read(cx);
             let scratch = conn.is_scratch(q);
             let (icon, kind) = if scratch {
@@ -70,42 +92,34 @@ impl Workspace {
                 title: t.title(),
                 icon,
                 kind,
-                front: ix == conn.front && other_front.is_none(),
+                front: front_query.as_ref() == Some(q),
                 mark: t.is_running().then_some(MarkKind::Running),
                 pick: Pick::Query(q.clone()),
             });
         }
-        for term in self.terminals_of(conn.id) {
-            let t = term.read(cx);
-            let mark = if t.is_running() {
-                Some(MarkKind::Running)
-            } else if t.txn(cx).is_some() {
-                Some(MarkKind::Uncommitted)
-            } else {
-                None
-            };
-            rows.push(ListRow {
-                // As the bar names it ("Rover · Terminal 2"), so the
-                // agent's name finds it.
-                title: self.terminal_bar_title(&term, cx),
-                icon: AppIcon::Terminal,
-                kind: TabKind::Terminal,
-                front: other_front == Some(term.entity_id().as_u64()),
-                mark,
-                pick: Pick::Terminal(term.clone()),
-            });
-        }
-        for h in self.histories_of(conn.id) {
-            rows.push(ListRow {
-                title: h.read(cx).title(),
-                icon: AppIcon::ResultHistory,
-                kind: TabKind::History,
-                front: other_front == Some(h.entity_id().as_u64()),
-                mark: None,
-                pick: Pick::History(h.clone()),
-            });
-        }
         rows
+    }
+
+    /// A terminal's row in the tab list.
+    fn terminal_row(&self, term: &Entity<jnana_terminal::TerminalTab>, other_front: Option<u64>, cx: &App) -> ListRow {
+        let t = term.read(cx);
+        let mark = if t.is_running() {
+            Some(MarkKind::Running)
+        } else if t.txn(cx).is_some() {
+            Some(MarkKind::Uncommitted)
+        } else {
+            None
+        };
+        ListRow {
+            // As the bar names it ("Rover · Terminal 2"), so the agent's
+            // name finds it.
+            title: self.terminal_bar_title(term, cx),
+            icon: AppIcon::Terminal,
+            kind: TabKind::Terminal,
+            front: other_front == Some(term.entity_id().as_u64()),
+            mark,
+            pick: Pick::Terminal(term.clone()),
+        }
     }
 
     fn pick_tab(&mut self, pick: &Pick, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,13 +136,30 @@ impl Workspace {
 
     /// ⋯'s Close tabs to the right: the query tabs after the front one,
     /// each as its own close (a transaction or unsaved text still asks).
+    /// Every kind, in the bar's one order.
     fn close_tabs_to_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(front) = self.active_tab().cloned() else { return };
-        let Some(conn) = self.conns.active() else { return };
-        let right: Vec<Entity<QueryTab>> = conn.all().skip_while(|q| **q != front).skip(1).cloned().collect();
+        let Some(id) = self.conns.active_id() else { return };
+        // In the bar's order, every kind: what sits right of the front tab.
+        let right = self.tabs_right_of(id, &front);
         for tab in right {
             log::info!("tab close asked: Close tabs to the right");
-            self.request_close_query_tab(&tab, window, cx);
+            match tab {
+                BarTab::Query(q) => self.request_close_query_tab(&q, window, cx),
+                BarTab::Terminal(t) => self.request_close_terminal(&t, window, cx),
+                BarTab::History(h) => self.close_history(&h, window, cx),
+            }
+        }
+    }
+
+    /// The tabs right of query tab `front` in `connection`'s bar (all of
+    /// them when it is the scratch tab).
+    fn tabs_right_of(&self, connection: Uuid, front: &Entity<QueryTab>) -> Vec<BarTab> {
+        let bar = self.bar_tabs(connection);
+        match bar.iter().position(|t| matches!(t, BarTab::Query(q) if q == front)) {
+            Some(ix) => bar[ix + 1..].to_vec(),
+            None if self.conns.is_scratch(front) => bar,
+            None => Vec::new(),
         }
     }
 
@@ -268,7 +299,7 @@ fn pane_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &mut Contex
         let (others, right) = match (w.conns.active(), &front) {
             (Some(conn), Some(front)) => {
                 let others = conn.queries.iter().any(|q| q != front);
-                let right = conn.all().skip_while(|q| *q != front).skip(1).count() > 0;
+                let right = !w.tabs_right_of(conn.id, front).is_empty();
                 (others, right)
             }
             _ => (false, false),

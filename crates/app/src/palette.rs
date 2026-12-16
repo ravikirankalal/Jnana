@@ -109,11 +109,17 @@ pub fn open_palette_for_terminal(workspace: WeakEntity<Workspace>, open: OpenTab
     window.defer(cx, move |window, cx| open_now(workspace, Scope::Connections, open, true, window, cx));
 }
 
-#[cfg(debug_assertions)]
 thread_local! {
     /// The palette last opened, while it is open (the dialog holds it): the
-    /// automation driver reads it.
+    /// automation driver reads it, and [`palette_open`] asks about it.
     static OPEN_VIEW: std::cell::RefCell<Option<gpui_kit::WeakEntity<PaletteView>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the command palette is open (its dialog still holds it), so a
+/// hold can say "the palette is open" rather than "a dialog" (Run 8). The
+/// workspace's `user_is_deciding` asks this when an overlay is open.
+pub fn palette_open(_cx: &App) -> bool {
+    OPEN_VIEW.with(|slot| slot.borrow().as_ref().is_some_and(|v| v.upgrade().is_some()))
 }
 
 /// What the open palette shows (debug builds: the automation driver's
@@ -151,7 +157,6 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, for_
         view.set_for_terminal(for_terminal);
         view
     });
-    #[cfg(debug_assertions)]
     OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));
     // 960px, as drawn.
     let width = rems(64.).to_pixels(window.rem_size());

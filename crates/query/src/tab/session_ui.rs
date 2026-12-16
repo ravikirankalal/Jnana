@@ -28,7 +28,7 @@ use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotic
 use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
 
-use super::{Message, OutputBody, QueryTab, QueryTabEvent, RunKind, Tone};
+use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::messages;
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
 
@@ -555,7 +555,9 @@ impl QueryTab {
     /// and on a connection that confirms commits its writes are tied to the
     /// open transaction, for the gutter marks and the strip.
     pub(super) fn after_run(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.connection(cx) else { return };
+        if self.connection(cx).is_none() {
+            return;
+        }
         match self.run_notice.take() {
             Some(true) => {
                 for m in &mut self.messages {
@@ -568,8 +570,6 @@ impl QueryTab {
         // On every connection (Oracle opens a transaction with any DML, a
         // BEGIN does elsewhere): the Commit bar shows its writes and who
         // made them, so the user can always end it.
-        let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() else { return };
-        let confirms = txn::confirms_commits(&profile);
         let mut run = RunWrites { tab: Some(cx.entity_id()), by: self.run_by.clone(), ..Default::default() };
         for output in &self.outputs {
             // The session's own classification, reported with the run.
@@ -587,64 +587,29 @@ impl QueryTab {
             run.marks.extend(output.statement);
         }
         let Some(key) = self.session_key_or_primary(cx) else { return };
-        // Always allow commits only matters where commits wait.
-        self.auto_commit_due = confirms && !run.statements.is_empty();
+        // Jnana never commits for anyone: the user's commits follow the
+        // Autocommit tick (Production always confirms), an agent commits
+        // its own.
         Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx));
-        self.commit_if_always_allowed(cx);
     }
 
-    /// Always allow (phase 14): once the last run's writes are tied to the
-    /// open transaction, it is committed at once when every write in it is
-    /// one writer's and that writer's commits are always allowed on this
-    /// connection (never on Production). A transaction holding both the
-    /// user's and an agent's writes always waits for the user. Messages
-    /// says it was committed automatically, and under whose Always allow.
-    pub(super) fn commit_if_always_allowed(&mut self, cx: &mut Context<Self>) {
-        if !self.auto_commit_due || self.auto_committing.is_some() {
-            return;
-        }
-        let Some(key) = self.session_key_or_primary(cx) else { return };
-        let Some(transactions) = Transactions::try_global(cx) else { return };
-        let (txn_id, writer) = {
-            let t = transactions.read(cx);
-            let Some(p) = t.pending(key) else { return };
-            // The run's writes aren't tied to it yet (the session's report
-            // comes next): its writer isn't among them, so wait.
-            if !p.writers().contains(&self.run_by) || t.is_busy(key) {
-                return;
-            }
-            let Some(writer) = p.sole_writer() else {
-                self.auto_commit_due = false;
-                return;
-            };
-            (p.id(), writer.map(str::to_string))
-        };
-        self.auto_commit_due = false;
-        let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(key.connection).cloned() else { return };
-        if !crate::allow::commits_allowed(&profile, writer.as_deref(), cx) {
-            return;
-        }
-        self.auto_committing = Some((txn_id, writer));
-        transactions.update(cx, |t, cx| t.commit(key, txn_id, cx));
-    }
-
-    /// Whether `agent`'s own COMMIT is held on connection `id`: `None` when
-    /// the connection doesn't confirm commits (it runs as it is); `Some(false)`
-    /// when its commits are always allowed there and the open transaction
-    /// holds only its writes (it runs, and Messages says under which
-    /// Always allow); else `Some(true)`: it waits for the user's Commit.
+    /// Whether `agent`'s own COMMIT is held on connection `id`. An agent
+    /// never asks to commit: the user allowed each of its writes, and that
+    /// covers committing them. `None` when the connection doesn't confirm
+    /// commits (it runs as it is); `Some(false)` when the open transaction
+    /// holds only its writes (it runs, and Messages says the agent
+    /// committed); `Some(true)` when anyone else's writes are in it too: it
+    /// waits for the user's Commit.
     pub(super) fn agent_commit_held(&self, agent: &str, id: uuid::Uuid, cx: &Context<Self>) -> Option<bool> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
         if !txn::confirms_commits(&profile) {
             return None;
         }
-        // Its Always allow covers its own transactions only: with anyone
-        // else's writes in the open one, the user commits.
         let others = self
             .session_key_or_primary(cx)
             .and_then(|key| Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.writers().iter().any(|w| w.as_deref() != Some(agent)))))
             .unwrap_or(false);
-        Some(others || !crate::allow::commits_allowed(&profile, Some(agent), cx))
+        Some(others)
     }
 
     /// Messages says (once) that the agent's COMMIT was held back.
@@ -713,22 +678,21 @@ impl QueryTab {
                 if let Some(p) = Transactions::try_global(cx).and_then(|t| t.read(cx).uncommitted(*id).map(|p| p.writers().to_vec())) {
                     self.txn_writers = p;
                 }
-                self.commit_if_always_allowed(cx);
                 cx.notify();
             }
             TxEvent::Committed { connection, tab } if mine(connection) && for_me(tab) => {
                 self.txn_writers.clear();
-                let line = match (self.auto_committing.take(), self.commit_allowed_for.take()) {
-                    (Some((_, who)), _) => crate::allow::committed_line(who.as_deref()),
-                    // The agent's own COMMIT, sent under its Always allow.
-                    (None, Some(agent)) => crate::allow::agent_committed_line(&agent),
-                    (None, None) => "Committed".to_string(),
+                self.commit_waiter = None;
+                let line = match self.commit_allowed_for.take() {
+                    // The agent's own COMMIT (its allowed writes carry it).
+                    Some(agent) => crate::allow::agent_committed_line(&agent),
+                    None => "Committed".to_string(),
                 };
                 self.messages.push(Message::new(Tone::Success, line, None));
                 cx.notify();
             }
             TxEvent::RolledBack { connection, cause, tab } if mine(connection) && for_me(tab) => {
-                self.auto_committing = None;
+                self.commit_waiter = None;
                 let writers = std::mem::take(&mut self.txn_writers);
                 let title = match cause {
                     RollbackCause::Timeout => "Rolled back: left open too long. Nothing was committed.",
@@ -755,8 +719,6 @@ impl QueryTab {
                 cx.notify();
             }
             TxEvent::Failed { connection, message } if mine(connection) => {
-                // An automatic commit that failed leaves the strip asking.
-                self.auto_committing = None;
                 self.messages.push(Message::new(Tone::Error, "Couldn’t finish the transaction", Some(message.clone())));
                 cx.notify();
             }
@@ -780,7 +742,7 @@ impl QueryTab {
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
-        let (txn_id, summary, remaining, busy, always, empty, aborted) = {
+        let (txn_id, summary, remaining, busy, empty, aborted) = {
             let t = transactions.read(cx);
             // Any open transaction, writes or not, Confirm commits on or
             // off: the user can always end what an agent (or they) left
@@ -796,16 +758,10 @@ impl QueryTab {
             let profile = connections.profile(id.connection)?;
             // The strip names the query connection by its pid.
             let label = txn::session_label(&txn::connection_label(profile), txn::session_pid(id, cx).as_deref());
-            // Always allow (phase 14): for a transaction that is one
-            // writer's, off Production. With both the user's and an
-            // agent's writes in it, it waits for the user: Commit only.
-            let always = pending
-                .sole_writer()
-                // Only where commits wait for Commit at all.
-                .filter(|_| !empty && !aborted && pending.confirms() && profile.environment != Some(jnana_db::Environment::Production))
-                .map(|writer| always_allow_copy(writer, &profile.display_name()));
+            // No Always allow (board AC): the user's commits follow the
+            // Autocommit tick; an agent's follow its allowed writes.
             let summary = if empty || aborted { pending.empty_summary(&label) } else { pending.summary(&label) };
-            (pending.id(), summary, pending.remaining(Instant::now()), t.is_busy(id), always, empty, aborted)
+            (pending.id(), summary, pending.remaining(Instant::now()), t.is_busy(id), empty, aborted)
         };
         // "Not committed yet." heads a bar with writes; one without says
         // only what it is.
@@ -816,12 +772,16 @@ impl QueryTab {
         } else {
             "Not committed yet."
         };
-        let line = if head.is_empty() { summary.clone() } else { format!("{head} {summary}") };
+        // An agent waiting on it (its lock wait, board LK): the bar names
+        // it and its step, in bold, instead.
+        let waiting = self.commit_waiter.as_ref().map(|(agent, step)| commit_wait_text(agent, step.as_deref(), aborted));
+        let (head, line) = match &waiting {
+            Some(text) => (text.as_str(), text.clone()),
+            None => (head, if head.is_empty() { summary.clone() } else { format!("{head} {summary}") }),
+        };
         let theme = cx.theme().clone();
         let rollback = transactions.clone();
         let commit = transactions.clone();
-        let allow_commit = transactions.clone();
-        let tab = cx.entity().downgrade();
         Some(
             h_flex()
                 .id("commit-strip")
@@ -867,23 +827,6 @@ impl QueryTab {
                                 .disabled(busy)
                                 .on_click(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, txn_id, cx))),
                         )
-                        .children(always.map(|(label, tip, agent)| {
-                            Button::new("commit-strip-always")
-                                .outline()
-                                .small()
-                                .label(label)
-                                .tooltip(tip)
-                                .disabled(busy)
-                                // Commit this one, and keep the choice (the
-                                // app stores it): later commits go without
-                                // asking.
-                                .on_click(move |_, _, cx| {
-                                    _ = tab.update(cx, |_, cx| {
-                                        cx.emit(QueryTabEvent::AlwaysAllowCommits { connection: id.connection, agent: agent.clone() })
-                                    });
-                                    allow_commit.update(cx, |t, cx| t.commit(id, txn_id, cx));
-                                })
-                        }))
                         // An aborted transaction can't commit (PostgreSQL
                         // would roll it back anyway): no Commit.
                         .when(!aborted, |row| {
@@ -1241,21 +1184,14 @@ impl QueryTab {
     }
 }
 
-/// The commit strip's Always allow for a transaction that is all one
-/// writer's (`None` the user) on `connection`: its label, its tooltip,
-/// and the writer (canvas QueryCommit).
-fn always_allow_copy(writer: Option<&str>, connection: &str) -> (String, String, Option<String>) {
-    match writer {
-        Some(agent) => (
-            format!("Always allow {agent}’s commits"),
-            format!("Commit this, and let {agent} commit its own transactions on {connection} without asking. Your own commits still ask."),
-            Some(agent.to_string()),
-        ),
-        None => (
-            "Always allow my commits".to_string(),
-            format!("Commit this, and commit your own transactions on {connection} without asking. Agents’ commits still ask."),
-            None,
-        ),
+/// The Commit bar while an agent waits on the transaction: "Qa21Bot is
+/// waiting for your Commit or Roll back · Bump row 1" (only Roll back
+/// when it failed), as in its terminal.
+fn commit_wait_text(agent: &str, step: Option<&str>, failed: bool) -> String {
+    let what = if failed { "Roll back" } else { "Commit or Roll back" };
+    match step.filter(|s| !s.is_empty()) {
+        Some(step) => format!("{agent} is waiting for your {what} · {step}"),
+        None => format!("{agent} is waiting for your {what}"),
     }
 }
 
@@ -1286,13 +1222,10 @@ mod tests {
     }
 
     #[test]
-    fn always_allow_names_the_writer() {
-        let (label, tip, agent) = always_allow_copy(Some("Claude Code"), "Staging Postgres");
-        assert_eq!(label, "Always allow Claude Code’s commits");
-        assert_eq!(tip, "Commit this, and let Claude Code commit its own transactions on Staging Postgres without asking. Your own commits still ask.");
-        assert_eq!(agent.as_deref(), Some("Claude Code"));
-        let (label, _, agent) = always_allow_copy(None, "Staging Postgres");
-        assert_eq!((label.as_str(), agent), ("Always allow my commits", None));
+    fn a_waiting_agent_is_named_with_its_step() {
+        assert_eq!(commit_wait_text("Qa21Bot", Some("Bump row 1"), false), "Qa21Bot is waiting for your Commit or Roll back · Bump row 1");
+        assert_eq!(commit_wait_text("Qa21Bot", None, false), "Qa21Bot is waiting for your Commit or Roll back");
+        assert_eq!(commit_wait_text("Qa21Bot", Some(""), true), "Qa21Bot is waiting for your Roll back");
     }
 
     fn lost(txn: Option<(u64, usize, u64)>, manual: bool, production: bool, reconnected: bool) -> LostStrip {

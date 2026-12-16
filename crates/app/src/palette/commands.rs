@@ -102,7 +102,7 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// `dbeaver_unread`: the last scan found DBeaver but could not read it, so
 /// Import from DBeaver… is offered (phase 11d: the dialog is only the
 /// fallback when the scan's own import could not happen).
-/// `agent_activity`: the connection in front is in agent mode, so Show agent
+/// `agent_activity`: an agent is connected to the connection in front, so Show agent
 /// activity is offered (never a command that would do nothing).
 pub fn all(
     connection: Option<&str>,
@@ -280,7 +280,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
 /// The pane commands (the Panes group), each with its shortcut. The dock
 /// command names the side it moves the output panel to. Show agent activity
 /// (the Agent page; no key, ⌘J is a query tab's Activity) is there only
-/// while `agent_activity`: the connection in front is in agent mode.
+/// while `agent_activity`: an agent is connected to the connection in front.
 pub fn pane_commands(dock: OutputDock, agent_activity: bool) -> Vec<PaletteCommand> {
     use ShellCommand as C;
     let dock_label = match dock {
@@ -345,11 +345,11 @@ mod tests {
     }
 
     #[test]
-    fn show_agent_activity_only_while_the_front_connection_is_in_agent_mode() {
+    fn show_agent_activity_only_while_an_agent_is_connected() {
         let ids = |available| pane_commands(OutputDock::Bottom, available).iter().map(|c| c.id).collect::<Vec<_>>();
         assert!(!ids(false).contains(&"agent-activity"), "never a command that does nothing");
         let on = ids(true);
-        let at = on.iter().position(|id| *id == "agent-activity").expect("offered in agent mode");
+        let at = on.iter().position(|id| *id == "agent-activity").expect("offered while an agent is connected");
         assert_eq!(on[at - 1], "scripts-view", "next to the Scripts view");
         let entry = pane_commands(OutputDock::Bottom, true).into_iter().find(|c| c.id == "agent-activity").unwrap();
         assert_eq!(entry.label, "Show agent activity");

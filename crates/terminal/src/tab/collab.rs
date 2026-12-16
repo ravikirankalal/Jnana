@@ -130,6 +130,22 @@ pub(crate) struct Collab {
     /// An answer that lets the agent's next statement run, until its block
     /// starts and it goes under that block.
     pub pending_answer: Option<super::approval::AnswerLine>,
+    /// What the user decided on the write card ("Allowed · 18:40"), until
+    /// the agent's statement's block starts and its margin says it (WC5).
+    pub pending_decided: Option<String>,
+    /// What the write card's Autocommit tick showed when the user allowed
+    /// the write (`None`: no tick, Production or read-only); kept until the
+    /// next card ([`TerminalTab::card_autocommit`]).
+    pub card_autocommit: Option<bool>,
+    /// The same, for the allowed statement's own run: it decides whether
+    /// that write commits at once (taken by the run).
+    pub tick_for_next_run: Option<bool>,
+    /// The agent a waiting write card is for, when it works in your own
+    /// terminal (board AN5: no `agent` here): its program's name.
+    pub card_guest: Option<String>,
+    /// A card was answered or ended: the prompt comes back, and takes the
+    /// focus back if the tab had it (render does it, with the window).
+    pub refocus_prompt: bool,
     /// The code-run step an approved statement was asked in, with its step
     /// number: its run keeps the "cN · step M" tag even when the code run
     /// ended while the card waited (QA pass 2).
@@ -165,6 +181,8 @@ pub struct AgentLine {
     pub shown: usize,
     /// When it began typing in, while it still types.
     pub typing_since: Option<Instant>,
+    /// How long it takes to type in ([`typing_time`]), set when it starts.
+    pub typing_time: Duration,
     /// Its title and reason, shown whole from the first frame.
     pub title: Option<String>,
     pub reason: Option<String>,
@@ -173,24 +191,37 @@ pub struct AgentLine {
 /// One frame (phase 18, 14).
 pub(crate) const TYPING_FRAME: Duration = Duration::from_millis(16);
 
-/// How long every agent statement takes to type in, whatever its length
-/// (the user's decision: "two seconds for every query"), its characters
-/// spread evenly over it.
-pub(crate) const TYPING_TIME: Duration = Duration::from_secs(2);
+/// The longest an agent statement takes to type in: the ceiling, not the
+/// default (the user's decision).
+pub(crate) const TYPING_CEILING: Duration = Duration::from_secs(2);
+
+/// How long the agent's statement takes to type in, by its size (on the
+/// trimmed text), its characters spread evenly over it: one word
+/// (`commit;`) 500 ms, one line 1 s, each further line 250 ms more, up to
+/// [`TYPING_CEILING`] (5 lines and more).
+pub(crate) fn typing_time(text: &str) -> Duration {
+    let text = text.trim();
+    if !text.contains(char::is_whitespace) {
+        return Duration::from_millis(500);
+    }
+    let extra = text.lines().count().saturating_sub(1).min(4) as u32;
+    (Duration::from_secs(1) + Duration::from_millis(250) * extra).min(TYPING_CEILING)
+}
 
 impl AgentLine {
     /// A line shown whole at once.
     pub fn new(text: String, from_history: Option<RunBy>) -> Self {
         let shown = text.len();
-        Self { text, from_history, shown, typing_since: None, title: None, reason: None }
+        Self { text, from_history, shown, typing_since: None, typing_time: Duration::ZERO, title: None, reason: None }
     }
 
-    /// A line that types in from nothing, from `now`.
+    /// A line that types in from nothing, from `now`, over [`typing_time`].
     pub(crate) fn typing(text: String, from_history: Option<RunBy>, now: Instant) -> Self {
         if text.is_empty() {
             return Self::new(text, from_history);
         }
-        Self { shown: 0, typing_since: Some(now), ..Self::new(text, from_history) }
+        let typing_time = typing_time(&text);
+        Self { shown: 0, typing_since: Some(now), typing_time, ..Self::new(text, from_history) }
     }
 
     /// Whether all of it shows.
@@ -213,7 +244,7 @@ impl AgentLine {
         };
         let chars = self.text.chars().count() as u128;
         let elapsed = now.saturating_duration_since(since).as_millis();
-        let typed = (chars * elapsed / TYPING_TIME.as_millis()) as usize;
+        let typed = (chars * elapsed / self.typing_time.as_millis().max(1)) as usize;
         self.shown = self.text.char_indices().nth(typed).map_or(self.text.len(), |(i, _)| i);
         if self.is_typed() {
             self.typing_since = None;
@@ -225,7 +256,7 @@ impl AgentLine {
     pub fn typing_left(&self, now: Instant) -> Duration {
         match self.typing_since {
             // One frame more, so the whole statement paints before it runs.
-            Some(since) if !self.is_typed() => (TYPING_TIME + TYPING_FRAME).saturating_sub(now.saturating_duration_since(since)),
+            Some(since) if !self.is_typed() => (self.typing_time + TYPING_FRAME).saturating_sub(now.saturating_duration_since(since)),
             _ => Duration::ZERO,
         }
     }
@@ -244,6 +275,9 @@ pub struct Ask {
     pub step: Option<u32>,
     /// The code-run step that handed it over (17d): the run's end cancels it.
     pub code_run: Option<CodeRunStep>,
+    /// The agent that asked, when it asked in your own terminal (board
+    /// AN7: no `agent` here): its program's name.
+    pub guest: Option<String>,
 }
 
 /// What the user did with an ask.
@@ -252,7 +286,12 @@ pub enum AskOutcome {
     /// Ran it as block `block`, with the text as it was run; `edited` when
     /// the user changed it (spacing aside).
     Ran { block: u64, sql: String, edited: bool },
+    /// The user cleared the prompt (leaving it is the no: there is no
+    /// Don't run, board AN).
     Declined,
+    /// Nobody ran it before the agent's wait ended
+    /// ([`TerminalTab::end_request_unanswered`]): not run, no answer.
+    NoAnswer,
 }
 
 /// The next launch's kind, reason and step.
@@ -274,7 +313,6 @@ pub(crate) struct NextRun {
     pub ask_name: Option<String>,
     pub always_allowed: Option<String>,
     pub sent_by: Option<String>,
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
     /// The agent's Autocommit mode for this run (see
     /// [`BlockAgent::autocommit`]).
     pub autocommit: Option<bool>,
@@ -299,10 +337,6 @@ pub struct RunMark {
     pub always_allowed: Option<String>,
     /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
     pub sent_by: Option<String>,
-    /// The gate's reasons the user answered Run anyway to on the card
-    /// (`set_approval_question`): the run goes past exactly that
-    /// question; any other still stops it.
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -404,19 +438,6 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// Agent mode of the connection, as the shell knows it (`None`: agents
-    /// can't connect, so the header shows no switch).
-    pub fn set_agent_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
-        if self.agent_mode != mode {
-            self.agent_mode = mode;
-            cx.notify();
-        }
-    }
-
-    pub fn agent_mode(&self) -> Option<bool> {
-        self.agent_mode
-    }
-
     /// Whether blocks show who ran them: an agent worked here.
     pub fn shows_run_kinds(&self) -> bool {
         self.agent.is_some() || self.blocks.iter().any(|b| matches!(b.by(), RunBy::Agent | RunBy::Assisted))
@@ -504,8 +525,14 @@ impl TerminalTab {
         // Phase 19: the agent's own Autocommit mode here (a dry run is
         // rolled back whatever it is).
         let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
-        let autocommit = (!mark.dry_run).then(|| self.agent_autocommit(&who, cx));
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, autocommit, code_run });
+        if !who.is_empty() && !mark.dry_run {
+            self.pin_agent_autocommit(&who, cx);
+        }
+        // WC: the write card's tick, as it showed when the user allowed this
+        // statement, decides whether it commits at once; else the agent's mode.
+        let ticked = if mark.dry_run { None } else { self.collab.tick_for_next_run.take() };
+        let autocommit = (!mark.dry_run).then(|| ticked.unwrap_or_else(|| self.agent_autocommit(&who, cx)));
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, autocommit, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -539,7 +566,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, autocommit: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -554,10 +581,13 @@ impl TerminalTab {
     /// it is: the agent brings Jnana to the front if it needs to. Run with
     /// the name line unchanged, the name stays the agent's; edited, it is
     /// the user's; deleted, Jnana names it.
-    pub fn ask_to_run(&mut self, sql: &str, name: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.agent.is_none() {
+    /// `guest`: the agent asking in your own terminal (board AN7: the Run
+    /// box says its name; no `set_agent`).
+    pub fn ask_to_run(&mut self, sql: &str, name: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.agent.is_none() && guest.is_none() {
             return Err("not an agent's terminal".into());
         }
+        let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
         if self.collab.ask.is_some() {
             return Err("the user hasn't answered your last ask yet: call ask_to_run again with the same sql to keep waiting for it".into());
         }
@@ -569,7 +599,7 @@ impl TerminalTab {
         self.collab.last_ask_for = None;
         let name = crate::names::clean(name);
         let text = if name.is_empty() { sql.trim().to_string() } else { format!("{}\n{}", crate::names::comment_line(&name), sql.trim()) };
-        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone() });
+        self.collab.ask = Some(Ask { sql: text.clone(), asked: sql.trim().to_string(), name, reason: reason.trim().to_string(), step, code_run: self.collab.code_run.clone(), guest });
         self.set_input(&text, window, cx);
         self.follow(cx);
         cx.notify();
@@ -620,15 +650,37 @@ impl TerminalTab {
         }
     }
 
-    /// Agent mode went off: an open ask counts as declined and an open
-    /// card as Don't run, so the agent's waiting call returns.
+    /// The agent was stopped (Disconnect, Remove, Let agents connect off):
+    /// an open ask counts as declined and an open card as Deny, so the
+    /// agent's waiting call returns; the card goes and the prompt is back.
     pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
         self.end_ask(AskOutcome::Declined);
         if self.collab.approval.take().is_some() {
             self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
             self.collab.line = None;
+            self.collab.refocus_prompt = true;
         }
         cx.notify();
+    }
+
+    /// The agent's wait for its ask of `sql` ended with no answer (board
+    /// AN9): the Run box goes, the statement leaves the prompt (↑ brings it
+    /// back), the agent's block for it says "⊘ Not run · no answer", and
+    /// the prompt is back. The agent's outcome is [`AskOutcome::NoAnswer`].
+    /// False when no ask of `sql` waits.
+    pub fn end_request_unanswered(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ask) = self.collab.ask.clone().filter(|a| one_line(&a.asked) == one_line(sql)) else { return false };
+        let typed = self.input(cx);
+        if !typed.trim().is_empty() {
+            self.recall.push(&typed);
+        }
+        let title = (!ask.name.is_empty()).then(|| ask.name.clone());
+        self.push_unrun_block(ask.guest.clone(), &ask.asked, title, ask.reason.clone(), ask.step, ask.code_run.clone(), super::approval::NO_ANSWER.to_string(), cx);
+        self.end_ask(AskOutcome::NoAnswer);
+        self.set_input("", window, cx);
+        self.collab.refocus_prompt = true;
+        cx.notify();
+        true
     }
 
     /// The kind of the user's submit: assisted while an ask waits (the
@@ -636,7 +688,8 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: ask.code_run });
+            // A guest's ask keeps its name for the attribution (AN8).
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: ask.guest, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
         }
     }
 
@@ -650,13 +703,25 @@ impl TerminalTab {
             None => RunBy::You,
         };
         block.run_by = by;
+        // Run 8: an asked statement you changed before Run.
+        block.edited = by == RunBy::Assisted && matches!(self.collab.last_ask, Some(AskOutcome::Ran { block: b, edited: true, .. }) if b == block.id);
         if by == RunBy::Agent {
             self.place_pending_answer(block.id);
+            // WC5: what the card decided, in the margin of the run it let
+            // through (a dry run isn't that run).
+            if !next.as_ref().is_some_and(|n| n.dry_run) {
+                block.decided = self.collab.pending_decided.take();
+            }
         }
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
         // the app gave for it.
-        let display = self.agent.is_some().then(|| self.agent_display_name()).flatten().filter(|d| Some(d) != name.as_ref());
+        // Run 7 (B2): a guest's registered name, as the app gave it.
+        let display = match self.agent.is_some() {
+            true => self.agent_display_name(),
+            false => name.as_deref().and_then(|n| self.guest_name(n)),
+        }
+        .filter(|d| Some(d) != name.as_ref());
         if let (Some(name), Some(n)) = (name, &next) {
             block.agent = Some(BlockAgent {
                 name,
@@ -668,7 +733,6 @@ impl TerminalTab {
                 added: n.added.clone(),
                 always_allowed: n.always_allowed.clone(),
                 sent_by: n.sent_by.clone(),
-                confirmed: n.confirmed.clone(),
                 code_run: n.code_run.clone(),
                 display,
                 autocommit: n.autocommit,
@@ -855,7 +919,7 @@ mod tests {
 
     fn asking(sql: &str, step: u32) -> Collab {
         let mut c = Collab::default();
-        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step), code_run: None });
+        c.ask = Some(Ask { sql: format!("-- jnana: Count\n{sql}"), asked: sql.into(), name: "Count".into(), reason: "r".into(), step: Some(step), code_run: None, guest: None });
         c
     }
 
@@ -876,25 +940,40 @@ mod tests {
     }
 
     #[test]
-    fn every_statement_types_in_over_two_seconds_whatever_its_length() {
-        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
+    fn a_one_line_statement_types_in_over_one_second_whatever_its_length() {
+        use super::{AgentLine, TYPING_FRAME};
         use std::time::Duration;
         let start = std::time::Instant::now();
-        for len in [1usize, 26, 400, 5_000] {
-            let text = "x".repeat(len);
+        let second = Duration::from_secs(1);
+        for len in [3usize, 26, 400, 5_000] {
+            let text = format!("x {}", "y".repeat(len - 2));
             let mut line = AgentLine::typing(text.clone(), None, start);
-            assert_eq!(line.typing_left(start), TYPING_TIME + TYPING_FRAME, "{len}: 2 s, and one frame to paint all of it");
-            line.catch_up(start + Duration::from_secs(1));
-            assert_eq!(line.shown, len / 2, "{len}: half of it at 1 s, spread evenly");
-            assert!(line.catch_up(start + TYPING_TIME - Duration::from_millis(1)), "{len}: still typing just before 2 s");
-            assert!(!line.catch_up(start + TYPING_TIME), "{len}: all of it at 2 s");
+            assert_eq!(line.typing_left(start), second + TYPING_FRAME, "{len}: 1 s, and one frame to paint all of it");
+            line.catch_up(start + Duration::from_millis(500));
+            assert_eq!(line.shown, len / 2, "{len}: half of it at 500 ms, spread evenly");
+            assert!(line.catch_up(start + second - Duration::from_millis(1)), "{len}: still typing just before 1 s");
+            assert!(!line.catch_up(start + second), "{len}: all of it at 1 s");
             assert_eq!(line.shown_text(), text);
         }
     }
 
     #[test]
+    fn typing_time_follows_the_statement_s_size_up_to_two_seconds() {
+        use super::{TYPING_CEILING, typing_time};
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(typing_time("commit;"), ms(500), "one word");
+        assert_eq!(typing_time("  rollback;\n"), ms(500), "one word, trimmed");
+        assert_eq!(typing_time("select count(*) from orders;"), ms(1_000), "one line");
+        assert_eq!(typing_time("select id\nfrom orders\nwhere total > 100;"), ms(1_500), "3 lines: 1 s + 2 × 250 ms");
+        let ten = (0..10).map(|i| format!("select {i} from dual")).collect::<Vec<_>>().join("\n");
+        assert_eq!(typing_time(&ten), TYPING_CEILING, "10 lines: the 2 s ceiling");
+        assert_eq!(TYPING_CEILING, ms(2_000));
+    }
+
+    #[test]
     fn typing_reveals_the_final_text_on_char_boundaries() {
-        use super::{AgentLine, TYPING_FRAME, TYPING_TIME};
+        use super::{AgentLine, TYPING_FRAME};
         let text = "SELECT 'café' FROM ünïcode_tab WHERE x = 1;".to_string();
         let start = std::time::Instant::now();
         let mut line = AgentLine::typing(text.clone(), None, start);
@@ -917,13 +996,13 @@ mod tests {
         assert_eq!(line.shown_text(), text);
         assert!(line.is_typed());
         assert_eq!(line.typing_left(at), std::time::Duration::ZERO);
-        assert_eq!(frames, TYPING_TIME.as_millis().div_ceil(TYPING_FRAME.as_millis()) as usize, "over 2 s of frames");
+        assert_eq!(frames, 1_000u128.div_ceil(TYPING_FRAME.as_millis()) as usize, "one line: over 1 s of frames");
         // A slow frame (a debug build, a busy machine) jumps to what the
         // clock says, never behind the run.
         let mut slow = AgentLine::typing(text.clone(), None, start);
-        slow.catch_up(start + std::time::Duration::from_millis(1_000));
-        assert!(slow.shown_text().chars().count() >= 20, "1 s: about half");
-        assert!(!slow.catch_up(start + std::time::Duration::from_millis(2_500)), "past its time: all of it");
+        slow.catch_up(start + std::time::Duration::from_millis(500));
+        assert!(slow.shown_text().chars().count() >= 20, "500 ms: about half");
+        assert!(!slow.catch_up(start + std::time::Duration::from_millis(1_500)), "past its time: all of it");
         assert_eq!(slow.shown_text(), text);
         let whole = AgentLine::new(text.clone(), None);
         assert!(whole.is_typed(), "shown whole at once (reduced motion, a card)");

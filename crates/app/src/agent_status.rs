@@ -162,6 +162,24 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
         AgentState::WaitingCommit(what) => Some(("your Commit", format!("Commit or Roll back in {what}"))),
         _ => None,
     };
+    // Run 8: held while the user decides, the words name what is open
+    // ("Waiting for you to close Preferences") on Line 2, the status bar and
+    // the Agent panel alike.
+    if let AgentState::Waiting(words) = &f.state
+        && let Some(rest) = words.strip_prefix("Waiting for ")
+    {
+        let waited = f.waiting_since.map(|at| now.signed_duration_since(at).num_seconds()).unwrap_or(0);
+        return Status {
+            tone: Some(AgentTone::Waiting),
+            title: format!("{agent} is waiting for {rest}"),
+            detail: words.clone(),
+            chip: chip(AgentTone::Waiting, words.clone()),
+            pill: format!("{agent} is waiting for {rest} on {connection}"),
+            show_it: true,
+            rail_label: format!("Waiting {}", span(waited)),
+            rail_aria: steps_aria,
+        };
+    }
     if let Some((on, what)) = waiting {
         let waited = f.waiting_since.map(|at| now.signed_duration_since(at).num_seconds()).unwrap_or(0);
         return Status {
@@ -169,7 +187,8 @@ pub fn status(f: &StatusFacts, hold: &HoldFacts, connection: &str, now: DateTime
             title: format!("{agent} is waiting for {on}"),
             detail: with_step(&what),
             chip: chip(AgentTone::Waiting, "Waiting for you".into()),
-            pill: format!("{agent} is waiting for {on} on {connection}"),
+            // Board LN4: the status bar says what the Commit bar says.
+            pill: format!("{agent} is waiting for {} on {connection}", if on == "your Commit" { "your Commit or Roll back" } else { on }),
             show_it: true,
             rail_label: format!("Waiting {}", span(waited)),
             rail_aria: steps_aria,
@@ -416,6 +435,15 @@ mod tests {
     }
 
     #[test]
+    fn a_held_agent_names_what_is_open() {
+        let f = facts(AgentState::Waiting("Waiting for you to close Preferences".into()), &[at(15, 0, 0)]);
+        let s = status(&f, &HoldFacts { held: true, left: None }, "Shop", at(15, 0, 5));
+        assert_eq!(s.title, "Claude Code is waiting for you to close Preferences");
+        assert_eq!(s.pill, "Claude Code is waiting for you to close Preferences on Shop");
+        assert_eq!(s.chip.unwrap().text.as_ref(), "Waiting for you to close Preferences");
+    }
+
+    #[test]
     fn a_fast_step_shows_working_for_a_second_then_active() {
         let start = at(15, 0, 0);
         let mut f = facts(AgentState::Idle, &[start]);
@@ -470,7 +498,7 @@ mod tests {
         let s = status(&f, &HoldFacts { held: true, left: None }, "Local Postgres", at(15, 1, 10));
         assert!(s.show_it);
         assert_eq!(s.title, "Claude Code is waiting for your Commit");
-        assert_eq!(s.pill, "Claude Code is waiting for your Commit on Local Postgres");
+        assert_eq!(s.pill, "Claude Code is waiting for your Commit or Roll back on Local Postgres");
         assert_eq!(s.rail_label, "Waiting 1 min 10 s");
     }
 

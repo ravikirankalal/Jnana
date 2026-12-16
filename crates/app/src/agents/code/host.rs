@@ -77,6 +77,35 @@ pub(super) async fn pump(client: ClientId, id: CodeRunId, mut rx: mpsc::Unbounde
     }
 }
 
+/// A step's reason as its rows show it: the run's, then the step's own,
+/// said once (Run 5: the same words joined by " · " read twice). When
+/// one holds the other, the longer alone.
+fn joined_reason(run: &str, step: Option<&str>) -> String {
+    let (run, step) = (run.trim(), step.map(str::trim).unwrap_or_default());
+    if step.is_empty() || run.contains(step) {
+        run.to_string()
+    } else if run.is_empty() || step.contains(run) {
+        step.to_string()
+    } else {
+        format!("{run} · {step}")
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::joined_reason;
+
+    #[test]
+    fn a_reason_is_said_once() {
+        assert_eq!(joined_reason("Check the late orders", None), "Check the late orders");
+        assert_eq!(joined_reason("Check the late orders", Some("Check the late orders")), "Check the late orders");
+        assert_eq!(joined_reason("Check the late orders", Some("late orders")), "Check the late orders");
+        assert_eq!(joined_reason("Check", Some("Check the late orders")), "Check the late orders");
+        assert_eq!(joined_reason("", Some("Count them")), "Count them");
+        assert_eq!(joined_reason("Check the late orders", Some("Count them")), "Check the late orders · Count them");
+    }
+}
+
 async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args: Value, saved: Option<String>, t: &Target, cx: &mut AsyncApp) -> Result<Value, HostError> {
     if !args.is_object() {
         args = json!({});
@@ -88,10 +117,7 @@ async fn one_step(client: ClientId, id: CodeRunId, n: u32, tool: &str, mut args:
             .and_then(|r| r.read(cx).get(id).map(|r| (r.reason.clone(), r.limits_whole_run, saved_sha(r, saved.as_deref()))))
             .unwrap_or_default()
     });
-    args["reason"] = json!(match &step_reason {
-        Some(s) if !s.trim().is_empty() && s.trim() != run_reason => format!("{run_reason} · {}", s.trim()),
-        _ => run_reason.clone(),
-    });
+    args["reason"] = json!(joined_reason(&run_reason, step_reason.as_deref()));
     if WAITING_TOOLS.contains(&tool) && args.get("wait_ms").is_none() {
         args["wait_ms"] = json!(whole_run.as_millis() as u64);
     }
@@ -242,7 +268,7 @@ pub(crate) fn thrown_for(end: StepEnd, tool: &str, v: &Value) -> Option<(&'stati
 }
 
 /// Calls `tool` for step `n`; while its answer says a dialog waits for the
-/// user (agent mode, allowing the client), the step waits there inside the
+/// user (allowing the client), the step waits there inside the
 /// run, as at a Run it card (PHASE17, paused runs), and asks again until the
 /// user answers, the run is stopped or the agent leaves. Live QA, Phase 17:
 /// open_terminal's agent-mode dialog came back to the code as a plain
@@ -349,6 +375,25 @@ fn tag_tabs(client: ClientId, id: CodeRunId, n: u32, tool: &str, sha: String, sa
             }
             if run.home.as_ref().and_then(|h| h.upgrade()).is_none() {
                 run.home = terminals.last().map(|t| t.downgrade());
+            }
+        }
+    });
+}
+
+/// Run 8: a code run's step works in `tab`, a terminal of the user's (a
+/// guest's card or Run box): it joins the run, so the run's wait names the
+/// terminal that holds its card, not the agent's own.
+pub(crate) fn join_run(args: &Value, tab: &gpui_kit::Entity<jnana_terminal::TerminalTab>, cx: &mut gpui_kit::App) {
+    let Some(id) = args.get("_code_step").and_then(|c| c.get("run")).and_then(Value::as_str).and_then(CodeRunId::parse) else { return };
+    let connection = tab.read(cx).connection();
+    let Some(runs) = CodeRuns::try_global(cx) else { return };
+    runs.update(cx, |r, _| {
+        if let Some(run) = r.get_mut(id) {
+            if !run.terminals.iter().any(|w| w.entity_id() == tab.entity_id()) {
+                run.terminals.push(tab.downgrade());
+            }
+            if !run.connections.contains(&connection) {
+                run.connections.push(connection);
             }
         }
     });
@@ -574,7 +619,7 @@ pub(crate) fn step_end_of(v: &Value, stopping: bool) -> StepEnd {
         StepEnd::Waiting
     } else if matches!(status, "declined" | "not now") && !stopping {
         StepEnd::Declined
-    } else if not_done_status(status) || (stopping && waits_for_user(v)) {
+    } else if not_done_status(status) || held_unrun(v) || (stopping && waits_for_user(v)) {
         StepEnd::Cancelled
     } else if failed.is_empty() {
         StepEnd::Done
@@ -614,25 +659,36 @@ fn cancelled_by_user(x: &Value) -> bool {
     by(x).is_some_and(|b| b == "user")
 }
 
-/// A `needs_user` answer for a dialog in front of the user (agent mode,
-/// allowing the client, another dialog first): asking again picks up their
-/// answer. Not one that carries a `request` (a confirmation: `wait` collects
-/// it; asking again would send the statement again).
+/// A `needs_user` answer for a dialog in front of the user (allowing the
+/// client, another dialog first): asking again picks up their answer. Not
+/// one that carries a `request` (a confirmation: `wait` collects it; asking
+/// again would send the statement again).
 pub(crate) fn needs_dialog(v: &Value) -> bool {
     v.get("status").and_then(Value::as_str) == Some("needs_user")
         && v.get("request").is_none()
-        && matches!(v.get("needs").and_then(Value::as_str), Some("agent_mode" | "allow_client" | "dialog_open"))
+        && matches!(v.get("needs").and_then(Value::as_str), Some("allow_client" | "dialog_open"))
 }
 
-/// An answer saying the step still waits for the user (open_terminal
-/// waiting for agent mode, a request left pending): never done.
+/// An answer saying the step still waits for the user (a request left
+/// pending): never done.
 pub(crate) fn waits_for_user(v: &Value) -> bool {
+    // Run 8: a call held while the user decided, whose wait ended, is a
+    // final answer: nothing ran (not run), never a pause with no request.
+    if held_unrun(v) {
+        return false;
+    }
     matches!(v.get("status").and_then(Value::as_str), Some("needs_user" | "pending" | "waiting")) || v.get("pending") == Some(&json!(true))
 }
 
 /// An answer's `status` saying nothing of the step happened: the user said
 /// no or didn't answer, it was cancelled (a Stop, a release), or not run.
 /// Counted with `declined`, never `done`.
+/// The hold's answer (needs `user_deciding`): the call's wait ended while
+/// the user decided, and nothing of it ran.
+pub(crate) fn held_unrun(v: &Value) -> bool {
+    v.get("needs").and_then(Value::as_str) == Some("user_deciding")
+}
+
 pub(crate) fn not_done_status(status: &str) -> bool {
     matches!(status, "declined" | "no_answer" | "cancelled" | "not_run" | "not now" | "stopped" | "timeout" | "not_possible") || status.starts_with("not run")
 }

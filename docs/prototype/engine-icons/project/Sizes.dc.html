@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Engine marks by size</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 560px; display: flex; font-family: Inter, sans-serif; font-size: 12px">
+  <sc-for list="{{panels}}" as="p" hint-placeholder-count="2">
+    <div style="{{p.style}}">
+      <sc-for list="{{p.rows}}" as="r" hint-placeholder-count="3">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <div style="{{p.label}}">{{r.label}}</div>
+          <div style="display: flex; gap: 20px; align-items: center">
+            <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="4">
+              <div style="{{c.bg}}">
+                <dc-import name="Mark" engine="{{c.engine}}" size="12" color="{{c.color}}" tile="{{c.tile}}" tile-color="{{c.tileColor}}" hint-size="12px,12px"></dc-import>
+                <dc-import name="Mark" engine="{{c.engine}}" size="14" color="{{c.color}}" tile="{{c.tile}}" tile-color="{{c.tileColor}}" hint-size="14px,14px"></dc-import>
+                <dc-import name="Mark" engine="{{c.engine}}" size="16" color="{{c.color}}" tile="{{c.tile}}" tile-color="{{c.tileColor}}" hint-size="16px,16px"></dc-import>
+                <dc-import name="Mark" engine="{{c.engine}}" size="18" color="{{c.color}}" tile="{{c.tile}}" tile-color="{{c.tileColor}}" hint-size="18px,18px"></dc-import>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-for>
+      <div style="{{p.label}}">Beside the environment words: <span style="{{p.prod}}">Production</span> <span style="{{p.stag}}">Staging</span></div>
+    </div>
+  </sc-for>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":560}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const engines = ['pg', 'mysql', 'maria', 'oracle'];
+    const tileC = { pg: '#336791', mysql: '#00758F', maria: '#C0765A', oracle: '#C74634' };
+    const panel = (dark) => {
+      const t = dark ? { bg: '#17191E', chrome: '#1B1E24', fg: '#E4E2DC', mutedFg: '#9AA0AB', border: '#2C3039', selBg: 'rgba(125,155,240,0.16)', red: '#F07C72', ochre: '#E0AE5C' }
+                     : { bg: '#F7F7F4', chrome: '#EFEFEA', fg: '#1E222B', mutedFg: '#5B616C', border: '#DADAD2', selBg: 'rgba(45,86,200,0.12)', red: '#B3362F', ochre: '#8F5A0D' };
+      const brand = dark ? { pg: '#7FA6D6', mysql: '#4DB3CC', maria: '#D58C6E', oracle: '#E06452' } : { pg: '#336791', mysql: '#00758F', maria: '#A9634A', oracle: '#C74634' };
+      const cellBg = (sel) => 'display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + (sel ? t.selBg : t.chrome) + ';';
+      const row = (label, v, sel) => ({ label, cells: engines.map((e) => ({ engine: e, tile: v === 'tile', tileColor: tileC[e], color: v === 'now' ? t.mutedFg : brand[e], bg: cellBg(sel) })) });
+      return {
+        style: 'flex: 1; box-sizing: border-box; padding: 24px 32px; display: flex; flex-direction: column; gap: 18px; background: ' + t.bg + '; color: ' + t.fg + ';',
+        label: 'color: ' + t.mutedFg + ';',
+        prod: 'font-size: 11px; font-weight: 500; color: ' + t.red + ';',
+        stag: 'font-size: 11px; font-weight: 500; color: ' + t.ochre + ';',
+        rows: [row('Today · 12, 14, 16, 18 px', 'now', false), row('A: brand mark', 'mark', false), row('A on a selected row', 'mark', true), row('B: brand tile', 'tile', false), row('B on a selected row', 'tile', true)]
+      };
+    };
+    return { panels: [panel(false), panel(true)] };
+  }
+}
+</script>
+</body>
+</html>

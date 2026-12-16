@@ -1,8 +1,8 @@
-//! Agent mode in the window (phase 9, docs/PHASE9.md; the panel redrawn in
-//! phase 20, docs/PHASE20.md): the Agent panel in the side panel, the
-//! terminals' Agent mode switch and Step chips. It draws and routes; the
-//! record is `AgentSteps`, the mode is `AgentMode`, and the list's words,
-//! states, filters and layout are `crate::agent_log`.
+//! Agents in the window (phase 9, docs/PHASE9.md; the panel redrawn in
+//! phase 20, docs/PHASE20.md; no agent mode since board AN): the Agent
+//! panel in the side panel and the terminals' Step chips. It draws and
+//! routes; the record is `AgentSteps`, and the list's words, states,
+//! filters and layout are `crate::agent_log`.
 //!
 //! Phase 20 (canvas "Jnana phase 20: agent activity", approved): one row
 //! of at most two lines per activity, never SQL; the selected row opens its
@@ -28,8 +28,20 @@ use uuid::Uuid;
 
 use super::{SidebarView, Workspace};
 use crate::agent_log::{self, Facts, Ink, Item, Line, State, Who};
-use crate::agent_mode::AgentMode;
 use crate::agent_steps::{AgentSteps, Entry};
+
+/// Board AN (16 Dec): there is no agent mode. A connection has an Agent
+/// page while an agent is connected to Jnana, or once one worked there
+/// this run (its steps stay readable after it leaves).
+pub(crate) fn agent_page_here(connection: Uuid, cx: &App) -> bool {
+    crate::agents::any_connected(cx) || agent_worked_here(connection, cx)
+}
+
+/// An agent worked on `connection` this run: the Agent page is shown there
+/// by default (unless the user chose another view).
+pub(crate) fn agent_worked_here(connection: Uuid, cx: &App) -> bool {
+    AgentSteps::try_global(cx).is_some_and(|s| s.read(cx).has(connection))
+}
 use crate::agents::code::RunHeadFacts;
 
 /// Where an activity happened, or waits: a terminal (and its block), or a
@@ -108,59 +120,13 @@ struct StripStep {
 }
 
 impl Workspace {
-    /// Agent mode, Preferences or the record changed: every terminal's
-    /// switch follows, and the Agent page closes where the mode went off.
-    pub(super) fn sync_agent_mode(&mut self, cx: &mut Context<Self>) {
-        let available = AgentMode::available(cx);
-        for (connection, tab) in self.terminals.clone() {
-            let mode = available.then(|| AgentMode::is_on(connection, cx));
-            tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
-            // Always allow follows Preferences (chips, automatic commits).
+    /// Preferences changed: every terminal's Always allow follows (chips,
+    /// automatic commits). Board AN: there is no agent mode to sync.
+    pub(super) fn sync_agents(&mut self, cx: &mut Context<Self>) {
+        for (_, tab) in self.terminals.clone() {
             crate::agents::allow::sync_tab(&tab, cx);
         }
-        // Agent mode went off: the page shows again by default next time.
-        self.agent_page_closed.retain(|c| AgentMode::is_on(*c, cx));
         cx.notify();
-    }
-
-    /// The header switch of a terminal on `connection`.
-    pub(super) fn set_agent_mode(&mut self, connection: Uuid, on: bool, cx: &mut Context<Self>) {
-        if on != AgentMode::is_on(connection, cx) {
-            let title = format!("You turned agent mode {}", if on { "on" } else { "off" });
-            AgentSteps::global(cx).update(cx, |s, cx| s.push(connection, Entry::presence(RunBy::You, None, title, ""), cx));
-        }
-        if on {
-            AgentMode::set(connection, true, cx);
-        } else {
-            // Always allow: the user's off holds until Jnana quits.
-            AgentMode::turn_off_by_user(connection, cx);
-        }
-        if on {
-            self.show_sidebar_view(SidebarView::Agent, cx);
-        } else {
-            self.end_agent_mode(connection, cx);
-        }
-    }
-
-    /// Agent mode went off (decision 2): what the agent runs stops, its ask
-    /// and question end.
-    pub(super) fn end_agent_mode(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        for tab in self.terminals_of(connection) {
-            // Its write waiting for Run it is cancelled: it never runs.
-            crate::agents::cancel_approvals(&tab, "agent mode was turned off", cx);
-            tab.update(cx, |t, cx| {
-                if t.agent().is_some() {
-                    t.cancel(cx);
-                    t.withdraw_requests(cx);
-                }
-            });
-        }
-        // "Claude Code stopped", after "You turned agent mode off".
-        let steps = AgentSteps::global(cx);
-        steps.update(cx, |s, cx| {
-            s.stopped(connection, cx);
-            s.end(connection, cx);
-        });
     }
 
     /// The tab an agent acts in comes to the front, every time: an agent
@@ -217,14 +183,10 @@ impl Workspace {
         Some((tab, true))
     }
 
-    /// Query tabs the agent may read: those on connections in agent mode.
-    pub(crate) fn shared_files(&self, cx: &gpui_kit::App) -> Vec<Entity<jnana_query::QueryTab>> {
-        self.conns
-            .tabs()
-            .iter()
-            .filter(|c| AgentMode::is_on(c.id, cx))
-            .flat_map(|c| c.all().cloned().collect::<Vec<_>>())
-            .collect()
+    /// Query tabs an allowed agent may use: every open one (board AN: no
+    /// agent mode; the user's tabs included, under the same rules).
+    pub(crate) fn shared_files(&self, _cx: &gpui_kit::App) -> Vec<Entity<jnana_query::QueryTab>> {
+        self.conns.tabs().iter().flat_map(|c| c.all().cloned().collect::<Vec<_>>()).collect()
     }
 
     pub(crate) fn show_agent_tab(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
@@ -254,17 +216,18 @@ impl Workspace {
         self.show_agent_step(connection, step, window, cx);
     }
 
-    /// Whether "Show agent activity" has a page to show: the connection in
-    /// front is in agent mode (the palette offers the command only then).
+    /// Whether "Show agent activity" has a page to show: an agent is
+    /// connected, or worked on the connection in front this run (the
+    /// palette offers the command only then).
     pub fn agent_activity_available(&self, cx: &App) -> bool {
-        self.conns.active_id().is_some_and(|c| AgentMode::is_on(c, cx))
+        self.conns.active_id().is_some_and(|c| agent_page_here(c, cx))
     }
 
     /// ⌘⇧A, the palette's Show agent activity (EP1): the panel, its list
     /// focused for ↑↓ ↵ Esc; the step waiting for the user selected when
     /// one waits.
     pub(super) fn open_agent_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.conns.active_id().filter(|c| AgentMode::is_on(*c, cx)) else { return };
+        let Some(connection) = self.conns.active_id().filter(|c| agent_page_here(*c, cx)) else { return };
         self.agent_page_closed.remove(&connection);
         self.show_sidebar_view(SidebarView::Agent, cx);
         if let Some(ix) = self.agent_waiting_entry(connection, cx) {
@@ -279,7 +242,7 @@ impl Workspace {
     /// panel with the step waiting for the user selected, its terminal in
     /// front and its block flashed. Without a waiting step, the panel alone.
     pub(crate) fn open_agent_waiting(&mut self, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if !AgentMode::is_on(connection, cx) {
+        if !agent_page_here(connection, cx) {
             return;
         }
         self.agent_page_closed.remove(&connection);
@@ -295,17 +258,30 @@ impl Workspace {
     /// The status bar's agent pill (EP4): the connection whose agent waits
     /// for the user's OK or Commit, else the front connection's agent.
     pub(super) fn open_agent_from_pill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let waiting = AgentSteps::try_global(cx).and_then(|s| {
-            let s = s.read(cx);
-            s.waiting_ok().map(|(c, _, _)| c).or_else(|| s.waiting_commit().map(|(c, _)| c))
-        });
-        let Some(connection) = waiting.or_else(|| self.front_connection()) else { return };
+        // Board LN9: the same place as line 2's click: the waiting step
+        // for an OK, the Commit bar's terminal for a Commit, the agent's
+        // terminal for its own transaction.
+        let (ok, commit) = AgentSteps::try_global(cx)
+            .map(|s| {
+                let s = s.read(cx);
+                (s.waiting_ok().map(|(c, _, _)| c), s.waiting_commit().map(|(c, _)| c))
+            })
+            .unwrap_or_default();
+        let Some(connection) = ok.or(commit).or_else(|| self.front_connection()) else { return };
         if self.conns.active_id() != Some(connection) && self.conns.get(connection).is_some() {
             // Phase 21 decision 20: switch the whole bar first (the
             // switcher's path), then bring the waiting step forward.
             self.switch_connection(connection, window, cx);
         }
-        self.open_agent_waiting(connection, window, cx);
+        if ok.is_none() && commit == Some(connection) {
+            self.show_commit_waiter(connection, window, cx);
+        } else if ok.is_none() && commit.is_none()
+            && let Some((tab, _, _)) = self.agent_own_txns(connection, cx).into_iter().next()
+        {
+            self.show_terminal_txn(tab, window, cx);
+        } else {
+            self.open_agent_waiting(connection, window, cx);
+        }
     }
 
     /// The step waiting for the user on `connection`, else none.
@@ -527,6 +503,7 @@ impl Workspace {
                     clock: at.format("%H:%M:%S").to_string(),
                     block,
                     agent: actor,
+                    waited: e.waited,
                 };
                 Line::new(ix, at, facts)
             })
@@ -555,7 +532,7 @@ impl Workspace {
                 return Some(Line { ix, who: Who::Agent(agent.to_string()), step: None, reason: String::new(), at, row });
             };
             let dry = matches!(w.kind, jnana_terminal::ApprovalKind::DryRun);
-            let sentence = w.question.as_ref().filter(|_| !dry).map_or_else(|| w.line.clone(), |q| format!("{} {}", q.title, q.description));
+            let sentence = w.line.clone();
             // On Production the card waits for the connection's name typed,
             // not for Allow: the row says so (as the old page's pointer did).
             let row = |what: String, reason: String| {
@@ -905,7 +882,8 @@ impl Workspace {
         let d = &line.row.detail;
         let agent = match &line.who {
             Who::Agent(name) => name.clone(),
-            _ => "The agent".to_string(),
+            // B2 (Run 7): its registered name, never "The agent".
+            _ => super::agent_status_ui::connected_agent(connection, cx).unwrap_or_else(|| "An agent".to_string()),
         };
         let go = d.go.clone().map(|go| {
             let icon = if go.label().ends_with(".sql") { AppIcon::Query } else { AppIcon::Terminal };

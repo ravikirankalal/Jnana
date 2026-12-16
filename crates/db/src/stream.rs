@@ -261,6 +261,21 @@ impl<'a> Sink<'a> {
         self.last_flush = Instant::now();
     }
 
+    /// Names column `i`'s type once the driver has looked it up after the
+    /// rows (a Postgres type created after the session's type list was
+    /// read). The result and History get the name; a streamed result has
+    /// already sent its columns, so it keeps the fallback name until the
+    /// next run.
+    pub fn retype_column(&mut self, i: usize, type_name: &str, kind: crate::ValueKind) {
+        if let Some(c) = self.columns.as_mut().and_then(|cs| cs.get_mut(i)) {
+            c.type_name = type_name.to_string();
+            c.kind = kind;
+        }
+        if let Some(c) = self.capture.as_mut().and_then(|c| c.columns.get_mut(i)) {
+            c.1 = type_name.to_string();
+        }
+    }
+
     /// Whether another row may be added. Returns false (and marks the result
     /// truncated) once the limit is reached, or when the receiver went away.
     pub fn accept(&mut self) -> bool {

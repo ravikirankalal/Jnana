@@ -158,6 +158,14 @@ pub fn summary_name(summary: &QuerySummary, last: Option<&RunRecord>) -> Option<
     q.was = last.and_then(|r| r.name_was.clone()).filter(|w| !w.trim().is_empty() && *w != q.name.as_ref()).map(Into::into);
     // An agent's reason for its latest run: the preview's Why.
     q.why = last.and_then(|r| r.reason.clone()).filter(|w| !w.trim().is_empty()).map(Into::into);
+    // An agent is named as it registered for the run ("by Qa25Bot"), not
+    // by its client's product ("by Claude Code"), as its tab and the
+    // Agent page name it (Run 8). Older runs keep what History has.
+    if let NamedBy::Agent(agent) = &mut q.by
+        && let Some(registered) = last.and_then(|r| r.agent_name.as_deref()).map(str::trim).filter(|n| !n.is_empty())
+    {
+        *agent = registered.to_string();
+    }
     Some(q)
 }
 
@@ -209,5 +217,36 @@ mod tests {
         assert_eq!(agent.note().as_deref(), Some("by Claude Code"));
         assert_eq!(agent.named_by_line(), "Named by Claude Code");
         assert_eq!(QName::new("x", NamedBy::User).note().as_deref(), Some("your name"));
+    }
+
+    /// Run 8: "R8 hold wait by Claude Code" named the client, not the agent.
+    /// The name the agent registered for its run wins; older runs without
+    /// one keep History's name.
+    #[test]
+    fn an_agent_is_named_as_it_registered() {
+        let at = chrono::Local::now();
+        let summary = QuerySummary {
+            key: jnana_db::QueryKey([1; 16]),
+            connection: uuid::Uuid::nil(),
+            text: "select 1".into(),
+            first_run: at,
+            last_run: at,
+            run_count: 1,
+            last_ok: true,
+            source_kind: jnana_db::SourceKind::QueryTab,
+            imported: None,
+            name: Some("R8 hold wait".into()),
+            named_by: Some(jnana_db::history::NamedBy::Agent("Claude Code".into())),
+        };
+        let run = RunRecord { agent_name: Some("Qa25Bot".into()), ..Default::default() };
+        let q = summary_name(&summary, Some(&run)).expect("named");
+        assert_eq!(q.note().as_deref(), Some("by Qa25Bot"));
+        assert_eq!(q.named_by_line(), "Named by Qa25Bot");
+        let older = RunRecord::default();
+        assert_eq!(summary_name(&summary, Some(&older)).and_then(|q| q.note()).as_deref(), Some("by Claude Code"));
+        assert_eq!(summary_name(&summary, None).and_then(|q| q.note()).as_deref(), Some("by Claude Code"));
+        // The user's own name stays theirs, whoever ran it last.
+        let mine = QuerySummary { named_by: Some(jnana_db::history::NamedBy::User), ..summary };
+        assert_eq!(summary_name(&mine, Some(&run)).and_then(|q| q.note()).as_deref(), Some("your name"));
     }
 }

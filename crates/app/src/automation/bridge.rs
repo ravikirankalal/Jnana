@@ -397,7 +397,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "activity_read",
-            "description": "The latest Activity entries, newest first: seq, at, connection, origin (you/jnana), sql, elapsed_ms, ok, result, lane, pid, engine. limit (default 20), user_only.",
+            "description": "The latest Activity entries, newest first: seq, at, connection, origin (you, jnana, or the agent's registered name), sql, elapsed_ms, ok, result, lane, pid, engine. limit (default 20), user_only.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "limit": { "type": "integer" }, "user_only": { "type": "boolean" } },

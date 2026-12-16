@@ -78,11 +78,16 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         .read(cx)
         .profile(connection)
         .cloned()
-        .and_then(|p| AppPrefs::global(cx).prefs().agents.session_for(name, &p));
+        .map(|p| AppPrefs::global(cx).prefs().agents.session_for(name, &p));
     let (who, session) = (name.to_string(), token.to_string());
     // Shown under its registered name when it has one (QA); `who` stays
     // the program's, the key the terminal remembers.
-    let shown = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone())).unwrap_or_else(|| who.clone());
+    let registered = Hub::try_global(cx).and_then(|h| h.read(cx).sessions().get(token).and_then(|s| s.identity.name.clone()));
+    let shown = registered.clone().unwrap_or_else(|| who.clone());
+    // Run 6: the live identity (its registered name) goes back on the tab
+    // after `set_agent`, which clears it: the banner, the card and the
+    // block headers then say "Qa21Bot", not the program.
+    let identity = super::details::identity_of(token, cx);
     tab.update(cx, |t, cx| {
         if let Some(agent) = agent {
             t.set_agent(agent, cx);
@@ -92,7 +97,8 @@ pub fn retag(tab: &Entity<TerminalTab>, name: &str, token: &str, cx: &mut App) {
         let title = agent_title(&shown, &t.title());
         t.set_title(title.into(), cx);
         t.set_agent_connected(true, cx);
-        t.set_last_agent(Some(LastAgent { name: who, session: Some(session) }), cx);
+        t.set_last_agent(Some(LastAgent { name: who, session: Some(session), display: registered }), cx);
+        t.set_agent_identity(identity, cx);
     });
 }
 

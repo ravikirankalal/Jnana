@@ -159,11 +159,6 @@ pub enum QueryTabEvent {
     ConfirmOpened,
     /// The user answered it (or an earlier answer covered it).
     ConfirmAnswered(ConfirmAnswer),
-    /// Always allow on the commit strip (phase 14): from now on the commits
-    /// of `agent` (`None`: the user's own) on `connection` go without
-    /// asking. The tab commits this transaction itself; the app keeps the
-    /// choice.
-    AlwaysAllowCommits { connection: Uuid, agent: Option<String> },
     /// The agent strip's allowance chip: open the switches per kind for
     /// `agent` on `connection`.
     OpenAllowances { connection: Uuid, agent: Option<String> },
@@ -258,9 +253,6 @@ pub enum ConfirmAnswer {
     /// An answer given before ([`QueryTab::run_statement_confirmed`])
     /// covered it; the tab didn't ask.
     AnsweredBefore,
-    /// The writer's Always allow covers this question (phase 14): the tab
-    /// didn't ask, and Messages says so.
-    AlwaysAllowed,
 }
 
 /// What a run of `kind` sends from the editor's `text`: the range it marks
@@ -521,19 +513,15 @@ pub struct QueryTab {
     /// agent's name (its strip's). Its writes, its questions and its
     /// commits are answered by that one's Always allow.
     run_by: Option<String>,
-    /// The last run wrote on a connection that confirms commits: once its
-    /// writes are tied to the transaction, Jnana checks whether the
-    /// writer's Always allow commits it.
-    auto_commit_due: bool,
-    /// The transaction Jnana committed under an Always allow, and whose
-    /// (`None` yours): its Committed line says so.
-    auto_committing: Option<(TxnId, Option<String>)>,
-    /// The agent's own COMMIT in the current (or last) run that Confirm
-    /// commits held back.
+    /// The agent's own COMMIT in the current (or last) run that waits for
+    /// the user's Commit (others' writes are in its transaction).
     held_commit: Option<HeldCommit>,
-    /// The agent whose own COMMIT in the current run is sent under its
-    /// Always allow: the Committed line says so.
+    /// The agent whose own COMMIT in the current run is sent on a
+    /// connection that confirms commits: the Committed line names it.
     commit_allowed_for: Option<String>,
+    /// The agent waiting for the user's Commit or Roll back on this tab's
+    /// transaction, and its step ([`QueryTab::set_commit_waiter`]).
+    commit_waiter: Option<(SharedString, Option<SharedString>)>,
     /// Who wrote the open transaction, as last seen: a rollback Jnana makes
     /// by itself (time ran out, the session ended) names an agent's writes.
     txn_writers: Vec<Option<String>>,
@@ -833,10 +821,9 @@ impl QueryTab {
             granted: None,
             confirm_lease: None,
             run_by: None,
-            auto_commit_due: false,
-            auto_committing: None,
             held_commit: None,
             commit_allowed_for: None,
+            commit_waiter: None,
             txn_writers: Vec::new(),
             last_session: None,
             explain_run: None,
@@ -1776,6 +1763,24 @@ impl QueryTab {
         self.held_commit.as_ref()
     }
 
+    /// The agent waiting for the user's Commit or Roll back on this tab's
+    /// transaction, and the step it is on (the app sets it from the
+    /// agent's lock wait and clears it with `None`; a commit or rollback
+    /// clears it too). The Commit bar then reads "{agent} is waiting for
+    /// your Commit or Roll back · {step}" and offers no Always allow.
+    pub fn set_commit_waiter(&mut self, agent: Option<SharedString>, step: Option<SharedString>, cx: &mut Context<Self>) {
+        let waiter = agent.map(|a| (a, step));
+        if self.commit_waiter != waiter {
+            self.commit_waiter = waiter;
+            cx.notify();
+        }
+    }
+
+    /// The agent (and its step) the Commit bar says is waiting, if any.
+    pub fn commit_waiter(&self) -> Option<(&SharedString, Option<&SharedString>)> {
+        self.commit_waiter.as_ref().map(|(a, s)| (a, s.as_ref()))
+    }
+
     /// What the gate would ask about first among `statements` on this
     /// tab's connection now (index), folding the transaction through them,
     /// as the session's gate does.
@@ -2081,10 +2086,11 @@ impl QueryTab {
             cx.notify();
             return;
         };
-        // Confirm commits holds an agent's own COMMIT (or END) too, as in its
-        // terminal: unless its commits are always allowed here, it isn't
-        // sent, nor anything after it; the statements before it run and
-        // their transaction waits for the user's Commit. Messages says so.
+        // An agent never asks to commit: its allowed writes cover its own
+        // COMMIT (or END). Under Confirm commits it is held only when the
+        // transaction also holds writes that aren't the agent's: then it
+        // isn't sent, nor anything after it; the statements before it run
+        // and the transaction waits for the user's Commit. Messages says so.
         if self.held_commit.is_none()
             && let Some(agent) = self.run_by.clone()
             && let Some((first, last)) = match kind {
@@ -2098,7 +2104,7 @@ impl QueryTab {
             let text = self.editor.read(cx).value().to_string();
             let commit = (first..=last).find_map(|ix| {
                 let sql = self.statements.get(ix).and_then(|s| text.get(s.range().clone()))?;
-                (jnana_db::AllowKind::of_statement(sql, engine) == Some(jnana_db::AllowKind::Commits)).then(|| (ix, sql.trim().to_string()))
+                jnana_db::AllowKind::is_commit(sql, engine).then(|| (ix, sql.trim().to_string()))
             });
             if let Some((at, sql)) = commit {
                 match self.agent_commit_held(&agent, id, cx) {

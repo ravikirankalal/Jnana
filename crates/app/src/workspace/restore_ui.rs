@@ -19,6 +19,8 @@ use jnana_ui::{AppIcon, AppPrefs};
 use uuid::Uuid;
 
 use super::Workspace;
+use super::bar_order::BarTab;
+use gpui_kit::EntityId;
 use crate::restore::{self, Ended, Remembered, SavedConnection, SavedSession, SavedTab};
 use crate::scripts;
 
@@ -450,8 +452,8 @@ impl Workspace {
         }
     }
 
-    /// Open connection `id`'s tabs in strip order (the scratch and query
-    /// tabs, then terminals, then history tabs) and the one in front, as
+    /// Open connection `id`'s tabs in bar order (the scratch, then every
+    /// kind as the bar shows them) and the one in front, as
     /// session.txt keeps them. `drafts`: untitled query tabs with text are
     /// written to draft files and kept (on close); else they are skipped.
     fn saved_connection(&self, id: Uuid, drafts: bool, cx: &App) -> Option<(SavedConnection, Option<usize>)> {
@@ -459,7 +461,33 @@ impl Workspace {
         let mut tabs = Vec::new();
         let mut front = None;
         let front_query = conn.front_query().cloned();
-        for q in conn.all() {
+        // The bar's one order (scratch first), every kind mixed as it shows.
+        let histories: Vec<(EntityId, SavedTab)> =
+            self.histories_of(id).iter().map(|h| h.entity_id()).zip(self.saved_histories_of(id, cx)).collect();
+        for tab in conn.scratch.iter().cloned().map(BarTab::Query).chain(self.bar_tabs(id)) {
+            let q = match tab {
+                BarTab::Query(q) => q,
+                BarTab::Terminal(t) => {
+                    if conn.other_front == Some(t.entity_id().as_u64()) {
+                        front = Some(tabs.len());
+                    }
+                    let terminal = t.read(cx);
+                    // Still open, or rolled back by Close connection's question.
+                    let open_writes = terminal.open_writes(cx).or_else(|| self.rolled_back_on_close.get(&terminal.id()).copied());
+                    tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes });
+                    continue;
+                }
+                BarTab::History(h) => {
+                    if let Some((_, saved)) = histories.iter().find(|(e, _)| *e == h.entity_id()) {
+                        if conn.other_front == Some(h.entity_id().as_u64()) {
+                            front = Some(tabs.len());
+                        }
+                        tabs.push(saved.clone());
+                    }
+                    continue;
+                }
+            };
+            let q = &q;
             let saved = if let Some(t) = q.read(cx).table_target() {
                 let state = q.read(cx).table_state(cx).filter(|s| !s.is_default());
                 Some(SavedTab::Table { schema: t.schema().to_string(), name: t.name().to_string(), state })
@@ -482,21 +510,6 @@ impl Workspace {
                 }
                 tabs.push(saved);
             }
-        }
-        for t in self.terminals_of(id) {
-            if conn.other_front == Some(t.entity_id().as_u64()) {
-                front = Some(tabs.len());
-            }
-            let terminal = t.read(cx);
-            // Still open, or rolled back by Close connection's question.
-            let open_writes = terminal.open_writes(cx).or_else(|| self.rolled_back_on_close.get(&terminal.id()).copied());
-            tabs.push(SavedTab::Terminal { id: terminal.id(), last_agent: terminal.last_agent(), open_writes });
-        }
-        for (h, saved) in self.histories_of(id).iter().zip(self.saved_histories_of(id, cx)) {
-            if conn.other_front == Some(h.entity_id().as_u64()) {
-                front = Some(tabs.len());
-            }
-            tabs.push(saved);
         }
         Some((SavedConnection { id, tabs }, front))
     }

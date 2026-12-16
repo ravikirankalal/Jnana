@@ -26,8 +26,7 @@ pub enum StepEnd {
     Declined,
     Failed,
     /// The step's answer said it waits for the user (`needs_user`,
-    /// `pending`): its own `waiting` count, never done or declined (QA: an
-    /// open_terminal waiting for agent mode).
+    /// `pending`): its own `waiting` count, never done or declined.
     Waiting,
     /// Nothing of it happened and nobody said no: a Stop took it back, its
     /// card went unanswered, it was cancelled. Counted `not_run`.
@@ -94,8 +93,8 @@ pub struct Step {
     /// handed-over statement, its terminal or file, the statement), as a
     /// paused answer's `pending[].request`.
     pub request: Option<Value>,
-    /// While a dialog in front of the user holds it (turn on agent mode,
-    /// allow the client): what Jnana asks them. The run waits for it.
+    /// While a dialog in front of the user holds it (allow the client):
+    /// what Jnana asks them. The run waits for it.
     pub asks_user: Option<String>,
 }
 

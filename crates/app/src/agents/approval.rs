@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
-use jnana_db::{AgentAccess, Environment};
+use super::access::AgentAccess;
 use jnana_terminal::{ApprovalAnswer, ApprovalKind, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
@@ -31,19 +31,14 @@ pub(super) enum Approval {
     /// The user said run it: run it now, marked `how` ("approved by you",
     /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
     /// confirms commits: one step, no Commit bar after).
-    /// `question_shown`: the card showed the gate's own question (the
-    /// caller's `question`), so its Run anyway answers that question too.
     /// `kind`: the write's kind, for the answer's `by: "user_on_card"`;
     /// `dry`: its dry run (step, block, rows), as Allowed; `always_since`:
     /// the card's Always allow was chosen, since then (live retest 5: card
-    /// answers said neither).
-    Approved { how: String, commit: bool, question_shown: bool, kind: Option<jnana_db::AllowKind>, dry: Option<Value>, always_since: Option<String> },
-    /// Read and write access: its dry run passed and it runs without a
-    /// question, still marked as a write ("without asking"). `dry`: the
-    /// dry run's step, block and rows_would_change, for the answer (live
-    /// retest 3: it went unreported, and its step and block numbers
-    /// looked skipped).
-    Allowed { how: String, dry: Option<Value> },
+    /// answers said neither). The card never carries Jnana's safety
+    /// question: those never ask on an agent's statement (the user, 16 Dec).
+    /// `autocommit`: the card's Autocommit tick as the user left it (board
+    /// WC): it decided `commit`; `None` when the card had none.
+    Approved { how: String, commit: bool, kind: Option<jnana_db::AllowKind>, dry: Option<Value>, always_since: Option<String>, autocommit: Option<bool> },
     /// The user's Always allow for this agent's `kind` here (canvas
     /// agent-allow): its dry run passed (none for a file) and it runs
     /// without a question, marked "Always allowed" (`how`), and its answer
@@ -55,7 +50,7 @@ pub(super) enum Approval {
 
 /// The approvals waiting on each terminal: the request they answer (a run
 /// that waits as a request), and why one was cancelled (its terminal
-/// closed, Stop, agent mode off, the agent left). A cancelled approval
+/// closed, Stop, the agent left). A cancelled approval
 /// never runs, there or on a later or reopened terminal.
 #[derive(Default)]
 struct Waits(HashMap<gpui_kit::EntityId, Wait>);
@@ -128,10 +123,16 @@ fn cancelled_answer(why: &str) -> Value {
     json!({ "status": "cancelled", "message": format!("The approval was cancelled: {why}. Nothing ran, and it won't run later.") })
 }
 
+/// How long the card waits for the user's answer (Activity says this real
+/// time when nobody answered).
+pub(super) fn card_wait(args: &Value) -> Duration {
+    args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis)
+}
+
 /// Waits for the answer to the card on `tab`; `None`: no answer in time,
 /// or the approval was cancelled.
 async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Option<ApprovalAnswer> {
-    let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
+    let wait = card_wait(args);
     let request = args.get("_request").and_then(Value::as_str).map(str::to_string);
     let id = tab.entity_id();
     cx.update(|cx| {
@@ -234,8 +235,6 @@ struct Asked<'a> {
     sql: &'a str,
     kind: Option<jnana_db::AllowKind>,
     dry: Option<&'a Value>,
-    /// A code block (its card says so; no allow kind covers it).
-    code: bool,
 }
 
 fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str, asked: Asked<'_>, cx: &mut AsyncApp) -> Approval {
@@ -262,7 +261,8 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
         }
     };
     // Master query list C6 (13 Dec): a denied code block said kind null.
-    out["kind"] = json!(asked.kind.map(jnana_db::AllowKind::word).or(asked.code.then_some("code block")));
+    // 16 Dec (the user): a code block is a write like any other.
+    out["kind"] = json!(asked.kind.unwrap_or(jnana_db::AllowKind::Writes).word());
     // The dry run happened (its own step and block, rolled back); null when
     // the user said no before it.
     out["dry_run"] = asked.dry.cloned().map_or(Value::Null, |mut d| {
@@ -286,16 +286,8 @@ fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str
 }
 
 /// Asks the user before the agent's `sql` runs in `tab`, when the access
-/// there is Ask before writes and `sql` writes (boards "A dry run never
-/// looks like a run" and "On Production: one click to try it, the name to
-/// run it"). Off Production: the dry run runs at once, then the real run
-/// waits for Run it. On Production: Dry run (a click) first, then the
-/// real run waits for the name, and commits in the same step.
-/// `question`: the gate's own question about `sql` (what the tab would ask:
-/// no WHERE, DROP, a commit by itself), shown on the real-run card so its
-/// answer is the answer to that question (asked once, with Run anyway and
-/// never Always allow).
-#[allow(clippy::too_many_arguments)]
+/// there is Ask before writes and `sql` writes: one card, the same on
+/// every connection, Production included (16 Dec: no typed name).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn approve(
     _client: ClientId,
@@ -303,26 +295,23 @@ pub(super) async fn approve(
     tab: &Entity<TerminalTab>,
     sql: &str,
     reason: &str,
-    question: Option<jnana_terminal::ApprovalQuestion>,
     t: &Target,
     cx: &mut AsyncApp,
 ) -> Result<Approval, AgentError> {
-    let (access, production, confirms_commits, name) = cx.update(|cx| {
+    let (access, confirms_commits, name) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
         match profile {
-            Some(p) => (
-                Some(AppPrefs::global(cx).prefs().agents.access_to(&p)),
-                p.environment == Some(Environment::Production),
-                p.confirms_commits(),
-                p.display_name(),
-            ),
-            None => (None, false, false, String::new()),
+            Some(p) => (Some(super::access::access_of(&p)), p.confirms_commits(), p.display_name()),
+            None => (None, false, String::new()),
         }
     });
-    if !matches!(access, Some(AgentAccess::AskWrites | AgentAccess::ReadWrite)) {
+    if access != Some(AgentAccess::AskWrites) {
         return Ok(Approval::NotNeeded);
     }
+    // Who writes: the terminal's own agent, or (board AN5: the same rules
+    // in the user's terminal) the agent working there as a guest.
+    let who = cx.update(|cx| tab.read(cx).agent_name().map(str::to_string).or_else(|| super::Hub::global(cx).read(cx).client_name(_client)));
     // The agent's own transaction (its BEGIN, the user's decision 13 Dec)
     // holds nothing back: its writes go in it, asked as usual.
     let (check, txn_open, engine) =
@@ -353,17 +342,15 @@ pub(super) async fn approve(
     // Live QA (13 Dec, the user's call): no automatic dry run, anywhere. The
     // card asks only who, what kind and where; the agent may still call
     // dry_run itself, which the user sees as its own step.
-    // A procedural block or procedure call always waits for the user's
-    // Allow, also on Read and write.
-    let procedural = forced.or_else(|| procedural_reason(sql, engine));
     // Always allow (canvas agent-allow): the user's choice for this agent's
-    // kind of write here, never on Production (the stored check says so)
-    // and never for procedural code (it has no kind).
+    // writes here, Production too, code blocks too (16 Dec: a code block
+    // is a write, no type of its own).
     let always = cx.update(|cx| {
-        let agent = tab.read(cx).agent_name()?.to_string();
-        let profile = ConnectionRegistry::global(cx).read(cx).profile(tab.read(cx).connection()).cloned()?;
-        let kind = jnana_db::AllowKind::of_script(sql, engine)?;
-        let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, &profile, kind)?.to_string();
+        let agent = who.clone()?;
+        // A file's writes (`_no_dry_run`) and code blocks are writes too.
+        let kind = jnana_db::AllowKind::of_script(sql, engine).or_else(|| (forced.is_some() || procedural_reason(sql, engine).is_some()).then_some(jnana_db::AllowKind::Writes))?;
+        // Board AC: the agent's grant, the same on every connection.
+        let since = AppPrefs::global(cx).prefs().agents.allowed(&agent, kind)?.to_string();
         Some((agent, kind, since))
     });
     // Phase 19 (option 3): one connection holds one transaction. While the
@@ -373,20 +360,26 @@ pub(super) async fn approve(
     // evaluated again (see `hold_for_user_txn` below).
     let held = txn_open;
     if let Some((agent, kind, since)) = always
-        && procedural_reason(sql, engine).is_none()
         && !held
     {
         let how = format!("Always allowed · {} {}", super::allow::owned_kind(Some(&agent), kind), super::tools::since_word(&since));
         return Ok(Approval::AlwaysAllowed { how, kind, since, dry: None });
     }
-    // Read and write: no question.
-    if access == Some(AgentAccess::ReadWrite) && procedural.is_none() && !held {
-        return Ok(Approval::Allowed { how: "without asking · Read and write here".into(), dry: None });
+    // The write's kind ("writes"), said in the card's answer.
+    let write_kind = jnana_db::AllowKind::of_script(sql, engine).or(Some(jnana_db::AllowKind::Writes));
+    // B2 (Run 7): the user knows the agent by one name, its session's
+    // registered name ({agent}): never the program's, never "The agent".
+    let agent = cx.update(|cx| super::name_of_agent(_client, tab, cx));
+    // A guest's card shows its registered name (`who` stays the key).
+    if let Some(program) = who.as_deref()
+        && cx.update(|cx| tab.read(cx).agent_name().is_none())
+    {
+        cx.update(|cx| {
+            super::name_guest(_client, tab, program, cx);
+            // Run 8: a code run's wait names this terminal, where its card is.
+            super::code::join_run(args, tab, cx);
+        });
     }
-    let confirm = production.then(|| name.clone());
-    // The write's kind (edits, deletes…), said in the card's answer.
-    let write_kind = jnana_db::AllowKind::of_script(sql, engine);
-    let agent = cx.update(|cx| tab.read(cx).agent_name().unwrap_or("The agent").to_string());
     let title = cx.update(|cx| tab.read(cx).title().to_string());
     // One system notification for this approval, whatever its cards.
     let key = call_key(args);
@@ -398,7 +391,7 @@ pub(super) async fn approve(
         if let Some(stop) = hold_for_user_txn(args, tab, sql, write_kind, &agent, &title, &name, t, &key, cx).await {
             return Ok(stop);
         }
-        return Box::pin(approve(_client, args, tab, sql, reason, question, t, cx)).await;
+        return Box::pin(approve(_client, args, tab, sql, reason, t, cx)).await;
     }
     // No dry run before the card (live QA 13 Dec): nothing of the agent's
     // runs until the user's Allow.
@@ -412,64 +405,66 @@ pub(super) async fn approve(
     // agent's own transaction: its COMMIT ends that.
     let commits = cx.update(|cx| {
         let t = tab.read(cx);
-        jnana_commits(sql, engine, confirms_commits, t.agent_own_txn().is_some(), t.agent_autocommit(t.agent_name().unwrap_or_default(), cx))
+        jnana_commits(sql, engine, confirms_commits, t.agent_own_txn().is_some(), t.agent_autocommit(who.as_deref().unwrap_or_default(), cx))
     });
-    let is_code = procedural.is_some();
     cx.update_window(t.window, |_, window, cx| {
         tab.update(cx, |tab, cx| {
-            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx)?;
+            // 16 Dec (the user): one write card, the same on Production (no
+            // typed name) and for a code block (no card of its own).
+            // Board AN5: in the user's terminal the card is the guest agent's.
+            // `guest` is the program: the terminal keys the agent's
+            // Autocommit by it (B2: its display name is the terminal's).
+            let guest = if tab.agent_name().is_none() { who.as_deref() } else { None };
+            tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, None, guest, window, cx)?;
             tab.label_approval_line(super::names::sent(args).into_iter().next(), reason, cx);
-            if is_code {
-                tab.set_approval_code_block(cx);
-            }
             Ok::<(), String>(())
         })
     })
     .map_err(window_gone)?
     .map_err(tab_refusal)?;
-    // The gate's question on the same card, right after it is asked. A
-    // card that refuses it shows only the write: its Run it then answers
-    // the write alone, and the tab still asks its question.
-    let question_shown = match question {
-        Some(q) => cx.update(|cx| tab.update(cx, |tab, cx| tab.set_approval_question(q, cx))).is_ok()
-            && cx.update(|cx| tab.read(cx).approval_summary().is_some_and(|s| s.question.is_some())),
-        None => false,
-    };
     let wanted = if held { format!("It waits for your Commit or Roll back in {title}") } else { format!("It wants to write in {title}") };
-    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    // Board LN4: a held write waits for a Commit, not an OK.
+    set_state(tab, if held { AgentState::WaitingCommit(title.to_string()) } else { AgentState::WaitingOk(wanted.clone()) }, cx);
     call_user(t, &key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
-    match answer(tab, args, cx).await {
+    let answered = answer(tab, args, cx).await;
+    // Board WC/AN5: the card's Autocommit tick, as it showed when the user
+    // allowed, decides whether this write commits at once (their choice
+    // wins over the agent's mode; the answer says which applied). None: no
+    // tick (Production, read-only), the agent's rule stands.
+    let tick = cx.update(|cx| tab.read(cx).card_autocommit());
+    let commits = match tick {
+        Some(on) => cx.update(|cx| jnana_commits(sql, engine, confirms_commits, tab.read(cx).agent_own_txn().is_some(), on)),
+        None => commits,
+    };
+    match answered {
         Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
-            how: if production { format!("you typed {name}") } else { "approved by you".into() },
+            how: "approved by you".into(),
             commit: commits,
-            question_shown,
             kind: write_kind,
             dry: dry_said,
             always_since: None,
+            autocommit: tick,
         }),
         // Canvas agent-allow: Always allow <agent>'s <kind> here (the card
-        // offers it off Production only, never with Jnana's question): this
+        // offers it on every connection, never with Jnana's question): this
         // one runs, and from now on that kind runs without asking (after a
-        // dry run). Stored per agent and connection; the access level stays.
+        // dry run). Stored per agent, Jnana-wide (board AC).
         Some(ApprovalAnswer::RunAlways(kind)) => {
             let id = cx.update(|cx| tab.read(cx).connection());
             let agent_name = agent.clone();
-            cx.update(|cx| super::allow::set_agent_kind(&agent_name, id, kind, true, cx));
+            cx.update(|cx| super::allow::set_agent_kind(&agent_name, Some(id), kind, true, cx));
             // When it was stored, as the notice says it.
-            let since = cx.update(|cx| {
-                let profile = ConnectionRegistry::global(cx).read(cx).profile(id).cloned()?;
-                AppPrefs::global(cx).prefs().agents.allowed(&agent_name, &profile, kind).map(str::to_string)
-            });
+            let since = cx.update(|cx| AppPrefs::global(cx).prefs().agents.allowed(&agent_name, kind).map(str::to_string));
             Ok(Approval::Approved {
                 how: format!("approved by you · Always allow {} from now on", super::allow::owned_kind(Some(&agent), kind)),
                 commit: commits,
-                question_shown,
                 kind: Some(kind),
                 dry: dry_said,
                 always_since: Some(since.unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))),
+                autocommit: tick,
             })
         }
-        other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind, dry: dry_said.as_ref(), code: is_code }, cx)),
+        other => Ok(stopped(tab, other, "allow", Asked { sql, kind: write_kind, dry: dry_said.as_ref() }, cx)),
     }
 }
 
@@ -501,14 +496,15 @@ async fn hold_for_user_txn(
         tab.update(cx, |tab, cx| tab.hold_write(sql, sent, cx));
     });
     let wanted = format!("It waits for your Commit or Roll back in {title}");
-    set_state(tab, AgentState::WaitingOk(wanted.clone()), cx);
+    // Board LN4: a Commit it waits for, not an OK.
+    set_state(tab, AgentState::WaitingCommit(title.to_string()), cx);
     call_user(t, key, &format!("{agent} {} on {name}", wanted.trim_start_matches("It ")), cx);
     let cancelled = |cx: &mut AsyncApp| cx.update(|cx| cx.default_global::<Waits>().0.get(&id).is_some_and(|w| w.cancelled.is_some()));
     let begun = Instant::now();
     loop {
         if cancelled(cx) {
             cx.update(|cx| tab.update(cx, |tab, cx| tab.release_held_write(cx)));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None, code: false }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
         }
         // Live QA D7: the terminal withdrew it (its code run was stopped):
         // it is cancelled for good, never evaluated again, so no card
@@ -526,7 +522,7 @@ async fn hold_for_user_txn(
         if begun.elapsed() > wait {
             // stopped() withdraws it with "No answer in 10 minutes".
             cx.update(|cx| cx.default_global::<Waits>().0.remove(&id));
-            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None, code: false }, cx));
+            return Some(stopped(tab, None, "held write", Asked { sql, kind, dry: None }, cx));
         }
         sleep(cx, POLL).await;
     }

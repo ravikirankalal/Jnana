@@ -11,10 +11,12 @@
 mod common;
 
 mod agent_page;
+mod agent_prefs;
 mod batch_c;
 mod clear_history;
 mod cli;
 mod connections;
+mod dialog_focus;
 mod grid;
 mod history_tab;
 mod import;
@@ -27,6 +29,7 @@ mod reopen_tabs;
 mod scratch;
 mod session_events;
 mod sessions;
+mod tab_order;
 mod terminal;
 mod title_bar;
 mod ui;

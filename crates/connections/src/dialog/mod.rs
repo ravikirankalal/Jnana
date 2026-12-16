@@ -354,9 +354,6 @@ pub struct ConnectionDialog {
     /// Whether the user picked a reconnect mode; until then it follows the
     /// environment's default (Production: Manual).
     pub(crate) reconnect_chosen: bool,
-    /// What agents may do on this connection, set on its own (phase 10);
-    /// `None`: as its environment says. Saved with the connection.
-    pub(crate) agent_access: Option<jnana_db::AgentAccess>,
     /// The page shown at the right.
     pub(crate) page: Page,
     /// Whether the user chose the environment; until then a New connection's
@@ -552,7 +549,6 @@ impl ConnectionDialog {
             tns,
             tns_aliases,
             reconnect_chosen: false,
-            agent_access: None,
             page: Page::Connection,
             env_chosen: false,
             ssh_on: false,
@@ -587,7 +583,6 @@ impl ConnectionDialog {
                 if let Some(profile) = profile {
                     let open = connections.read(cx).status(id) != crate::ConnStatus::Idle;
                     this.kind = Kind::Edit { original: profile.clone(), open };
-                    this.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                     this.origin = Origin::Existing;
                     this.fill(&profile, window, cx);
                     // Opens in lists the schemas an open connection knows.
@@ -998,10 +993,9 @@ impl ConnectionDialog {
     }
 
     fn apply_environment(&mut self, env: Option<Environment>) {
+        // Board AC: the dialog never sets confirm_commits (the Autocommit
+        // tick's); Production always confirms by itself.
         self.profile.environment = env;
-        if env == Some(Environment::Production) {
-            self.profile.confirm_commits = true;
-        }
         // Production starts on Manual reconnect, until the user chooses (D9).
         if !self.reconnect_chosen {
             self.profile.reconnect = jnana_db::ReconnectMode::default_for(env);
@@ -1176,7 +1170,6 @@ impl ConnectionDialog {
                     if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() {
                         let open = ConnectionRegistry::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
                         self.kind = Kind::Edit { original: profile.clone(), open };
-                        self.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                         self.fill(&profile, window, cx);
                         self.pending_focus = Some(Focus::Name);
                     }
@@ -1399,14 +1392,13 @@ impl ConnectionDialog {
         if profile.name.trim().is_empty() {
             profile.name = logic::suggested_name(&profile);
         }
+        keep_stored_tick(&mut profile, cx);
         self.profile = profile.clone();
         self.record_twin(&profile, cx);
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        // Saved with it, also when the dialog closes before Pick finishes.
-        self.save_agent_access(&profile, cx);
         self.step = Step::Pick;
         self.pending_focus = Some(Focus::PickFilter);
         if self.needs_pick() {
@@ -1593,17 +1585,17 @@ impl ConnectionDialog {
         }
     }
 
-    fn finish(&mut self, profile: ConnectionProfile, schema: Option<String>, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish(&mut self, mut profile: ConnectionProfile, schema: Option<String>, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         // The session Connect opened served the checklist; the saved
         // connection opens its own, under its final name.
         self.drop_held();
+        keep_stored_tick(&mut profile, cx);
         self.record_twin(&profile, cx);
         let id = profile.id;
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        self.save_agent_access(&profile, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
                 c.set_active(id, cx);
@@ -1615,25 +1607,6 @@ impl ConnectionDialog {
             }
         });
         window.close_dialog(cx);
-    }
-
-    /// The agents' access set on this connection (Agents in the dialog),
-    /// saved with the profile on every save path: "As its environment"
-    /// (`None`) removes the entry, and Production keeps its environment's.
-    /// P0: the edit's Save used to skip it.
-    pub(crate) fn save_agent_access(&self, profile: &ConnectionProfile, cx: &mut App) {
-        let id = profile.id;
-        let own = self.agent_access.filter(|_| profile.environment != Some(Environment::Production));
-        if jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied() != own {
-            jnana_ui::AppPrefs::update(cx, move |p| match own {
-                Some(a) => {
-                    p.agents.per_connection.insert(id, a);
-                }
-                None => {
-                    p.agents.per_connection.remove(&id);
-                }
-            });
-        }
     }
 
     /// Unreachable: keep the details and connect later from its tab.
@@ -1651,11 +1624,8 @@ impl ConnectionDialog {
         }
         if profile.environment.is_none() {
             profile.environment = logic::guess_environment(&profile.host);
-            if profile.environment == Some(Environment::Production) {
-                profile.confirm_commits = true;
-                if !self.reconnect_chosen {
-                    profile.reconnect = jnana_db::ReconnectMode::Manual;
-                }
+            if profile.environment == Some(Environment::Production) && !self.reconnect_chosen {
+                profile.reconnect = jnana_db::ReconnectMode::Manual;
             }
         }
         self.finish(profile, None, false, window, cx);
@@ -1696,6 +1666,7 @@ impl ConnectionDialog {
                 }
             });
         }
+        keep_stored_tick(&mut profile, cx);
         // A new query connection limit alone applies at once (the registry
         // follows the saved profile); anything else reconnects.
         let open = match &self.kind {
@@ -1708,7 +1679,6 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
-        self.save_agent_access(&profile, cx);
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if open {
                 c.disconnect(id, cx);
@@ -1809,6 +1779,15 @@ impl ConnectionDialog {
             Focus::Cancel => self.cancel_focus.clone(),
         };
         handle.focus(window, cx);
+    }
+}
+
+/// Board AC: Confirm commits is the Autocommit tick in the terminal and
+/// editor, not a dialog setting, so a save keeps the stored tick as it is
+/// (ticked or unticked meanwhile). A new connection keeps what it has.
+fn keep_stored_tick(profile: &mut ConnectionProfile, cx: &App) {
+    if let Some(stored) = ProfileStore::global(cx).read(cx).profile(profile.id) {
+        profile.confirm_commits = stored.confirm_commits;
     }
 }
 
