@@ -289,7 +289,6 @@ pub(crate) struct NextRun {
     pub ask_name: Option<String>,
     pub always_allowed: Option<String>,
     pub sent_by: Option<String>,
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
     /// The agent's Autocommit mode for this run (see
     /// [`BlockAgent::autocommit`]).
     pub autocommit: Option<bool>,
@@ -314,10 +313,6 @@ pub struct RunMark {
     pub always_allowed: Option<String>,
     /// Jnana sends it for the agent (see [`BlockAgent::sent_by`]).
     pub sent_by: Option<String>,
-    /// The gate's reasons the user answered Run anyway to on the card
-    /// (`set_approval_question`): the run goes past exactly that
-    /// question; any other still stops it.
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -520,7 +515,7 @@ impl TerminalTab {
         // rolled back whatever it is).
         let who = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| guest.clone()).unwrap_or_default();
         let autocommit = (!mark.dry_run).then(|| self.agent_autocommit(&who, cx));
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, confirmed: mark.confirmed, autocommit, code_run });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved, added: mark.added, names: mark.names, ask_name: None, always_allowed: mark.always_allowed.filter(|_| !mark.dry_run), sent_by: mark.sent_by, autocommit, code_run });
         self.launch(text.trim_end().to_string(), window, cx);
         true
     }
@@ -554,7 +549,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: self.collab.code_run.clone() });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name: None, always_allowed: None, sent_by: None, autocommit: None, code_run: self.collab.code_run.clone() });
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
         let input = format!("-- Export every row to {shown}\n{query};");
@@ -651,7 +646,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ran_ask(text, self.next_block) {
             let ask_name = (!ask.name.is_empty()).then_some(ask.name);
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, confirmed: None, autocommit: None, code_run: ask.code_run });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None, added: Vec::new(), names: Vec::new(), ask_name, always_allowed: None, sent_by: None, autocommit: None, code_run: ask.code_run });
         }
     }
 
@@ -683,7 +678,6 @@ impl TerminalTab {
                 added: n.added.clone(),
                 always_allowed: n.always_allowed.clone(),
                 sent_by: n.sent_by.clone(),
-                confirmed: n.confirmed.clone(),
                 code_run: n.code_run.clone(),
                 display,
                 autocommit: n.autocommit,

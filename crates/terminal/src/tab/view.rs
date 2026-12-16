@@ -1181,18 +1181,20 @@ impl TerminalTab {
         (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
     }
 
-    /// The prompt's Autocommit checkbox: ticked when Confirm commits is off
-    /// on this connection. Ticking it turns Confirm commits off (saved, from
-    /// the next statement); a transaction already open still waits for
-    /// Commit or Roll back, and BEGIN still opens one that is yours to end.
-    /// None on Production and while there is no profile.
+    /// The prompt's Autocommit checkbox, the one control for your commits
+    /// (board AC): ticked when the profile's `confirm_commits` is off.
+    /// Ticking it turns that off (saved, from the next statement); a
+    /// transaction already open still waits for Commit or Roll back, and
+    /// BEGIN still opens one that is yours to end. None on Production
+    /// (always confirms, no checkbox) and while there is no profile.
     fn render_autocommit(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let profile = ConnectionRegistry::global(cx).read(cx).profile(self.connection)?.clone();
-        if self.is_production(cx) || profile.read_only {
+        if profile.read_only {
             return None;
         }
+        // db's tick: None on Production (always confirms, no checkbox).
+        let on = profile.autocommit_tick()?;
         let id = profile.id;
-        let on = !profile.confirm_commits;
         Some(
             Checkbox::new("terminal-autocommit")
                 .label("Autocommit")
@@ -1397,12 +1399,14 @@ fn failed_txn_what(write: Option<(String, u64)>) -> String {
     }
 }
 
-/// The Autocommit checkbox's tooltip.
+/// The Autocommit checkbox's tooltip. Board AC: it is the one control for
+/// your commits (Confirm commits left the connection dialog), so it names
+/// no other setting.
 fn autocommit_tip(on: bool) -> &'static str {
     if on {
-        "Each write commits as it runs. Untick to keep writes open until you Commit (Confirm commits). BEGIN still opens a transaction you end."
+        "Each write commits as it runs. Untick to keep writes open until you Commit. BEGIN still opens a transaction you end."
     } else {
-        "Writes wait for your Commit (Confirm commits). Tick to commit each write as it runs, from your next statement."
+        "Writes wait for your Commit. Tick to commit each write as it runs, from your next statement."
     }
 }
 
@@ -2684,7 +2688,6 @@ mod ui_tests {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: None,
             display: None,
             autocommit: None,
@@ -2802,6 +2805,40 @@ mod ui_tests {
             t.set_last_agent(Some(saved.clone()), cx);
             assert_eq!(t.last_agent().as_ref().map(|l| l.shown_name().to_string()).as_deref(), Some("Qa21Bot"), "Qa21Bot · not connected");
         });
+    }
+
+    /// The user's rule (16 Dec): a statement the agent asked the user to run
+    /// is the user's run. On a terminal whose agent has no grant (it asks
+    /// before writes), the user's Enter on its UPDATE gets no write card,
+    /// no agent Always allow or Autocommit, runs as the user, is still asked
+    /// the user's own safety questions, and its write opens the user's
+    /// transaction, never the agent's. The attribution stays: You + agent.
+    #[gpui_kit::test]
+    fn an_assisted_write_is_the_user_s_run_with_no_agent_permission(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'paid' where id = 7;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                assert_eq!(t.allowances().agent, None, "no grant");
+                t.ask_to_run(sql, "Mark paid", "the customer paid", Some(4), window, cx).expect("the ask goes in the prompt");
+                let text = t.input(cx);
+                t.take_ask_for_submit(&text);
+                let mut b = crate::Block::new(1, "shop=#".into(), text.clone());
+                b.statements = vec![sql.into()];
+                t.stamp_block(&mut b);
+                assert_eq!(b.run_by, RunBy::Assisted, "the user's run");
+                let agent = b.agent.as_ref().expect("its attribution stays");
+                assert_eq!((agent.approved.as_ref(), agent.always_allowed.as_ref(), agent.autocommit), (None, None, None), "no card, no agent Always allow, no agent Autocommit");
+                assert_eq!(b.by().label("Claude Code"), "You + Claude");
+                t.blocks.push(b);
+                t.next_block = 2;
+                assert!(t.approval_summary().is_none(), "no write card");
+                assert!(!t.skips_question(1), "the user's own questions still ask");
+                assert_eq!(super::super::writers(t.blocks.iter(), t.engine), (None, true), "its write is the user's transaction");
+            });
+        })
+        .expect("the test window is open");
     }
 
     /// A restored terminal on no saved connection, in a window of its own
@@ -2935,7 +2972,6 @@ mod ui_tests {
                 ask_name: None,
                 always_allowed: None,
                 sent_by: None,
-                confirmed: None,
                 autocommit: None,
                 code_run: None,
             });

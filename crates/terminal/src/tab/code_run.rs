@@ -128,7 +128,6 @@ impl TerminalTab {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run,
             display,
             autocommit: None,

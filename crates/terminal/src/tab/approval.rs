@@ -42,8 +42,8 @@ pub enum DryRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Run,
-    /// Run it, and from now on let the agent write on this connection
-    /// without asking (every connection, Production too; the app stores it).
+    /// Run it, and from now on let the agent write without asking, on
+    /// every connection, Production too (board AC; the app stores it).
     RunAlways(jnana_db::AllowKind),
     DontRun,
 }
@@ -145,22 +145,9 @@ pub struct ApprovalSummary {
     pub needs_name: bool,
     /// "Dry run: would update 3 rows. Waits for your OK."
     pub line: String,
-    /// The gate's own question, when the card shows it (then the card's
-    /// run button answers it too).
-    pub question: Option<ApprovalQuestion>,
     /// The kind the card's Always allow offers (enabled), `None` when it
     /// offers none (on Production it shows disabled: `needs_name`).
     pub offers_always: Option<jnana_db::AllowKind>,
-}
-
-/// The gate's question for a write (e.g. a DELETE with no WHERE), shown on
-/// the real-run card: `title` replaces the card's title, `description`
-/// shows as a row, `ok` labels the run button ("Run anyway").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalQuestion {
-    pub title: String,
-    pub description: String,
-    pub ok: String,
 }
 
 /// A write waiting for the user's OK.
@@ -171,7 +158,6 @@ pub(crate) struct Approval {
     /// Production: Run it waits for this name to be typed.
     pub confirm_name: Option<String>,
     pub typed: Option<Entity<InputState>>,
-    pub question: Option<ApprovalQuestion>,
     /// The code-run step that asked (17d): the run's end closes the card.
     pub code_run: Option<crate::block::CodeRunStep>,
 }
@@ -184,15 +170,15 @@ impl Approval {
     }
 }
 
-/// The card's title and run button: the gate's question and its OK label
-/// when one is shown on a real-run card, else the card's own.
-fn title_and_button(kind: ApprovalKind, production: bool, question: Option<&ApprovalQuestion>) -> (String, String) {
-    match (kind, production, question) {
-        (ApprovalKind::DryRun, _, _) => ("Try it first?".into(), "Dry run".into()),
-        (ApprovalKind::Real { .. }, _, Some(q)) => (q.title.clone(), q.ok.clone()),
+/// The card's title and run button. Never Jnana's safety question: an
+/// agent's statement is never asked one (the user's call, 16 Dec); the
+/// write card or Always allow writes decides.
+fn title_and_button(kind: ApprovalKind) -> (String, String) {
+    match kind {
+        ApprovalKind::DryRun => ("Try it first?".into(), "Dry run".into()),
         // Phase 19: one word on every kind, Production included; it runs
         // and commits.
-        (ApprovalKind::Real { .. }, _, None) => ("Allow this write?".into(), "Allow".into()),
+        ApprovalKind::Real { .. } => ("Allow this write?".into(), "Allow".into()),
     }
 }
 
@@ -202,8 +188,8 @@ pub const DENY: &str = "Deny";
 const DENIED: &str = "you chose Deny";
 
 /// The answer line's first part for a run (`run`) or Deny.
-fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>, question: Option<&ApprovalQuestion>) -> String {
-    let (_, button) = title_and_button(kind, confirm_name.is_some(), question);
+fn answer_text(run: bool, kind: ApprovalKind, confirm_name: Option<&str>) -> String {
+    let (_, button) = title_and_button(kind);
     match (run, kind, confirm_name) {
         (false, _, _) => format!("Not run · {DENIED}"),
         (true, ApprovalKind::DryRun, _) => "Dry run · you clicked Dry run".to_string(),
@@ -375,24 +361,9 @@ impl TerminalTab {
         }
         // Shown whole: the card asks about it now.
         self.collab.line = Some(AgentLine::new(text.trim_end().to_string(), None));
-        self.collab.approval = Some(Approval { sql: text.trim_end().to_string(), step, kind, confirm_name, typed, question: None, code_run: self.collab.code_run.clone() });
+        self.collab.approval = Some(Approval { sql: text.trim_end().to_string(), step, kind, confirm_name, typed, code_run: self.collab.code_run.clone() });
         self.collab.approval_answer = None;
         self.follow(cx);
-        cx.notify();
-        Ok(())
-    }
-
-    /// Shows the gate's own question on the waiting real-run card (call it
-    /// right after `ask_approval`): its title, its description as a row,
-    /// and its OK label on the run button, so the card's run answers it.
-    /// Refused when no card waits, or on the dry-run question (the gate
-    /// asks about the real run).
-    pub fn set_approval_question(&mut self, question: ApprovalQuestion, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(a) = self.collab.approval.as_mut() else { return Err("no write waits for the user's OK".into()) };
-        if matches!(a.kind, ApprovalKind::DryRun) {
-            return Err("the dry-run card doesn't take the gate's question; ask it on the real run".into());
-        }
-        a.question = Some(question);
         cx.notify();
         Ok(())
     }
@@ -500,7 +471,7 @@ impl TerminalTab {
         };
         // The agent's name for it, as its line and its denied block show it.
         let name = self.collab.line.as_ref().and_then(|l| l.title.clone()).or_else(|| self.approval_name(&a.sql)).filter(|n| !n.trim().is_empty());
-        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), name, code_run: a.code_run.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, question: a.question.clone(), offers_always: match self.always_offer_for(a) {
+        Some(ApprovalSummary { step: a.step, sql: a.sql.clone(), name, code_run: a.code_run.clone(), kind: a.kind, needs_name: a.confirm_name.is_some(), line, offers_always: match self.always_offer_for(a) {
             super::allow::AlwaysOffer::Offer(kind) => Some(kind),
             _ => None,
         } })
@@ -618,15 +589,14 @@ impl TerminalTab {
             (true, None) => ApprovalAnswer::Run,
         });
         if let Some(kind) = always {
-            let name = self.connection_name(cx);
             let agent = self.agent_name().unwrap_or("The agent").to_string();
-            self.add_answer_for_run(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind, &name), now()), declined: false });
+            self.add_answer_for_run(AnswerLine { text: format!("{} · {}", super::allow::always_answer(&agent, kind), now()), declined: false });
             self.collab.line = None;
             cx.notify();
             return;
         }
         let after = self.collab.last_dry.as_ref().and_then(DryRun::after).filter(|_| matches!(a.kind, ApprovalKind::Real { .. }));
-        let text = answer_text(run, a.kind, a.confirm_name.as_deref(), a.question.as_ref());
+        let text = answer_text(run, a.kind, a.confirm_name.as_deref());
         let text = [Some(text), after.filter(|_| run), Some(now())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         if run {
             self.add_answer_for_run(AnswerLine { text, declined: false });
@@ -678,7 +648,6 @@ impl TerminalTab {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: a.code_run.clone(),
             display,
             autocommit: None,
@@ -689,10 +658,10 @@ impl TerminalTab {
 
     /// What the card offers as Always allow for approval `a`: the kind its
     /// statement is (one kind only), on every connection (Production
-    /// too), never on the dry-run question or Jnana's question.
+    /// too), never on the dry-run question.
     pub(super) fn always_offer_for(&self, a: &Approval) -> super::allow::AlwaysOffer {
         let kind = jnana_db::AllowKind::of_script(&a.sql, self.engine());
-        super::allow::always_offer(matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind, a.question.is_some())
+        super::allow::always_offer(matches!(a.kind, ApprovalKind::DryRun), self.agent.as_ref().map(|g| g.ask_writes), kind)
     }
 
     /// The user's answers after block `id` (`None`: before the first).
@@ -758,7 +727,6 @@ impl TerminalTab {
         // Phase 19 (canvas permit card): the card asks only who, what kind
         // and where. The statement, its name and step are on the agent's
         // line above it; the dry run's outcome is in the agent's block.
-        let production = a.confirm_name.is_some();
         let dry_ask = matches!(a.kind, ApprovalKind::DryRun);
         let held = self.approval_held(cx);
         let kind = a.prompt();
@@ -766,7 +734,7 @@ impl TerminalTab {
         // question is grey and dashed.
         let color = if dry_ask { theme.muted_foreground } else { kind.color(cx) };
         let line = if dry_ask { theme.border } else { color.opacity(0.5) };
-        let (_, button) = title_and_button(a.kind, production, a.question.as_ref());
+        let (_, button) = title_and_button(a.kind);
         let ask = if dry_ask { "wants to try a write first on" } else { kind.ask() };
         let header = h_flex()
             .gap_2()
@@ -790,11 +758,6 @@ impl TerminalTab {
                     .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(connection.clone())),
             );
         let mut rows: Vec<AnyElement> = Vec::new();
-        // The gate's own question ("The statement has no WHERE clause…"):
-        // the user is asked about it, so it stays on the card.
-        if let Some(q) = a.question.as_ref().filter(|q| !q.description.trim().is_empty() && !dry_ask) {
-            rows.push(div().text_color(theme.foreground).child(q.description.clone()).into_any_element());
-        }
         if let (Some(typed), Some(want)) = (a.typed.clone(), a.confirm_name.clone()) {
             rows.push(
                 h_flex()
@@ -832,7 +795,7 @@ impl TerminalTab {
             // Deny is a red outline (the user's comment, 13 Dec), as Roll back is rose.
             .child(Button::new("approval-decline").outline().small().label(DENY).text_color(theme.danger).border_color(theme.danger.opacity(0.6)).on_click(cx.listener(|this, _, _, cx| this.answer_approval(false, cx))))
             .when_some(always_kind, |d, _| {
-                let (label, tip) = super::allow::always_copy(&name, &connection);
+                let (label, tip) = super::allow::always_copy(&name);
                 d.child(Button::new("approval-always").outline().small().label(label).tooltip(tip).on_click(cx.listener(|this, _, _, cx| this.answer_always(cx))))
             })
             .child({
@@ -930,7 +893,6 @@ mod tests {
             added: added.iter().map(|s| s.to_string()).collect(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: None,
             display: None,
             autocommit: None,
@@ -1001,26 +963,16 @@ mod tests {
     }
 
     #[test]
-    fn the_real_run_card_asks_the_gate_s_question_and_its_run_answers_it() {
-        use super::{answer_text, title_and_button, ApprovalKind, ApprovalQuestion};
-        let q = ApprovalQuestion {
-            title: "Run DELETE on every row of jnana_q?".into(),
-            description: "The statement has no WHERE clause, so it deletes every row.".into(),
-            ok: "Run anyway".into(),
-        };
+    fn the_write_card_never_asks_jnana_s_question() {
+        use super::{answer_text, title_and_button, ApprovalKind};
+        // 16 Dec (the user's call): no safety question on an agent's
+        // statement; the card only asks Allow or Deny, Production included.
         let real = ApprovalKind::Real { commits: false };
-        assert_eq!(title_and_button(real, false, Some(&q)), (q.title.clone(), "Run anyway".to_string()));
-        assert_eq!(answer_text(true, real, None, Some(&q)), "You chose Run anyway");
-        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), Some(&q)), "Run anyway · you typed prod");
-        assert_eq!(answer_text(false, real, None, Some(&q)), "Not run · you chose Deny");
-        // The dry-run question never takes it.
-        assert_eq!(title_and_button(ApprovalKind::DryRun, false, Some(&q)).1, "Dry run");
-        // Without a question, the card's own words stay.
-        // Phase 19: one word on every card, Production included.
-        assert_eq!(title_and_button(real, false, None), ("Allow this write?".to_string(), "Allow".to_string()));
-        assert_eq!(title_and_button(real, true, None).1, "Allow");
-        assert_eq!(answer_text(true, real, None, None), "You chose Allow");
-        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod"), None), "Allow · you typed prod");
+        assert_eq!(title_and_button(real), ("Allow this write?".to_string(), "Allow".to_string()));
+        assert_eq!(title_and_button(ApprovalKind::DryRun).1, "Dry run");
+        assert_eq!(answer_text(true, real, None), "You chose Allow");
+        assert_eq!(answer_text(true, ApprovalKind::Real { commits: true }, Some("prod")), "Allow · you typed prod");
+        assert_eq!(answer_text(false, real, None), "Not run · you chose Deny");
     }
 
     #[test]

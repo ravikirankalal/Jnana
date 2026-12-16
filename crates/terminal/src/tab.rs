@@ -27,7 +27,7 @@ mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalQuestion, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DRY_RUN_RUNNING, DryRun, WriteCheck};
 pub use code_run::{CodeRunEnded, CODE_RUN_ENDED, CODE_RUN_STOPPED};
 pub use identity::AgentIdentity;
 pub use collab::{AgentLine, Ask, AskOutcome, BlockFacts, HistoryHit, MarginStatus, RunMark};
@@ -89,16 +89,10 @@ pub enum TerminalEvent {
     /// The user released the agent on the strip (14i, 14l): the terminal
     /// forgot it; the app drops the agent's hold on the connection.
     AgentReleased,
-    /// The Commit bar's Always allow: commit now, and from now on the
-    /// commits of `agent` (by name), or yours (`None`), on this connection
-    /// don't ask. The app stores it; the tab has already committed.
-    AlwaysAllowCommits { agent: Option<String> },
     /// A switch in the chip's menu: always allow `kind` for `agent` (by
-    /// name; `None` is no longer sent), on this connection, or not.
+    /// name; `None` is no longer sent), on every connection (board AC), or
+    /// not.
     SetAllowed { agent: Option<String>, kind: jnana_db::AllowKind, on: bool },
-    /// Your own chip's switch: always allow your commits on this
-    /// connection, or not (unchanged rule; db's `YourAllow::Commits`).
-    SetYourCommits { on: bool },
     /// The chip menu's "Preferences › Agents…".
     OpenAgentPrefs,
     /// The strip's ⋯ › Show on the Agent page.
@@ -434,8 +428,8 @@ pub struct TerminalTab {
     /// The agent waiting on this terminal's transaction for the user's
     /// Commit or Roll back (14a): the Commit bar says so.
     commit_waiter: Option<SharedString>,
-    /// What the user always allows on this connection (the app keeps it
-    /// current; empty on Production).
+    /// What the user always allows this tab's agent, on every connection
+    /// (the app keeps it current; board AC).
     allowances: allow::TabAllowances,
     /// The agent's state chip on the strip ("Working · step 21"); the app
     /// pushes it, ticks included.
@@ -1856,17 +1850,6 @@ impl TerminalTab {
         self.last_confirm.filter(|(b, ..)| *b == block).map(|(.., by)| by)
     }
 
-    /// Whether the gate's question `reasons` on the agent's block `id` is
-    /// the one the user answered Run anyway to on its card.
-    fn answered_on_card(&self, id: u64, reasons: &[jnana_db::Reason]) -> bool {
-        self.blocks
-            .iter()
-            .find(|b| b.id == id && b.run_by == block::RunBy::Agent)
-            .and_then(|b| b.agent.as_ref())
-            .and_then(|a| a.confirmed.as_deref())
-            .is_some_and(|answered| same_reasons(answered, reasons))
-    }
-
     /// Whether a block since the open transaction began starts it on
     /// purpose (BEGIN, START TRANSACTION): such a transaction never commits
     /// by itself.
@@ -3080,22 +3063,10 @@ async fn run_sql(
                 Some(Flow::Stop)
             }
         },
-        // The user already answered this very question on the agent's card
-        // (Run anyway): it runs past it, once, and says so.
-        Gated::NeedsConfirmation(c) if !had_token && this.read_with(cx, |t, _| t.answered_on_card(id, &c.reasons)).ok()? => {
-            push(this, id, vec![Line::muted(CARD_ANSWERED)], Mark::Ok, cx)?;
-            Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
-        }
-        // The user always allows what this question asks about, for this
-        // agent (each by its own switch): it runs past, on a visible line.
-        Gated::NeedsConfirmation(c) if !had_token && let Some(line) = this.read_with(cx, |t, _| t.covered_past(id, &c.reasons)).ok()? => {
-            this.update(cx, |t, _| {
-                if let Some(b) = t.block_mut(id) {
-                    b.allowed_past = Some(line.clone());
-                }
-            })
-            .ok()?;
-            push(this, id, vec![Line::muted(line)], Mark::Ok, cx)?;
+        // An agent's statement is never asked Jnana's question (the user's
+        // call, 16 Dec): its write card or Always allow writes decided. It
+        // simply runs, with nothing extra (the user: "drop the note").
+        Gated::NeedsConfirmation(c) if !had_token && this.read_with(cx, |t, _| t.skips_question(id)).ok()? => {
             Box::pin(run_sql(this, id, q, text, expanded, output_again, Some(c.token), cx)).await
         }
         Gated::NeedsConfirmation(c) => {
@@ -3116,10 +3087,6 @@ const RUN_ANYWAY_HINT: &str = "Run anyway, or Esc to leave it.";
 /// The question's buttons, as drawn (view.rs) and named to agents.
 pub(crate) const CONFIRM_RUN: &str = "Run anyway";
 pub(crate) const CONFIRM_CANCEL: &str = "Cancel";
-
-/// The muted line of a run that went past Jnana's question because the
-/// user answered it on the agent's card.
-pub const CARD_ANSWERED: &str = "Run anyway: you answered Jnana's question on the card.";
 
 /// A statement that opens a transaction on purpose.
 fn begins_txn(stmt: &str) -> bool {
@@ -3208,12 +3175,6 @@ fn agent_began<'a>(blocks: impl Iterator<Item = &'a crate::Block> + Clone, engin
 /// transcript shorter than the view (`max` 0) is at its foot.
 fn follows(offset: Pixels, max: Pixels, line: Pixels) -> bool {
     max + offset <= line
-}
-
-/// Whether `answered` (the reasons the card showed) is exactly the gate's
-/// question `asked`, in any order.
-fn same_reasons(answered: &[jnana_db::Reason], asked: &[jnana_db::Reason]) -> bool {
-    answered.len() == asked.len() && asked.iter().all(|r| answered.contains(r)) && answered.iter().all(|r| asked.contains(r))
 }
 
 /// psql `\watch`: the statement again every `every`, until Esc.
@@ -3614,7 +3575,6 @@ mod tests {
                     added: Vec::new(),
                     always_allowed: None,
                     sent_by: None,
-                    confirmed: None,
                     code_run: None,
                     display: None,
                     autocommit: None,
@@ -3690,15 +3650,6 @@ mod tests {
         assert_eq!(autocommit_refusal(None, "Claude Code"), None);
     }
 
-    #[test]
-    fn a_card_answer_goes_past_only_the_same_question() {
-        let every = jnana_db::Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("jnana_q".into()) };
-        let analyze = jnana_db::Reason::AnalyzeRuns { verb: "DELETE".into() };
-        assert!(same_reasons(std::slice::from_ref(&every), std::slice::from_ref(&every)));
-        assert!(same_reasons(&[every.clone(), analyze.clone()], &[analyze.clone(), every.clone()]), "any order");
-        assert!(!same_reasons(std::slice::from_ref(&every), &[every.clone(), analyze.clone()]), "a reason the card didn't show still asks");
-        assert!(!same_reasons(&[], std::slice::from_ref(&analyze)));
-    }
 
     #[test]
     fn only_a_transaction_begun_on_purpose_waits_for_you() {

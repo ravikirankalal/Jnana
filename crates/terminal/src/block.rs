@@ -411,12 +411,6 @@ pub struct Block {
     /// (`statements` keeps them as typed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ran_as: Vec<RanAs>,
-    /// Jnana's question this block ran past without asking, because the
-    /// user always allows it (the muted line it shows): "Run without
-    /// asking · DROP is always allowed for Claude Code's schema changes ·
-    /// since 17:20". The agent's answer says `by: "always_allow"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_past: Option<String>,
     /// How the transaction this block ran in ended (every block from the
     /// one that opened it to the one that ended it): its rail turns to
     /// the outcome's tone, and a write block says it.
@@ -763,10 +757,6 @@ pub struct BlockAgent {
     /// commits for Claude Code").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_by: Option<String>,
-    /// The gate's reasons the user already answered Run anyway to on the
-    /// agent's card: the run goes past exactly that question. Not saved.
-    #[serde(skip)]
-    pub confirmed: Option<Vec<jnana_db::Reason>>,
     /// The agent's code run this block is a step of (phase 17d): its agent
     /// line ends "· code run c4, step 6". Kept with the block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1552,7 +1542,6 @@ impl Block {
             name: None,
             db_error: None,
             ran_as: Vec::new(),
-            allowed_past: None,
             txn_end: None,
             agent_note: false,
             denied: false,
@@ -2094,7 +2083,6 @@ mod join_tests {
             added: Vec::new(),
             always_allowed: None,
             sent_by: None,
-            confirmed: None,
             code_run: None,
             display: Some(name.into()),
             autocommit: None,
@@ -2394,7 +2382,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None, autocommit: None });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
         assert_eq!(b.by(), RunBy::Agent);
         assert_eq!(b.agent.as_ref().unwrap().shown_name(), "Claude Code", "a block from before 17i shows the program");
         b.agent.as_mut().unwrap().display = Some("RaviBot".into());
@@ -2416,7 +2404,7 @@ mod tests {
         assert_eq!(super::CodeRunStep::step_label(None, Some(263)).as_deref(), Some("Step 263"));
         assert_eq!(super::CodeRunStep::step_label(None, None), None);
         let mut b = Block::new(3, "p".into(), "select 1;".into());
-        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: Some(tag.clone()), display: None, autocommit: None });
+        b.agent = Some(BlockAgent { name: "RaviBot".into(), reason: "r".into(), step: Some(263), from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: Some(tag.clone()), display: None, autocommit: None });
         let back: Block = serde_json::from_str(&serde_json::to_string(&b).unwrap()).unwrap();
         assert_eq!(back.agent.and_then(|a| a.code_run), Some(tag));
         // Blocks saved before 17d read with no run.
@@ -2534,7 +2522,7 @@ mod tests {
         assert_eq!(update.autocommit_note(state(&update), update.writes(PG)), Some(line.clone()), "your write");
         let mut agent = update.clone();
         agent.run_by = RunBy::Agent;
-        agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, confirmed: None, code_run: None, display: None, autocommit: None });
+        agent.agent = Some(BlockAgent { name: "Qa21Bot".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None, added: Vec::new(), always_allowed: None, sent_by: None, code_run: None, display: None, autocommit: None });
         assert_eq!(agent.autocommit_note(state(&agent), agent.writes(PG)), Some(line.clone()), "the agent's write alike");
         let several = mk("select 1; update t set a = 2; select 2;", Mark::Ok);
         assert_eq!(several.autocommit_note(state(&several), several.writes(PG)), Some(line.clone()), "one line for an entry with a write");
