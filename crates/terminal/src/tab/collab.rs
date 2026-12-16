@@ -711,7 +711,12 @@ impl TerminalTab {
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         // Its own agent's registered name (17i); a guest's name is the one
         // the app gave for it.
-        let display = self.agent.is_some().then(|| self.agent_display_name()).flatten().filter(|d| Some(d) != name.as_ref());
+        // Run 7 (B2): a guest's registered name, as the app gave it.
+        let display = match self.agent.is_some() {
+            true => self.agent_display_name(),
+            false => name.as_deref().and_then(|n| self.guest_name(n)),
+        }
+        .filter(|d| Some(d) != name.as_ref());
         if let (Some(name), Some(n)) = (name, &next) {
             block.agent = Some(BlockAgent {
                 name,

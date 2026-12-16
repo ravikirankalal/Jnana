@@ -688,7 +688,7 @@ impl TerminalTab {
         // Annotate's note (10): a faint agent-tint box with the mark and
         // the name, no rail.
         let note = block.note.as_ref().map(|n| {
-            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.shown_name().to_string())).or_else(|| self.agent_display_name());
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| self.block_agent_shown(a))).or_else(|| self.agent_display_name());
             prose_text(h_flex(), theme)
                 .items_start()
                 .gap(rems(0.4))
@@ -1745,7 +1745,15 @@ impl TerminalTab {
         let theme = cx.theme();
         let mut out: Vec<AnyElement> = Vec::new();
         // 17i: the registered name the block was made under ("RaviBot").
-        let name = block.agent.as_ref().map(|a| a.shown_name().to_string()).or_else(|| self.agent_display_name()).unwrap_or_else(|| "Agent".into());
+        // Run 7 (B2): the registered name, a guest's included (the block's
+        // own, else the one the app gave for its program), never the
+        // program's while a name is known.
+        let name = block
+            .agent
+            .as_ref()
+            .map(|a| self.block_agent_shown(a))
+            .or_else(|| self.agent_display_name())
+            .unwrap_or_else(|| self.held_write_agent());
         let ink = |t: &'static str| div().flex_none().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child(t);
         let you = || margin_line(theme).child(jnana_ui::YouMark::new(format!("terminal-you-{}", block.id))).child(ink("You"));
         if kinds || by == RunBy::Jnana {
@@ -1778,6 +1786,21 @@ impl TerminalTab {
         }
         if let Some(status) = self.block_status(ix, block, cx) {
             out.push(status);
+        }
+        // A run your open transaction holds: its ticking clock under
+        // "Waiting for you", where the margin has room for it (Run 7).
+        if block.mark == Mark::Running && self.run_blocked(block.id) {
+            let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
+            out.push(
+                margin_line(theme)
+                    .id(("terminal-block-wait-clock", block.id))
+                    .test_support()
+                    .aria_label(format!("Waiting {}", prompt::clock(elapsed)))
+                    .text_color(jnana_ui::Accent::RunTime.color(cx))
+                    .child(div().flex_none().child("◷"))
+                    .child(div().flex_none().font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
+                    .into_any_element(),
+            );
         }
         // Board WC5: under a run's own state, what was decided on its card
         // ("Allowed · 18:40", "Always allowed · 18:41"); a block that never
@@ -1888,13 +1911,10 @@ impl TerminalTab {
         let line = match block.mark {
             _ if waits => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
             // Your open transaction holds what it needs (a row lock): the
-            // waiting mark, as a held write's, and its clock still runs.
-            Mark::Running if self.run_blocked(block.id) => {
-                let elapsed = self.running.as_ref().filter(|r| r.block == block.id).map(|r| r.started.elapsed()).unwrap_or_default();
-                line.aria_label(format!("Waiting for you · {}", prompt::clock(elapsed)))
-                    .child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning))
-                    .child(div().flex_none().text_color(jnana_ui::Accent::RunTime.color(cx)).font_features(jnana_ui::tabular_figures()).child(prompt::clock(elapsed)))
-            }
+            // waiting mark, as a held write's; its clock still runs, on its
+            // own line under it (block_margin; Run 7: beside the words it
+            // was clipped by the margin column).
+            Mark::Running if self.run_blocked(block.id) => line.aria_label("Waiting for you").child(StateMark::new(MarkKind::Waiting).with_word("Waiting for you", theme.warning)),
             Mark::Running => {
                 // ER5: the one spinner and the ticking clock, steel blue,
                 // tabular; it becomes the end state's mark the frame it ends.
@@ -2750,7 +2770,10 @@ mod ui_tests {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             let label = window.find(state.clone()).label().map(str::to_string).unwrap_or_default();
-            assert!(label.starts_with("Waiting for you · "), "the waiting mark and its clock: {label}");
+            assert_eq!(label, "Waiting for you", "the waiting mark alone on its line");
+            // Run 7: the clock on its own line under it, never clipped.
+            let clock = window.find(ElementId::NamedInteger("terminal-block-wait-clock".into(), 1)).label().map(str::to_string).unwrap_or_default();
+            assert!(clock.starts_with("Waiting ") && clock.ends_with(" s"), "the clock line: {clock}");
             let why = window.find(under.clone()).label().map(str::to_string).unwrap_or_default();
             assert!(why.starts_with("Waits for your open transaction: Commit or Roll back · ") && why.ends_with("or Esc cancels"), "{why}");
         })
@@ -2917,6 +2940,71 @@ mod ui_tests {
             assert_eq!(t.collab.tick_for_next_run, Some(false), "and the allowed run takes it");
             assert!(t.collab.pending_decided.as_deref().is_some_and(|d| d.starts_with("Always allowed · ")));
         });
+    }
+
+    /// Run 7 (B2): a guest in your terminal comes under its program's name
+    /// ("Claude Code"); the app gives its registered name, and the card,
+    /// the struck block, the held-write lines and the block headers say
+    /// that name, never the program's and never "The agent".
+    #[gpui_kit::test]
+    fn a_guest_is_named_by_its_registered_name_everywhere(cx: &mut TestAppContext) {
+        let (window, tab) = open_tab(cx);
+        let sql = "update orders set status = 'shipped' where id = 1042;";
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                assert_eq!(t.held_write_agent(), "Agent", "no agent known yet: never \"The agent\"");
+                t.set_guest_name("Claude Code", Some("Qa23Bot".into()), cx);
+                t.ask_approval(sql, "r", None, ApprovalKind::Real { commits: false }, None, Some("Claude Code"), window, cx).expect("the card waits");
+                assert_eq!(t.card_agent_shown().as_deref(), Some("Qa23Bot"), "the card's title");
+                assert_eq!(t.held_write_agent(), "Qa23Bot");
+                t.answer_approval(false, cx);
+                let b = t.blocks.last().expect("the denied statement's block");
+                let a = b.agent.as_ref().expect("the guest's block");
+                assert_eq!((a.name.as_str(), a.shown_name()), ("Claude Code", "Qa23Bot"), "the key stays the program; the block shows the name");
+                assert_eq!(t.block_agent_shown(a), "Qa23Bot");
+                // A block stamped before the name came shows it too.
+                let mut old = a.clone();
+                old.display = None;
+                assert_eq!(t.block_agent_shown(&old), "Qa23Bot");
+                t.set_guest_name("Claude Code", None, cx);
+                assert_eq!(t.shown_agent_name("Claude Code"), "Qa23Bot", "forgotten: the latest block's own name");
+            });
+        })
+        .expect("the test window is open");
+    }
+
+    /// Run 7: one click on the card's ▾ opens its menu (Always allow
+    /// writes), and focus stays off the hidden prompt while the card waits.
+    #[gpui_kit::test]
+    fn one_click_on_the_card_s_caret_opens_its_menu(cx: &mut TestAppContext) {
+        use gpui_kit::Focusable as _;
+        use gpui_kit::test::TestQueryExt as _;
+        let (window, tab) = open_tab(cx);
+        cx.update_window(window, |_, window, cx| {
+            tab.update(cx, |t, cx| {
+                window.focus(&t.focus, cx);
+                t.set_agent(jnana_db::AgentSession { name: "Claude Code".into(), read_only: false, ask_writes: true }, cx);
+                t.ask_approval("delete from t where id = 9;", "r", None, ApprovalKind::Real { commits: false }, None, None, window, cx).expect("the card waits");
+            });
+            window.render_frame(cx);
+            assert!(window.find_all_by_role(gpui_kit::Role::Menu).is_empty(), "closed at first");
+            window.within("approval-allow").click("popup", cx);
+            window.render_frame(cx);
+        })
+        .expect("the test window is open");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_role(gpui_kit::Role::Menu).len(), 1, "one click opens the menu");
+            tab.update(cx, |t, cx| {
+                // What the app's bring-forward does: never the hidden prompt.
+                t.focus_prompt(window, cx);
+                assert!(!t.editor.read(cx).focus_handle(cx).contains_focused(window, cx), "the prompt is hidden: it never takes the keys");
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find_all_by_role(gpui_kit::Role::Menu).len(), 1, "and it stays open");
+        })
+        .expect("the test window is open");
     }
 
     /// Board AN7: ask_to_run's Run box sits under the statement in your

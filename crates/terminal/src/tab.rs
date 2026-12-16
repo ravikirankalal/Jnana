@@ -705,6 +705,16 @@ impl TerminalTab {
     /// answering: a refused password is never sent again by a focus (it
     /// could lock the account); Try again is the user's.
     pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While the write card waits the prompt is hidden and the keys are
+        // the card's: focus stays where it is inside the tab (Run 7: the
+        // ▾ menu lost its focus to the hidden prompt and closed, so it took
+        // a second click), else goes to the tab.
+        if self.collab.approval.is_some() {
+            if !self.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            return;
+        }
         self.editor.update(cx, |e, cx| e.focus(window, cx));
         if !self.focus_may_retry(cx) || self.offline.agent_reconnecting() {
             return;
@@ -970,19 +980,22 @@ impl TerminalTab {
                 // an allowed write credits Jnana and your Allow, and an agent
                 // is named as the margin names it (Qa19Bot, not its client).
                 let added_commit = |b: &Block| b.agent.as_ref().is_some_and(|a| a.added.iter().any(|s| collab::sql_key(s) == collab::sql_key("COMMIT;")));
+                // Run 7 (B2): its registered name, never "the agent".
+                let some_agent = self.held_write_agent();
+                let agent_of = |b: &Block| b.agent.as_ref().map(|a| self.shown_agent_name(&a.name)).unwrap_or_else(|| some_agent.clone());
                 self.blocks.last().map(|b| match b.run_by {
                     _ if b.sent_by().is_some() => b.sent_by().map(str::to_string).unwrap_or_default(),
                     // Phase 19 (canvas P8, P25): Jnana commits an agent's
                     // write only under the agent's Autocommit, and says so
                     // (the same source as its COMMIT line's comment).
                     block::RunBy::Agent if committed && added_commit(b) => {
-                        let agent = b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into());
+                        let agent = agent_of(b);
                         match b.agent.as_ref().and_then(|a| a.autocommit) {
                             Some(true) => block::autocommit_end_by(&agent),
                             _ => format!("Jnana, for {agent}"),
                         }
                     }
-                    block::RunBy::Agent => b.agent.as_ref().map(|a| a.shown_name().to_string()).unwrap_or_else(|| "the agent".into()),
+                    block::RunBy::Agent => agent_of(b),
                     block::RunBy::Jnana => "Jnana".into(),
                     block::RunBy::You | block::RunBy::Assisted => "you".into(),
                 })
@@ -1761,7 +1774,7 @@ impl TerminalTab {
         }
         let now = chrono::Local::now().format("%H:%M:%S").to_string();
         // An agent's own COMMIT or ROLLBACK (canvas P14): sent by it.
-        let agent = self.blocks.last().filter(|b| b.run_by == block::RunBy::Agent).and_then(|b| b.agent.as_ref()).map(|a| a.shown_name().to_string());
+        let agent = self.blocks.last().filter(|b| b.run_by == block::RunBy::Agent).and_then(|b| b.agent.as_ref()).map(|a| self.block_agent_shown(a));
         let note = end_note(agent.as_deref(), by_bar, &now);
         let end_ix = self.blocks.len() - 1;
         if let Some((joined, folded)) = block::join_txn_end(&mut self.blocks, end_ix, &note, self.engine) {
@@ -2406,7 +2419,7 @@ impl TerminalTab {
                 last_agent::AgentAttach::Refuse => {
                     // Its registered name (Qa19Bot), not its client's
                     // (live QA 13 Dec).
-                    let name = self.agent_display_name().unwrap_or_else(|| "The agent".to_string());
+                    let name = self.held_write_agent();
                     return Attach::Failed(last_agent::agent_refused_text(&name));
                 }
                 last_agent::AgentAttach::Reopen => {

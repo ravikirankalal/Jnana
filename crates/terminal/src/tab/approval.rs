@@ -658,15 +658,25 @@ impl TerminalTab {
             (Some(_), None) => held_cancelled_line(&self.held_write_agent(), self.collab.held_write_name.as_deref(), why, &now()),
             _ => cancelled_line(why, &now()),
         };
+        // Run 7 (B2): by its registered name, never "the agent".
+        let who = self.held_write_agent();
         let why = why.trim().trim_end_matches('.');
-        let why = why.strip_prefix("the agent ").map(|w| format!("the agent {w}")).unwrap_or_else(|| why.to_string());
+        let why = match why.strip_prefix("the agent ") {
+            Some(rest) => format!("{who} {rest}"),
+            None => why.to_string(),
+        };
         self.withdraw_with(text, format!("Not run · {why}"), cx);
     }
 
-    /// Whose held write it is, by the name the agent registered ("Qa19Bot"),
-    /// never its client's ("Claude Code"; live re-check of D7).
-    fn held_write_agent(&self) -> String {
-        self.agent_display_name().or_else(|| self.agent_name().map(str::to_string)).unwrap_or_else(|| "The agent".into())
+    /// Whose held write or card it is, by the name the agent registered
+    /// ("Qa19Bot"), never its client's ("Claude Code"; live re-check of D7)
+    /// nor "The agent" (Run 7, B2): this terminal's agent, the card's guest,
+    /// else the agent of the latest agent block here.
+    pub(super) fn held_write_agent(&self) -> String {
+        self.card_agent_shown()
+            .or_else(|| self.blocks.iter().rev().filter_map(|b| b.agent.as_ref()).next().map(|a| self.shown_agent_name(&a.name)))
+            .or_else(|| self.identity.guests.values().next().cloned())
+            .unwrap_or_else(|| "Agent".into())
     }
 
     /// Ends a held write with `held_text` (its line under your block) and
@@ -799,7 +809,7 @@ impl TerminalTab {
     /// The name a card shows: this terminal's agent's registered name, or
     /// the guest's.
     pub(super) fn card_agent_shown(&self) -> Option<String> {
-        self.agent_display_name().or_else(|| self.collab.card_guest.clone())
+        self.agent_display_name().or_else(|| self.collab.card_guest.as_deref().map(|g| self.shown_agent_name(g)))
     }
 
     /// An agent's statement that was asked about and never sent (a denied
@@ -819,8 +829,13 @@ impl TerminalTab {
         cx: &mut Context<Self>,
     ) {
         let Some(agent) = who.or_else(|| self.card_agent()) else { return };
-        // A guest's own name is the one shown (17i is this terminal's agent's).
-        let display = self.agent.as_ref().and_then(|_| self.agent_display_name()).filter(|d| *d != agent);
+        // Its registered name: this terminal's agent's (17i), or the guest's
+        // as the app gave it (Run 7, B2).
+        let display = match self.agent.is_some() {
+            true => self.agent_display_name(),
+            false => self.guest_name(&agent),
+        }
+        .filter(|d| *d != agent);
         let id = self.next_block;
         self.next_block += 1;
         let mut b = crate::Block::new(id, self.native_prompt(cx), sql.trim_end().to_string());
@@ -1033,7 +1048,7 @@ impl TerminalTab {
     /// is the no). Gone once it is run or its wait ends.
     pub(super) fn render_run_box(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let ask = self.ask()?;
-        let name = self.agent_display_name().or_else(|| ask.guest.clone())?;
+        let name = self.agent_display_name().or_else(|| ask.guest.as_deref().map(|g| self.shown_agent_name(g)))?;
         let theme = cx.theme();
         let color = PromptKind::Write.color(cx);
         let line = color.opacity(0.5);
